@@ -1,13 +1,13 @@
 use crate::{
     common::*,
-    machine::{Byte, Claim, Diagnostic, Obligation, Status, Word},
+    machine::{Byte, Claim, Diagnostic, Obligation, Region, Status, Word},
 };
 use serde::{Deserialize, Serialize};
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
 
 /// Version of the machine-checkable evidence representation. This is distinct
 /// from the outer proof-document schema, which also binds the artifact and model.
-pub const EVIDENCE_FORMAT: &str = "amber-machine-evidence-v4";
+pub const EVIDENCE_FORMAT: &str = "amber-machine-evidence-v5";
 const CALLEE_WITNESS_DOMAIN: &[u8] = b"amber-callee-contract-v1\0";
 
 /// Compact commitment to the contiguous block of callee-contract obligations
@@ -27,7 +27,7 @@ pub struct CalleeWitness {
 #[serde(rename_all = "snake_case", tag = "rule", deny_unknown_fields)]
 pub enum Rule {
     AffineZero {
-        difference: [u64; 3],
+        difference: Word,
     },
     SameByte {
         atom: Byte,
@@ -262,10 +262,10 @@ fn validate_dependencies(steps: &[Step]) -> Answer<()> {
 pub fn produce(obligations: &[Obligation]) -> Answer<Decision> {
     let mut steps = Vec::new();
     for (index, obligation) in obligations.iter().enumerate() {
-        let rule = match obligation.claim {
+        let rule = match &obligation.claim {
             Claim::Word { actual, expected } => {
-                let difference = actual.combine(expected, true, u64::MAX).0;
-                if difference != [0; 3] {
+                let difference = actual.combine(expected, true, u64::MAX);
+                if !difference.is_zero() {
                     let input = if obligation.entry == Role::Start {
                         Input::ProcessEntry
                     } else {
@@ -284,70 +284,92 @@ pub fn produce(obligations: &[Obligation]) -> Answer<Decision> {
             }
             Claim::Byte { actual, expected } => {
                 if actual != expected {
+                    // For affine bytes, the zero input and the canonical basis
+                    // vectors over the referenced atoms distinguish any two
+                    // different terms, however many atoms they mention.
+                    let atoms: BTreeSet<_> = actual.atoms().chain(expected.atoms()).collect();
                     let mut inputs: [Vec<u8>; 3] = std::array::from_fn(|_| vec![0; CAP]);
-                    // For affine bytes, zero and the basis vectors distinguish any two terms.
-                    for point in 0..=3 * CAP {
-                        if point > 0 {
-                            let i = point - 1;
-                            inputs[i / CAP][i % CAP] = 1;
-                        }
-                        let [source, previous, prior_output] = &inputs;
-                        let different = actual.eval(source, previous, prior_output)
-                            != expected.eval(source, previous, prior_output);
-                        if different {
-                            let len = obligation.length.ok_or("buffer length missing")?;
-                            let [mut source, previous, mut prior_output] = inputs;
-                            let input = match obligation.entry {
-                                Role::Copy => {
-                                    // Copy obligations cover every length from zero to capacity.
-                                    let capacity = obligations
-                                        .iter()
-                                        .filter(|item| item.entry == Role::Copy)
-                                        .filter_map(|item| item.length)
-                                        .max()
-                                        .ok_or("copy capacity missing")?;
-                                    source.truncate(capacity);
-                                    prior_output.truncate(capacity);
-                                    Input::Copy {
-                                        len,
-                                        source,
-                                        prior_output,
-                                    }
-                                }
-                                Role::UpSpan | Role::UpCommit => Input::Up {
-                                    len,
-                                    filtered: source,
-                                    previous,
-                                    prior_output,
-                                    commit: obligation.entry == Role::UpCommit,
-                                },
-                                _ => return Err("unexpected byte contract".into()),
+                    let differs = |inputs: &[Vec<u8>; 3]| {
+                        let [source, previous, prior_output] = inputs;
+                        actual.eval(source, previous, prior_output)
+                            != expected.eval(source, previous, prior_output)
+                    };
+                    let mut found = differs(&inputs);
+                    if !found {
+                        for atom in atoms {
+                            // Atoms outside the model buffers cannot be set in a
+                            // counterexample input; they cannot arise from machine
+                            // execution and evaluate to a missing byte either way.
+                            if atom.index >= CAP {
+                                continue;
+                            }
+                            let bank = match atom.region {
+                                Region::Input => 0,
+                                Region::Previous => 1,
+                                Region::Output => 2,
                             };
-                            return Ok(Decision::Counterexample {
-                                obligation: obligation.id.clone(),
-                                input,
-                            });
-                        }
-                        if point > 0 {
-                            let i = point - 1;
-                            inputs[i / CAP][i % CAP] = 0;
+                            inputs[bank][atom.index] = 1;
+                            if differs(&inputs) {
+                                found = true;
+                                break;
+                            }
+                            inputs[bank][atom.index] = 0;
                         }
                     }
-                    return Err("could not construct byte counterexample".into());
+                    if !found {
+                        return Err("could not construct byte counterexample".into());
+                    }
+                    let len = obligation.length.ok_or("buffer length missing")?;
+                    let [mut source, previous, mut prior_output] = inputs;
+                    let input = match obligation.entry {
+                        Role::Copy => {
+                            // Copy obligations cover every length from zero to capacity.
+                            let capacity = obligations
+                                .iter()
+                                .filter(|item| item.entry == Role::Copy)
+                                .filter_map(|item| item.length)
+                                .max()
+                                .ok_or("copy capacity missing")?;
+                            source.truncate(capacity);
+                            prior_output.truncate(capacity);
+                            Input::Copy {
+                                len,
+                                source,
+                                prior_output,
+                            }
+                        }
+                        Role::UpSpan | Role::UpCommit => Input::Up {
+                            len,
+                            filtered: source,
+                            previous,
+                            prior_output,
+                            commit: obligation.entry == Role::UpCommit,
+                        },
+                        _ => return Err("unexpected byte contract".into()),
+                    };
+                    return Ok(Decision::Counterexample {
+                        obligation: obligation.id.clone(),
+                        input,
+                    });
                 }
-                Rule::SameByte { atom: actual }
+                Rule::SameByte {
+                    atom: actual.clone(),
+                }
             }
             Claim::Callee { role } => {
                 let length = obligation
                     .length
                     .ok_or("callee obligation length missing")?;
                 Rule::VerifiedCallee {
-                    role,
-                    witness: callee_witness(obligations, role, length, index)?,
+                    role: *role,
+                    witness: callee_witness(obligations, *role, length, index)?,
                 }
             }
-            Claim::VectorDispatch { blocks } => Rule::CheckedDispatch { blocks },
-            Claim::Transition { lemma, case } => Rule::CheckedTransition { lemma, case },
+            Claim::VectorDispatch { blocks } => Rule::CheckedDispatch { blocks: *blocks },
+            Claim::Transition { lemma, case } => Rule::CheckedTransition {
+                lemma: *lemma,
+                case: *case,
+            },
         };
         let depends_on = if index > 0 && matches!(obligation.claim, Claim::Transition { .. }) {
             let prior = &obligations[index - 1];
@@ -383,22 +405,15 @@ pub fn check(obligations: &[Obligation], steps: &[Step]) -> Answer<()> {
     )?;
     validate_dependencies(steps)?;
     for (index, (obligation, step)) in obligations.iter().zip(steps).enumerate() {
-        let matches = match (obligation.claim, &step.rule) {
-            (
-                Claim::Word {
-                    actual: Word(a),
-                    expected: Word(b),
-                },
-                Rule::AffineZero { difference },
-            ) => {
-                *difference == [0; 3]
-                    && a.iter()
-                        .zip(b)
-                        .zip(difference)
-                        .all(|((a, b), d)| b.wrapping_add(*d) == *a)
+        let matches = match (&obligation.claim, &step.rule) {
+            (Claim::Word { actual, expected }, Rule::AffineZero { difference }) => {
+                // The difference must be the zero affine expression and exactly
+                // the width-64 difference of the two obligated expressions, so
+                // a zero witness cannot be forged for unequal words.
+                difference.is_zero() && &actual.combine(expected, true, u64::MAX) == difference
             }
             (Claim::Byte { actual, expected }, Rule::SameByte { atom }) => {
-                actual == *atom && expected == *atom
+                actual == atom && expected == atom
             }
             (
                 Claim::Callee { role },
@@ -407,18 +422,18 @@ pub fn check(obligations: &[Obligation], steps: &[Step]) -> Answer<()> {
                     witness,
                 },
             ) => {
-                if role == *checked {
-                    check_callee_witness(obligations, index, role, step.length, witness)?;
+                if role == checked {
+                    check_callee_witness(obligations, index, *role, step.length, witness)?;
                     true
                 } else {
                     false
                 }
             }
             (Claim::Transition { lemma, case }, Rule::CheckedTransition { lemma: l, case: c }) => {
-                lemma == *l && case == *c
+                lemma == l && case == c
             }
             (Claim::VectorDispatch { blocks }, Rule::CheckedDispatch { blocks: checked }) => {
-                blocks == *checked
+                blocks == checked
             }
             _ => false,
         };
@@ -439,7 +454,7 @@ pub fn counterexample(obligations: &[Obligation], id: &str, input: &Input) -> An
         .iter()
         .find(|item| item.id == id)
         .ok_or("unknown counterexample obligation")?;
-    let values = match (condition.entry, condition.claim, input) {
+    let values = match (condition.entry, &condition.claim, input) {
         (Role::Add, Claim::Word { actual, expected }, Input::Add { a, b }) => {
             (actual.evaluate(*a, *b), expected.evaluate(*a, *b))
         }
@@ -488,13 +503,13 @@ pub fn counterexample(obligations: &[Obligation], id: &str, input: &Input) -> An
 }
 
 fn byte_values(
-    actual: Byte,
-    expected: Byte,
+    actual: &Byte,
+    expected: &Byte,
     source: &[u8],
     previous: &[u8],
     output: &[u8],
 ) -> Answer<(u64, u64)> {
-    let evaluate = |term: Byte| {
+    let evaluate = |term: &Byte| {
         term.eval(source, previous, output)
             .map(u64::from)
             .ok_or_else(|| "counterexample input has a missing byte".to_string())
@@ -508,7 +523,159 @@ mod tests {
     use serde_json::json;
 
     fn zero_byte() -> Byte {
-        serde_json::from_value(json!({"constant":0,"terms":[null,null]})).unwrap()
+        serde_json::from_value(json!({"width":8,"constant":0,"terms":[]})).unwrap()
+    }
+
+    fn atom(region: Region, index: usize) -> Byte {
+        Byte::from_region(region, index)
+    }
+
+    /// A byte expression over three distinct atoms plus a constant. Execution
+    /// cannot produce this shape through the supported instructions today, but
+    /// the representation, prover and checker must not forbid it.
+    fn multi_atom_byte() -> Byte {
+        use Region::{Input, Output, Previous};
+        atom(Input, 0)
+            .combine(&atom(Previous, 2), false)
+            .combine(&atom(Output, 3), false)
+            .combine(&Byte::literal(5), false)
+    }
+
+    fn byte_claim_obligation(actual: Byte, expected: Byte) -> Obligation {
+        Obligation {
+            id: "copy.length-4.byte-0".into(),
+            entry: Role::Copy,
+            offset: 0,
+            length: Some(4),
+            claim: Claim::Byte { actual, expected },
+        }
+    }
+
+    #[test]
+    fn valid_multi_atom_same_byte_evidence_is_accepted() {
+        let byte = multi_atom_byte();
+        let obligations = vec![byte_claim_obligation(byte.clone(), byte)];
+        let Decision::Evidence { steps, .. } = produce(&obligations).unwrap() else {
+            panic!("equal multi-atom bytes produce evidence");
+        };
+        check(&obligations, &steps).unwrap();
+        let Rule::SameByte { atom } = &steps[0].rule else {
+            panic!("byte equality uses same_byte");
+        };
+        assert_eq!(atom.atoms().count(), 3);
+        // The proof step carries the generalized canonical encoding.
+        let serialized = serde_json::to_value(&steps[0].rule).unwrap();
+        assert_eq!(serialized["atom"]["width"], json!(8));
+        assert_eq!(serialized["atom"]["terms"].as_array().unwrap().len(), 3);
+    }
+
+    #[test]
+    fn mismatched_multi_atom_bytes_are_refuted_not_verified() {
+        use Region::Previous;
+        let actual = multi_atom_byte();
+        // Expected lacks the output atom term, so the expressions differ only
+        // in a coefficient of the third referenced atom. The up_span entry
+        // observes all three memory banks, so the atoms are evaluable.
+        let expected = atom(Region::Input, 0)
+            .combine(&atom(Previous, 2), false)
+            .combine(&Byte::literal(5), false);
+        let obligation = Obligation {
+            id: "up_span.length-4.byte-0".into(),
+            entry: Role::UpSpan,
+            offset: 0,
+            length: Some(4),
+            claim: Claim::Byte {
+                actual: actual.clone(),
+                expected: expected.clone(),
+            },
+        };
+        let obligations = vec![obligation];
+        let Decision::Counterexample { obligation, input } = produce(&obligations).unwrap() else {
+            panic!("mismatched bytes must yield a counterexample, never evidence");
+        };
+        assert_eq!(obligation, "up_span.length-4.byte-0");
+        let Input::Up {
+            len,
+            filtered,
+            previous,
+            prior_output,
+            commit,
+        } = &input
+        else {
+            panic!("up counterexample input");
+        };
+        assert_eq!(*len, 4);
+        assert!(!commit);
+        // The distinguishing input is a canonical basis vector: only the output
+        // bank position of the differing atom is set.
+        assert!(filtered.iter().all(|value| *value == 0));
+        assert!(previous.iter().all(|value| *value == 0));
+        assert_eq!(prior_output[3], 1);
+        assert_eq!(prior_output.iter().filter(|value| **value != 0).count(), 1);
+        let diagnostic = counterexample(&obligations, &obligation, &input).unwrap();
+        assert_eq!(diagnostic.status, Status::Refuted);
+
+        // A forged same_byte step over unequal multi-atom terms is rejected.
+        let forged = vec![Step {
+            obligation: obligations[0].id.clone(),
+            entry: Role::UpSpan,
+            offset: 0,
+            length: Some(4),
+            depends_on: Vec::new(),
+            rule: Rule::SameByte { atom: actual },
+        }];
+        let error = check(&obligations, &forged).unwrap_err();
+        assert!(error.contains("invalid proof step"), "{error}");
+        let forged = vec![Step {
+            obligation: obligations[0].id.clone(),
+            entry: Role::UpSpan,
+            offset: 0,
+            length: Some(4),
+            depends_on: Vec::new(),
+            rule: Rule::SameByte { atom: expected },
+        }];
+        assert!(check(&obligations, &forged).is_err());
+    }
+
+    #[test]
+    fn byte_counterexample_scan_covers_atoms_across_regions() {
+        use Region::{Output, Previous};
+        // The difference appears only in the coefficient of a previous-region
+        // atom; input and output coefficients agree. The scan must reach the
+        // previous bank rather than stopping at the first two regions.
+        let shared = atom(Region::Input, 1).combine(&atom(Output, 2), false);
+        let actual = shared
+            .combine(&atom(Previous, 40), false)
+            .combine(&atom(Previous, 40), false);
+        let expected = shared.combine(&atom(Previous, 40), false);
+        let obligation = Obligation {
+            id: "up_span.length-4.byte-0".into(),
+            entry: Role::UpSpan,
+            offset: 0,
+            length: Some(4),
+            claim: Claim::Byte { actual, expected },
+        };
+        let obligations = vec![obligation];
+        let Decision::Counterexample { input, .. } = produce(&obligations).unwrap() else {
+            panic!("mismatched bytes yield a counterexample");
+        };
+        let Input::Up {
+            filtered,
+            previous,
+            prior_output,
+            commit,
+            ..
+        } = &input
+        else {
+            panic!("up counterexample input");
+        };
+        assert!(!commit);
+        assert_eq!(previous[40], 1);
+        assert_eq!(previous.iter().filter(|value| **value != 0).count(), 1);
+        assert!(filtered.iter().all(|value| *value == 0));
+        assert!(prior_output.iter().all(|value| *value == 0));
+        let diagnostic = counterexample(&obligations, "up_span.length-4.byte-0", &input).unwrap();
+        assert_eq!(diagnostic.status, Status::Refuted);
     }
 
     fn byte_obligation(role: Role, len: usize, name: &str, at: usize) -> Obligation {
@@ -626,8 +793,8 @@ mod tests {
             offset: 0,
             length: None,
             claim: Claim::Word {
-                actual: Word::SUM,
-                expected: Word::SUM,
+                actual: Word::sum(),
+                expected: Word::sum(),
             },
         };
         let obligations = vec![word("a"), word("b")];
@@ -704,6 +871,6 @@ mod tests {
         assert!(serde_json::from_value::<Step>(step).is_err());
 
         assert!(check_format(EVIDENCE_FORMAT).is_ok());
-        assert!(check_format("amber-machine-evidence-v3").is_err());
+        assert!(check_format("amber-machine-evidence-v4").is_err());
     }
 }

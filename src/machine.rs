@@ -8,34 +8,144 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value as Json, json};
 use std::collections::BTreeMap;
 
-#[derive(Debug, Clone, Copy, Eq, PartialEq, Serialize, Deserialize)]
-pub struct Word(pub [u64; 3]);
+/// Variable of a width-64 affine word expression. The two machine inputs of
+/// the current profile are the only variables in use today; the encoding is
+/// an ordered enumeration so further variables can be added without changing
+/// the canonical shape.
+#[derive(Debug, Clone, Copy, Eq, PartialEq, Ord, PartialOrd, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WordVariable {
+    A,
+    B,
+}
+
+/// Affine expression over 64-bit machine words: `constant plus the sum of coefficient*variable terms`
+/// with wrapping arithmetic modulo 2^64. The representation is canonical:
+/// terms are sorted by variable with at most one term per variable and zero
+/// coefficients removed, so semantic equality is structural equality and the
+/// serialization is deterministic proof data.
+#[derive(Debug, Clone, Eq, PartialEq)]
+pub struct Word {
+    constant: u64,
+    terms: Vec<(WordVariable, u64)>,
+}
+
+#[derive(Serialize)]
+struct WordWire<'a> {
+    width: u8,
+    constant: u64,
+    terms: &'a [(WordVariable, u64)],
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct OwnedWordWire {
+    width: u8,
+    constant: u64,
+    terms: Vec<(WordVariable, u64)>,
+}
+
+impl Serialize for Word {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        WordWire {
+            width: 64,
+            constant: self.constant,
+            terms: &self.terms,
+        }
+        .serialize(serializer)
+    }
+}
+
+impl<'de> Deserialize<'de> for Word {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let wire = OwnedWordWire::deserialize(deserializer)?;
+        if wire.width != 64 {
+            return Err(serde::de::Error::custom(
+                "affine word expression width must be 64",
+            ));
+        }
+        Ok(Self::new(wire.constant, wire.terms))
+    }
+}
 
 impl Word {
-    pub const A: Self = Self([0, 1, 0]);
-    pub const B: Self = Self([0, 0, 1]);
-    pub const SUM: Self = Self([0, 1, 1]);
+    /// Canonicalizes raw terms: sorts by variable, merges duplicates with
+    /// wrapping coefficient arithmetic and removes zero coefficients.
+    fn new(constant: u64, terms: Vec<(WordVariable, u64)>) -> Self {
+        let mut merged = BTreeMap::<WordVariable, u64>::new();
+        for (variable, coefficient) in terms {
+            let entry = merged.entry(variable).or_insert(0);
+            *entry = entry.wrapping_add(coefficient);
+        }
+        Self {
+            constant,
+            terms: merged
+                .into_iter()
+                .filter(|(_, coefficient)| *coefficient != 0)
+                .collect(),
+        }
+    }
+    pub fn variable(variable: WordVariable) -> Self {
+        Self::new(0, vec![(variable, 1)])
+    }
+    pub fn a() -> Self {
+        Self::variable(WordVariable::A)
+    }
+    pub fn b() -> Self {
+        Self::variable(WordVariable::B)
+    }
+    pub fn sum() -> Self {
+        Self::new(0, vec![(WordVariable::A, 1), (WordVariable::B, 1)])
+    }
     pub fn literal(n: u64) -> Self {
-        Self([n, 0, 0])
+        Self::new(n, Vec::new())
     }
-    pub fn constant(self) -> Option<u64> {
-        (self.0[1..] == [0, 0]).then_some(self.0[0])
+    pub fn constant(&self) -> Option<u64> {
+        self.terms.is_empty().then_some(self.constant)
     }
-    pub fn combine(self, rhs: Self, subtract: bool, mask: u64) -> Self {
-        Self(std::array::from_fn(|i| {
-            let a = self.0[i];
-            let b = rhs.0[i];
-            (if subtract {
-                a.wrapping_sub(b)
+    pub fn is_zero(&self) -> bool {
+        self.constant == 0 && self.terms.is_empty()
+    }
+    /// Width-64 wrapping addition or subtraction of affine expressions. The
+    /// mask models narrower machine arithmetic: it is applied to the combined
+    /// constant and to each combined coefficient exactly once, as before.
+    pub fn combine(&self, rhs: &Self, subtract: bool, mask: u64) -> Self {
+        let mut merged = BTreeMap::<WordVariable, u64>::new();
+        for (variable, coefficient) in self.terms.iter().copied() {
+            merged.insert(variable, coefficient);
+        }
+        for (variable, coefficient) in rhs.terms.iter().copied() {
+            let entry = merged.entry(variable).or_insert(0);
+            *entry = if subtract {
+                entry.wrapping_sub(coefficient)
             } else {
-                a.wrapping_add(b)
-            }) & mask
-        }))
+                entry.wrapping_add(coefficient)
+            };
+        }
+        let constant = if subtract {
+            self.constant.wrapping_sub(rhs.constant)
+        } else {
+            self.constant.wrapping_add(rhs.constant)
+        };
+        Self {
+            constant: constant & mask,
+            terms: merged
+                .into_iter()
+                .map(|(variable, coefficient)| (variable, coefficient & mask))
+                .filter(|(_, coefficient)| *coefficient != 0)
+                .collect(),
+        }
     }
-    pub fn evaluate(self, a: u64, b: u64) -> u64 {
-        self.0[0]
-            .wrapping_add(self.0[1].wrapping_mul(a))
-            .wrapping_add(self.0[2].wrapping_mul(b))
+    pub fn evaluate(&self, a: u64, b: u64) -> u64 {
+        let input = |variable| match variable {
+            WordVariable::A => a,
+            WordVariable::B => b,
+        };
+        self.terms
+            .iter()
+            .fold(self.constant, |value, (variable, coefficient)| {
+                value.wrapping_add(coefficient.wrapping_mul(input(*variable)))
+            })
     }
 }
 
@@ -53,58 +163,117 @@ pub struct Atom {
     pub index: usize,
 }
 
-#[derive(Debug, Clone, Copy, Eq, PartialEq, Ord, PartialOrd, Serialize, Deserialize)]
+/// Affine expression over byte-memory atoms: `constant plus the sum of coefficient*atom terms`
+/// with wrapping arithmetic modulo 2^8. The representation is canonical and
+/// extensible: terms are sorted by atom with at most one term per atom, zero
+/// coefficients are removed and there is no fixed bound on the number of
+/// distinct atoms, so semantic equality is structural equality.
+#[derive(Debug, Clone, Eq, PartialEq)]
 pub struct Byte {
     constant: u8,
-    terms: [Option<(Atom, u8)>; 2],
+    terms: Vec<(Atom, u8)>,
+}
+
+#[derive(Serialize)]
+struct ByteWire<'a> {
+    width: u8,
+    constant: u8,
+    terms: &'a [(Atom, u8)],
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct OwnedByteWire {
+    width: u8,
+    constant: u8,
+    terms: Vec<(Atom, u8)>,
+}
+
+impl Serialize for Byte {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        ByteWire {
+            width: 8,
+            constant: self.constant,
+            terms: &self.terms,
+        }
+        .serialize(serializer)
+    }
+}
+
+impl<'de> Deserialize<'de> for Byte {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let wire = OwnedByteWire::deserialize(deserializer)?;
+        if wire.width != 8 {
+            return Err(serde::de::Error::custom(
+                "affine byte expression width must be 8",
+            ));
+        }
+        Ok(Self::new(wire.constant, wire.terms))
+    }
 }
 
 impl Byte {
-    fn from_region(region: Region, index: usize) -> Self {
-        Self {
-            constant: 0,
-            terms: [Some((Atom { region, index }, 1)), None],
+    /// Canonicalizes raw terms: sorts by atom, merges duplicates with wrapping
+    /// coefficient arithmetic modulo 2^8 and removes zero coefficients.
+    fn new(constant: u8, terms: Vec<(Atom, u8)>) -> Self {
+        let mut merged = BTreeMap::<Atom, u8>::new();
+        for (atom, coefficient) in terms {
+            let entry = merged.entry(atom).or_insert(0);
+            *entry = entry.wrapping_add(coefficient);
         }
-    }
-
-    fn literal(constant: u8) -> Self {
         Self {
             constant,
-            terms: [None; 2],
+            terms: merged
+                .into_iter()
+                .filter(|(_, coefficient)| *coefficient != 0)
+                .collect(),
         }
     }
 
-    fn combine(self, other: Self, subtract: bool) -> Result<Self, &'static str> {
-        let mut map = BTreeMap::<Atom, u8>::new();
-        for (atom, coefficient) in self.terms.into_iter().flatten() {
-            map.insert(atom, coefficient);
+    pub fn from_region(region: Region, index: usize) -> Self {
+        Self::new(0, vec![(Atom { region, index }, 1)])
+    }
+
+    pub fn literal(constant: u8) -> Self {
+        Self::new(constant, Vec::new())
+    }
+
+    /// The distinct memory atoms this expression depends on, in canonical order.
+    pub fn atoms(&self) -> impl Iterator<Item = Atom> + '_ {
+        self.terms.iter().map(|(atom, _)| *atom)
+    }
+
+    /// Width-8 wrapping addition or subtraction of affine byte expressions.
+    /// The number of distinct atoms in the result is not bounded.
+    pub fn combine(&self, other: &Self, subtract: bool) -> Self {
+        let mut merged = BTreeMap::<Atom, u8>::new();
+        for (atom, coefficient) in self.terms.iter().copied() {
+            merged.insert(atom, coefficient);
         }
-        for (atom, coefficient) in other.terms.into_iter().flatten() {
-            let previous = map.entry(atom).or_default();
-            *previous = if subtract {
-                previous.wrapping_sub(coefficient)
+        for (atom, coefficient) in other.terms.iter().copied() {
+            let entry = merged.entry(atom).or_insert(0);
+            *entry = if subtract {
+                entry.wrapping_sub(coefficient)
             } else {
-                previous.wrapping_add(coefficient)
+                entry.wrapping_add(coefficient)
             };
         }
-        map.retain(|_, value| *value != 0);
-        if map.len() > 2 {
-            return Err("byte expression contains more than two distinct inputs");
-        }
-        let mut terms = map.into_iter();
-        Ok(Self {
+        Self {
             constant: if subtract {
                 self.constant.wrapping_sub(other.constant)
             } else {
                 self.constant.wrapping_add(other.constant)
             },
-            terms: [terms.next(), terms.next()],
-        })
+            terms: merged
+                .into_iter()
+                .filter(|(_, coefficient)| *coefficient != 0)
+                .collect(),
+        }
     }
 
-    pub fn eval(self, input: &[u8], previous: &[u8], output: &[u8]) -> Option<u8> {
+    pub fn eval(&self, input: &[u8], previous: &[u8], output: &[u8]) -> Option<u8> {
         let mut value = self.constant;
-        for (atom, coefficient) in self.terms.into_iter().flatten() {
+        for (atom, coefficient) in self.terms.iter().copied() {
             let bank = match atom.region {
                 Region::Input => input,
                 Region::Previous => previous,
@@ -115,7 +284,7 @@ impl Byte {
         Some(value)
     }
 }
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 enum Value {
     Word(Word),
     Byte(Byte),
@@ -130,21 +299,21 @@ impl Value {
     fn number(n: u64) -> Self {
         Self::Word(Word::literal(n))
     }
-    fn word(self) -> Result<Word, &'static str> {
+    fn word(&self) -> Result<Word, &'static str> {
         match self {
-            Self::Word(x) => Ok(x),
-            Self::Byte(x) if x.terms == [None; 2] => Ok(Word::literal(x.constant.into())),
+            Self::Word(x) => Ok(x.clone()),
+            Self::Byte(x) if x.terms.is_empty() => Ok(Word::literal(x.constant.into())),
             _ => Err(INVALID_VALUE),
         }
     }
-    fn constant(self) -> Result<u64, &'static str> {
+    fn constant(&self) -> Result<u64, &'static str> {
         self.word()?
             .constant()
             .ok_or("symbolic control or address arithmetic outside the current profile")
     }
-    fn byte(self) -> Result<Byte, &'static str> {
+    fn byte(&self) -> Result<Byte, &'static str> {
         match self {
-            Self::Byte(x) | Self::WideByte(x) => Ok(x),
+            Self::Byte(x) | Self::WideByte(x) => Ok(x.clone()),
             Self::Word(x) => x
                 .constant()
                 .map(|n| Byte::literal(n as u8))
@@ -153,8 +322,8 @@ impl Value {
         }
     }
     fn arithmetic(
-        self,
-        rhs: Self,
+        &self,
+        rhs: &Self,
         subtract: bool,
         mask: u64,
         len: usize,
@@ -169,7 +338,7 @@ impl Value {
                     offset.checked_add(step)
                 };
                 match result {
-                    Some(at) if at <= len => Ok(Self::Pointer(write, at)),
+                    Some(at) if at <= len => Ok(Self::Pointer(*write, at)),
                     _ => Err("address arithmetic outside the approved region extent"),
                 }
             }
@@ -177,10 +346,10 @@ impl Value {
                 && (matches!(self, Self::Byte(_) | Self::WideByte(_))
                     || matches!(rhs, Self::Byte(_) | Self::WideByte(_))) =>
             {
-                Ok(Self::WideByte(self.byte()?.combine(rhs.byte()?, subtract)?))
+                Ok(Self::WideByte(self.byte()?.combine(&rhs.byte()?, subtract)))
             }
             _ => Ok(Self::Word(self.word()?.combine(
-                rhs.word()?,
+                &rhs.word()?,
                 subtract,
                 mask,
             ))),
@@ -286,13 +455,13 @@ impl Memory {
 
     fn address(
         &self,
-        addr: Value,
+        addr: &Value,
         write: bool,
         displacement: u32,
         role: Role,
         pc: usize,
     ) -> Run<(Region, usize)> {
-        if let Value::Pointer(region, offset) = addr {
+        if let Value::Pointer(region, offset) = *addr {
             let allowed = match (role, write, region) {
                 (Role::Copy | Role::UpSpan, true, Region::Output) => true,
                 (Role::Copy | Role::UpSpan, false, Region::Input) => true,
@@ -334,20 +503,20 @@ impl Memory {
         ))
     }
 
-    fn load(&self, addr: Value, displacement: u32, role: Role, pc: usize) -> Run<Value> {
+    fn load(&self, addr: &Value, displacement: u32, role: Role, pc: usize) -> Run<Value> {
         let (region, index) = self.address(addr, false, displacement, role, pc)?;
         let value = if region == Region::Previous {
-            self.previous[index]
+            self.previous[index].clone()
         } else {
-            self.input[index]
+            self.input[index].clone()
         };
         Ok(Value::Byte(value))
     }
 
     fn store(
         &mut self,
-        addr: Value,
-        value: Value,
+        addr: &Value,
+        value: &Value,
         displacement: u32,
         role: Role,
         pc: usize,
@@ -388,9 +557,7 @@ impl Memory {
         match callee {
             Role::UpSpan => {
                 for at in 0..self.len {
-                    self.output[at] = self.input[at]
-                        .combine(self.previous[at], false)
-                        .map_err(|e| self.fault("call-summary", Role::UpCommit, pc, e))?;
+                    self.output[at] = self.input[at].combine(&self.previous[at], false);
                     self.initialized[at] = true;
                 }
             }
@@ -403,7 +570,7 @@ impl Memory {
                         "copy reads uninitialized restored bytes",
                     ));
                 }
-                self.previous[..self.len].copy_from_slice(&self.output[..self.len]);
+                self.previous[..self.len].clone_from_slice(&self.output[..self.len]);
             }
             _ => unreachable!("checked callee"),
         }
@@ -439,7 +606,7 @@ fn arguments(role: Role, len: usize) -> Vec<Value> {
     use Value::{Pointer, Word as W};
     match role {
         Role::Start => Vec::new(),
-        Role::Add => vec![W(Word::A), W(Word::B)],
+        Role::Add => vec![W(Word::a()), W(Word::b())],
         Role::Copy => vec![
             Pointer(Output, 0),
             Pointer(Input, 0),
@@ -460,7 +627,7 @@ pub enum Program {
     Wasm(BTreeMap<Role, wasm::Code>),
 }
 
-#[derive(Debug, Copy, Clone, Eq, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case", tag = "relation")]
 pub enum Claim {
     Word {
@@ -509,13 +676,13 @@ fn native_run(
     let mut memory = memory;
     let mut role = root;
     let mut pc = *code[&role].first_key_value().expect("validated entry").0;
-    let mut regs = [Value::Unspecified; 5];
+    let mut regs: [Value; 5] = std::array::from_fn(|_| Value::Unspecified);
     for (reg, input) in [Reg::D, Reg::S, Reg::N, Reg::C].into_iter().zip(arguments) {
         regs[reg as usize] = input;
     }
     let mut zero = None;
     let mut below = None;
-    let mut vectors = [None; 2];
+    let mut vectors: [Option<[Byte; native::VECTOR_BYTES as usize]>; 2] = [None, None];
     // Linux process entry has an aligned stack and a writable return slot.
     // The SysV UpCommit entry has its caller's return address at rsp and an
     // exclusive stack frame below it. Only admitted push, pop and call use it.
@@ -553,7 +720,7 @@ fn native_run(
         }
         match *op {
             Mov(to, from) => {
-                regs[to as usize] = regs[from as usize];
+                regs[to as usize] = regs[from as usize].clone();
                 call_result[to as usize] = call_result[from as usize];
             }
             Imm(to, value) => {
@@ -562,7 +729,7 @@ fn native_run(
             }
             Add | Sub => {
                 regs[a] = regs[a]
-                    .arithmetic(regs[s], matches!(op, Sub), u64::MAX, len)
+                    .arithmetic(&regs[s], matches!(op, Sub), u64::MAX, len)
                     .map_err(unsupported)?;
                 call_result[a] = false;
                 zero = regs[a].constant().ok().map(|value| value == 0);
@@ -571,7 +738,7 @@ fn native_run(
             Inc(reg) => {
                 let index = reg as usize;
                 regs[index] = regs[index]
-                    .arithmetic(Value::number(1), false, u64::MAX, len)
+                    .arithmetic(&Value::number(1), false, u64::MAX, len)
                     .map_err(unsupported)?;
                 call_result[index] = false;
                 // Valid regions do not wrap. For abstract bases, the zero flag
@@ -581,27 +748,27 @@ fn native_run(
             Dec(reg) => {
                 let at = reg as usize;
                 regs[at] = regs[at]
-                    .arithmetic(Value::number(1), true, u64::MAX, len)
+                    .arithmetic(&Value::number(1), true, u64::MAX, len)
                     .map_err(unsupported)?;
                 call_result[at] = false;
                 zero = regs[at].constant().ok().map(|value| value == 0);
             }
             Load => {
-                regs[a] = memory.load(regs[s], 0, role, pc)?;
+                regs[a] = memory.load(&regs[s], 0, role, pc)?;
                 call_result[a] = false;
             }
-            Store => memory.store(regs[d], regs[a], 0, role, pc)?,
+            Store => memory.store(&regs[d], &regs[a], 0, role, pc)?,
             AddByte => {
                 // MOVZX establishes that the high bits of RAX are zero.
                 // A byte add may use this representation only on that path.
-                let Value::Byte(lhs) = regs[a] else {
+                let Value::Byte(lhs) = regs[a].clone() else {
                     return Err(unsupported("AL update requires known zero high bits"));
                 };
                 let rhs = memory
-                    .load(regs[n], 0, role, pc)?
+                    .load(&regs[n], 0, role, pc)?
                     .byte()
                     .map_err(unsupported)?;
-                let byte = lhs.combine(rhs, false).map_err(unsupported)?;
+                let byte = lhs.combine(&rhs, false);
                 regs[a] = Value::Byte(byte);
                 call_result[a] = false;
                 zero = regs[a].constant().ok().map(|value| value == 0);
@@ -615,7 +782,7 @@ fn native_run(
                         "push outside the approved private stack frame",
                     ));
                 }
-                saved.push(regs[reg as usize]);
+                saved.push(regs[reg as usize].clone());
             }
             Pop(reg) => {
                 regs[reg as usize] = saved.pop().ok_or_else(|| {
@@ -659,14 +826,19 @@ fn native_run(
                                 "no approved contract for the actual call target",
                             )
                         })?;
-                    let inputs = [regs[d], regs[s], regs[n], regs[Reg::C as usize]];
+                    let inputs = [
+                        regs[d].clone(),
+                        regs[s].clone(),
+                        regs[n].clone(),
+                        regs[Reg::C as usize].clone(),
+                    ];
                     let arguments = if callee == Role::Copy {
                         &inputs[..3]
                     } else {
                         &inputs[..]
                     };
                     memory.callee(callee, arguments, pc)?;
-                    regs = [Value::Unspecified; 5];
+                    regs = std::array::from_fn(|_| Value::Unspecified);
                     zero = None;
                 } else if role != Role::Start || continuation.is_some() || called_add {
                     return Err(unsupported("unmodeled call or stack alignment"));
@@ -757,28 +929,35 @@ fn native_run(
                 }
             }
             VectorLoad { bank, base } => {
-                let mut lanes = [Byte::literal(0); native::VECTOR_BYTES as usize];
+                let mut lanes: [Byte; native::VECTOR_BYTES as usize] =
+                    std::array::from_fn(|_| Byte::literal(0));
                 for (i, lane) in lanes.iter_mut().enumerate() {
                     *lane = memory
-                        .load(regs[base as usize], i as u32, role, pc)?
+                        .load(&regs[base as usize], i as u32, role, pc)?
                         .byte()
                         .map_err(unsupported)?;
                 }
                 vectors[bank] = Some(lanes);
             }
             VectorStore => {
-                let lanes = vectors[0].ok_or_else(|| unsupported("uninitialized XMM0"))?;
-                let (_, offset) = memory.address(regs[d], true, 0, role, pc)?;
+                let lanes = vectors[0]
+                    .clone()
+                    .ok_or_else(|| unsupported("uninitialized XMM0"))?;
+                let (_, offset) = memory.address(&regs[d], true, 0, role, pc)?;
                 memory.vector_spans.push((pc, offset));
                 for (i, lane) in lanes.into_iter().enumerate() {
-                    memory.store(regs[d], Value::Byte(lane), i as u32, role, pc)?;
+                    memory.store(&regs[d], &Value::Byte(lane), i as u32, role, pc)?;
                 }
             }
             VectorAdd { subtract } => {
-                let mut lanes = vectors[0].ok_or_else(|| unsupported("uninitialized XMM0"))?;
-                let rhs = vectors[1].ok_or_else(|| unsupported("uninitialized XMM1"))?;
-                for (l, r) in lanes.iter_mut().zip(rhs) {
-                    *l = l.combine(r, subtract).map_err(unsupported)?;
+                let mut lanes = vectors[0]
+                    .clone()
+                    .ok_or_else(|| unsupported("uninitialized XMM0"))?;
+                let rhs = vectors[1]
+                    .clone()
+                    .ok_or_else(|| unsupported("uninitialized XMM1"))?;
+                for (l, r) in lanes.iter_mut().zip(rhs.iter()) {
+                    *l = l.combine(r, subtract);
                 }
                 vectors[0] = Some(lanes);
             }
@@ -786,7 +965,7 @@ fn native_run(
                 let i = reg as usize;
                 regs[i] = regs[i]
                     .arithmetic(
-                        Value::number(native::VECTOR_BYTES),
+                        &Value::number(native::VECTOR_BYTES),
                         reg == Reg::C,
                         u64::MAX,
                         len,
@@ -836,12 +1015,13 @@ fn wasm_run(
         };
         let mut next = pc + 1;
         match insn.op {
-            Get(i) => stack.push(locals[i]),
+            Get(i) => stack.push(locals[i].clone()),
             Set(i) => locals[i] = pop(&mut stack)?,
             Tee(i) => {
-                locals[i] = *stack
+                locals[i] = stack
                     .last()
                     .ok_or_else(|| unsupported("invalid operand stack"))?
+                    .clone()
             }
             I32Const(n) => stack.push(Value::number(n.into())),
             I32Add | I32Sub | I64Add | I64Sub => {
@@ -853,7 +1033,7 @@ fn wasm_run(
                     u64::MAX
                 };
                 let v = lhs
-                    .arithmetic(rhs, matches!(insn.op, I32Sub | I64Sub), mask, len)
+                    .arithmetic(&rhs, matches!(insn.op, I32Sub | I64Sub), mask, len)
                     .map_err(unsupported)?;
                 stack.push(v);
             }
@@ -863,12 +1043,12 @@ fn wasm_run(
             }
             Load8(disp) => {
                 let addr = pop(&mut stack)?;
-                stack.push(memory.load(addr, disp, root, at)?);
+                stack.push(memory.load(&addr, disp, root, at)?);
             }
             Store8(disp) => {
                 let value = pop(&mut stack)?;
                 let addr = pop(&mut stack)?;
-                memory.store(addr, value, disp, root, at)?;
+                memory.store(&addr, &value, disp, root, at)?;
             }
             If(to) => {
                 if pop(&mut stack)?.constant().map_err(unsupported)? == 0 {
@@ -1037,15 +1217,13 @@ impl Program {
             } else if role == Role::Copy {
                 Byte::from_region(Region::Input, at)
             } else {
-                Byte::from_region(Region::Input, at)
-                    .combine(old_previous, false)
-                    .expect("two distinct byte influences")
+                Byte::from_region(Region::Input, at).combine(&old_previous, false)
             };
             for (name, actual, wanted) in [
-                ("byte", value.memory.output[at], expected),
+                ("byte", value.memory.output[at].clone(), expected.clone()),
                 (
                     "previous",
-                    value.memory.previous[at],
+                    value.memory.previous[at].clone(),
                     if at < len { expected } else { old_previous },
                 ),
             ]
@@ -1124,7 +1302,7 @@ impl Program {
                 },
             })
         };
-        result.push(check_word(Role::Add, "add.all-u64", Word::SUM)?);
+        result.push(check_word(Role::Add, "add.all-u64", Word::sum())?);
         if matches!(self, Self::Native(entries) if entries.contains_key(&Role::Start)) {
             result.push(check_word(
                 Role::Start,
@@ -1195,6 +1373,7 @@ impl Program {
         let word = |value: ResultValue| {
             value
                 .actual
+                .as_ref()
                 .and_then(Word::constant)
                 .expect("concrete result")
         };
@@ -1302,5 +1481,130 @@ impl Program {
             }
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn atom(region: Region, index: usize) -> Byte {
+        Byte::from_region(region, index)
+    }
+
+    fn multi_atom_byte() -> Byte {
+        atom(Region::Input, 0)
+            .combine(&atom(Region::Previous, 2), false)
+            .combine(&atom(Region::Output, 5), false)
+            .combine(&Byte::literal(7), false)
+    }
+
+    #[test]
+    fn multi_atom_byte_terms_are_canonical_and_order_independent() {
+        // Construction order must not matter: the same three-atom sum built in
+        // a permuted order is structurally equal and serializes identically.
+        let forward = multi_atom_byte();
+        let permuted = atom(Region::Output, 5)
+            .combine(&Byte::literal(7), false)
+            .combine(&atom(Region::Input, 0), false)
+            .combine(&atom(Region::Previous, 2), false);
+        assert_eq!(forward, permuted);
+        assert_eq!(forward.atoms().count(), 3);
+        assert_eq!(
+            serde_json::to_vec(&forward).unwrap(),
+            serde_json::to_vec(&permuted).unwrap()
+        );
+        // The canonical serialization is sorted by atom with no null padding.
+        let serialized = serde_json::to_value(&forward).unwrap();
+        assert_eq!(
+            serialized,
+            json!({
+                "width": 8,
+                "constant": 7,
+                "terms": [
+                    [{"region":"input","index":0},1],
+                    [{"region":"previous","index":2},1],
+                    [{"region":"output","index":5},1],
+                ]
+            })
+        );
+        let reparsed: Byte = serde_json::from_value(serialized).unwrap();
+        assert_eq!(reparsed, forward);
+        // A permuted or duplicated wire encoding canonicalizes to the same value.
+        let shuffled: Byte = serde_json::from_value(json!({
+            "width": 8,
+            "constant": 7,
+            "terms": [
+                [{"region":"output","index":5},1],
+                [{"region":"input","index":0},1],
+                [{"region":"input","index":0},0],
+                [{"region":"previous","index":2},1],
+            ]
+        }))
+        .unwrap();
+        assert_eq!(shuffled, forward);
+        // A wrong width is rejected rather than misinterpreted.
+        assert!(
+            serde_json::from_value::<Byte>(json!({"width":64,"constant":0,"terms":[]})).is_err()
+        );
+    }
+
+    #[test]
+    fn coefficient_cancellation_canonicalizes_terms() {
+        let x = atom(Region::Input, 3);
+        let y = atom(Region::Previous, 4);
+        // x + y - y is structurally x, not x with a zero-coefficient residue.
+        assert_eq!(x.combine(&y, false).combine(&y, true), x);
+        // Byte coefficients wrap modulo 2^8: 256 coincident unit terms cancel.
+        let mut acc = Byte::literal(0);
+        for _ in 0..256 {
+            acc = acc.combine(&x, false);
+        }
+        assert_eq!(acc, Byte::literal(0));
+        // Word cancellation is likewise structural.
+        let difference = Word::sum().combine(&Word::a(), true, u64::MAX);
+        assert_eq!(difference, Word::b());
+        let negated = Word::literal(0).combine(&Word::a(), true, u64::MAX);
+        assert_eq!(
+            negated.combine(&Word::a(), false, u64::MAX),
+            Word::literal(0)
+        );
+        assert!(Word::literal(0).is_zero());
+        assert!(!negated.is_zero());
+    }
+
+    #[test]
+    fn word_arithmetic_wraps_at_width_boundaries() {
+        let max = Word::literal(u64::MAX);
+        let one = Word::literal(1);
+        assert_eq!(max.combine(&one, false, u64::MAX).constant(), Some(0));
+        assert_eq!(
+            Word::literal(0).combine(&one, true, u64::MAX).constant(),
+            Some(u64::MAX)
+        );
+        assert_eq!(Word::sum().evaluate(u64::MAX, 1), 0);
+        assert_eq!(Word::sum().evaluate(u64::MAX, u64::MAX), u64::MAX - 1);
+        // Coefficient multiplication wraps modulo 2^64.
+        let twice = Word::a().combine(&Word::a(), false, u64::MAX);
+        assert_eq!(twice.evaluate(1 << 63, 0), 0);
+        // The 32-bit mask applies once to the combined constant and coefficients.
+        let masked = max.combine(&Word::literal(2), false, u32::MAX as u64);
+        assert_eq!(masked.constant(), Some(1));
+        let wide =
+            Word::literal(u32::MAX as u64 + 1).combine(&Word::literal(0), false, u32::MAX as u64);
+        assert_eq!(wide.constant(), Some(0));
+    }
+
+    #[test]
+    fn multi_atom_byte_evaluation_is_modular() {
+        let byte = multi_atom_byte();
+        let input = [3u8; CAP];
+        let previous = [251u8; CAP];
+        let output = [255u8; CAP];
+        // 7 + 3 + 251 + 255 = 516 = 4 mod 256.
+        assert_eq!(byte.eval(&input, &previous, &output), Some(4));
+        // Atoms outside the supplied banks evaluate to a missing byte.
+        assert_eq!(byte.eval(&[], &previous, &output), None);
     }
 }

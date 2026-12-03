@@ -235,7 +235,7 @@ def negatives(tool, prover, node, work, artifacts, linux):
 
     wrong_proof = work / "n06.proof.json"
     evidence = json.loads(sidecar(elf, ".proof.json").read_bytes())
-    evidence["obligations"][0]["rule"]["difference"][1] = 1
+    evidence["obligations"][0]["rule"]["difference"]["constant"] = 1
     write(wrong_proof, evidence)
     error = cli(tool, "audit", elf, sidecar(elf, ".layout.json"), LOCK, wrong_proof, code=1)["diagnostic"]
     assert "invalid proof step" in error["message"]

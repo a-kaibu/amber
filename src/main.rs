@@ -23,7 +23,7 @@ use std::{
 };
 
 const LAYOUT_SCHEMA: &str = "amber-machine-layout-v1";
-const PROOF_SCHEMA: &str = "amber-machine-proof-v4";
+const PROOF_SCHEMA: &str = "amber-machine-proof-v5";
 const REPLAY_SCHEMA: &str = "amber-machine-replay-v2";
 
 #[derive(Debug, Clone, Eq, PartialEq, Serialize, Deserialize)]
