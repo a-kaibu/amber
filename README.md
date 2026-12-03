@@ -13,6 +13,13 @@ Amber の machine-first 処理系です。最終成果物から検証義務を�
 
 Rust 1.100.0、Python 3.11 以降、Node 26.14.0 で確認する。Rust はツールのビルドに使う。Node と Python は実行試験に使う。x86-64 Linux 上でテストを全部実行すると配布ゲートも検査できる。
 
+Windows に Visual Studio Build Tools がなくても、rustup の `x86_64-pc-windows-gnullvm` ツールチェーンでは同梱の `rust-lld` でビルドできる。リポジトリの `.cargo/config.toml` がこのターゲットの linker を選ぶ。
+
+```powershell
+rustup toolchain install 1.100.0-x86_64-pc-windows-gnullvm --profile minimal --component rust-mingw
+cargo +1.100.0-x86_64-pc-windows-gnullvm build --release --locked
+```
+
 ```sh
 cargo build --release --locked
 python3 tests/p0.py \
