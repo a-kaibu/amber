@@ -793,7 +793,9 @@ fn resolve(path: &Path, contents: &[u8]) -> Answer<(Loaded, Vec<u8>)> {
     for ((scope, role), name) in &defs.exports {
         if scope == &entry {
             require(
-                selected.values().any(|entries| entries.contains_key(role)),
+                selected
+                    .get(&Target::Native)
+                    .is_some_and(|entries| entries.contains_key(role)),
                 "C export has no native provider",
             )?;
             exports.insert(*role, name.clone());

@@ -154,8 +154,18 @@ def main():
         profile = "p2" if args.simd else "p1"
         source = ROOT / "examples/workspace" / f"{profile}.json"
         lock = source.with_suffix(".contract-set.json")
-    cli(tool, "check", source)
+    stats = run_stream(tool, prover, node, work, source, lock, args.simd)
+    linux = stats["x86-64-linux"]["engine"] == "passed"
+    if not args.simd and not args.workspace:
+        result = cli(tool, "gate", work, lock, CORPUS, code=0 if linux else 1)
+        assert result["test"] == ("passed" if linux else "not_run")
+        print(f"P1 release gate: {result['test']}")
+    if not args.workspace:
+        negatives(tool, prover, work, source, linux and not args.simd, lock, args.simd)
 
+
+def run_stream(tool, prover, node, work, source, lock, simd):
+    cli(tool, "check", source)
     rows = list(operations(json.loads(CORPUS.read_bytes())))
     pairs = partition_pairs(rows)
     input_path = work / "oracle-operations.json"
@@ -166,7 +176,9 @@ def main():
     linux = sys.platform.startswith("linux") and platform.machine() in ("x86_64", "AMD64")
     stats = {}
 
-    for target, artifact in [("x86-64-linux", work / "up-stream.elf"), ("wasm32-core", work / "up-stream.wasm")]:
+    for target in json.loads(lock.read_bytes())["targets"]:
+        extension = "wasm" if target == "wasm32-core" else "elf"
+        artifact = work / f"up-stream.{extension}"
         result = cli(tool, "build", source, target, artifact)
         assert result["proof"] == "unknown" and result["test"] == "not_run"
         layout = sidecar(artifact, ".layout.json")
@@ -174,7 +186,7 @@ def main():
         verified = cli(tool, "verify", artifact, layout, lock, prover, proof)
         assert verified["proof"] == "verified" and verified["test"] == "not_run"
         checked = cli(tool, "audit", artifact, layout, lock, proof)
-        minimum = 9684 if args.simd and target == "x86-64-linux" else 8538
+        minimum = 9684 if simd and target == "x86-64-linux" else 8538
         assert checked["proof"] == "verified" and checked["detail"]["obligations"] >= minimum
         model = cli(tool, "model-up", artifact, layout, lock, input_path)["detail"]
         for row in model["observations"]:
@@ -209,13 +221,7 @@ def main():
         print(f"{target} Up stream: {len(rows)} operations agree in the binary model and {runner}")
 
     frozen(work / "measurements-and-status.json", stats)
-    p1_release = linux and not args.simd
-    if not args.simd and not args.workspace:
-        result = cli(tool, "gate", work, lock, CORPUS, code=0 if p1_release else 1)
-        assert result["test"] == ("passed" if p1_release else "not_run")
-        print(f"P1 release gate: {result['test']}")
-    if not args.workspace:
-        negatives(tool, prover, work, source, linux and not args.simd, lock, args.simd)
+    return stats
 
 
 def negatives(tool, prover, work, source, p1_release, policy_path, simd):

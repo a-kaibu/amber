@@ -37,5 +37,16 @@
     "shared": "elf64-dyn-pic-v1",
     "static": "elf64-ar-pic-v1",
     "linked_static": "elf64-linked-static-rx-v1"
+  },
+  "release": {
+    "engines": {
+      "x86-64-linux": "linux-x86-64",
+      "wasm32-core": "node-webassembly"
+    },
+    "ffi_runners": {
+      "shared": ["guarded-native", "cpp", "go", "python"],
+      "static": [],
+      "linked_static": ["static-link"]
+    }
   }
 }

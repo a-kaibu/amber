@@ -154,6 +154,10 @@ def negatives(tool, prover, node, work, artifacts, linux):
         trace = Path(report["detail"]["replay"])
         replay = cli(tool, "replay", mutant, sidecar(artifact, ".layout.json"), LOCK, trace)
         assert replay["detail"]["model_replayed"] and replay["detail"]["input"] == {"input": "add", "a": 0, "b": 1}
+        passing = work / "passing-add.replay.json"
+        write(passing, dict(json.loads(trace.read_bytes()), input={"input": "add", "a": 0, "b": 0}))
+        refused = cli(tool, "replay", mutant, sidecar(artifact, ".layout.json"), LOCK, passing, code=1)
+        assert "does not violate" in refused["diagnostic"]["message"]
         assert report["diagnostic"]["obligation"] == "add.all-u64"
         assert json.loads(trace.read_bytes())["binding"]["artifact"] == checksum(mutant)
         preserved = work / f"{mutant.name}.replay.json"
@@ -174,9 +178,42 @@ def negatives(tool, prover, node, work, artifacts, linux):
 
     native_unsafe = work / "n02.elf"
     change(elf, native_unsafe, b"\x48\x85\xd2\x74", b"\x48\x85\xd2\x75")
-    error = verify(native_unsafe, elf, "refuted")["diagnostic"]
+    failure = verify(native_unsafe, elf, "refuted")
+    error = failure["diagnostic"]
     assert error["obligation"] == "region-access" and error["length"] == 0
     results["N02"] = error
+    layout = sidecar(elf, ".layout.json")
+    trace = Path(failure["detail"]["replay"])
+    replay = cli(tool, "replay", native_unsafe, layout, LOCK, trace)
+    record = json.loads(trace.read_bytes())
+    assert replay["detail"] == {"model_replayed": True, "input": record["input"]}
+    changed = work / "n02-changed.replay.json"
+    case = work / "n02-input.json"
+    write(case, record["input"])
+    assert cli(tool, "model", native_unsafe, layout, LOCK, case, code=1)["diagnostic"] == error
+    wrong_entry = {"input": "add", "a": 0, "b": 0}
+    for name, data in (
+        ("wrong-entry", dict(record, input=wrong_entry)),
+        ("wrong-length", dict(record, input=dict(record["input"], len=1))),
+        ("wrong-shape", dict(record, input=dict(record["input"], source=[]))),
+        ("absent-input", {key: value for key, value in record.items() if key != "input"}),
+        ("null-input", dict(record, input=None)),
+    ):
+        write(changed, data)
+        outcome = cli(tool, "replay", native_unsafe, layout, LOCK, changed, code=1)
+        assert not (outcome.get("detail") or {}).get("model_replayed"), outcome
+        results[f"N02-{name}"] = outcome["diagnostic"]
+    write(case, wrong_entry)
+    assert cli(tool, "model", native_unsafe, layout, LOCK, case)["detail"] == {"value": "0"}
+
+    zero_copy = work / "copy-zero.amber"
+    zero_copy.write_text(SOURCE.read_text().replace("movzx eax, byte [rsi]", "mov eax, 0"), encoding="utf-8")
+    zero_elf = work / "copy-zero.elf"
+    cli(tool, "build", zero_copy, "x86-64-linux", zero_elf)
+    failure = verify(zero_elf, zero_elf, "refuted")
+    witness = failure["detail"]["replay"]
+    replay = cli(tool, "replay", zero_elf, sidecar(zero_elf, ".layout.json"), LOCK, witness)
+    assert replay["detail"]["model_replayed"] and len(replay["detail"]["input"]["source"]) == 8
 
     incorrect_call = work / "n04.elf"
     elf_bytes = bytearray(elf.read_bytes())
@@ -222,8 +259,11 @@ def negatives(tool, prover, node, work, artifacts, linux):
 
     bad_region = work / "n12.wasm"
     change(wasm, bad_region, b"\x2d\x00\x00", b"\x2d\x00\x08")
-    error = verify(bad_region, wasm, "refuted")["diagnostic"]
+    failure = verify(bad_region, wasm, "refuted")
+    error = failure["diagnostic"]
     assert error["obligation"] == "region-access" and error["length"] == 1
+    replay = cli(tool, "replay", bad_region, sidecar(wasm, ".layout.json"), LOCK, failure["detail"]["replay"])
+    assert replay["detail"]["model_replayed"]
     results["N12"] = error
 
     unknown = work / "n13.wasm"

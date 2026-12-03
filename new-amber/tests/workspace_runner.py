@@ -8,10 +8,14 @@ import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from p0 import ROOT, cli, execute, sidecar
-from p1_stream import compare, digest, frozen
+from p1_stream import CORPUS, compare, digest, frozen, run_stream
 
 
 FIXTURE = ROOT / "examples/workspace"
+ENGINES = {
+    "x86-64-linux": ("elf", "linux-x86-64"),
+    "wasm32-core": ("wasm", "node-webassembly"),
+}
 
 
 def packages(tool, prover, work, suite):
@@ -22,7 +26,8 @@ def packages(tool, prover, work, suite):
     discovered = cli(tool, "test-plan", manifest)["detail"]
     names = {p["source"] for p in discovered["tests"]}
     assert names == {"stdlib/cases.note", "tests/trace-catalog.data"}
-    for target, extension in (("x86-64-linux", "elf"), ("wasm32-core", "wasm")):
+    for target in json.loads(lock.read_bytes())["targets"]:
+        extension, _ = ENGINES[target]
         artifact = work / f"up-stream.{extension}"
         layout = sidecar(artifact, ".layout.json")
         proof = sidecar(artifact, ".proof.json")
@@ -38,8 +43,8 @@ def compare_declared_tests(tool, node, manifest, work, lock):
     assert model["proof"] == "verified" and model["test"] == "passed"
     model = model["detail"]
     engines = {}
-    for target, extension, runner in (("x86-64-linux", "elf", "linux-x86-64"),
-                                       ("wasm32-core", "wasm", "node-webassembly")):
+    for target in model["targets"]:
+        extension, runner = ENGINES[target]
         if extension == "elf" and (not sys.platform.startswith("linux") or platform.machine() not in ("x86_64", "AMD64")):
             print("workspace x86-64 Linux execution not_run")
             continue
@@ -85,7 +90,7 @@ def compare_declared_tests(tool, node, manifest, work, lock):
             "cases": cases,
         }
         print(f"{target}: declared workspace tests ran {sum(cases.values())} cases")
-    if len(engines) == 2:
+    if engines.keys() == model["targets"].keys():
         frozen(work / "workspace-tests.engine.json", dict(model, schema="amber-workspace-engine-tests-v1", targets=engines))
     else:
         (work / "workspace-tests.engine.json").unlink(missing_ok=True)
@@ -103,7 +108,7 @@ def append_change(path, before, after):
     path.write_bytes(text.replace(before, after).encode())
 
 
-def workspace_regressions(tool, prover, root):
+def workspace_regressions(tool, prover, node, root):
     rejected = {}
 
     def fail(path, diagnostic):
@@ -164,17 +169,6 @@ def workspace_regressions(tool, prover, root):
     frozen(manifest, package)
     fail(scope, "unsupported model, ABI")
 
-    scope = copy_fixture(root, "wasm-only-target")
-    manifest = scope / "p2.json"
-    package = json.loads(manifest.read_bytes())
-    package["targets"] = [recipe for recipe in package["targets"] if recipe["target"] == "wasm32-core"]
-    frozen(manifest, package)
-    cli(tool, "lock", manifest)
-    cli(tool, "check", manifest)
-    cli(tool, "build", manifest, "wasm32-core", scope / "only.wasm")
-    result = cli(tool, "build", manifest, "x86-64-linux", scope / "undeclared.elf", code=1)
-    assert "not declared" in result["diagnostic"]["message"]
-
     scope = copy_fixture(root, "unknown-declaration")
     append_change(scope / "stream/recipe.amber", "module recipe", "module recipe\n\npri record Hidden {}")
     fail(scope, "unsupported workspace declaration")
@@ -231,6 +225,54 @@ def workspace_regressions(tool, prover, root):
     frozen(root / "workspace-negative-results.json", rejected)
 
 
+def single_target_releases(tool, prover, node, root):
+    for target, (extension, runner) in ENGINES.items():
+        scope = copy_fixture(root, f"{extension}-only-release")
+        manifest = scope / "p2.json"
+        package = json.loads(manifest.read_bytes())
+        package["targets"] = [recipe for recipe in package["targets"] if recipe["target"] == target]
+        frozen(manifest, package)
+        if target == "wasm32-core":
+            failure = cli(tool, "lock", manifest, code=1)
+            assert "C export has no native provider" in failure["diagnostic"]["message"]
+        (scope / "stream/recipe.amber").write_bytes(b"module recipe\n")
+        seal = cli(tool, "lock", manifest)["detail"]["workspace"]
+        lock = scope / "approved.json"
+        policy = json.loads((scope / "p2.contract-set.json").read_bytes())
+        policy["workspace"] = seal
+        policy["targets"] = {target: policy["targets"][target]}
+        if target == "wasm32-core":
+            invalid_policy = scope / "invalid-native-approval.json"
+            frozen(invalid_policy, policy)
+            failure = cli(tool, "gate", scope, invalid_policy, CORPUS, code=1)
+            assert "component loader policy" in failure["diagnostic"]["message"]
+        policy.pop("component_loaders")
+        policy["stream"].pop("ffi_trace")
+        policy["release"] = {"engines": {target: runner}, "ffi_runners": {}}
+        frozen(lock, policy)
+        undeclared = next(other for other in ENGINES if other != target)
+        failure = cli(tool, "build", manifest, undeclared, scope / "undeclared", code=1)
+        assert "not declared" in failure["diagnostic"]["message"]
+
+        stats = run_stream(tool, prover, node, scope, manifest, lock, simd=True)
+        compare_declared_tests(tool, node, manifest, scope, lock)
+        engine_ran = stats[target]["engine"] == "passed"
+        gate = cli(tool, "gate", scope, lock, CORPUS, code=0 if engine_ran else 1)
+        if not engine_ran:
+            assert gate["test"] == "not_run"
+            continue
+        assert gate["proof"] == "verified" and gate["test"] == "passed"
+        assert set(gate["detail"]) == {target}, gate
+        assert not any((scope / name).exists() for name in ("libamber_up.so", "libamber_up.a", "static-client"))
+        print(f"{target} standalone workspace release gate: passed")
+
+        receipt = scope / "workspace-tests.engine.json"
+        receipt.unlink()
+        failure = cli(tool, "gate", scope, lock, CORPUS, code=1)
+        assert "workspace-tests.engine.json" in failure["diagnostic"]["message"]
+        compare_declared_tests(tool, node, manifest, scope, lock)
+
+
 def main():
     parser = argparse.ArgumentParser()
     for flag in ("tool", "prover", "node", "out"):
@@ -243,7 +285,8 @@ def main():
     manifest, lock = packages(tool, prover, work, args.profile)
     compare_declared_tests(tool, node, manifest, work, lock)
     if args.regressions:
-        workspace_regressions(tool, prover, work)
+        workspace_regressions(tool, prover, node, work)
+        single_target_releases(tool, prover, node, work)
 
 
 if __name__ == "__main__":

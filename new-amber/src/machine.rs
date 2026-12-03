@@ -1,9 +1,11 @@
 use crate::{
     common::*,
+    evidence::Input,
     native::{self, Reg},
     wasm,
 };
 use serde::{Deserialize, Serialize};
+use serde_json::{Value as Json, json};
 use std::collections::BTreeMap;
 
 #[derive(Debug, Clone, Copy, Eq, PartialEq, Serialize, Deserialize)]
@@ -246,6 +248,7 @@ struct CallSite {
 
 struct Memory {
     len: usize,
+    input: [Byte; CAP],
     previous: [Byte; CAP],
     output: [Byte; CAP],
     initialized: [bool; CAP],
@@ -257,12 +260,24 @@ impl Memory {
     fn new(len: usize) -> Self {
         Self {
             len,
+            input: std::array::from_fn(|at| Byte::from_region(Region::Input, at)),
             previous: std::array::from_fn(|at| Byte::from_region(Region::Previous, at)),
             output: std::array::from_fn(|at| Byte::from_region(Region::Output, at)),
             initialized: [false; CAP],
             calls: Vec::new(),
             vector_spans: Vec::new(),
         }
+    }
+
+    fn concrete(len: usize, input: &[u8], previous: &[u8], output: &[u8]) -> Self {
+        let bytes = |buffer: &[u8]| {
+            std::array::from_fn(|at| Byte::literal(buffer.get(at).copied().unwrap_or_default()))
+        };
+        let mut memory = Self::new(len);
+        memory.input = bytes(input);
+        memory.previous = bytes(previous);
+        memory.output = bytes(output);
+        memory
     }
 
     fn fault(&self, id: &str, role: Role, pc: usize, msg: &str) -> Diagnostic {
@@ -324,7 +339,7 @@ impl Memory {
         let value = if region == Region::Previous {
             self.previous[index]
         } else {
-            Byte::from_region(region, index)
+            self.input[index]
         };
         Ok(Value::Byte(value))
     }
@@ -373,7 +388,7 @@ impl Memory {
         match callee {
             Role::UpSpan => {
                 for at in 0..self.len {
-                    self.output[at] = Byte::from_region(Input, at)
+                    self.output[at] = self.input[at]
                         .combine(self.previous[at], false)
                         .map_err(|e| self.fault("call-summary", Role::UpCommit, pc, e))?;
                     self.initialized[at] = true;
@@ -486,6 +501,7 @@ struct ResultValue {
 fn native_run(
     code: &BTreeMap<Role, native::Code>,
     root: Role,
+    arguments: Vec<Value>,
     memory: Memory,
     fuel: usize,
 ) -> Run<ResultValue> {
@@ -494,10 +510,7 @@ fn native_run(
     let mut role = root;
     let mut pc = *code[&role].first_key_value().expect("validated entry").0;
     let mut regs = [Value::Unspecified; 5];
-    for (reg, input) in [Reg::D, Reg::S, Reg::N, Reg::C]
-        .into_iter()
-        .zip(arguments(root, memory.len))
-    {
+    for (reg, input) in [Reg::D, Reg::S, Reg::N, Reg::C].into_iter().zip(arguments) {
         regs[reg as usize] = input;
     }
     let mut zero = None;
@@ -798,10 +811,15 @@ fn native_run(
     ))
 }
 
-fn wasm_run(code: &wasm::Code, root: Role, memory: Memory, fuel: usize) -> Run<ResultValue> {
+fn wasm_run(
+    code: &wasm::Code,
+    root: Role,
+    mut locals: Vec<Value>,
+    memory: Memory,
+    fuel: usize,
+) -> Run<ResultValue> {
     use wasm::Op::*;
     let mut memory = memory;
-    let mut locals = arguments(root, memory.len);
     let mut stack: Vec<Value> = Vec::new();
     let mut pc = 0;
     let len = memory.len;
@@ -975,10 +993,19 @@ pub fn region_map(program: &Program) -> (BTreeMap<Role, CodeRange>, Vec<DirectCa
 
 impl Program {
     fn run(&self, role: Role, len: usize, fuel: usize) -> Run<ResultValue> {
-        let memory = Memory::new(len);
+        self.run_with(role, arguments(role, len), Memory::new(len), fuel)
+    }
+
+    fn run_with(
+        &self,
+        role: Role,
+        args: Vec<Value>,
+        memory: Memory,
+        fuel: usize,
+    ) -> Run<ResultValue> {
         match self {
-            Self::Native(code) => native_run(code, role, memory, fuel),
-            Self::Wasm(code) => wasm_run(&code[&role], role, memory, fuel),
+            Self::Native(code) => native_run(code, role, args, memory, fuel),
+            Self::Wasm(code) => wasm_run(&code[&role], role, args, memory, fuel),
         }
     }
 
@@ -1148,8 +1175,77 @@ impl Program {
         crate::stream_proof::model(self, operations)
     }
 
-    pub fn model_add(&self, a: u64, b: u64) -> Run<u64> {
-        Ok(self.run(Role::Add, 0, FUEL)?.actual.unwrap().evaluate(a, b))
+    pub fn model_input(&self, input: &Input, fuel: usize) -> Answer<Run<Json>> {
+        let cap = self.capacity();
+        let shape = |len, buffers: &[&[u8]]| {
+            require(
+                len <= cap && buffers.iter().all(|buffer| buffer.len() == cap),
+                "input buffers or length exceed the model contract",
+            )
+        };
+        let concrete = |role, len, input, previous, output| {
+            self.run_with(
+                role,
+                arguments(role, len),
+                Memory::concrete(len, input, previous, output),
+                fuel,
+            )
+        };
+        let bytes = |buffer: &[Byte]| buffer.iter().map(|byte| byte.constant).collect::<Vec<_>>();
+        let word = |value: ResultValue| {
+            value
+                .actual
+                .and_then(Word::constant)
+                .expect("concrete result")
+        };
+        let result = match input {
+            Input::Add { a, b } => self
+                .run_with(
+                    Role::Add,
+                    vec![Value::number(*a), Value::number(*b)],
+                    Memory::concrete(0, &[], &[], &[]),
+                    fuel,
+                )
+                .map(|value| json!({"value":word(value).to_string()})),
+            Input::Copy {
+                len,
+                source,
+                prior_output,
+            } => {
+                shape(*len, &[source, prior_output])?;
+                concrete(Role::Copy, *len, source, &[], prior_output)
+                    .map(|value| json!({"output":bytes(&value.memory.output[..cap])}))
+            }
+            Input::Up {
+                len,
+                filtered,
+                previous,
+                prior_output,
+                commit,
+            } => {
+                require(cap == CAP, "Up model requires the P1 profile")?;
+                shape(*len, &[filtered, previous, prior_output])?;
+                let role = if *commit {
+                    Role::UpCommit
+                } else {
+                    Role::UpSpan
+                };
+                if *commit && let Err(error) = self.check_up_callees(*len, fuel) {
+                    return Ok(Err(error));
+                }
+                concrete(role, *len, filtered, previous, prior_output).map(|value| {
+                    json!({"output":bytes(&value.memory.output), "previous":bytes(&value.memory.previous)})
+                })
+            }
+            Input::ProcessEntry => {
+                require(
+                    matches!(self, Self::Native(entries) if entries.contains_key(&Role::Start)),
+                    "model has no Linux process entry",
+                )?;
+                concrete(Role::Start, 0, &[], &[], &[]).map(|value| json!({"status":word(value)}))
+            }
+        };
+        Ok(result)
     }
 
     pub fn model_copy(&self, len: usize, input: &[u8], output: &[u8]) -> Run<Vec<u8>> {
@@ -1173,22 +1269,7 @@ impl Program {
         output: &[u8],
     ) -> Run<(Vec<u8>, Vec<u8>)> {
         if role == Role::UpCommit {
-            for callee in [Role::Copy, Role::UpSpan] {
-                for item in self.buffer_claims(callee, len, FUEL)?.1 {
-                    if let Claim::Byte { actual, expected } = item.claim
-                        && actual != expected
-                    {
-                        return Err(Diagnostic::machine(
-                            Status::Refuted,
-                            "callee-correctness",
-                            callee,
-                            item.offset,
-                            len,
-                            "the actual callee violates the composition premise",
-                        ));
-                    }
-                }
-            }
+            self.check_up_callees(len, FUEL)?;
         }
         let value = self.run(role, len, FUEL)?.memory;
         let evaluate = |values: &[Byte]| {
@@ -1201,5 +1282,25 @@ impl Program {
                 .collect()
         };
         Ok((evaluate(&value.output), evaluate(&value.previous)))
+    }
+
+    fn check_up_callees(&self, len: usize, fuel: usize) -> Run<()> {
+        for callee in [Role::Copy, Role::UpSpan] {
+            for item in self.buffer_claims(callee, len, fuel)?.1 {
+                if let Claim::Byte { actual, expected } = item.claim
+                    && actual != expected
+                {
+                    return Err(Diagnostic::machine(
+                        Status::Refuted,
+                        "callee-correctness",
+                        callee,
+                        item.offset,
+                        len,
+                        "the actual callee violates the composition premise",
+                    ));
+                }
+            }
+        }
+        Ok(())
     }
 }

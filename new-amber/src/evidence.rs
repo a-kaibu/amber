@@ -58,6 +58,20 @@ pub enum Input {
     ProcessEntry,
 }
 
+impl Input {
+    pub fn entry_length(&self) -> (Role, Option<usize>) {
+        match *self {
+            Self::Add { .. } => (Role::Add, None),
+            Self::Copy { len, .. } => (Role::Copy, Some(len)),
+            Self::Up { len, commit, .. } => (
+                if commit { Role::UpCommit } else { Role::UpSpan },
+                Some(len),
+            ),
+            Self::ProcessEntry => (Role::Start, None),
+        }
+    }
+}
+
 #[derive(Debug, Clone, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case", tag = "decision")]
 pub enum Decision {
@@ -110,13 +124,24 @@ pub fn produce(obligations: &[Obligation]) -> Answer<Decision> {
                             != expected.eval(source, previous, prior_output);
                         if different {
                             let len = obligation.length.ok_or("buffer length missing")?;
-                            let [source, previous, prior_output] = inputs;
+                            let [mut source, previous, mut prior_output] = inputs;
                             let input = match obligation.entry {
-                                Role::Copy => Input::Copy {
-                                    len,
-                                    source,
-                                    prior_output,
-                                },
+                                Role::Copy => {
+                                    // Copy obligations cover every length from zero to capacity.
+                                    let capacity = obligations
+                                        .iter()
+                                        .filter(|item| item.entry == Role::Copy)
+                                        .filter_map(|item| item.length)
+                                        .max()
+                                        .ok_or("copy capacity missing")?;
+                                    source.truncate(capacity);
+                                    prior_output.truncate(capacity);
+                                    Input::Copy {
+                                        len,
+                                        source,
+                                        prior_output,
+                                    }
+                                }
                                 Role::UpSpan | Role::UpCommit => Input::Up {
                                     len,
                                     filtered: source,

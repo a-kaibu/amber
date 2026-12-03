@@ -9,7 +9,7 @@ use amber_machine_poc::{
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     env, fs,
     io::{Read, Write},
     path::{Path, PathBuf},
@@ -69,6 +69,8 @@ struct Expect {
     #[serde(default)]
     component_loaders: BTreeMap<Format, String>,
     #[serde(default)]
+    release: Option<ReleasePolicy>,
+    #[serde(default)]
     workspace: Option<String>,
     #[serde(default)]
     workspace_tests: Option<String>,
@@ -87,9 +89,61 @@ struct StreamPolicy {
     ffi_trace: Option<String>,
 }
 
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ReleasePolicy {
+    engines: BTreeMap<Target, String>,
+    ffi_runners: BTreeMap<Format, BTreeSet<String>>,
+}
+
+fn engine_runner(target: Target) -> &'static str {
+    match target {
+        Target::Native => "linux-x86-64",
+        Target::Wasm => "node-webassembly",
+    }
+}
+
+fn supported_ffi_runners(format: Format) -> &'static [&'static str] {
+    match format {
+        Format::Shared => &["guarded-native", "cpp", "go", "python"],
+        Format::Static => &[],
+        Format::LinkedStatic => &["static-link"],
+    }
+}
+
+impl Expect {
+    fn release_policy(&self) -> ReleasePolicy {
+        self.release.clone().unwrap_or_else(|| ReleasePolicy {
+            engines: self
+                .targets
+                .keys()
+                .map(|&target| (target, engine_runner(target).into()))
+                .collect(),
+            ffi_runners: self
+                .component_loaders
+                .keys()
+                .map(|&format| {
+                    (
+                        format,
+                        supported_ffi_runners(format)
+                            .iter()
+                            .map(|&id| id.into())
+                            .collect(),
+                    )
+                })
+                .collect(),
+        })
+    }
+}
+
 fn expect(bytes: &[u8]) -> Answer<Expect> {
     let lock: Expect = parse_json(bytes)?;
     let has_up = lock.stage != Stage::P0;
+    let release = lock.release_policy();
+    let has_ffi_tests = release
+        .ffi_runners
+        .values()
+        .any(|runners| !runners.is_empty());
     let stream_valid = match (&lock.stream, lock.stage) {
         (Some(stream), Stage::P1Stream | Stage::P2Stream) => {
             stream.requirements == UP_REQUIREMENTS
@@ -99,7 +153,7 @@ fn expect(bytes: &[u8]) -> Answer<Expect> {
                 && stream.representation == "up-le88-v1"
                 && stream.operations.len() == 64
                 && stream.operations.bytes().all(|b| b.is_ascii_hexdigit())
-                && if lock.stage == Stage::P2Stream {
+                && if has_ffi_tests {
                     stream.ffi_trace.as_ref().is_some_and(|digest| {
                         digest.len() == 64 && digest.bytes().all(|b| b.is_ascii_hexdigit())
                     })
@@ -136,17 +190,28 @@ fn expect(bytes: &[u8]) -> Answer<Expect> {
             },
         "expected contract IDs, bounds, package or target set differ from the supported policy",
     )?;
-    let expected_loaders = if lock.stage == Stage::P2Stream {
-        Format::ALL
-            .into_iter()
-            .map(|format| (format, format.loader().to_string()))
-            .collect()
-    } else {
-        BTreeMap::new()
-    };
     require(
-        lock.component_loaders == expected_loaders,
+        (lock.component_loaders.is_empty()
+            || (lock.stage == Stage::P2Stream && lock.targets.contains_key(&Target::Native)))
+            && lock
+                .component_loaders
+                .iter()
+                .all(|(format, loader)| loader == format.loader()),
         "component loader policy mismatch",
+    )?;
+    require(
+        release.engines.keys().eq(lock.targets.keys())
+            && release
+                .engines
+                .iter()
+                .all(|(&target, runner)| runner == engine_runner(target))
+            && release.ffi_runners.keys().eq(lock.component_loaders.keys())
+            && release.ffi_runners.iter().all(|(&format, runners)| {
+                runners
+                    .iter()
+                    .all(|runner| supported_ffi_runners(format).contains(&runner.as_str()))
+            }),
+        "release runner policy does not match the declared targets or component formats",
     )?;
     let profiles = machine_profiles(lock.stage);
     for (target, model, abi, loader) in profiles {
@@ -363,7 +428,7 @@ struct Replay {
     schema: String,
     binding: Binding,
     diagnostic: Diagnostic,
-    input: Option<Input>,
+    input: Input,
     fuel: usize,
 }
 
@@ -508,7 +573,7 @@ fn record(
     c: &Candidate,
     output: &Path,
     diagnostic: Diagnostic,
-    input: Option<Input>,
+    input: Input,
     fuel: usize,
 ) -> Answer<Report> {
     let report = Replay {
@@ -537,8 +602,9 @@ fn verify(
     let problems = match c.program.derive(fuel) {
         Ok(p) => p,
         Err(d) => {
-            let input = if d.status == Status::Refuted {
-                match d.entry {
+            if d.status == Status::Refuted {
+                let input = match d.entry {
+                    Some(Role::Add) => Some(Input::Add { a: 0, b: 0 }),
                     Some(Role::Copy) => d.length.map(|len| Input::Copy {
                         len,
                         source: vec![0; c.program.capacity()],
@@ -553,12 +619,12 @@ fn verify(
                     }),
                     Some(Role::Start) => Some(Input::ProcessEntry),
                     _ => None,
+                };
+                if let Some(input) = input
+                    && matches!(c.program.model_input(&input, fuel), Ok(Err(ref actual)) if *actual == d)
+                {
+                    return record(c, output, d, input, fuel);
                 }
-            } else {
-                None
-            };
-            if d.status == Status::Refuted {
-                return record(c, output, d, input, fuel);
             }
             return Ok(Report::failure(d));
         }
@@ -599,7 +665,10 @@ fn verify(
         }
         Decision::Counterexample { obligation, input } => {
             let error = evidence::counterexample(&problems, &obligation, &input)?;
-            record(c, output, error, Some(input), fuel)
+            c.program
+                .model_input(&input, fuel)?
+                .map_err(|d| d.message)?;
+            record(c, output, error, input, fuel)
         }
     }
 }
@@ -628,13 +697,18 @@ fn replay(c: &Candidate, record: &Path) -> Answer<Report> {
             && record.diagnostic.status == Status::Refuted,
         "invalid or stale counterexample binding",
     )?;
-    let reproduced = match c.program.derive(record.fuel) {
-        Ok(problems) => evidence::counterexample(
-            &problems,
-            &record.diagnostic.obligation,
-            record.input.as_ref().ok_or("missing witness input")?,
-        )?,
-        Err(actual) => actual,
+    let (entry, length) = record.input.entry_length();
+    require(
+        record.diagnostic.entry == Some(entry) && record.diagnostic.length == length,
+        "counterexample input does not match the recorded entry or length",
+    )?;
+    let observed = c.program.model_input(&record.input, record.fuel)?;
+    let reproduced = match (c.program.derive(record.fuel), observed) {
+        (Ok(problems), Ok(_)) => {
+            evidence::counterexample(&problems, &record.diagnostic.obligation, &record.input)?
+        }
+        (Err(derived), Err(observed)) if derived == observed => observed,
+        _ => return Err("counterexample did not reproduce in the model".into()),
     };
     require(
         reproduced == record.diagnostic,
@@ -718,6 +792,7 @@ fn artifact_filename(stage: Stage, target: Target) -> &'static str {
 
 fn gate(directory: &Path, expected: &Path, corpus: &Path) -> Answer<Report> {
     let policy = expect(&read(expected)?)?;
+    let release = policy.release_policy();
     require(
         matches!(policy.stage, Stage::P0 | Stage::P1Stream | Stage::P2Stream),
         "release requires verified stream entry points and execution receipts",
@@ -740,7 +815,7 @@ fn gate(directory: &Path, expected: &Path, corpus: &Path) -> Answer<Report> {
         None
     };
     let mut targets = BTreeMap::new();
-    for target in policy.targets.keys().copied() {
+    for (&target, engine) in &release.engines {
         let file = directory.join(artifact_filename(policy.stage, target));
         let c = candidate(&file, &suffix(&file, ".layout.json"), expected)?;
         require(
@@ -749,17 +824,7 @@ fn gate(directory: &Path, expected: &Path, corpus: &Path) -> Answer<Report> {
         )?;
         let count = audit(&c, &suffix(&file, ".proof.json"))?;
         let mut model_trace = None;
-        for (tag, runner) in [
-            ("model", "amber-model"),
-            (
-                "engine",
-                if target == Target::Native {
-                    "linux-x86-64"
-                } else {
-                    "node-webassembly"
-                },
-            ),
-        ] {
+        for (tag, runner) in [("model", "amber-model"), ("engine", engine.as_str())] {
             let receipt: Receipt = parse_json(&read(&suffix(&file, &format!(".{tag}.json")))?)?;
             require(
                 receipt.schema == "amber-machine-test-v1"
@@ -797,19 +862,25 @@ fn gate(directory: &Path, expected: &Path, corpus: &Path) -> Answer<Report> {
             directory,
             expected,
             policy.stage,
-            &policy.targets,
+            &release.engines,
             seal,
             plan,
         )?;
     }
-    if policy.stage == Stage::P2Stream {
-        let (cases, operations) = operations.ok_or("P2 release requires approved operations")?;
+    if !release.ffi_runners.is_empty() {
+        let (cases, operations) = operations.ok_or("FFI release requires approved operations")?;
         let digest = policy
             .stream
             .as_ref()
-            .and_then(|stream| stream.ffi_trace.as_deref())
-            .ok_or("P2 release requires an approved C ABI trace")?;
-        let info = gate_ffi(directory, expected, cases, operations, digest)?;
+            .and_then(|stream| stream.ffi_trace.as_deref());
+        let info = gate_ffi(
+            directory,
+            expected,
+            &release.ffi_runners,
+            cases,
+            operations,
+            digest,
+        )?;
         return Ok(Report::success(
             Status::Verified,
             "passed",
@@ -823,7 +894,7 @@ fn gate_workspace_tests(
     directory: &Path,
     lock: &Path,
     stage: Stage,
-    targets: &BTreeMap<Target, Profile>,
+    engines: &BTreeMap<Target, String>,
     workspace: &str,
     plan: &str,
 ) -> Answer<()> {
@@ -837,10 +908,10 @@ fn gate_workspace_tests(
                 && result.workspace == workspace
                 && result.plan == plan
                 && result.expected_contract_set == expected
-                && result.targets.len() == targets.len(),
+                && result.targets.len() == engines.len(),
             format!("missing or stale workspace {kind} receipts"),
         )?;
-        for target in targets.keys().copied() {
+        for (&target, engine) in engines {
             let row = result
                 .targets
                 .get(&target)
@@ -857,10 +928,7 @@ fn gate_workspace_tests(
                         == if kind == "model" {
                             "amber-model"
                         } else {
-                            match target {
-                                Target::Native => "linux-x86-64",
-                                Target::Wasm => "node-webassembly",
-                            }
+                            engine
                         },
                 format!("missing or mismatched workspace {kind} test record"),
             )?;
@@ -1001,20 +1069,18 @@ fn check_native_component(
 fn gate_ffi(
     directory: &Path,
     lock: &Path,
+    formats: &BTreeMap<Format, BTreeSet<String>>,
     cases: usize,
     operations: &str,
-    trace: &str,
+    trace: Option<&str>,
 ) -> Answer<Value> {
     let mut verified = BTreeMap::new();
-    for (basename, format, runners) in [
-        (
-            "libamber_up.so",
-            Format::Shared,
-            &["cpp", "go", "python"][..],
-        ),
-        ("libamber_up.a", Format::Static, &[][..]),
-        ("static-client", Format::LinkedStatic, &["static-link"][..]),
-    ] {
+    for (&format, runners) in formats {
+        let basename = match format {
+            Format::Shared => "libamber_up.so",
+            Format::Static => "libamber_up.a",
+            Format::LinkedStatic => "static-client",
+        };
         let file = directory.join(basename);
         let proof = suffix(&file, ".proof.json");
         let c = candidate(&file, &suffix(&file, ".layout.json"), lock)?;
@@ -1024,10 +1090,12 @@ fn gate_ffi(
         )?;
         let count = audit(&c, &proof)?;
         let proof_digest = digest(&read(&proof)?);
-        if format == Format::Shared {
-            check_native_component(&file, &c, &proof_digest, cases, operations, trace)?;
-        }
         for runner in runners {
+            let trace = trace.ok_or("FFI runners require an approved C ABI trace")?;
+            if runner == "guarded-native" {
+                check_native_component(&file, &c, &proof_digest, cases, operations, trace)?;
+                continue;
+            }
             let result: FfiReceipt =
                 parse_json(&read(&suffix(&file, &format!(".{runner}.json")))?)?;
             let actual_trace = read(&suffix(&file, &format!(".{runner}.trace")))?;
@@ -1039,7 +1107,7 @@ fn gate_ffi(
                     && result.operations == operations
                     && result.trace == trace
                     && digest(&actual_trace) == trace
-                    && result.runner == *runner
+                    && result.runner == runner.as_str()
                     && result.cases == cases
                     && result.test == "passed"
                     && !result.environment.is_empty()
@@ -1058,50 +1126,7 @@ fn gate_ffi(
 
 fn model(c: &Candidate, path: &Path) -> Answer<Report> {
     let case: Input = parse_json(&read(path)?)?;
-    let capacity = c.program.capacity();
-    let shape = |len, buffers: &[&[u8]]| {
-        require(
-            len <= capacity && buffers.iter().all(|buffer| buffer.len() == capacity),
-            "input buffers or length exceed the model contract",
-        )
-    };
-    let actual = match case {
-        Input::Add { a, b } => c
-            .program
-            .model_add(a, b)
-            .map(|result| json!({"value":result.to_string()})),
-        Input::Copy {
-            len,
-            source,
-            prior_output,
-        } => {
-            shape(len, &[&source, &prior_output])?;
-            c.program
-                .model_copy(len, &source, &prior_output)
-                .map(|result| json!({"output":result}))
-        }
-        Input::Up {
-            len,
-            filtered,
-            previous,
-            prior_output,
-            commit,
-        } => {
-            require(
-                c.layout.stage != Stage::P0,
-                "Up model requires the P1 profile",
-            )?;
-            shape(len, &[&filtered, &previous, &prior_output])?;
-            let role = if commit { Role::UpCommit } else { Role::UpSpan };
-            c.program
-                .model_up(role, len, &filtered, &previous, &prior_output)
-                .map(|(output, previous)| json!({"output":output, "previous":previous}))
-        }
-        Input::ProcessEntry => {
-            return Err("model entry fixture is checked through the exit-status obligation".into());
-        }
-    };
-    match actual {
+    match c.program.model_input(&case, FUEL)? {
         Ok(value) => Ok(Report::success(Status::Unknown, "not_run", value)),
         Err(failure) => Ok(Report::failure(failure)),
     }
@@ -1138,6 +1163,14 @@ fn model_workspace_tests(manifest: &Path, directory: &Path, lock: &Path) -> Answ
         "workspace has no test declarations",
     )?;
     let expected_lock = digest(&read(lock)?);
+    let policy = expect(&read(lock)?)?;
+    require(
+        policy.targets.keys().copied().eq(loaded.package.targets()),
+        "approved release targets differ from the workspace targets",
+    )?;
+    if !policy.component_loaders.is_empty() {
+        loaded.require_c_exports()?;
+    }
     let mut targets = BTreeMap::new();
     for target in loaded.package.targets() {
         let artifact = directory.join(artifact_filename(loaded.package.stage, target));
@@ -1167,7 +1200,6 @@ fn model_workspace_tests(manifest: &Path, directory: &Path, lock: &Path) -> Answ
         );
     }
     let plan = digest(&serde_json::to_vec(&loaded.tests).map_err(|e| e.to_string())?);
-    let policy = expect(&read(lock)?)?;
     require(
         policy.workspace_tests.as_deref() == Some(&plan),
         "workspace test plan is not approved in the contract set",

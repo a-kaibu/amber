@@ -33,8 +33,6 @@ pub enum Format {
 }
 
 impl Format {
-    pub const ALL: [Self; 3] = [Self::Shared, Self::Static, Self::LinkedStatic];
-
     pub fn parse(name: &str) -> Answer<Self> {
         match name {
             "shared" => Ok(Self::Shared),
