@@ -1,22 +1,22 @@
 # Amber PoC 受け入れ報告
 
-対象は 2026-12-03 revision 1 の P0〜P2。起点は `ec46f9e8eb58aece21b2fb1cbcb1b5d775a7d38e`。実装は `new-amber/` の Rust クレートに置き、旧処理系と分離した。添付文書にあった別ファイルの EBNF は作業ディレクトリで確認できなかったため、この PoC が対応する外側構文を [amber-poc.ebnf](amber-poc.ebnf) に確定した。
+対象は 2026-12-03 revision 1 の P0〜P2。実装はリポジトリ直下の Rust クレートにある。旧処理系での開発起点は `ec46f9e8eb58aece21b2fb1cbcb1b5d775a7d38e`。添付文書にあった別ファイルの EBNF は作業ディレクトリで確認できなかったため、この PoC が対応する外側構文を [amber-poc.ebnf](amber-poc.ebnf) に確定した。
 
 ## 再実行
 
 Ubuntu の x86-64 Linux で [Machine-first Amber ワークフロー](../.github/workflows/machine-poc.yml) と同じコマンドを使う。Rust 1.100.0 と `Cargo.lock` でビルドする。core Wasm の試験は Node 26.14.0、FFI は C++17 をビルドできる g++、Go 1.27.4 と cgo、Python 3.11 以降を用いる。GNU `time` は Linux での計測に使う。ほかの環境でもプログラムの符号化、リンク、証拠確認は Rust でビルド済みのツールから実行できる。Go と C++ コンパイラーは FFI クライアントの試験にだけ使う。
 
 ```sh
-cargo +1.100.0 build --manifest-path new-amber/Cargo.toml --release --locked
-D=new-amber/target/release
-O=new-amber/target/reproduce
-python3 new-amber/tests/p0.py --tool "$D/amber-machine" --prover "$D/amber-prover" --node "$(command -v node)" --out "$O/p0"
-python3 new-amber/tests/p1_parts.py --tool "$D/amber-machine" --prover "$D/amber-prover" --node "$(command -v node)" --out "$O/p1-parts"
-python3 new-amber/tests/p1_stream.py --tool "$D/amber-machine" --prover "$D/amber-prover" --node "$(command -v node)" --out "$O/p1"
-python3 new-amber/tests/p1_parts.py --simd --tool "$D/amber-machine" --prover "$D/amber-prover" --node "$(command -v node)" --out "$O/p2-parts"
-python3 new-amber/tests/p1_stream.py --workspace --simd --tool "$D/amber-machine" --prover "$D/amber-prover" --node "$(command -v node)" --out "$O/p2"
-python3 new-amber/tests/workspace_runner.py --regressions --tool "$D/amber-machine" --prover "$D/amber-prover" --node "$(command -v node)" --out "$O/p2"
-python3 new-amber/tests/p2_ffi.py --workspace --release --tool "$D/amber-machine" --prover "$D/amber-prover" --cxx "$(command -v g++)" --go "$(command -v go)" --out "$O/p2"
+cargo +1.100.0 build --release --locked
+D=target/release
+O=target/reproduce
+python3 tests/p0.py --tool "$D/amber-machine" --prover "$D/amber-prover" --node "$(command -v node)" --out "$O/p0"
+python3 tests/p1_parts.py --tool "$D/amber-machine" --prover "$D/amber-prover" --node "$(command -v node)" --out "$O/p1-parts"
+python3 tests/p1_stream.py --tool "$D/amber-machine" --prover "$D/amber-prover" --node "$(command -v node)" --out "$O/p1"
+python3 tests/p1_parts.py --simd --tool "$D/amber-machine" --prover "$D/amber-prover" --node "$(command -v node)" --out "$O/p2-parts"
+python3 tests/p1_stream.py --workspace --simd --tool "$D/amber-machine" --prover "$D/amber-prover" --node "$(command -v node)" --out "$O/p2"
+python3 tests/workspace_runner.py --regressions --tool "$D/amber-machine" --prover "$D/amber-prover" --node "$(command -v node)" --out "$O/p2"
+python3 tests/p2_ffi.py --workspace --release --tool "$D/amber-machine" --prover "$D/amber-prover" --cxx "$(command -v g++)" --go "$(command -v go)" --out "$O/p2"
 ```
 
 ゲートのポリシーは P0 が `examples/contract-set.json`、P1 が `examples/p1-stream-contract-set.json`、P2 のワークスペースが `examples/workspace/p2.contract-set.json`。CI は候補、レイアウト、証拠、入力・出力の digest を含む実行記録、反例、計測レポートを保存する。Windows の再監査では、Linux の記録を候補と同じディレクトリに置いて `gate` を実行する。Windows 自身で Linux 実行が済んだという記録は生成しない。
