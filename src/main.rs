@@ -65,6 +65,8 @@ struct Expect {
     #[serde(default)]
     up_commit: Option<String>,
     #[serde(default)]
+    sub_span: Option<String>,
+    #[serde(default)]
     stream: Option<StreamPolicy>,
     startup_status: u64,
     test_corpus: String,
@@ -143,7 +145,7 @@ impl Expect {
 
 fn expect(bytes: &[u8]) -> Answer<Expect> {
     let lock: Expect = parse_json(bytes)?;
-    let has_up = lock.stage != Stage::P0;
+    let has_up = lock.stage.has_up();
     let release = lock.release_policy();
     let has_ffi_tests = release
         .ffi_runners
@@ -166,7 +168,7 @@ fn expect(bytes: &[u8]) -> Answer<Expect> {
                     stream.ffi_trace.is_none()
                 }
         }
-        (None, Stage::P0 | Stage::P1 | Stage::P2Parts) => true,
+        (None, Stage::P0 | Stage::P1 | Stage::P2Parts | Stage::P3Sub) => true,
         _ => false,
     };
     require(
@@ -177,6 +179,7 @@ fn expect(bytes: &[u8]) -> Answer<Expect> {
             && lock.copy_max == lock.stage.capacity()
             && lock.up_span.as_deref() == has_up.then_some(SPAN)
             && lock.up_commit.as_deref() == has_up.then_some(COMMIT)
+            && lock.sub_span.as_deref() == (lock.stage == Stage::P3Sub).then_some(SUB_SPAN)
             && stream_valid
             && match (&lock.workspace, &lock.workspace_tests) {
                 (Some(workspace), Some(plan)) => [workspace, plan].into_iter().all(|digest| {
@@ -664,6 +667,11 @@ fn verify(
                         len,
                         source: vec![0; c.program.capacity()],
                         prior_output: vec![0; c.program.capacity()],
+                    }),
+                    Some(Role::SubSpan) => d.length.map(|len| Input::Sub {
+                        len,
+                        source: vec![0; CAP],
+                        prior_output: vec![0; CAP],
                     }),
                     Some(role @ (Role::UpSpan | Role::UpCommit)) => d.length.map(|len| Input::Up {
                         len,

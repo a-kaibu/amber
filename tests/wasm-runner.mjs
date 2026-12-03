@@ -3,7 +3,7 @@ import { readFileSync } from "node:fs";
 const [file, corpus] = process.argv.slice(2);
 const { cases } = JSON.parse(readFileSync(corpus, "utf8"));
 const instance = await WebAssembly.instantiate(readFileSync(file), {});
-const { add, copy, memory, up_span, up_commit } = instance.instance.exports;
+const { add, copy, memory, sub_span, up_span, up_commit } = instance.instance.exports;
 const result = [];
 for (const c of cases) {
   if (c.input === "add") {
@@ -13,6 +13,7 @@ for (const c of cases) {
   const mem = new Uint8Array(memory.buffer);
   mem.fill(0x93);
   const isUp = c.input === "up";
+  const isSub = c.input === "sub";
   const source = isUp ? c.filtered : c.source;
   function initialize(address, values) {
     mem.set(values.slice(0, mem.length - address), address);
@@ -25,15 +26,27 @@ for (const c of cases) {
   initialize(c.dst, c.prior_output);
   if (isUp) initialize(c.prev, c.previous);
   const expectedMemory = mem.slice();
-  const prefix = isUp
-    ? source.slice(0, c.len).map((byte, i) => (byte + c.previous[i]) & 255)
-    : source.slice(0, c.len);
+  let prefix;
+  if (isUp) {
+    prefix = source.slice(0, c.len).map((byte, i) => (byte + c.previous[i]) & 255);
+  } else if (isSub) {
+    let total = 0;
+    prefix = source.slice(0, c.len).map((byte) => {
+      total = (total + byte) & 255;
+      return total;
+    });
+  } else {
+    prefix = source.slice(0, c.len);
+  }
   expectedMemory.set(prefix, c.dst);
   if (isUp && c.commit) expectedMemory.set(prefix, c.prev);
   if (isUp) {
     const fn = c.commit ? up_commit : up_span;
     fn(c.dst, c.src, c.prev, c.len);
     if (c.len === 0) fn(-1, -1, -1, 0);
+  } else if (isSub) {
+    sub_span(c.dst, c.src, c.len);
+    if (c.len === 0) sub_span(-1, -1, 0);
   } else {
     copy(c.dst, c.src, c.len);
   }

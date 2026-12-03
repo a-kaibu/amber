@@ -7,6 +7,7 @@ pub const ADD: &str = "add.u64.v1";
 pub const COPY: &str = "copy.bytes.v1";
 pub const COPY64: &str = "copy.bytes64.v1";
 pub const SPAN: &str = "up.span.v1";
+pub const SUB_SPAN: &str = "sub.span.v1";
 pub const UP_REQUIREMENTS: &str = "up.requirements.v1";
 pub const UP_INIT: &str = "up.init.v1";
 pub const UP_STEP: &str = "up.step.v1";
@@ -28,6 +29,8 @@ pub enum Stage {
     P2Parts,
     #[serde(rename = "p2_stream")]
     P2Stream,
+    #[serde(rename = "p3_sub")]
+    P3Sub,
 }
 
 impl Stage {
@@ -38,6 +41,7 @@ impl Stage {
             "amber-p1-stream" => Ok(Self::P1Stream),
             "amber-p2-parts" => Ok(Self::P2Parts),
             "amber-p2-stream" => Ok(Self::P2Stream),
+            "amber-p3-sub" => Ok(Self::P3Sub),
             _ => Err("unsupported package profile".into()),
         }
     }
@@ -51,18 +55,19 @@ impl Stage {
             Self::P1Stream => "amber-p1-stream",
             Self::P2Parts => "amber-p2-parts",
             Self::P2Stream => "amber-p2-stream",
+            Self::P3Sub => "amber-p3-sub",
         }
     }
     pub fn copy_contract(self) -> &'static str {
         match self {
             Self::P0 => COPY,
-            Self::P1 | Self::P1Stream | Self::P2Parts | Self::P2Stream => COPY64,
+            Self::P1 | Self::P1Stream | Self::P2Parts | Self::P2Stream | Self::P3Sub => COPY64,
         }
     }
     pub fn capacity(self) -> usize {
         match self {
             Self::P0 => 8,
-            Self::P1 | Self::P1Stream | Self::P2Parts | Self::P2Stream => CAP,
+            Self::P1 | Self::P1Stream | Self::P2Parts | Self::P2Stream | Self::P3Sub => CAP,
         }
     }
     pub fn has_sse2(self) -> bool {
@@ -71,14 +76,23 @@ impl Stage {
     pub fn has_stream(self) -> bool {
         matches!(self, Self::P1Stream | Self::P2Stream)
     }
+    pub fn has_up(self) -> bool {
+        matches!(
+            self,
+            Self::P1 | Self::P1Stream | Self::P2Parts | Self::P2Stream
+        )
+    }
     pub fn roles(self, target: Target) -> Vec<Role> {
         let mut roles = Vec::new();
         if target == Target::Native {
             roles.push(Role::Start);
         }
         roles.extend([Role::Add, Role::Copy]);
-        if !self.is_p0() {
+        if self.has_up() {
             roles.extend([Role::UpSpan, Role::UpCommit]);
+        }
+        if self == Self::P3Sub {
+            roles.push(Role::SubSpan);
         }
         if self.has_stream() {
             roles.extend([
@@ -123,6 +137,7 @@ pub enum Role {
     Start,
     Add,
     Copy,
+    SubSpan,
     UpSpan,
     UpCommit,
     UpRequirements,
@@ -137,6 +152,7 @@ impl Role {
             "start" => Ok(Self::Start),
             "add" => Ok(Self::Add),
             "copy" => Ok(Self::Copy),
+            "sub_span" => Ok(Self::SubSpan),
             "up_span" => Ok(Self::UpSpan),
             "up_requirements" => Ok(Self::UpRequirements),
             "up_init" => Ok(Self::UpInit),
@@ -151,6 +167,7 @@ impl Role {
             Self::Start => None,
             Self::Add => Some(ADD),
             Self::Copy => Some(stage.copy_contract()),
+            Self::SubSpan => Some(SUB_SPAN),
             Self::UpSpan => Some(SPAN),
             Self::UpRequirements => Some(UP_REQUIREMENTS),
             Self::UpInit => Some(UP_INIT),
@@ -170,6 +187,7 @@ impl Role {
             Self::Start => "start",
             Self::Add => "add",
             Self::Copy => "copy",
+            Self::SubSpan => "sub_span",
             Self::UpSpan => "up_span",
             Self::UpRequirements => "up_requirements",
             Self::UpInit => "up_init",
@@ -250,6 +268,20 @@ pub fn machine_profiles(stage: Stage) -> [(Target, &'static str, &'static str, &
                 "wasm-core-p1-stream-v1",
                 "wasm32-p1-stream-signatures-v1",
                 "wasm-module-p1-stream-v1",
+            ),
+        ],
+        Stage::P3Sub => [
+            (
+                Target::Native,
+                "amd64-p3-sub-v1",
+                "sysv-amd64-linux-entry-v1",
+                "elf64-fixed-rx-v1",
+            ),
+            (
+                Target::Wasm,
+                "wasm-core-p3-sub-v1",
+                "wasm32-p3-sub-signatures-v1",
+                "wasm-module-p3-sub-v1",
             ),
         ],
     }

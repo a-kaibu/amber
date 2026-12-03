@@ -97,6 +97,17 @@ python3 tests/p1_parts.py \
 
 P1 の配布ゲートには、状態付きストリームの `requirements`、`init`、`step`、`reset` とその証明・実行記録が必要。P2、ワークスペース、計測の実行方法は後述。
 
+## P3 Sub の行スライス
+
+`examples/p3-sub.amber` は PNG Sub を bytes-per-pixel 1 の行スパンだけに限定した縦断例である。`sub_span(output, input, len)` は `len` を 0〜64 として `output[i] = input[0] + … + input[i] (mod 256)` を満たし、64バイトの物理モデル内で `len` 以降の出力を保存する。実装は前の出力バイトを使う再帰でよいが、証拠の義務は複数アトムの閉形式アフィン和である。未初期化の出力バイトの読取りは反証される。ストリーム状態、チャンク、CRC、他のフィルター、外部リンクはこのスライスの範囲外である。
+
+```sh
+python3 tests/p3_sub.py \
+  --tool target/release/amber-machine \
+  --prover target/release/amber-prover \
+  --node "$(command -v node)" --out target/p3-sub
+```
+
 
 ### ストリームの参照仕様
 

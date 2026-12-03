@@ -21,6 +21,11 @@ with elf.open("rb") as file:
 assert address != C.c_void_p(-1).value
 add = C.CFUNCTYPE(C.c_uint64, C.c_uint64, C.c_uint64)(address + layout["add"][0])
 copy = C.CFUNCTYPE(None, C.c_void_p, C.c_void_p, C.c_uint64)(address + layout["copy"][0])
+sub = (
+    C.CFUNCTYPE(None, C.c_void_p, C.c_void_p, C.c_uint64)(address + layout["sub_span"][0])
+    if "sub_span" in layout
+    else None
+)
 
 
 def guarded(n, content, end):
@@ -48,6 +53,7 @@ def restored(base, width, content):
 def run_buffer(case):
     n = case["len"]
     is_up = case["input"] == "up"
+    is_sub = case["input"] == "sub"
     source = case["filtered"] if is_up else case["source"]
     output = case["prior_output"]
     regions = []
@@ -70,6 +76,11 @@ def run_buffer(case):
             if n == 0:
                 fn(None, None, None, n)
             result = {"previous": restored(prev, prev_width, previous)}
+        elif is_sub:
+            sub(dst, src, n)
+            if n == 0:
+                sub(None, None, n)
+            result = {}
         else:
             copy(dst, src, n)
             if n == 0:

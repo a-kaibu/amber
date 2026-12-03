@@ -142,6 +142,8 @@ fn decode(bytes: &[u8], start: usize, end: usize, role: Role, sse2: bool) -> Ans
         let (op, size) = match b {
             [0x48, 0x89, 0xf8, ..] => (Op::Mov(Reg::A, Reg::D), 3),
             [0x48, 0x89, 0xc7, ..] => (Op::Mov(Reg::D, Reg::A), 3),
+            [0x48, 0x89, 0xfa, ..] => (Op::Mov(Reg::N, Reg::D), 3),
+            [0x48, 0x89, 0xd1, ..] => (Op::Mov(Reg::C, Reg::N), 3),
             [0x48, 0x01, 0xf0, ..] => (Op::Add, 3),
             [0x48, 0x29, 0xf0, ..] => (Op::Sub, 3),
             [0x48, 0x85, 0xd2, ..] => (Op::Test(Reg::N), 3),
@@ -289,6 +291,8 @@ fn instruction(text: &str, role: Role, sse2: bool) -> Answer<Encoded<'_>> {
     let bytes: &[u8] = match text {
         "mov rax, rdi" => &[0x48, 0x89, 0xf8],
         "mov rdi, rax" => &[0x48, 0x89, 0xc7],
+        "mov rdx, rdi" => &[0x48, 0x89, 0xfa],
+        "mov rcx, rdx" => &[0x48, 0x89, 0xd1],
         "add rax, rsi" => &[0x48, 0x01, 0xf0],
         "sub rax, rsi" => &[0x48, 0x29, 0xf0],
         "test rdx, rdx" => &[0x48, 0x85, 0xd2],

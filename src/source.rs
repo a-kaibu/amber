@@ -132,6 +132,7 @@ pub(crate) fn contract_definition(id: &str, definition: &str) -> bool {
             | (COPY, "copy-disjoint-0-to-8")
             | (COPY64, "copy-disjoint-0-to-64")
             | (SPAN, "up-add-0-to-64")
+            | (SUB_SPAN, "sub-reconstruct-0-to-64")
             | (COMMIT, "up-add-and-save-0-to-64")
             | (UP_REQUIREMENTS, "up-workspace-requirements")
             | (UP_INIT, "up-initialize")

@@ -401,7 +401,11 @@ impl Diagnostic {
             obligation: id.into(),
             entry: Some(entry),
             offset: Some(offset),
-            length: matches!(entry, Role::Copy | Role::UpSpan | Role::UpCommit).then_some(len),
+            length: matches!(
+                entry,
+                Role::Copy | Role::SubSpan | Role::UpSpan | Role::UpCommit
+            )
+            .then_some(len),
             message: message.into(),
         }
     }
@@ -463,8 +467,9 @@ impl Memory {
     ) -> Run<(Region, usize)> {
         if let Value::Pointer(region, offset) = *addr {
             let allowed = match (role, write, region) {
-                (Role::Copy | Role::UpSpan, true, Region::Output) => true,
-                (Role::Copy | Role::UpSpan, false, Region::Input) => true,
+                (Role::Copy | Role::SubSpan | Role::UpSpan, true, Region::Output) => true,
+                (Role::Copy | Role::SubSpan | Role::UpSpan, false, Region::Input) => true,
+                (Role::SubSpan, false, Region::Output) => true,
                 (Role::UpSpan, false, Region::Previous) => true,
                 _ => false,
             };
@@ -472,6 +477,14 @@ impl Memory {
                 && let Some(index) = offset.checked_add(displacement as usize)
                 && index < self.len
             {
+                if !write && region == Region::Output && !self.initialized[index] {
+                    return Err(self.fault(
+                        "initialization",
+                        role,
+                        pc,
+                        "output byte read before initialization in this execution",
+                    ));
+                }
                 return Ok((region, index));
             }
             return Err(self.fault(
@@ -505,10 +518,10 @@ impl Memory {
 
     fn load(&self, addr: &Value, displacement: u32, role: Role, pc: usize) -> Run<Value> {
         let (region, index) = self.address(addr, false, displacement, role, pc)?;
-        let value = if region == Region::Previous {
-            self.previous[index].clone()
-        } else {
-            self.input[index].clone()
+        let value = match region {
+            Region::Input => self.input[index].clone(),
+            Region::Previous => self.previous[index].clone(),
+            Region::Output => self.output[index].clone(),
         };
         Ok(Value::Byte(value))
     }
@@ -587,8 +600,10 @@ impl Memory {
                 "both verified callees must run before return",
             ));
         }
-        if matches!(role, Role::Copy | Role::UpSpan | Role::UpCommit)
-            && !self.initialized[..self.len].iter().all(|value| *value)
+        if matches!(
+            role,
+            Role::Copy | Role::SubSpan | Role::UpSpan | Role::UpCommit
+        ) && !self.initialized[..self.len].iter().all(|value| *value)
         {
             return Err(self.fault(
                 "initialization",
@@ -607,7 +622,7 @@ fn arguments(role: Role, len: usize) -> Vec<Value> {
     match role {
         Role::Start => Vec::new(),
         Role::Add => vec![W(Word::a()), W(Word::b())],
-        Role::Copy => vec![
+        Role::Copy | Role::SubSpan => vec![
             Pointer(Output, 0),
             Pointer(Input, 0),
             Value::number(len as u64),
@@ -1061,7 +1076,11 @@ fn wasm_run(
                 }
             }
             Call(callee) => {
-                let count = if callee == Role::Copy { 3 } else { 4 };
+                let count = if matches!(callee, Role::Copy | Role::SubSpan) {
+                    3
+                } else {
+                    4
+                };
                 let from = stack
                     .len()
                     .checked_sub(count)
@@ -1191,8 +1210,12 @@ impl Program {
 
     pub fn capacity(&self) -> usize {
         let composite = match self {
-            Self::Native(code) => code.contains_key(&Role::UpCommit),
-            Self::Wasm(code) => code.contains_key(&Role::UpCommit),
+            Self::Native(code) => {
+                code.contains_key(&Role::UpCommit) || code.contains_key(&Role::SubSpan)
+            }
+            Self::Wasm(code) => {
+                code.contains_key(&Role::UpCommit) || code.contains_key(&Role::SubSpan)
+            }
         };
         if composite { CAP } else { Stage::P0.capacity() }
     }
@@ -1208,7 +1231,15 @@ impl Program {
         let mut result = Vec::new();
         // In P1, range checks reject every write beyond len, even when the
         // physical buffer is larger. Such a suffix has no equality solver step.
-        let slots = if capacity == CAP { len } else { capacity };
+        // The Sub span contract is explicitly a physical 64-byte model, so its
+        // untouched suffix is part of the equality obligations.
+        let slots = if role == Role::SubSpan {
+            CAP
+        } else if capacity == CAP {
+            len
+        } else {
+            capacity
+        };
         for at in 0..slots {
             let old_output = Byte::from_region(Region::Output, at);
             let old_previous = Byte::from_region(Region::Previous, at);
@@ -1216,6 +1247,12 @@ impl Program {
                 old_output
             } else if role == Role::Copy {
                 Byte::from_region(Region::Input, at)
+            } else if role == Role::SubSpan {
+                let mut total = Byte::literal(0);
+                for input_at in 0..=at {
+                    total = total.combine(&Byte::from_region(Region::Input, input_at), false);
+                }
+                total
             } else {
                 Byte::from_region(Region::Input, at).combine(&old_previous, false)
             };
@@ -1310,14 +1347,19 @@ impl Program {
                 Word::literal(1),
             )?);
         }
-        let roles: &[Role] = if self.capacity() == CAP {
-            &[Role::Copy, Role::UpSpan, Role::UpCommit]
-        } else {
-            &[Role::Copy]
+        let has_role = |wanted| match self {
+            Self::Native(entries) => entries.contains_key(&wanted),
+            Self::Wasm(entries) => entries.contains_key(&wanted),
         };
+        let mut roles = vec![Role::Copy];
+        for role in [Role::UpSpan, Role::SubSpan, Role::UpCommit] {
+            if has_role(role) {
+                roles.push(role);
+            }
+        }
         // Establish every callee's contract over the complete length domain
         // before including the commit obligations that apply their summaries.
-        for &role in roles {
+        for &role in &roles {
             for n in 0..=self.capacity() {
                 result.extend(self.buffer_claims(role, n, fuel)?.1);
             }
@@ -1393,6 +1435,16 @@ impl Program {
             } => {
                 shape(*len, &[source, prior_output])?;
                 concrete(Role::Copy, *len, source, &[], prior_output)
+                    .map(|value| json!({"output":bytes(&value.memory.output[..cap])}))
+            }
+            Input::Sub {
+                len,
+                source,
+                prior_output,
+            } => {
+                require(cap == CAP, "Sub model requires the 64-byte profile")?;
+                shape(*len, &[source, prior_output])?;
+                concrete(Role::SubSpan, *len, source, &[], prior_output)
                     .map(|value| json!({"output":bytes(&value.memory.output[..cap])}))
             }
             Input::Up {

@@ -13,6 +13,8 @@
 | --- | --- |
 | `mov rax, rdi` | `48 89 f8` |
 | `mov rdi, rax` | `48 89 c7` |
+| `mov rdx, rdi` | `48 89 fa` |
+| `mov rcx, rdx` | `48 89 d1` |
 | `add rax, rsi` | `48 01 f0` |
 | `sub rax, rsi` | `48 29 f0` |
 | `test rdx, rdx` | `48 85 d2` |
