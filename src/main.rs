@@ -23,7 +23,7 @@ use std::{
 };
 
 const LAYOUT_SCHEMA: &str = "amber-machine-layout-v1";
-const PROOF_SCHEMA: &str = "amber-machine-proof-v3";
+const PROOF_SCHEMA: &str = "amber-machine-proof-v4";
 const REPLAY_SCHEMA: &str = "amber-machine-replay-v2";
 
 #[derive(Debug, Clone, Eq, PartialEq, Serialize, Deserialize)]
@@ -424,6 +424,7 @@ fn candidate(artifact: &Path, layout_path: &Path, expected: &Path) -> Answer<Can
 #[serde(deny_unknown_fields)]
 struct Evidence {
     schema: String,
+    evidence_format: String,
     binding: Binding,
     generator: String,
     obligations: Vec<Step>,
@@ -694,7 +695,8 @@ fn verify(
     };
     let proof_exchange = proving.finish();
     match response.decision {
-        Decision::Evidence { steps } => {
+        Decision::Evidence { format, steps } => {
+            evidence::check_format(&format)?;
             let checking = Span::start();
             evidence::check(&problems, &steps)?;
             let proof_check = checking.finish();
@@ -702,6 +704,7 @@ fn verify(
                 output,
                 &Evidence {
                     schema: PROOF_SCHEMA.into(),
+                    evidence_format: format,
                     binding: c.binding.clone(),
                     generator: generator_hash,
                     obligations: steps,
@@ -739,6 +742,7 @@ fn audit(c: &Candidate, proof: &Path, trust: Option<&TrustStore>) -> Answer<usiz
         AttestationRole::Proof,
     )?;
     let proof: Evidence = parse_json(&bytes)?;
+    evidence::check_format(&proof.evidence_format)?;
     require(
         proof.schema == PROOF_SCHEMA && proof.binding == c.binding,
         "proof binding does not match the artifact, layout, contract set or model",
