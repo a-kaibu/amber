@@ -32,6 +32,12 @@ jobs:
             --tool target/release/amber-machine \
             --prover target/release/amber-prover \
             --node "$(command -v node)" --out target/p0-linux
+      - name: Verify issuer authentication for proofs and records
+        run: |
+          python3 tests/attestation.py \
+            --tool target/release/amber-machine \
+            --prover target/release/amber-prover \
+            --out target/attestation
       - uses: actions/upload-artifact@v4
         with:
           name: amber-machine-p0-linux
@@ -40,6 +46,7 @@ jobs:
             target/p0-linux/measurements-and-status.json
             target/p0-linux/negative-results.json
             target/p0-linux/n01.*
+            target/attestation
             examples/contract-set.json
             examples/corpus.json
       - name: Prove and exercise the linked Up filter components

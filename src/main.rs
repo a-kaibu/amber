@@ -1,4 +1,5 @@
 use amber_machine_poc::{
+    attestation::{self, Attestation, SecretKeyFile, TrustStore, VerificationKeyFile},
     common::*,
     elf_component::{self, Format},
     evidence::{self, Decision, Input, Step},
@@ -74,6 +75,8 @@ struct Expect {
     workspace: Option<String>,
     #[serde(default)]
     workspace_tests: Option<String>,
+    #[serde(default)]
+    require_attestation: bool,
 }
 
 #[derive(Debug, Deserialize)]
@@ -276,6 +279,7 @@ struct Candidate {
     layout: Layout,
     binding: Binding,
     program: Program,
+    require_attestation: bool,
 }
 
 fn candidate(artifact: &Path, layout_path: &Path, expected: &Path) -> Answer<Candidate> {
@@ -410,6 +414,7 @@ fn candidate(artifact: &Path, layout_path: &Path, expected: &Path) -> Answer<Can
         layout,
         program,
         binding,
+        require_attestation: lock.require_attestation,
     })
 }
 
@@ -420,6 +425,8 @@ struct Evidence {
     binding: Binding,
     generator: String,
     obligations: Vec<Step>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    attestation: Option<Attestation>,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -430,6 +437,9 @@ struct Replay {
     diagnostic: Diagnostic,
     input: Input,
     fuel: usize,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[allow(dead_code)]
+    attestation: Option<Attestation>,
 }
 
 #[derive(Debug, Serialize)]
@@ -569,12 +579,46 @@ fn suffix(path: &Path, extension: &str) -> PathBuf {
     PathBuf::from(text)
 }
 
+fn check_attestation(
+    bytes: &[u8],
+    trust: Option<&TrustStore>,
+    required: bool,
+    what: &str,
+) -> Answer<()> {
+    if let Some(trust) = trust {
+        attestation::verify_document(bytes, trust)
+            .map_err(|error| format!("{what} attestation: {error}"))?;
+    } else {
+        require(!required, format!("{what} requires a trusted attestation"))?;
+    }
+    Ok(())
+}
+
+fn sign_file(path: &Path, secret: Option<&SecretKeyFile>) -> Answer<()> {
+    if let Some(secret) = secret {
+        let signed = attestation::sign_document(&read(path)?, secret)?;
+        fs::write(path, signed).map_err(|e| format!("{}: {e}", path.display()))?;
+    }
+    Ok(())
+}
+
+fn load_secret(path: &Path) -> Answer<SecretKeyFile> {
+    parse_json(&read(path)?)
+}
+
+fn load_trust(path: &Path) -> Answer<TrustStore> {
+    let trust: TrustStore = parse_json(&read(path)?)?;
+    attestation::validate_trust(&trust)?;
+    Ok(trust)
+}
+
 fn record(
     c: &Candidate,
     output: &Path,
     diagnostic: Diagnostic,
     input: Input,
     fuel: usize,
+    signer: Option<&SecretKeyFile>,
 ) -> Answer<Report> {
     let report = Replay {
         schema: REPLAY_SCHEMA.into(),
@@ -582,9 +626,11 @@ fn record(
         diagnostic: diagnostic.clone(),
         input,
         fuel,
+        attestation: None,
     };
     let path = suffix(output, ".replay.json");
     write_json(&path, &report)?;
+    sign_file(&path, signer)?;
     let mut result = Report::failure(diagnostic);
     result.detail = Some(json!({"replay":path}));
     Ok(result)
@@ -597,6 +643,7 @@ fn verify(
     fuel: usize,
     timeout: Duration,
     decode: Sample,
+    signer: Option<&SecretKeyFile>,
 ) -> Answer<Report> {
     let generating = Span::start();
     let problems = match c.program.derive(fuel) {
@@ -623,7 +670,7 @@ fn verify(
                 if let Some(input) = input
                     && matches!(c.program.model_input(&input, fuel), Ok(Err(ref actual)) if *actual == d)
                 {
-                    return record(c, output, d, input, fuel);
+                    return record(c, output, d, input, fuel, signer);
                 }
             }
             return Ok(Report::failure(d));
@@ -651,8 +698,10 @@ fn verify(
                     binding: c.binding.clone(),
                     generator: generator_hash,
                     obligations: steps,
+                    attestation: None,
                 },
             )?;
+            sign_file(output, signer)?;
             Ok(Report::success(
                 Status::Verified,
                 "not_run",
@@ -668,13 +717,15 @@ fn verify(
             c.program
                 .model_input(&input, fuel)?
                 .map_err(|d| d.message)?;
-            record(c, output, error, input, fuel)
+            record(c, output, error, input, fuel, signer)
         }
     }
 }
 
-fn audit(c: &Candidate, proof: &Path) -> Answer<usize> {
-    let proof: Evidence = parse_json(&read(proof)?)?;
+fn audit(c: &Candidate, proof: &Path, trust: Option<&TrustStore>) -> Answer<usize> {
+    let bytes = read(proof)?;
+    check_attestation(&bytes, trust, c.require_attestation, "proof")?;
+    let proof: Evidence = parse_json(&bytes)?;
     require(
         proof.schema == PROOF_SCHEMA && proof.binding == c.binding,
         "proof binding does not match the artifact, layout, contract set or model",
@@ -688,8 +739,15 @@ fn audit(c: &Candidate, proof: &Path) -> Answer<usize> {
     Ok(obligations.len())
 }
 
-fn replay(c: &Candidate, record: &Path) -> Answer<Report> {
-    let record: Replay = parse_json(&read(record)?)?;
+fn replay(c: &Candidate, record: &Path, trust: Option<&TrustStore>) -> Answer<Report> {
+    let bytes = read(record)?;
+    check_attestation(
+        &bytes,
+        trust,
+        c.require_attestation,
+        "counterexample record",
+    )?;
+    let record: Replay = parse_json(&bytes)?;
     require(
         record.schema == REPLAY_SCHEMA
             && record.binding == c.binding
@@ -737,6 +795,9 @@ struct Receipt {
     cases: usize,
     #[serde(default)]
     stream: Option<StreamReceipt>,
+    #[serde(default)]
+    #[allow(dead_code)]
+    attestation: Option<Attestation>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -790,8 +851,17 @@ fn artifact_filename(stage: Stage, target: Target) -> &'static str {
     }
 }
 
-fn gate(directory: &Path, expected: &Path, corpus: &Path) -> Answer<Report> {
+fn gate(
+    directory: &Path,
+    expected: &Path,
+    corpus: &Path,
+    trust: Option<&TrustStore>,
+) -> Answer<Report> {
     let policy = expect(&read(expected)?)?;
+    require(
+        !policy.require_attestation || trust.is_some(),
+        "release policy requires a trusted attestation store",
+    )?;
     let release = policy.release_policy();
     require(
         matches!(policy.stage, Stage::P0 | Stage::P1Stream | Stage::P2Stream),
@@ -822,10 +892,17 @@ fn gate(directory: &Path, expected: &Path, corpus: &Path) -> Answer<Report> {
             c.layout.target == target && c.layout.format.is_none(),
             "artifact target or format does not match release entry",
         )?;
-        let count = audit(&c, &suffix(&file, ".proof.json"))?;
+        let count = audit(&c, &suffix(&file, ".proof.json"), trust)?;
         let mut model_trace = None;
         for (tag, runner) in [("model", "amber-model"), ("engine", engine.as_str())] {
-            let receipt: Receipt = parse_json(&read(&suffix(&file, &format!(".{tag}.json")))?)?;
+            let receipt_bytes = read(&suffix(&file, &format!(".{tag}.json")))?;
+            check_attestation(
+                &receipt_bytes,
+                trust,
+                policy.require_attestation,
+                &format!("{runner} receipt"),
+            )?;
+            let receipt: Receipt = parse_json(&receipt_bytes)?;
             require(
                 receipt.schema == "amber-machine-test-v1"
                     && receipt.artifact == c.binding.artifact
@@ -865,6 +942,8 @@ fn gate(directory: &Path, expected: &Path, corpus: &Path) -> Answer<Report> {
             &release.engines,
             seal,
             plan,
+            trust,
+            policy.require_attestation,
         )?;
     }
     if !release.ffi_runners.is_empty() {
@@ -880,6 +959,8 @@ fn gate(directory: &Path, expected: &Path, corpus: &Path) -> Answer<Report> {
             cases,
             operations,
             digest,
+            trust,
+            policy.require_attestation,
         )?;
         return Ok(Report::success(
             Status::Verified,
@@ -897,12 +978,21 @@ fn gate_workspace_tests(
     engines: &BTreeMap<Target, String>,
     workspace: &str,
     plan: &str,
+    trust: Option<&TrustStore>,
+    require_attestation: bool,
 ) -> Answer<()> {
     let expected = digest(&read(lock)?);
     let mut model = None;
     for kind in ["model", "engine"] {
         let path = directory.join(format!("workspace-tests.{kind}.json"));
-        let result: WorkspaceTests = parse_json(&read(&path)?)?;
+        let bytes = read(&path)?;
+        check_attestation(
+            &bytes,
+            trust,
+            require_attestation,
+            &format!("workspace {kind} test receipt"),
+        )?;
+        let result: WorkspaceTests = parse_json(&bytes)?;
         require(
             result.schema == format!("amber-workspace-{kind}-tests-v1")
                 && result.workspace == workspace
@@ -970,6 +1060,9 @@ struct FfiReceipt {
     cases: usize,
     test: String,
     runner_ms: f64,
+    #[serde(default)]
+    #[allow(dead_code)]
+    attestation: Option<Attestation>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -984,6 +1077,9 @@ struct NativeComponentReceipt {
     environment: String,
     cases: usize,
     test: String,
+    #[serde(default)]
+    #[allow(dead_code)]
+    attestation: Option<Attestation>,
 }
 
 fn check_native_component(
@@ -993,8 +1089,17 @@ fn check_native_component(
     cases: usize,
     operations: &str,
     public_trace: &str,
+    trust: Option<&TrustStore>,
+    require_attestation: bool,
 ) -> Answer<()> {
-    let result: NativeComponentReceipt = parse_json(&read(&suffix(file, ".native.json"))?)?;
+    let bytes = read(&suffix(file, ".native.json"))?;
+    check_attestation(
+        &bytes,
+        trust,
+        require_attestation,
+        "native component receipt",
+    )?;
+    let result: NativeComponentReceipt = parse_json(&bytes)?;
     let bytes = read(&suffix(file, ".native.trace.json"))?;
     let trace: Value = parse_json(&bytes)?;
     let rows = trace
@@ -1073,6 +1178,8 @@ fn gate_ffi(
     cases: usize,
     operations: &str,
     trace: Option<&str>,
+    trust: Option<&TrustStore>,
+    require_attestation: bool,
 ) -> Answer<Value> {
     let mut verified = BTreeMap::new();
     for (&format, runners) in formats {
@@ -1088,16 +1195,31 @@ fn gate_ffi(
             c.layout.format == Some(format),
             "incorrect FFI release artifact format",
         )?;
-        let count = audit(&c, &proof)?;
+        let count = audit(&c, &proof, trust)?;
         let proof_digest = digest(&read(&proof)?);
         for runner in runners {
             let trace = trace.ok_or("FFI runners require an approved C ABI trace")?;
             if runner == "guarded-native" {
-                check_native_component(&file, &c, &proof_digest, cases, operations, trace)?;
+                check_native_component(
+                    &file,
+                    &c,
+                    &proof_digest,
+                    cases,
+                    operations,
+                    trace,
+                    trust,
+                    require_attestation,
+                )?;
                 continue;
             }
-            let result: FfiReceipt =
-                parse_json(&read(&suffix(&file, &format!(".{runner}.json")))?)?;
+            let receipt_bytes = read(&suffix(&file, &format!(".{runner}.json")))?;
+            check_attestation(
+                &receipt_bytes,
+                trust,
+                require_attestation,
+                &format!("{runner} FFI receipt"),
+            )?;
+            let result: FfiReceipt = parse_json(&receipt_bytes)?;
             let actual_trace = read(&suffix(&file, &format!(".{runner}.trace")))?;
             require(
                 result.schema == "amber-ffi-receipt-v1"
@@ -1140,6 +1262,8 @@ struct WorkspaceTests {
     plan: String,
     expected_contract_set: String,
     targets: BTreeMap<Target, WorkspaceTargetTests>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    attestation: Option<Attestation>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -1152,7 +1276,13 @@ struct WorkspaceTargetTests {
     cases: BTreeMap<String, usize>,
 }
 
-fn model_workspace_tests(manifest: &Path, directory: &Path, lock: &Path) -> Answer<Report> {
+fn model_workspace_tests(
+    manifest: &Path,
+    directory: &Path,
+    lock: &Path,
+    trust: Option<&TrustStore>,
+    signer: Option<&SecretKeyFile>,
+) -> Answer<Report> {
     let loaded = workspace::load(manifest)?;
     let seal = loaded
         .seal
@@ -1182,7 +1312,7 @@ fn model_workspace_tests(manifest: &Path, directory: &Path, lock: &Path) -> Answ
                 && c.layout.format.is_none(),
             "test artifact was not built from this workspace lock and target",
         )?;
-        audit(&c, &proof)?;
+        audit(&c, &proof, trust)?;
         let mut cases = BTreeMap::new();
         for test in &loaded.tests {
             let count = workspace_test::run(&c.program, test, &loaded.corpus(test)?)?;
@@ -1210,8 +1340,11 @@ fn model_workspace_tests(manifest: &Path, directory: &Path, lock: &Path) -> Answ
         plan,
         expected_contract_set: expected_lock,
         targets,
+        attestation: None,
     };
-    write_json(&directory.join("workspace-tests.model.json"), &receipt)?;
+    let receipt_path = directory.join("workspace-tests.model.json");
+    write_json(&receipt_path, &receipt)?;
+    sign_file(&receipt_path, signer)?;
     let report = serde_json::to_value(receipt).map_err(|e| e.to_string())?;
     Ok(Report::success(Status::Verified, "passed", report))
 }
@@ -1219,6 +1352,42 @@ fn model_workspace_tests(manifest: &Path, directory: &Path, lock: &Path) -> Answ
 fn run(args: &[String]) -> Answer<Report> {
     let path = |s: &str| PathBuf::from(s);
     match args {
+        [mode, secret, public] if mode == "keygen" => {
+            let (secret_key, verification_key) = attestation::generate()?;
+            write_json(&path(secret), &secret_key)?;
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                fs::set_permissions(&path(secret), fs::Permissions::from_mode(0o600))
+                    .map_err(|e| e.to_string())?;
+            }
+            write_json(&path(public), &verification_key)?;
+            Ok(Report::success(Status::Unknown, "not_run", json!({
+                "key_id": verification_key.key_id,
+                "public_key": verification_key.public_key,
+                "algorithm": verification_key.algorithm
+            })))
+        }
+        [mode, input, secret, output] if mode == "sign" => {
+            let secret = load_secret(&path(secret))?;
+            let input_path = path(input);
+            let signed = attestation::sign_document(&read(&input_path)?, &secret)?;
+            fs::write(&path(output), signed).map_err(|e| e.to_string())?;
+            Ok(Report::success(Status::Unknown, "not_run", json!({"signed":true})))
+        }
+        [mode, output, keys @ ..] if mode == "trust" && !keys.is_empty() => {
+            let keys: Answer<Vec<VerificationKeyFile>> = keys
+                .iter()
+                .map(|key| parse_json(&read(&path(key))?))
+                .collect();
+            let store = TrustStore {
+                schema: attestation::TRUST_SCHEMA.into(),
+                keys: keys?,
+            };
+            attestation::validate_trust(&store)?;
+            write_json(&path(output), &store)?;
+            Ok(Report::success(Status::Unknown, "not_run", json!({"keys":store.keys.len()})))
+        }
         [mode, file] if mode == "oracle-up" => {
             let operations = parse_json(&read(Path::new(file))?)?;
             let trace = serde_json::to_value(up::trace(operations)?).map_err(|error| error.to_string())?;
@@ -1235,7 +1404,26 @@ fn run(args: &[String]) -> Answer<Report> {
             require(input.seal.is_some(), "test-plan requires a local workspace")?;
             Ok(Report::success(Status::Unknown, "not_run", json!({"workspace": input.seal, "tests": input.tests})))
         }
-        [mode, file, directory, lock] if mode == "test" => model_workspace_tests(&path(file), &path(directory), &path(lock)),
+        [mode, file, directory, lock, options @ ..] if mode == "test" => {
+            let mut trust_path = None;
+            let mut signer_path = None;
+            for option in options.chunks(2) {
+                match option {
+                    [flag, value] if flag == "--trust" => trust_path = Some(path(value)),
+                    [flag, value] if flag == "--sign-key" => signer_path = Some(path(value)),
+                    _ => return Err("unknown test option".into()),
+                }
+            }
+            let trust = trust_path.as_deref().map(load_trust).transpose()?;
+            let signer = signer_path.as_deref().map(load_secret).transpose()?;
+            model_workspace_tests(
+                &path(file),
+                &path(directory),
+                &path(lock),
+                trust.as_ref(),
+                signer.as_ref(),
+            )
+        }
         [mode, ..] if mode == "get" => Ok(Report::failure(Diagnostic::error(Status::Unsupported,
             "network-package", "network package retrieval is outside the local workspace profile"))),
         [mode, file] if mode == "check" => {
@@ -1310,14 +1498,20 @@ fn run(args: &[String]) -> Answer<Report> {
             let mut fuel = FUEL;
             let mut millis = 10_000;
             let mut reuse = false;
+            let mut trust_path = None;
+            let mut signer_path = None;
             for option in options.chunks(2) {
                 match option {
                     [flag, value] if flag == "--fuel" => fuel = value.parse::<usize>().map_err(|_| "invalid fuel")?,
                     [flag, value] if flag == "--timeout-ms" => millis = value.parse::<u64>().map_err(|_| "invalid timeout")?,
                     [flag, value] if flag == "--reuse" => reuse = value.parse::<bool>().map_err(|_| "invalid reuse option")?,
+                    [flag, value] if flag == "--trust" => trust_path = Some(path(value)),
+                    [flag, value] if flag == "--sign-key" => signer_path = Some(path(value)),
                     _ => return Err("unknown verify option".into()),
                 }
             }
+            let trust = trust_path.as_deref().map(load_trust).transpose()?;
+            let signer = signer_path.as_deref().map(load_secret).transpose()?;
             require(fuel <= FUEL && millis <= 60_000, "verification resource limit exceeds the supported maximum")?;
             let decoding = Span::start();
             let c = match candidate(&path(file), &path(layout), &path(lock)) {
@@ -1328,21 +1522,37 @@ fn run(args: &[String]) -> Answer<Report> {
             if reuse {
                 require(fuel == FUEL, "proof reuse requires the full verification profile")?;
                 let checking = Span::start();
-                if let Ok(obligations) = audit(&c, &path(proof)) {
+                if let Ok(obligations) = audit(&c, &path(proof), trust.as_ref()) {
                     return Ok(Report::success(Status::Verified, "not_run", json!({
                         "obligations": obligations, "binding": c.binding, "cache_hit": true,
                         "phases": {"decode":decode, "audit":checking.finish()}
                     })));
                 }
             }
-            verify(&c, &path(generator), &path(proof), fuel, Duration::from_millis(millis), decode)
+            verify(
+                &c,
+                &path(generator),
+                &path(proof),
+                fuel,
+                Duration::from_millis(millis),
+                decode,
+                signer.as_ref(),
+            )
         }
-        [mode, file, layout, lock, proof] if mode == "audit" => {
+        [mode, file, layout, lock, proof, options @ ..] if mode == "audit" => {
+            let mut trust_path = None;
+            for option in options.chunks(2) {
+                match option {
+                    [flag, value] if flag == "--trust" => trust_path = Some(path(value)),
+                    _ => return Err("unknown audit option".into()),
+                }
+            }
+            let trust = trust_path.as_deref().map(load_trust).transpose()?;
             let decoding = Span::start();
             let c = candidate(&path(file), &path(layout), &path(lock))?;
             let decode = decoding.finish();
             let checking = Span::start();
-            let obligations = audit(&c, &path(proof))?;
+            let obligations = audit(&c, &path(proof), trust.as_ref())?;
             let audit = checking.finish();
             Ok(Report::success(Status::Verified, "not_run", json!({"obligations":obligations,
                 "binding":c.binding,"audit_ms":decode.milliseconds+audit.milliseconds,
@@ -1357,11 +1567,33 @@ fn run(args: &[String]) -> Answer<Report> {
         [mode, file, layout, lock, input] if mode == "model" => {
             model(&candidate(&path(file), &path(layout), &path(lock))?, &path(input))
         }
-        [mode, file, layout, lock, input] if mode == "replay" => {
-            replay(&candidate(&path(file), &path(layout), &path(lock))?, &path(input))
+        [mode, file, layout, lock, input, options @ ..] if mode == "replay" => {
+            let mut trust_path = None;
+            for option in options.chunks(2) {
+                match option {
+                    [flag, value] if flag == "--trust" => trust_path = Some(path(value)),
+                    _ => return Err("unknown replay option".into()),
+                }
+            }
+            let trust = trust_path.as_deref().map(load_trust).transpose()?;
+            replay(
+                &candidate(&path(file), &path(layout), &path(lock))?,
+                &path(input),
+                trust.as_ref(),
+            )
         }
-        [mode, directory, lock, corpus] if mode == "gate" => gate(&path(directory), &path(lock), &path(corpus)),
-        _ => Err("usage: lock WORKSPACE | test-plan WORKSPACE | test WORKSPACE ARTIFACT_DIR LOCK | oracle-up OPERATIONS | check SOURCE | build SOURCE TARGET OUTPUT | build-lib SOURCE shared|static OUTPUT | attach-static HOST ARCHIVE ARCHIVE_LAYOUT LOCK OUTPUT_LAYOUT | verify ARTIFACT LAYOUT LOCK GENERATOR PROOF [--fuel N] [--timeout-ms N] [--reuse true|false] | audit ARTIFACT LAYOUT LOCK PROOF | model ARTIFACT LAYOUT LOCK INPUT | model-up ARTIFACT LAYOUT LOCK OPERATIONS | replay ARTIFACT LAYOUT LOCK RECORD | gate ARTIFACT_DIR LOCK CORPUS".into()),
+        [mode, directory, lock, corpus, options @ ..] if mode == "gate" => {
+            let mut trust_path = None;
+            for option in options.chunks(2) {
+                match option {
+                    [flag, value] if flag == "--trust" => trust_path = Some(path(value)),
+                    _ => return Err("unknown gate option".into()),
+                }
+            }
+            let trust = trust_path.as_deref().map(load_trust).transpose()?;
+            gate(&path(directory), &path(lock), &path(corpus), trust.as_ref())
+        }
+        _ => Err("usage: keygen SECRET_KEY PUBLIC_KEY | sign INPUT SECRET_KEY OUTPUT | trust OUTPUT PUBLIC_KEY... | lock WORKSPACE | test-plan WORKSPACE | test WORKSPACE ARTIFACT_DIR LOCK [--trust TRUST] [--sign-key SECRET_KEY] | oracle-up OPERATIONS | check SOURCE | build SOURCE TARGET OUTPUT | build-lib SOURCE shared|static OUTPUT | attach-static HOST ARCHIVE ARCHIVE_LAYOUT LOCK OUTPUT_LAYOUT | verify ARTIFACT LAYOUT LOCK GENERATOR PROOF [--fuel N] [--timeout-ms N] [--reuse true|false] [--trust TRUST] [--sign-key SECRET_KEY] | audit ARTIFACT LAYOUT LOCK PROOF [--trust TRUST] | model ARTIFACT LAYOUT LOCK INPUT | model-up ARTIFACT LAYOUT LOCK OPERATIONS | replay ARTIFACT LAYOUT LOCK RECORD [--trust TRUST] | gate ARTIFACT_DIR LOCK CORPUS [--trust TRUST]".into()),
     }
 }
 

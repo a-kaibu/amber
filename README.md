@@ -33,14 +33,23 @@ python3 tests/p0.py \
 ```text
 amber-machine check SOURCE
 amber-machine build SOURCE TARGET OUTPUT
-amber-machine verify ARTIFACT LAYOUT LOCK GENERATOR PROOF [--fuel N] [--timeout-ms N]
-amber-machine audit ARTIFACT LAYOUT LOCK PROOF
+amber-machine verify ARTIFACT LAYOUT LOCK GENERATOR PROOF [--fuel N] [--timeout-ms N] [--trust TRUST] [--sign-key SECRET_KEY]
+amber-machine audit ARTIFACT LAYOUT LOCK PROOF [--trust TRUST]
 amber-machine model ARTIFACT LAYOUT LOCK INPUT
-amber-machine replay ARTIFACT LAYOUT LOCK RECORD
-amber-machine gate ARTIFACT_DIR LOCK CORPUS
+amber-machine replay ARTIFACT LAYOUT LOCK RECORD [--trust TRUST]
+amber-machine gate ARTIFACT_DIR LOCK CORPUS [--trust TRUST]
+amber-machine keygen SECRET_KEY PUBLIC_KEY
+amber-machine sign INPUT SECRET_KEY OUTPUT
+amber-machine trust OUTPUT PUBLIC_KEY...
 ```
 
 `build` は候補と `.layout.json` を出力する。承認する契約とターゲットは別入力の `examples/contract-set.json` で選ぶ。`verify` は独立したプロセスで `amber-prover` を起動する。`audit` は候補を読んで義務を再導出し、証拠を自分で検査する。Go、LLVM のプログラム向けコード生成、外部リンカー、外部ソルバーは通常の符号化・リンクと監査の経路に含まれない。
+
+### 証拠と実行記録の発行者認証
+
+`keygen` は Ed25519 の発行者鍵と検証鍵を出力し、`trust` は1個以上の検証鍵から信頼集合を作る。`sign` は任意の JSON 記録を正規化して署名し、最上位に `attestation` を追加する。`verify ... --sign-key` は証拠または反例記録へ発行者署名を付ける。`audit`、`replay`、`test`、`gate` に `--trust` を渡すと、証拠・反例記録・モデル/エンジン/FFI/ワークスペース試験記録に信頼済み発行者の署名があることを先に検査する。署名は JSON の正規形に対するもので、インデントやオブジェクトキー順の差だけでは無効にならない。
+
+署名は後方互換のため既定では任意だが、契約セットに `"require_attestation": true` を置くと、対応するポリシーに結び付く監査・再生・ゲートでは `--trust` が必須になる。信頼集合を渡した場合は署名の省略、別鍵、本文改変を拒否する。秘密鍵は署名側だけに置き、信頼集合には公開鍵だけを入れる。
 
 `replay` は記録した入口、長さ、入力バッファー、初期状態を使ってモデル上で命令を実行する。契約違反の値が確認できるか、同じ命令位置で同じ実行時の違反に到達した場合に `model_replayed: true` を返す。具体的な入力で再現できない診断には反例ファイルを出力しない。
 
@@ -56,7 +65,7 @@ amber-machine gate ARTIFACT_DIR LOCK CORPUS
 
 証拠形式は有限の P0 義務向けに選んだ。加算は mod 2⁶⁴ のアフィン式、コピーは記号バイトを用いる。別プロセスが差分ゼロの係数または一致するバイトを証拠として返し、独立検査は最終バイト列から再生成した義務に対して各規則を照合する。加算を減算に置き換えた場合は新しい成果物の digest に結び付く反例を保存し、モデルと各実行環境で再生できる。一般のビットベクトルや SMT/LRAT は対象外。Up の有限長の証拠と帰納ステップは後述。
 
-信頼基盤にはデコーダー、Wasm 部分集合の型検査、ELF ローダーの解釈、命令モデル、義務生成、証拠規則の検査が含まれる。実行テストの記録は、信頼したドライバーが作った内容としてゲートが扱う。コーパスは承認済み契約セットが digest で固定する。記録の署名や外部発行者の検証は未実装。
+信頼基盤にはデコーダー、Wasm 部分集合の型検査、ELF ローダーの解釈、命令モデル、義務生成、証拠規則の検査が含まれる。コーパスは承認済み契約セットが digest で固定する。証拠と実行記録は Ed25519 の発行者署名を検査できる。署名の検査に使う公開鍵集合そのものは信頼入力であり、契約セットで `require_attestation` を有効にした場合は信頼集合なしの監査とゲートを拒否する。
 
 ## P0 の命令とロードの部分集合
 
@@ -112,7 +121,7 @@ workspace の表現は 88 バイト、8 バイトアラインメントとした�
 
 `model-up ARTIFACT LAYOUT LOCK OPERATIONS.json` は復号した命令を対象に、その操作列の物理 workspace と公開結果を出す。`tests/p1_stream.py --tool TOOL --prover PROVER --node NODE --out DIR` はモデル、実際の Linux ELF と Wasm、逐次参照仕様を照合する。幅の境界、複数の分割方法、呼出し先・状態表現・初期化・保存レジスター・出力範囲の変異も試験する。
 
-`amber-machine gate DIR p1-stream-contract-set.json p1-stream-corpus.json` は両成果物の証明を再監査し、各モデルと実行環境が作成した操作列とトレースの digest を照合する。操作列は契約セットに含まれ、実行記録の作成者は信頼された試験ドライバーとする。Linux を実行していない出力ではゲートは通らない。
+`amber-machine gate DIR p1-stream-contract-set.json p1-stream-corpus.json` は両成果物の証明を再監査し、各モデルと実行環境が作成した操作列とトレースの digest を照合する。操作列は契約セットに含まれる。`--trust` を渡した場合は各記録の発行者署名も検査する。Linux を実行していない出力ではゲートは通らない。
 
 ### SSE2 の行処理部品
 

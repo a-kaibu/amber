@@ -17,6 +17,7 @@ python3 tests/p1_parts.py --simd --tool "$D/amber-machine" --prover "$D/amber-pr
 python3 tests/p1_stream.py --workspace --simd --tool "$D/amber-machine" --prover "$D/amber-prover" --node "$(command -v node)" --out "$O/p2"
 python3 tests/workspace_runner.py --regressions --tool "$D/amber-machine" --prover "$D/amber-prover" --node "$(command -v node)" --out "$O/p2"
 python3 tests/p2_ffi.py --workspace --release --tool "$D/amber-machine" --prover "$D/amber-prover" --cxx "$(command -v g++)" --go "$(command -v go)" --out "$O/p2"
+python3 tests/attestation.py --tool "$D/amber-machine" --prover "$D/amber-prover" --out "$O/attestation"
 ```
 
 ゲートのポリシーは P0 が `examples/contract-set.json`、P1 が `examples/p1-stream-contract-set.json`、P2 のワークスペースが `examples/workspace/p2.contract-set.json`。CI は候補、レイアウト、証拠、入力・出力の digest を含む実行記録、反例、計測レポートを保存する。Windows の再監査では、Linux の記録を候補と同じディレクトリに置いて `gate` を実行する。Windows 自身で Linux 実行が済んだという記録は生成しない。
@@ -57,6 +58,7 @@ P2 のワークスペース宣言から追加で13ケースを発見し、各タ
 | N12 | Wasm のリニアメモリ内で論理領域を越える | ページ内でも領域外アクセス |
 | N13 | 未対応 opcode、未知の対象モデル、同名の別パッケージの非公開実装を指定 | 未対応または解決違反 |
 | N14 | タイムアウト、生成器エラー、未実行・改変済みの試験記録 | 証拠または配布ゲートが未成立 |
+| N15 | 証拠署名の省略、別鍵、署名後の本文改変、必須ポリシーでの信頼集合省略 | Ed25519 の発行者認証または契約セットの必須条件が未成立 |
 
 N01 の記録を再生するには、変異後の成果物・そのレイアウト・対応する契約セット・`.replay.json` を同じ順で `amber-machine replay` に渡す。安全でない範囲外アクセスの変異はモデルに渡し、実機の成功記録は作らない。
 
@@ -88,6 +90,6 @@ SSE2 の効果は16バイト未満では現れない。復元ループだけを�
 
 ## 方針と限界
 
-検証の信頼基盤は、対象の復号と型検査、領域・ABI・ロード条件、状態表現、記号演算、状態遷移とランクの規則、証拠検査器。検査器は最終バイト列から義務を再構築する。P0 の代数証拠と Up の専用状態遷移証拠を採用し、一般の SMT/LRAT には依存しない。試験の発行者は CI の信頼済みドライバー。証拠と試験記録の結び付きは digest を照合し、発行者署名はこの PoC の対象外。
+検証の信頼基盤は、対象の復号と型検査、領域・ABI・ロード条件、状態表現、記号演算、状態遷移とランクの規則、証拠検査器。検査器は最終バイト列から義務を再構築する。P0 の代数証拠と Up の専用状態遷移証拠を採用し、一般の SMT/LRAT には依存しない。証拠と試験記録の結び付きは digest を照合する。加えて、証拠・反例記録・実行/FFI/ワークスペース試験記録は Ed25519 の発行者署名を検査できる。署名検証に使う公開鍵集合は信頼入力であり、既定では署名は任意、契約セットの `require_attestation` を有効にした場合は `--trust` が必須になる。
 
 対応命令と未対応範囲は [ISA.md](ISA.md) を参照。WASI、完全な PNG、別の ISA、汎用の外部リンカー再配置、ネットワーク取得は指示書の後続範囲。限定 PNG へ進むには、各 chunk の境界と CRC、展開処理、他フィルターの契約を追加し、領域・状態を実際の部品呼出しへ接続する。別 ISA には命令意味と ABI と成果物ローダーが必要。証明サイズとプロセス間転送量が今後の規模の制約になる。

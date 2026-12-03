@@ -1,3 +1,4 @@
+pub mod attestation;
 pub mod common;
 pub mod elf_component;
 pub mod evidence;
