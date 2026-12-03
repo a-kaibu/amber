@@ -403,7 +403,7 @@ impl Diagnostic {
             offset: Some(offset),
             length: matches!(
                 entry,
-                Role::Copy | Role::SubSpan | Role::UpSpan | Role::UpCommit
+                Role::Copy | Role::SubSpan | Role::Sub4Span | Role::UpSpan | Role::UpCommit
             )
             .then_some(len),
             message: message.into(),
@@ -467,9 +467,17 @@ impl Memory {
     ) -> Run<(Region, usize)> {
         if let Value::Pointer(region, offset) = *addr {
             let allowed = match (role, write, region) {
-                (Role::Copy | Role::SubSpan | Role::UpSpan, true, Region::Output) => true,
-                (Role::Copy | Role::SubSpan | Role::UpSpan, false, Region::Input) => true,
-                (Role::SubSpan, false, Region::Output) => true,
+                (
+                    Role::Copy | Role::SubSpan | Role::Sub4Span | Role::UpSpan,
+                    true,
+                    Region::Output,
+                ) => true,
+                (
+                    Role::Copy | Role::SubSpan | Role::Sub4Span | Role::UpSpan,
+                    false,
+                    Region::Input,
+                ) => true,
+                (Role::SubSpan | Role::Sub4Span, false, Region::Output) => true,
                 (Role::UpSpan, false, Region::Previous) => true,
                 _ => false,
             };
@@ -602,7 +610,7 @@ impl Memory {
         }
         if matches!(
             role,
-            Role::Copy | Role::SubSpan | Role::UpSpan | Role::UpCommit
+            Role::Copy | Role::SubSpan | Role::Sub4Span | Role::UpSpan | Role::UpCommit
         ) && !self.initialized[..self.len].iter().all(|value| *value)
         {
             return Err(self.fault(
@@ -622,7 +630,7 @@ fn arguments(role: Role, len: usize) -> Vec<Value> {
     match role {
         Role::Start => Vec::new(),
         Role::Add => vec![W(Word::a()), W(Word::b())],
-        Role::Copy | Role::SubSpan => vec![
+        Role::Copy | Role::SubSpan | Role::Sub4Span => vec![
             Pointer(Output, 0),
             Pointer(Input, 0),
             Value::number(len as u64),
@@ -1076,7 +1084,7 @@ fn wasm_run(
                 }
             }
             Call(callee) => {
-                let count = if matches!(callee, Role::Copy | Role::SubSpan) {
+                let count = if matches!(callee, Role::Copy | Role::SubSpan | Role::Sub4Span) {
                     3
                 } else {
                     4
@@ -1211,10 +1219,14 @@ impl Program {
     pub fn capacity(&self) -> usize {
         let composite = match self {
             Self::Native(code) => {
-                code.contains_key(&Role::UpCommit) || code.contains_key(&Role::SubSpan)
+                code.contains_key(&Role::UpCommit)
+                    || code.contains_key(&Role::SubSpan)
+                    || code.contains_key(&Role::Sub4Span)
             }
             Self::Wasm(code) => {
-                code.contains_key(&Role::UpCommit) || code.contains_key(&Role::SubSpan)
+                code.contains_key(&Role::UpCommit)
+                    || code.contains_key(&Role::SubSpan)
+                    || code.contains_key(&Role::Sub4Span)
             }
         };
         if composite { CAP } else { Stage::P0.capacity() }
@@ -1231,9 +1243,9 @@ impl Program {
         let mut result = Vec::new();
         // In P1, range checks reject every write beyond len, even when the
         // physical buffer is larger. Such a suffix has no equality solver step.
-        // The Sub span contract is explicitly a physical 64-byte model, so its
-        // untouched suffix is part of the equality obligations.
-        let slots = if role == Role::SubSpan {
+        // The Sub span contracts are explicitly physical 64-byte models, so
+        // their untouched suffixes are part of the equality obligations.
+        let slots = if matches!(role, Role::SubSpan | Role::Sub4Span) {
             CAP
         } else if capacity == CAP {
             len
@@ -1250,6 +1262,12 @@ impl Program {
             } else if role == Role::SubSpan {
                 let mut total = Byte::literal(0);
                 for input_at in 0..=at {
+                    total = total.combine(&Byte::from_region(Region::Input, input_at), false);
+                }
+                total
+            } else if role == Role::Sub4Span {
+                let mut total = Byte::literal(0);
+                for input_at in (at % SUB4_BPP..=at).step_by(SUB4_BPP) {
                     total = total.combine(&Byte::from_region(Region::Input, input_at), false);
                 }
                 total
@@ -1352,7 +1370,7 @@ impl Program {
             Self::Wasm(entries) => entries.contains_key(&wanted),
         };
         let mut roles = vec![Role::Copy];
-        for role in [Role::UpSpan, Role::SubSpan, Role::UpCommit] {
+        for role in [Role::UpSpan, Role::SubSpan, Role::Sub4Span, Role::UpCommit] {
             if has_role(role) {
                 roles.push(role);
             }
@@ -1361,6 +1379,12 @@ impl Program {
         // before including the commit obligations that apply their summaries.
         for &role in &roles {
             for n in 0..=self.capacity() {
+                // The bpp=4 PNG row contract is defined only for lengths that
+                // are whole groups of four bytes. Other lengths have no proof
+                // obligations rather than vacuously verified claims.
+                if role == Role::Sub4Span && n % SUB4_BPP != 0 {
+                    continue;
+                }
                 result.extend(self.buffer_claims(role, n, fuel)?.1);
             }
         }
@@ -1445,6 +1469,17 @@ impl Program {
                 require(cap == CAP, "Sub model requires the 64-byte profile")?;
                 shape(*len, &[source, prior_output])?;
                 concrete(Role::SubSpan, *len, source, &[], prior_output)
+                    .map(|value| json!({"output":bytes(&value.memory.output[..cap])}))
+            }
+            Input::Sub4 {
+                len,
+                source,
+                prior_output,
+            } => {
+                require(cap == CAP, "Sub4 model requires the 64-byte profile")?;
+                require(*len % SUB4_BPP == 0, "sub4 length must be a multiple of 4")?;
+                shape(*len, &[source, prior_output])?;
+                concrete(Role::Sub4Span, *len, source, &[], prior_output)
                     .map(|value| json!({"output":bytes(&value.memory.output[..cap])}))
             }
             Input::Up {

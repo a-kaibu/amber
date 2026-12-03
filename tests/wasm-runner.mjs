@@ -3,7 +3,7 @@ import { readFileSync } from "node:fs";
 const [file, corpus] = process.argv.slice(2);
 const { cases } = JSON.parse(readFileSync(corpus, "utf8"));
 const instance = await WebAssembly.instantiate(readFileSync(file), {});
-const { add, copy, memory, sub_span, up_span, up_commit } = instance.instance.exports;
+const { add, copy, memory, sub_span, sub4_span, up_span, up_commit } = instance.instance.exports;
 const result = [];
 for (const c of cases) {
   if (c.input === "add") {
@@ -13,7 +13,8 @@ for (const c of cases) {
   const mem = new Uint8Array(memory.buffer);
   mem.fill(0x93);
   const isUp = c.input === "up";
-  const isSub = c.input === "sub";
+  const isSub4 = c.input === "sub4";
+  const isSub = c.input === "sub" || isSub4;
   const source = isUp ? c.filtered : c.source;
   function initialize(address, values) {
     mem.set(values.slice(0, mem.length - address), address);
@@ -29,6 +30,13 @@ for (const c of cases) {
   let prefix;
   if (isUp) {
     prefix = source.slice(0, c.len).map((byte, i) => (byte + c.previous[i]) & 255);
+  } else if (isSub4) {
+    const lanes = [0, 0, 0, 0];
+    prefix = source.slice(0, c.len).map((byte, index) => {
+      const lane = index % 4;
+      lanes[lane] = (lanes[lane] + byte) & 255;
+      return lanes[lane];
+    });
   } else if (isSub) {
     let total = 0;
     prefix = source.slice(0, c.len).map((byte) => {
@@ -45,8 +53,9 @@ for (const c of cases) {
     fn(c.dst, c.src, c.prev, c.len);
     if (c.len === 0) fn(-1, -1, -1, 0);
   } else if (isSub) {
-    sub_span(c.dst, c.src, c.len);
-    if (c.len === 0) sub_span(-1, -1, 0);
+    const fn = isSub4 ? sub4_span : sub_span;
+    fn(c.dst, c.src, c.len);
+    if (c.len === 0) fn(-1, -1, 0);
   } else {
     copy(c.dst, c.src, c.len);
   }

@@ -77,6 +77,12 @@ pub enum Input {
         source: Vec<u8>,
         prior_output: Vec<u8>,
     },
+    #[serde(rename = "sub4")]
+    Sub4 {
+        len: usize,
+        source: Vec<u8>,
+        prior_output: Vec<u8>,
+    },
     Up {
         len: usize,
         filtered: Vec<u8>,
@@ -93,6 +99,7 @@ impl Input {
             Self::Add { .. } => (Role::Add, None),
             Self::Copy { len, .. } => (Role::Copy, Some(len)),
             Self::Sub { len, .. } => (Role::SubSpan, Some(len)),
+            Self::Sub4 { len, .. } => (Role::Sub4Span, Some(len)),
             Self::Up { len, commit, .. } => (
                 if commit { Role::UpCommit } else { Role::UpSpan },
                 Some(len),
@@ -349,6 +356,11 @@ pub fn produce(obligations: &[Obligation]) -> Answer<Decision> {
                             source,
                             prior_output,
                         },
+                        Role::Sub4Span => Input::Sub4 {
+                            len,
+                            source,
+                            prior_output,
+                        },
                         Role::UpSpan | Role::UpCommit => Input::Up {
                             len,
                             filtered: source,
@@ -488,6 +500,17 @@ pub fn counterexample(obligations: &[Obligation], id: &str, input: &Input) -> An
             Role::SubSpan,
             Claim::Byte { actual, expected },
             Input::Sub {
+                len,
+                source,
+                prior_output,
+            },
+        ) if Some(*len) == condition.length => {
+            byte_values(actual, expected, source, &[], prior_output)?
+        }
+        (
+            Role::Sub4Span,
+            Claim::Byte { actual, expected },
+            Input::Sub4 {
                 len,
                 source,
                 prior_output,

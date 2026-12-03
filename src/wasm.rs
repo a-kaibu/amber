@@ -22,9 +22,9 @@ fn profile(stage: Stage) -> [&'static [u8]; 4] {
         ],
         Stage::P3Sub => [
             TYPES,
-            b"\x03\x00\x01\x01",
+            b"\x04\x00\x01\x01\x01",
             MEMORY,
-            b"\x04\x03add\x00\x00\x04copy\x00\x01\x06memory\x02\x00\x08sub_span\x00\x02",
+            b"\x05\x03add\x00\x00\x04copy\x00\x01\x06memory\x02\x00\x08sub_span\x00\x02\x09sub4_span\x00\x03",
         ],
         Stage::P1Stream | Stage::P2Stream => [
             b"\x07\
@@ -416,7 +416,7 @@ struct Frame {
 fn signature(role: Role) -> (&'static [Type], &'static [Type]) {
     match role {
         Role::Add => (&[Type::I64; 2], &[Type::I64]),
-        Role::Copy | Role::SubSpan => (&[Type::I32; 3], &[]),
+        Role::Copy | Role::SubSpan | Role::Sub4Span => (&[Type::I32; 3], &[]),
         Role::UpSpan | Role::UpCommit => (&[Type::I32; 4], &[]),
         Role::Start => (&[], &[]),
         Role::UpRequirements => (&[], &[I32]),

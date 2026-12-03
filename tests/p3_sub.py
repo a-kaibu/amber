@@ -22,35 +22,30 @@ def cases():
     corpus = json.loads(CORPUS.read_bytes())
     rng = random.Random(corpus["seed"])
     lengths = sorted(set(corpus["lengths"] + [3, 63]))
+    sub4_lengths = sorted(set(corpus["sub4_lengths"]))
+
+    def buffers():
+        return {
+            "src": 101,
+            "dst": 203,
+            "source": list(rng.randbytes(CAP)),
+            "prior_output": list(rng.randbytes(CAP)),
+        }
+
     for a, b in [(0, 0), (255, 2), ((1 << 64) - 1, 1)]:
         yield {"input": "add", "a": str(a), "b": str(b)}
     for n in (0, CAP):
-        yield {
-            "input": "copy",
-            "len": n,
-            "src": 101,
-            "dst": 203,
-            "source": list(rng.randbytes(CAP)),
-            "prior_output": list(rng.randbytes(CAP)),
-        }
+        yield {"input": "copy", "len": n, **buffers()}
     for n in lengths:
-        yield {
-            "input": "sub",
-            "len": n,
-            "src": 101,
-            "dst": 203,
-            "source": list(rng.randbytes(CAP)),
-            "prior_output": list(rng.randbytes(CAP)),
-        }
+        yield {"input": "sub", "len": n, **buffers()}
     for _ in range(corpus["random_cases"]):
-        yield {
-            "input": "sub",
-            "len": rng.randrange(CAP + 1),
-            "src": 101,
-            "dst": 203,
-            "source": list(rng.randbytes(CAP)),
-            "prior_output": list(rng.randbytes(CAP)),
-        }
+        yield {"input": "sub", "len": rng.randrange(CAP + 1), **buffers()}
+    assert sub4_lengths == [0, 4, 8, 16, 64]
+    assert all(n % 4 == 0 for n in sub4_lengths)
+    for n in sub4_lengths:
+        yield {"input": "sub4", "len": n, **buffers()}
+    for _ in range(corpus["sub4_random_cases"]):
+        yield {"input": "sub4", "len": 4 * rng.randrange(CAP // 4 + 1), **buffers()}
 
 
 def oracle(row):
@@ -58,6 +53,14 @@ def oracle(row):
         return {"value": str((int(row["a"]) + int(row["b"])) % (1 << 64))}
     if row["input"] == "copy":
         return {"output": row["source"][: row["len"]] + row["prior_output"][row["len"]:]}
+    if row["input"] == "sub4":
+        lanes = [0, 0, 0, 0]
+        prefix = []
+        for index, byte in enumerate(row["source"][: row["len"]]):
+            lane = index % 4
+            lanes[lane] = (lanes[lane] + byte) % 256
+            prefix.append(lanes[lane])
+        return {"output": prefix + row["prior_output"][row["len"]:]}
     total = 0
     prefix = []
     for byte in row["source"][: row["len"]]:
@@ -68,6 +71,22 @@ def oracle(row):
 
 def public_input(row):
     return {key: value for key, value in row.items() if key not in ("src", "dst")}
+
+
+def change_occurrence(source, destination, before, after, index):
+    data = source.read_bytes()
+    assert len(before) == len(after)
+    positions = []
+    start = 0
+    while True:
+        try:
+            positions.append(data.index(before, start))
+            start = positions[-1] + 1
+        except ValueError:
+            break
+    assert len(positions) > index, (before, positions, index)
+    at = positions[index]
+    destination.write_bytes(data[:at] + after + data[at + len(before):])
 
 
 def check_closed_form_evidence(proof):
@@ -91,6 +110,30 @@ def check_closed_form_evidence(proof):
     untouched = steps["sub_span.length-0.byte-0"]["rule"]["atom"]
     assert untouched["terms"] == [[{"region": "output", "index": 0}, 1]]
 
+    sub4_lengths = sorted({
+        step["length"] for step in evidence["obligations"] if step["entry"] == "sub4_span"
+    })
+    assert sub4_lengths == list(range(0, CAP + 1, 4))
+    assert not any(key.startswith("sub4_span.length-2.") for key in steps)
+
+    first_group = steps["sub4_span.length-4.byte-3"]["rule"]["atom"]
+    assert first_group["terms"] == [[{"region": "input", "index": 3}, 1]]
+
+    recurrence = steps["sub4_span.length-8.byte-4"]["rule"]["atom"]
+    assert recurrence["terms"] == [
+        [{"region": "input", "index": 0}, 1],
+        [{"region": "input", "index": 4}, 1],
+    ]
+
+    lane3 = steps["sub4_span.length-64.byte-63"]["rule"]["atom"]
+    terms = lane3["terms"]
+    assert lane3["width"] == 8 and lane3["constant"] == 0
+    assert len(terms) == 16
+    assert terms == [[{"region": "input", "index": index}, 1] for index in range(3, CAP, 4)]
+
+    untouched4 = steps["sub4_span.length-0.byte-0"]["rule"]["atom"]
+    assert untouched4["terms"] == [[{"region": "output", "index": 0}, 1]]
+
 
 def positive(tool, prover, node, work):
     artifacts = work / "artifacts"
@@ -100,7 +143,9 @@ def positive(tool, prover, node, work):
     auditor = proofless / tool.name
     shutil.copy2(tool, auditor)
 
-    assert checksum(CORPUS) == json.loads(LOCK.read_bytes())["test_corpus"]
+    policy = json.loads(LOCK.read_bytes())
+    assert checksum(CORPUS) == policy["test_corpus"]
+    assert policy["sub4_len_multiple"] == 4
     cli(tool, "check", SOURCE)
     rows = list(cases())
     expected = [oracle(row) for row in rows]
@@ -125,15 +170,16 @@ def positive(tool, prover, node, work):
             "add": "add.u64.v1",
             "copy": "copy.bytes64.v1",
             "sub_span": "sub.span.v1",
+            "sub4_span": "sub4.span.v1",
         }
         assert binding["profile"]["machine"] == (
-            "amd64-p3-sub-v1" if target == "x86-64-linux" else "wasm-core-p3-sub-v1"
+            "amd64-p3-sub-v2" if target == "x86-64-linux" else "wasm-core-p3-sub-v2"
         )
         check_closed_form_evidence(proof)
 
         audit = cli(auditor, "audit", artifact, layout, LOCK, proof)
         assert audit["proof"] == "verified"
-        assert audit["detail"]["obligations"] == (6242 if target == "x86-64-linux" else 6241)
+        assert audit["detail"]["obligations"] == (7330 if target == "x86-64-linux" else 7329)
 
         for row, answer in zip(rows, expected, strict=True):
             case = work / "model-input.json"
@@ -196,7 +242,7 @@ def negatives(tool, prover, node, work, artifacts, linux):
     # Removing the accumulating x86 add makes output[i] depend only on input[i].
     # The first distinguishing obligation is the two-input affine atom for byte 1.
     native_arithmetic = work / "sub-no-accumulate.elf"
-    change(elf, native_arithmetic, b"\x02\x02", b"\x90\x90")
+    change_occurrence(elf, native_arithmetic, b"\x02\x02", b"\x90\x90", 0)
     failure, _ = verify(native_arithmetic, elf, "refuted")
     assert failure["diagnostic"]["obligation"] == "sub_span.length-2.byte-1"
     assert failure["diagnostic"]["length"] == 2
@@ -210,12 +256,63 @@ def negatives(tool, prover, node, work, artifacts, linux):
 
     # The same affine obligation refutes a Wasm subtraction mutation.
     wasm_arithmetic = work / "sub-wasm-subtract.wasm"
-    change(wasm, wasm_arithmetic, bytes.fromhex("2d00006a3a"), bytes.fromhex("2d00006b3a"))
+    change_occurrence(
+        wasm,
+        wasm_arithmetic,
+        bytes.fromhex("2d00006a3a"),
+        bytes.fromhex("2d00006b3a"),
+        0,
+    )
     failure, _ = verify(wasm_arithmetic, wasm, "refuted")
     assert failure["diagnostic"]["obligation"] == "sub_span.length-2.byte-1"
     replay = cli(tool, "replay", wasm_arithmetic, sidecar(wasm, ".layout.json"), LOCK, Path(failure["detail"]["replay"]))
     assert replay["detail"]["model_replayed"]
     results["N01-wasm-arithmetic"] = failure["diagnostic"]
+
+    # The bpp=4 loop has the same accumulating byte instruction in a later
+    # occurrence. Removing it leaves the peeled first group correct but makes
+    # output[4] at len 8 depend only on input[4], not input[0] + input[4].
+    native4_arithmetic = work / "sub4-no-accumulate.elf"
+    change_occurrence(elf, native4_arithmetic, b"\x02\x02", b"\x90\x90", 1)
+    failure, _ = verify(native4_arithmetic, elf, "refuted")
+    assert failure["diagnostic"]["obligation"] == "sub4_span.length-8.byte-4"
+    assert failure["diagnostic"]["entry"] == "sub4_span"
+    assert failure["diagnostic"]["length"] == 8
+    replay = cli(
+        tool,
+        "replay",
+        native4_arithmetic,
+        sidecar(elf, ".layout.json"),
+        LOCK,
+        Path(failure["detail"]["replay"]),
+    )
+    assert replay["detail"]["model_replayed"]
+    witness = replay["detail"]["input"]
+    assert witness["input"] == "sub4" and witness["len"] == 8
+    assert witness["source"][0] == 1 and witness["source"][4] == 0
+    results["N01-native-sub4-arithmetic"] = failure["diagnostic"]
+
+    wasm4_arithmetic = work / "sub4-wasm-subtract.wasm"
+    change_occurrence(
+        wasm,
+        wasm4_arithmetic,
+        bytes.fromhex("2d00006a3a"),
+        bytes.fromhex("2d00006b3a"),
+        1,
+    )
+    failure, _ = verify(wasm4_arithmetic, wasm, "refuted")
+    assert failure["diagnostic"]["obligation"] == "sub4_span.length-8.byte-4"
+    replay = cli(
+        tool,
+        "replay",
+        wasm4_arithmetic,
+        sidecar(wasm, ".layout.json"),
+        LOCK,
+        Path(failure["detail"]["replay"]),
+    )
+    assert replay["detail"]["model_replayed"]
+    assert replay["detail"]["input"]["input"] == "sub4"
+    results["N01-wasm-sub4-arithmetic"] = failure["diagnostic"]
 
     # Moving the previous-output pointer after the output increment makes the
     # first loop iteration read the not-yet-written current output byte.
@@ -241,6 +338,54 @@ def negatives(tool, prover, node, work, artifacts, linux):
     assert replay["detail"]["model_replayed"]
     results["N02-initialization"] = failure["diagnostic"]
 
+    # In bpp=4, moving the left-output pointer assignment after the four-byte
+    # peel makes it point at output+4. len 4 still returns before the loop, but
+    # len 8 reads the current uninitialized output byte on the first iteration.
+    native4_uninitialized = work / "sub4-uninitialized-output.elf"
+    peel = bytes.fromhex("0fb606880748ffc648ffc7") * 4
+    change(
+        elf,
+        native4_uninitialized,
+        bytes.fromhex("4889d14889fa") + peel,
+        bytes.fromhex("4889d1") + peel + bytes.fromhex("4889fa"),
+    )
+    failure, _ = verify(native4_uninitialized, elf, "refuted")
+    assert failure["diagnostic"]["obligation"] == "initialization"
+    assert failure["diagnostic"]["entry"] == "sub4_span"
+    assert failure["diagnostic"]["length"] == 8
+    assert "read before initialization" in failure["diagnostic"]["message"]
+    replay = cli(
+        tool,
+        "replay",
+        native4_uninitialized,
+        sidecar(elf, ".layout.json"),
+        LOCK,
+        Path(failure["detail"]["replay"]),
+    )
+    assert replay["detail"]["model_replayed"]
+    assert replay["detail"]["input"] == {
+        "input": "sub4",
+        "len": 8,
+        "source": [0] * CAP,
+        "prior_output": [0] * CAP,
+    }
+    results["N02-sub4-initialization"] = failure["diagnostic"]
+
+    # The corresponding Wasm mutant reads output[i] rather than output[i-4].
+    wasm4_uninitialized = work / "sub4-wasm-uninitialized.wasm"
+    change_occurrence(
+        wasm,
+        wasm4_uninitialized,
+        bytes.fromhex("4104"),
+        bytes.fromhex("4100"),
+        1,
+    )
+    failure, _ = verify(wasm4_uninitialized, wasm, "refuted")
+    assert failure["diagnostic"]["obligation"] == "initialization"
+    assert failure["diagnostic"]["entry"] == "sub4_span"
+    assert failure["diagnostic"]["length"] == 8
+    results["N02-wasm-sub4-initialization"] = failure["diagnostic"]
+
     # Inverting the length-zero branch enters the span loop with an empty approved prefix.
     native_boundary = work / "sub-boundary.elf"
     change(
@@ -254,6 +399,42 @@ def negatives(tool, prover, node, work, artifacts, linux):
     assert failure["diagnostic"]["length"] == 0
     results["N02-boundary"] = failure["diagnostic"]
 
+    # Non-multiple lengths are outside the approved bpp=4 model input domain;
+    # they are rejected rather than executed or treated as vacuously verified.
+    invalid_model = work / "sub4-invalid-length.model.json"
+    write(
+        invalid_model,
+        {
+            "input": "sub4",
+            "len": 2,
+            "source": [0] * CAP,
+            "prior_output": [0] * CAP,
+        },
+    )
+    outcome = cli(
+        tool,
+        "model",
+        wasm,
+        sidecar(wasm, ".layout.json"),
+        LOCK,
+        invalid_model,
+        code=1,
+    )
+    assert "multiple of 4" in outcome["diagnostic"]["message"]
+    results["N05-invalid-length-model"] = outcome["diagnostic"]
+
+    # Retargeting a valid length-4 proof step to invalid length 2 does not create
+    # a proof for the excluded length domain.
+    invalid_domain = work / "sub4-invalid-length.proof.json"
+    evidence = json.loads(sidecar(elf, ".proof.json").read_bytes())
+    step = next(s for s in evidence["obligations"] if s["obligation"] == "sub4_span.length-4.byte-3")
+    step["obligation"] = "sub4_span.length-2.byte-3"
+    step["length"] = 2
+    write(invalid_domain, evidence)
+    outcome = cli(tool, "audit", elf, sidecar(elf, ".layout.json"), LOCK, invalid_domain, code=1)
+    assert "invalid proof step" in outcome["diagnostic"]["message"]
+    results["N05-invalid-length-proof"] = outcome["diagnostic"]
+
     # A forged coefficient in the closed-form 64-atom byte evidence is not a valid proof.
     tampered = work / "sub-tampered.proof.json"
     evidence = json.loads(sidecar(elf, ".proof.json").read_bytes())
@@ -264,6 +445,21 @@ def negatives(tool, prover, node, work, artifacts, linux):
     outcome = cli(tool, "audit", elf, sidecar(elf, ".layout.json"), LOCK, tampered, code=1)
     assert "invalid proof step" in outcome["diagnostic"]["message"]
     results["N03-proof-tampering"] = outcome["diagnostic"]
+
+    # The bpp=4 lane-closed form is narrower than a full prefix sum: byte 63 at
+    # len 64 has only the 16 atoms input[3,7,...,63]. Forging one coefficient is
+    # rejected even though the obligation is a multi-atom affine expression.
+    tampered4 = work / "sub4-tampered.proof.json"
+    evidence = json.loads(sidecar(elf, ".proof.json").read_bytes())
+    step = next(s for s in evidence["obligations"] if s["obligation"] == "sub4_span.length-64.byte-63")
+    terms = step["rule"]["atom"]["terms"]
+    assert len(terms) == 16
+    assert [term[0]["index"] for term in terms] == list(range(3, CAP, 4))
+    terms[0][1] = 2
+    write(tampered4, evidence)
+    outcome = cli(tool, "audit", elf, sidecar(elf, ".layout.json"), LOCK, tampered4, code=1)
+    assert "invalid proof step" in outcome["diagnostic"]["message"]
+    results["N03-sub4-proof-tampering"] = outcome["diagnostic"]
 
     # Neither a proof for a mutated artifact nor a proof for the other target is reusable.
     stale = cli(

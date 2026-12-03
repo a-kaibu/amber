@@ -2,6 +2,7 @@ package amber-p3-sub
 contract add.u64.v1 = wrapping-add-u64
 contract copy.bytes64.v1 = copy-disjoint-0-to-64
 contract sub.span.v1 = sub-reconstruct-0-to-64
+contract sub4.span.v1 = sub4-reconstruct-0-to-64-multiple-4
 require_target x86-64-linux
 require_target wasm32-core
 
@@ -43,6 +44,45 @@ implementation x86-64-linux sub_span implements sub.span.v1 {
   mov rdx, rdi @ 4889fa
   inc rsi
   inc rdi
+  dec rcx
+  jz done
+again:
+  movzx eax, byte [rsi]
+  add al, byte [rdx]
+  mov byte [rdi], al
+  inc rsi
+  inc rdx
+  inc rdi
+  dec rcx
+  jnz again
+done:
+  ret
+}
+
+implementation x86-64-linux sub4_span implements sub4.span.v1 {
+  test rdx, rdx
+  jz done
+  mov rcx, rdx @ 4889d1
+  mov rdx, rdi @ 4889fa
+  movzx eax, byte [rsi]
+  mov byte [rdi], al
+  inc rsi
+  inc rdi
+  movzx eax, byte [rsi]
+  mov byte [rdi], al
+  inc rsi
+  inc rdi
+  movzx eax, byte [rsi]
+  mov byte [rdi], al
+  inc rsi
+  inc rdi
+  movzx eax, byte [rsi]
+  mov byte [rdi], al
+  inc rsi
+  inc rdi
+  dec rcx
+  dec rcx
+  dec rcx
   dec rcx
   jz done
 again:
@@ -125,6 +165,95 @@ implementation wasm32-core sub_span implements sub.span.v1 {
     i32.load8_u 0
     local.get 0
     i32.const 1
+    i32.sub
+    i32.load8_u 0
+    i32.add
+    i32.store8 0
+    local.get 0
+    i32.const 1
+    i32.add
+    local.set 0
+    local.get 1
+    i32.const 1
+    i32.add
+    local.set 1
+    local.get 2
+    i32.const 1
+    i32.sub
+    local.tee 2
+    br_if 0
+  end
+  end
+}
+
+implementation wasm32-core sub4_span implements sub4.span.v1 {
+  local.get 2
+  i32.eqz
+  if
+    return
+  end
+  local.get 0
+  local.get 1
+  i32.load8_u 0
+  i32.store8 0
+  local.get 0
+  i32.const 1
+  i32.add
+  local.set 0
+  local.get 1
+  i32.const 1
+  i32.add
+  local.set 1
+  local.get 0
+  local.get 1
+  i32.load8_u 0
+  i32.store8 0
+  local.get 0
+  i32.const 1
+  i32.add
+  local.set 0
+  local.get 1
+  i32.const 1
+  i32.add
+  local.set 1
+  local.get 0
+  local.get 1
+  i32.load8_u 0
+  i32.store8 0
+  local.get 0
+  i32.const 1
+  i32.add
+  local.set 0
+  local.get 1
+  i32.const 1
+  i32.add
+  local.set 1
+  local.get 0
+  local.get 1
+  i32.load8_u 0
+  i32.store8 0
+  local.get 0
+  i32.const 1
+  i32.add
+  local.set 0
+  local.get 1
+  i32.const 1
+  i32.add
+  local.set 1
+  local.get 2
+  i32.const 4
+  i32.sub
+  local.tee 2
+  i32.eqz
+  if
+    return
+  end
+  loop
+    local.get 0
+    local.get 1
+    i32.load8_u 0
+    local.get 0
+    i32.const 4
     i32.sub
     i32.load8_u 0
     i32.add

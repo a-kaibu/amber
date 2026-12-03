@@ -67,6 +67,10 @@ struct Expect {
     #[serde(default)]
     sub_span: Option<String>,
     #[serde(default)]
+    sub4_span: Option<String>,
+    #[serde(default)]
+    sub4_len_multiple: Option<usize>,
+    #[serde(default)]
     stream: Option<StreamPolicy>,
     startup_status: u64,
     test_corpus: String,
@@ -180,6 +184,8 @@ fn expect(bytes: &[u8]) -> Answer<Expect> {
             && lock.up_span.as_deref() == has_up.then_some(SPAN)
             && lock.up_commit.as_deref() == has_up.then_some(COMMIT)
             && lock.sub_span.as_deref() == (lock.stage == Stage::P3Sub).then_some(SUB_SPAN)
+            && lock.sub4_span.as_deref() == (lock.stage == Stage::P3Sub).then_some(SUB4_SPAN)
+            && lock.sub4_len_multiple == (lock.stage == Stage::P3Sub).then_some(SUB4_BPP)
             && stream_valid
             && match (&lock.workspace, &lock.workspace_tests) {
                 (Some(workspace), Some(plan)) => [workspace, plan].into_iter().all(|digest| {
@@ -375,6 +381,9 @@ fn candidate(artifact: &Path, layout_path: &Path, expected: &Path) -> Answer<Can
         }
     } else {
         premises.push("linear-memory-offsets-and-disjoint-regions".into());
+    }
+    if lock.stage == Stage::P3Sub {
+        premises.push("sub4-length-multiple-of-4".into());
     }
     if layout.format == Some(Format::LinkedStatic) {
         premises.push("host-honors-calling-contract-and-component-mappings".into());
@@ -669,6 +678,11 @@ fn verify(
                         prior_output: vec![0; c.program.capacity()],
                     }),
                     Some(Role::SubSpan) => d.length.map(|len| Input::Sub {
+                        len,
+                        source: vec![0; CAP],
+                        prior_output: vec![0; CAP],
+                    }),
+                    Some(Role::Sub4Span) => d.length.map(|len| Input::Sub4 {
                         len,
                         source: vec![0; CAP],
                         prior_output: vec![0; CAP],

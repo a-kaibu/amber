@@ -26,6 +26,11 @@ sub = (
     if "sub_span" in layout
     else None
 )
+sub4 = (
+    C.CFUNCTYPE(None, C.c_void_p, C.c_void_p, C.c_uint64)(address + layout["sub4_span"][0])
+    if "sub4_span" in layout
+    else None
+)
 
 
 def guarded(n, content, end):
@@ -53,7 +58,8 @@ def restored(base, width, content):
 def run_buffer(case):
     n = case["len"]
     is_up = case["input"] == "up"
-    is_sub = case["input"] == "sub"
+    is_sub4 = case["input"] == "sub4"
+    is_sub = case["input"] == "sub" or is_sub4
     source = case["filtered"] if is_up else case["source"]
     output = case["prior_output"]
     regions = []
@@ -77,9 +83,10 @@ def run_buffer(case):
                 fn(None, None, None, n)
             result = {"previous": restored(prev, prev_width, previous)}
         elif is_sub:
-            sub(dst, src, n)
+            fn = sub4 if is_sub4 else sub
+            fn(dst, src, n)
             if n == 0:
-                sub(None, None, n)
+                fn(None, None, n)
             result = {}
         else:
             copy(dst, src, n)

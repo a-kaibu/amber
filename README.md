@@ -99,7 +99,7 @@ P1 の配布ゲートには、状態付きストリームの `requirements`、`i
 
 ## P3 Sub の行スライス
 
-`examples/p3-sub.amber` は PNG Sub を bytes-per-pixel 1 の行スパンだけに限定した縦断例である。`sub_span(output, input, len)` は `len` を 0〜64 として `output[i] = input[0] + … + input[i] (mod 256)` を満たし、64バイトの物理モデル内で `len` 以降の出力を保存する。実装は前の出力バイトを使う再帰でよいが、証拠の義務は複数アトムの閉形式アフィン和である。未初期化の出力バイトの読取りは反証される。ストリーム状態、チャンク、CRC、他のフィルター、外部リンクはこのスライスの範囲外である。
+`examples/p3-sub.amber` は PNG Sub の行スパンを bytes-per-pixel 1 と 4 で検証する縦断例である。`sub_span(output, input, len)` は `len` を 0〜64 として `output[i] = input[0] + … + input[i] (mod 256)` を満たす。`sub4_span(output, input, len)` は `len` を 0〜64 の4の倍数に限定し、`output[i]` を `j ≤ i` かつ `j ≡ i (mod 4)` の `input[j]` の和 mod 256 とする。どちらも64バイトの物理モデル内で `len` 以降の出力を保存する。bpp4 側は先頭4バイトを peel し、その後は初期化済みの `output[i-4]` を使う。証拠の義務は複数アトムの閉形式アフィン和で、len 64 の byte 63 は input 3,7,…,63 の16アトムだけに依存する。非倍数長はモデル入力として拒否され、証明義務も生成されない。未初期化の出力バイトの読取りは反証される。ストリーム状態、チャンク、CRC、他のフィルター、外部リンクはこのスライスの範囲外である。bpp4 追加後のプロファイルは `amd64-p3-sub-v2` と `wasm-core-p3-sub-v2` である。
 
 ```sh
 python3 tests/p3_sub.py \

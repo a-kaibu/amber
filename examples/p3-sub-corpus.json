@@ -7,5 +7,13 @@
     16,
     64
   ],
-  "random_cases": 8
+  "random_cases": 8,
+  "sub4_lengths": [
+    0,
+    4,
+    8,
+    16,
+    64
+  ],
+  "sub4_random_cases": 8
 }
