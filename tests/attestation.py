@@ -1,7 +1,9 @@
 import argparse
+import hashlib
 import json
 import os
 from pathlib import Path
+import platform
 import subprocess
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -32,6 +34,32 @@ def load(file):
     return json.loads(file.read_bytes())
 
 
+def digest(file):
+    return hashlib.sha256(file.read_bytes()).hexdigest()
+
+
+def sign_in_place(tool, file, secret):
+    cli(tool, "sign", file, secret, file)
+
+
+def write_receipt(tool, artifact, layout, target, tag, runner, secret):
+    file = sidecar(artifact, f".{tag}.json")
+    write(file, {
+        "schema": "amber-machine-test-v2",
+        "artifact": digest(artifact),
+        "layout": digest(layout),
+        "expected_contract_set": digest(LOCK),
+        "target": target,
+        "runner": runner,
+        "environment": platform.platform(),
+        "corpus": digest(ROOT / "examples/corpus.json"),
+        "test": "passed",
+        "cases": 23,
+    })
+    sign_in_place(tool, file, secret)
+    return file
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--tool", required=True, type=Path)
@@ -53,6 +81,7 @@ def main():
     model_secret = work / "model.secret.json"
     model_public = work / "model.public.json"
     model_trust = work / "model-trust.json"
+    gate_trust = work / "gate-trust.json"
 
     key = cli(tool, "keygen", secret, public)
     assert key["detail"]["algorithm"] == "ed25519"
@@ -61,6 +90,7 @@ def main():
     cli(tool, "trust", trust, public)
     cli(tool, "trust", other_trust, other_public)
     cli(tool, "trust", model_trust, model_public)
+    cli(tool, "trust", gate_trust, public, model_public)
 
     artifact = work / "p0.elf"
     cli(tool, "build", SOURCE, "x86-64-linux", artifact)
@@ -135,7 +165,39 @@ def main():
     absent = cli(tool, "audit", artifact, layout, required_lock, required_proof, code=1)
     assert "no trust store" in absent["diagnostic"]["message"]
 
-    print(json.dumps({"proof": "verified", "test": "passed", "detail": {"cases": 8}}))
+    # Exercise the complete release-gate receipt path. The receipts are issuer
+    # attestations, so this checks authentication and authorization wiring rather
+    # than claiming that a Linux execution happened on the host running this test.
+    wasm = work / "p0.wasm"
+    cli(tool, "build", SOURCE, "wasm32-core", wasm)
+    wasm_layout = sidecar(wasm, ".layout.json")
+    wasm_proof = sidecar(wasm, ".proof.json")
+    cli(tool, "verify", wasm, wasm_layout, LOCK, prover, wasm_proof, "--sign-key", secret)
+    corpus = ROOT / "examples/corpus.json"
+    for target, path, layout_path, engine in [
+        ("x86-64-linux", artifact, layout, "linux-x86-64"),
+        ("wasm32-core", wasm, wasm_layout, "node-webassembly"),
+    ]:
+        write_receipt(tool, path, layout_path, target, "model", "amber-model", secret)
+        write_receipt(tool, path, layout_path, target, "engine", engine, secret)
+    gated = cli(tool, "gate", work, LOCK, corpus, "--trust", gate_trust)
+    assert gated["test"] == "passed"
+
+    engine_receipt = sidecar(artifact, ".engine.json")
+    engine_data = load(engine_receipt)
+    correct_engine = dict(engine_data)
+    engine_data.pop("attestation")
+    write(engine_receipt, engine_data)
+    missing_receipt = cli(tool, "gate", work, LOCK, corpus, "--trust", gate_trust, code=1)
+    assert "missing attestation" in missing_receipt["diagnostic"]["message"]
+
+    write(engine_receipt, engine_data)
+    sign_in_place(tool, engine_receipt, model_secret)
+    wrong_receipt_role = cli(tool, "gate", work, LOCK, corpus, "--trust", gate_trust, code=1)
+    assert "not authorized" in wrong_receipt_role["diagnostic"]["message"]
+    write(engine_receipt, correct_engine)
+
+    print(json.dumps({"proof": "verified", "test": "passed", "detail": {"cases": 14}}))
 
 
 if __name__ == "__main__":
