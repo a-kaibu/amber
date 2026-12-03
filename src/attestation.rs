@@ -5,15 +5,50 @@ use serde_json::Value;
 use std::collections::BTreeSet;
 
 pub const SECRET_SCHEMA: &str = "amber-machine-signing-key-v1";
-pub const PUBLIC_SCHEMA: &str = "amber-machine-verification-key-v1";
-pub const TRUST_SCHEMA: &str = "amber-machine-trust-v1";
+pub const PUBLIC_SCHEMA: &str = "amber-machine-verification-key-v2";
+pub const TRUST_SCHEMA: &str = "amber-machine-trust-v2";
+pub const ATTESTATION_SCHEMA: &str = "amber-attestation-v1";
 pub const ALGORITHM: &str = "ed25519";
+pub const CANONICALIZATION: &str = "amber-canonical-json-v1";
 const DOMAIN: &[u8] = b"amber-machine-attestation-v1\n";
+
+#[derive(Debug, Clone, Copy, Eq, PartialEq, Ord, PartialOrd, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AttestationRole {
+    Proof,
+    ModelTest,
+    EngineTest,
+    FfiTest,
+}
+
+impl AttestationRole {
+    pub fn parse(text: &str) -> Answer<Self> {
+        match text {
+            "proof" => Ok(Self::Proof),
+            "model_test" => Ok(Self::ModelTest),
+            "engine_test" => Ok(Self::EngineTest),
+            "ffi_test" => Ok(Self::FfiTest),
+            _ => Err(format!("unknown attestation role {text}")),
+        }
+    }
+
+    pub fn all() -> Vec<Self> {
+        vec![
+            Self::Proof,
+            Self::ModelTest,
+            Self::EngineTest,
+            Self::FfiTest,
+        ]
+    }
+}
 
 #[derive(Debug, Clone, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Attestation {
+    pub schema: String,
     pub algorithm: String,
+    pub canonicalization: String,
+    pub payload_sha256: String,
     pub key_id: String,
     pub signature: String,
 }
@@ -33,6 +68,7 @@ pub struct VerificationKeyFile {
     pub algorithm: String,
     pub key_id: String,
     pub public_key: String,
+    pub roles: Vec<AttestationRole>,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -52,11 +88,24 @@ fn unhex(text: &str, bytes: usize, what: &str) -> Answer<Vec<u8>> {
         .collect()
 }
 
+fn validate_roles(roles: &[AttestationRole]) -> Answer<()> {
+    require(
+        !roles.is_empty(),
+        "verification key has no attestation role",
+    )?;
+    let mut unique = BTreeSet::new();
+    for role in roles {
+        require(unique.insert(*role), "duplicate attestation role")?;
+    }
+    Ok(())
+}
+
 fn public_key(key: &VerificationKeyFile) -> Answer<VerifyingKey> {
     require(
         key.schema == PUBLIC_SCHEMA && key.algorithm == ALGORITHM,
         "unsupported verification key",
     )?;
+    validate_roles(&key.roles)?;
     let bytes = unhex(&key.public_key, 32, "Ed25519 public key")?;
     require(
         key.key_id == digest(&bytes),
@@ -135,7 +184,8 @@ fn system_random(bytes: &mut [u8]) -> Answer<()> {
     }
 }
 
-pub fn generate() -> Answer<(SecretKeyFile, VerificationKeyFile)> {
+pub fn generate(roles: Vec<AttestationRole>) -> Answer<(SecretKeyFile, VerificationKeyFile)> {
+    validate_roles(&roles)?;
     let mut seed = [0u8; 32];
     system_random(&mut seed)?;
     let signing = SigningKey::from_bytes(&seed);
@@ -152,15 +202,22 @@ pub fn generate() -> Answer<(SecretKeyFile, VerificationKeyFile)> {
             algorithm: ALGORITHM.into(),
             key_id: digest(&public_key),
             public_key: hex(&public_key),
+            roles,
         },
     ))
 }
 
-fn canonical(value: &Value, output: &mut Vec<u8>) {
+fn canonical(value: &Value, output: &mut Vec<u8>) -> Answer<()> {
     match value {
         Value::Null => output.extend_from_slice(b"null"),
         Value::Bool(value) => output.extend_from_slice(if *value { b"true" } else { b"false" }),
-        Value::Number(value) => output.extend_from_slice(value.to_string().as_bytes()),
+        Value::Number(value) => {
+            require(
+                value.is_i64() || value.is_u64(),
+                "canonical attestation payloads do not support non-integer numbers",
+            )?;
+            output.extend_from_slice(value.to_string().as_bytes());
+        }
         Value::String(value) => output.extend_from_slice(
             serde_json::to_string(value)
                 .expect("JSON string serialization")
@@ -172,7 +229,7 @@ fn canonical(value: &Value, output: &mut Vec<u8>) {
                 if index != 0 {
                     output.push(b',');
                 }
-                canonical(item, output);
+                canonical(item, output)?;
             }
             output.push(b']');
         }
@@ -190,17 +247,18 @@ fn canonical(value: &Value, output: &mut Vec<u8>) {
                         .as_bytes(),
                 );
                 output.push(b':');
-                canonical(item, output);
+                canonical(item, output)?;
             }
             output.push(b'}');
         }
     }
+    Ok(())
 }
 
-fn preimage(value: &Value) -> Vec<u8> {
-    let mut bytes = DOMAIN.to_vec();
-    canonical(value, &mut bytes);
-    bytes
+fn canonical_bytes(value: &Value) -> Answer<Vec<u8>> {
+    let mut bytes = Vec::new();
+    canonical(value, &mut bytes)?;
+    Ok(bytes)
 }
 
 fn document(bytes: &[u8]) -> Answer<(Value, Option<Attestation>)> {
@@ -216,13 +274,55 @@ fn document(bytes: &[u8]) -> Answer<(Value, Option<Attestation>)> {
     Ok((value, attestation))
 }
 
+pub fn embedded_attestation(bytes: &[u8]) -> Answer<Option<Attestation>> {
+    Ok(document(bytes)?.1)
+}
+
+fn validate_attestation(attestation: &Attestation) -> Answer<()> {
+    require(
+        attestation.schema == ATTESTATION_SCHEMA,
+        "unsupported attestation schema",
+    )?;
+    require(
+        attestation.algorithm == ALGORITHM,
+        "unsupported attestation algorithm",
+    )?;
+    require(
+        attestation.canonicalization == CANONICALIZATION,
+        "unsupported attestation canonicalization",
+    )?;
+    unhex(
+        &attestation.payload_sha256,
+        32,
+        "attestation payload digest",
+    )?;
+    unhex(&attestation.signature, 64, "Ed25519 signature")?;
+    require(
+        attestation.key_id.len() == 64 && attestation.key_id.bytes().all(|b| b.is_ascii_hexdigit()),
+        "invalid attestation key id",
+    )?;
+    Ok(())
+}
+
+fn sign_preimage(payload_digest_hex: &str) -> Answer<Vec<u8>> {
+    let payload_digest = unhex(payload_digest_hex, 32, "attestation payload digest")?;
+    let mut bytes = DOMAIN.to_vec();
+    bytes.extend_from_slice(&payload_digest);
+    Ok(bytes)
+}
+
 pub fn sign_document(bytes: &[u8], secret: &SecretKeyFile) -> Answer<Vec<u8>> {
     let signing = signing_key(secret)?;
     let (mut value, _) = document(bytes)?;
-    let signature = signing.sign(&preimage(&value));
+    let canonical_payload = canonical_bytes(&value)?;
+    let payload_sha256 = digest(&canonical_payload);
+    let signature = signing.sign(&sign_preimage(&payload_sha256)?);
     let verifying = signing.verifying_key();
     let attestation = Attestation {
+        schema: ATTESTATION_SCHEMA.into(),
         algorithm: ALGORITHM.into(),
+        canonicalization: CANONICALIZATION.into(),
+        payload_sha256,
         key_id: digest(verifying.as_bytes()),
         signature: hex(&signature.to_bytes()),
     };
@@ -235,24 +335,35 @@ pub fn sign_document(bytes: &[u8], secret: &SecretKeyFile) -> Answer<Vec<u8>> {
     Ok(output)
 }
 
-pub fn verify_document(bytes: &[u8], trust: &TrustStore) -> Answer<Attestation> {
+pub fn verify_document(
+    bytes: &[u8],
+    trust: &TrustStore,
+    role: AttestationRole,
+) -> Answer<Attestation> {
     validate_trust(trust)?;
     let (value, attestation) = document(bytes)?;
     let attestation = attestation.ok_or("missing attestation")?;
+    validate_attestation(&attestation)?;
+    let canonical_payload = canonical_bytes(&value)?;
+    let actual_digest = digest(&canonical_payload);
     require(
-        attestation.algorithm == ALGORITHM,
-        "unsupported attestation algorithm",
+        actual_digest == attestation.payload_sha256,
+        "attestation payload digest mismatch",
     )?;
     let key = trust
         .keys
         .iter()
         .find(|key| key.key_id == attestation.key_id)
         .ok_or("attestation key is not trusted")?;
+    require(
+        key.roles.contains(&role),
+        "trusted key is not authorized for this document role",
+    )?;
     let verifying = public_key(key)?;
     let signature = unhex(&attestation.signature, 64, "Ed25519 signature")?;
     let signature = Signature::from_bytes(&signature.try_into().expect("64 bytes"));
     verifying
-        .verify(&preimage(&value), &signature)
+        .verify(&sign_preimage(&attestation.payload_sha256)?, &signature)
         .map_err(|_| "invalid attestation signature".to_string())?;
     Ok(attestation)
 }

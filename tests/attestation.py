@@ -50,12 +50,17 @@ def main():
     other_secret = work / "other.secret.json"
     other_public = work / "other.public.json"
     other_trust = work / "other-trust.json"
+    model_secret = work / "model.secret.json"
+    model_public = work / "model.public.json"
+    model_trust = work / "model-trust.json"
 
     key = cli(tool, "keygen", secret, public)
     assert key["detail"]["algorithm"] == "ed25519"
     cli(tool, "keygen", other_secret, other_public)
+    cli(tool, "keygen", model_secret, model_public, "--roles", "model_test")
     cli(tool, "trust", trust, public)
     cli(tool, "trust", other_trust, other_public)
+    cli(tool, "trust", model_trust, model_public)
 
     artifact = work / "p0.elf"
     cli(tool, "build", SOURCE, "x86-64-linux", artifact)
@@ -68,14 +73,15 @@ def main():
     trusted = cli(tool, "audit", artifact, layout, LOCK, proof, "--trust", trust)
     assert trusted["proof"] == "verified"
 
-    # Backward compatibility: an attestation is ignored when no trust store is supplied.
-    untrusted = cli(tool, "audit", artifact, layout, LOCK, proof)
-    assert untrusted["proof"] == "verified"
-
+    # Unsigned legacy-compatible payloads remain auditable, but an attested payload
+    # is never silently accepted without a trust store.
     unsigned_data = load(proof)
     unsigned_data.pop("attestation")
     unsigned = work / "unsigned.proof.json"
     write(unsigned, unsigned_data)
+    assert cli(tool, "audit", artifact, layout, LOCK, unsigned)["proof"] == "verified"
+    attested_without_trust = cli(tool, "audit", artifact, layout, LOCK, proof, code=1)
+    assert "no trust store" in attested_without_trust["diagnostic"]["message"]
     missing = cli(tool, "audit", artifact, layout, LOCK, unsigned, "--trust", trust, code=1)
     assert "missing attestation" in missing["diagnostic"]["message"]
 
@@ -90,10 +96,33 @@ def main():
     tampered = work / "tampered.proof.json"
     write(tampered, tampered_data)
     invalid = cli(tool, "audit", artifact, layout, LOCK, tampered, "--trust", trust, code=1)
+    assert "payload digest mismatch" in invalid["diagnostic"]["message"]
+    tampered_data = load(proof)
+    tampered_data["attestation"]["payload_sha256"] = "0" * 64
+    write(tampered, tampered_data)
+    invalid = cli(tool, "audit", artifact, layout, LOCK, tampered, "--trust", trust, code=1)
+    assert "payload digest mismatch" in invalid["diagnostic"]["message"]
+
+    # Keep the correct payload digest but substitute the trusted key id for a
+    # signature made by another key; this must fail at signature verification,
+    # not merely at digest comparison.
+    cli(tool, "sign", tampered, other_secret, work / "other-signed.proof.json")
+    forged_data = load(work / "other-signed.proof.json")
+    forged_data["attestation"]["key_id"] = load(proof)["attestation"]["key_id"]
+    forged = work / "forged.proof.json"
+    write(forged, forged_data)
+    invalid = cli(tool, "audit", artifact, layout, LOCK, forged, "--trust", trust, code=1)
     assert "invalid attestation signature" in invalid["diagnostic"]["message"]
 
     wrong_key = cli(tool, "audit", artifact, layout, LOCK, proof, "--trust", other_trust, code=1)
     assert "key is not trusted" in wrong_key["diagnostic"]["message"]
+
+    cli(tool, "sign", unsigned, model_secret, work / "wrong-role.proof.json")
+    wrong_role = cli(
+        tool, "audit", artifact, layout, LOCK, work / "wrong-role.proof.json",
+        "--trust", model_trust, code=1,
+    )
+    assert "not authorized" in wrong_role["diagnostic"]["message"]
 
     required_lock_data = load(LOCK)
     required_lock_data["require_attestation"] = True
@@ -104,7 +133,7 @@ def main():
     positive = cli(tool, "audit", artifact, layout, required_lock, required_proof, "--trust", trust)
     assert positive["proof"] == "verified"
     absent = cli(tool, "audit", artifact, layout, required_lock, required_proof, code=1)
-    assert "requires a trusted attestation" in absent["diagnostic"]["message"]
+    assert "no trust store" in absent["diagnostic"]["message"]
 
     print(json.dumps({"proof": "verified", "test": "passed", "detail": {"cases": 8}}))
 

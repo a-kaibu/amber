@@ -1,5 +1,7 @@
 use amber_machine_poc::{
-    attestation::{self, Attestation, SecretKeyFile, TrustStore, VerificationKeyFile},
+    attestation::{
+        self, Attestation, AttestationRole, SecretKeyFile, TrustStore, VerificationKeyFile,
+    },
     common::*,
     elf_component::{self, Format},
     evidence::{self, Decision, Input, Step},
@@ -21,8 +23,8 @@ use std::{
 };
 
 const LAYOUT_SCHEMA: &str = "amber-machine-layout-v1";
-const PROOF_SCHEMA: &str = "amber-machine-proof-v2";
-const REPLAY_SCHEMA: &str = "amber-machine-replay-v1";
+const PROOF_SCHEMA: &str = "amber-machine-proof-v3";
+const REPLAY_SCHEMA: &str = "amber-machine-replay-v2";
 
 #[derive(Debug, Clone, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -584,11 +586,16 @@ fn check_attestation(
     trust: Option<&TrustStore>,
     required: bool,
     what: &str,
+    role: AttestationRole,
 ) -> Answer<()> {
     if let Some(trust) = trust {
-        attestation::verify_document(bytes, trust)
+        attestation::verify_document(bytes, trust, role)
             .map_err(|error| format!("{what} attestation: {error}"))?;
     } else {
+        require(
+            attestation::embedded_attestation(bytes)?.is_none(),
+            format!("{what} has an attestation but no trust store was supplied"),
+        )?;
         require(!required, format!("{what} requires a trusted attestation"))?;
     }
     Ok(())
@@ -724,7 +731,13 @@ fn verify(
 
 fn audit(c: &Candidate, proof: &Path, trust: Option<&TrustStore>) -> Answer<usize> {
     let bytes = read(proof)?;
-    check_attestation(&bytes, trust, c.require_attestation, "proof")?;
+    check_attestation(
+        &bytes,
+        trust,
+        c.require_attestation,
+        "proof",
+        AttestationRole::Proof,
+    )?;
     let proof: Evidence = parse_json(&bytes)?;
     require(
         proof.schema == PROOF_SCHEMA && proof.binding == c.binding,
@@ -746,6 +759,7 @@ fn replay(c: &Candidate, record: &Path, trust: Option<&TrustStore>) -> Answer<Re
         trust,
         c.require_attestation,
         "counterexample record",
+        AttestationRole::Proof,
     )?;
     let record: Replay = parse_json(&bytes)?;
     require(
@@ -894,17 +908,21 @@ fn gate(
         )?;
         let count = audit(&c, &suffix(&file, ".proof.json"), trust)?;
         let mut model_trace = None;
-        for (tag, runner) in [("model", "amber-model"), ("engine", engine.as_str())] {
+        for (tag, runner, role) in [
+            ("model", "amber-model", AttestationRole::ModelTest),
+            ("engine", engine.as_str(), AttestationRole::EngineTest),
+        ] {
             let receipt_bytes = read(&suffix(&file, &format!(".{tag}.json")))?;
             check_attestation(
                 &receipt_bytes,
                 trust,
                 policy.require_attestation,
                 &format!("{runner} receipt"),
+                role,
             )?;
             let receipt: Receipt = parse_json(&receipt_bytes)?;
             require(
-                receipt.schema == "amber-machine-test-v1"
+                receipt.schema == "amber-machine-test-v2"
                     && receipt.artifact == c.binding.artifact
                     && receipt.layout == c.binding.layout
                     && receipt.expected_contract_set == c.binding.expected_contract_set
@@ -991,10 +1009,15 @@ fn gate_workspace_tests(
             trust,
             require_attestation,
             &format!("workspace {kind} test receipt"),
+            if kind == "model" {
+                AttestationRole::ModelTest
+            } else {
+                AttestationRole::EngineTest
+            },
         )?;
         let result: WorkspaceTests = parse_json(&bytes)?;
         require(
-            result.schema == format!("amber-workspace-{kind}-tests-v1")
+            result.schema == format!("amber-workspace-{kind}-tests-v2")
                 && result.workspace == workspace
                 && result.plan == plan
                 && result.expected_contract_set == expected
@@ -1059,7 +1082,7 @@ struct FfiReceipt {
     environment: String,
     cases: usize,
     test: String,
-    runner_ms: f64,
+    runner_ns: u64,
     #[serde(default)]
     #[allow(dead_code)]
     attestation: Option<Attestation>,
@@ -1098,6 +1121,7 @@ fn check_native_component(
         trust,
         require_attestation,
         "native component receipt",
+        AttestationRole::FfiTest,
     )?;
     let result: NativeComponentReceipt = parse_json(&bytes)?;
     let bytes = read(&suffix(file, ".native.trace.json"))?;
@@ -1107,7 +1131,7 @@ fn check_native_component(
         .and_then(Value::as_array)
         .ok_or("missing component traces")?;
     require(
-        result.schema == "amber-native-component-receipt-v1"
+        result.schema == "amber-native-component-receipt-v2"
             && result.artifact == c.binding.artifact
             && result.proof == proof
             && result.trace == digest(&bytes)
@@ -1218,11 +1242,12 @@ fn gate_ffi(
                 trust,
                 require_attestation,
                 &format!("{runner} FFI receipt"),
+                AttestationRole::FfiTest,
             )?;
             let result: FfiReceipt = parse_json(&receipt_bytes)?;
             let actual_trace = read(&suffix(&file, &format!(".{runner}.trace")))?;
             require(
-                result.schema == "amber-ffi-receipt-v1"
+                result.schema == "amber-ffi-receipt-v2"
                     && result.artifact == c.binding.artifact
                     && result.proof == proof_digest
                     && result.expected_contract_set == c.binding.expected_contract_set
@@ -1233,8 +1258,7 @@ fn gate_ffi(
                     && result.cases == cases
                     && result.test == "passed"
                     && !result.environment.is_empty()
-                    && result.runner_ms.is_finite()
-                    && result.runner_ms >= 0.0,
+                    && result.runner_ns > 0,
                 format!("missing, mismatched or unsuccessful {runner} FFI receipt"),
             )?;
         }
@@ -1335,7 +1359,7 @@ fn model_workspace_tests(
         "workspace test plan is not approved in the contract set",
     )?;
     let receipt = WorkspaceTests {
-        schema: "amber-workspace-model-tests-v1".into(),
+        schema: "amber-workspace-model-tests-v2".into(),
         workspace: seal.clone(),
         plan,
         expected_contract_set: expected_lock,
@@ -1352,8 +1376,20 @@ fn model_workspace_tests(
 fn run(args: &[String]) -> Answer<Report> {
     let path = |s: &str| PathBuf::from(s);
     match args {
-        [mode, secret, public] if mode == "keygen" => {
-            let (secret_key, verification_key) = attestation::generate()?;
+        [mode, secret, public, options @ ..] if mode == "keygen" => {
+            let mut roles = AttestationRole::all();
+            for option in options.chunks(2) {
+                match option {
+                    [flag, value] if flag == "--roles" => {
+                        roles = value
+                            .split(',')
+                            .map(AttestationRole::parse)
+                            .collect::<Answer<Vec<_>>>()?;
+                    }
+                    _ => return Err("unknown keygen option".into()),
+                }
+            }
+            let (secret_key, verification_key) = attestation::generate(roles)?;
             write_json(&path(secret), &secret_key)?;
             #[cfg(unix)]
             {
@@ -1593,7 +1629,7 @@ fn run(args: &[String]) -> Answer<Report> {
             let trust = trust_path.as_deref().map(load_trust).transpose()?;
             gate(&path(directory), &path(lock), &path(corpus), trust.as_ref())
         }
-        _ => Err("usage: keygen SECRET_KEY PUBLIC_KEY | sign INPUT SECRET_KEY OUTPUT | trust OUTPUT PUBLIC_KEY... | lock WORKSPACE | test-plan WORKSPACE | test WORKSPACE ARTIFACT_DIR LOCK [--trust TRUST] [--sign-key SECRET_KEY] | oracle-up OPERATIONS | check SOURCE | build SOURCE TARGET OUTPUT | build-lib SOURCE shared|static OUTPUT | attach-static HOST ARCHIVE ARCHIVE_LAYOUT LOCK OUTPUT_LAYOUT | verify ARTIFACT LAYOUT LOCK GENERATOR PROOF [--fuel N] [--timeout-ms N] [--reuse true|false] [--trust TRUST] [--sign-key SECRET_KEY] | audit ARTIFACT LAYOUT LOCK PROOF [--trust TRUST] | model ARTIFACT LAYOUT LOCK INPUT | model-up ARTIFACT LAYOUT LOCK OPERATIONS | replay ARTIFACT LAYOUT LOCK RECORD [--trust TRUST] | gate ARTIFACT_DIR LOCK CORPUS [--trust TRUST]".into()),
+        _ => Err("usage: keygen SECRET_KEY PUBLIC_KEY [--roles ROLES] | sign INPUT SECRET_KEY OUTPUT | trust OUTPUT PUBLIC_KEY... | lock WORKSPACE | test-plan WORKSPACE | test WORKSPACE ARTIFACT_DIR LOCK [--trust TRUST] [--sign-key SECRET_KEY] | oracle-up OPERATIONS | check SOURCE | build SOURCE TARGET OUTPUT | build-lib SOURCE shared|static OUTPUT | attach-static HOST ARCHIVE ARCHIVE_LAYOUT LOCK OUTPUT_LAYOUT | verify ARTIFACT LAYOUT LOCK GENERATOR PROOF [--fuel N] [--timeout-ms N] [--reuse true|false] [--trust TRUST] [--sign-key SECRET_KEY] | audit ARTIFACT LAYOUT LOCK PROOF [--trust TRUST] | model ARTIFACT LAYOUT LOCK INPUT | model-up ARTIFACT LAYOUT LOCK OPERATIONS | replay ARTIFACT LAYOUT LOCK RECORD [--trust TRUST] | gate ARTIFACT_DIR LOCK CORPUS [--trust TRUST]".into()),
     }
 }
 

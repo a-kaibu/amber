@@ -91,7 +91,7 @@ def compare_declared_tests(tool, node, manifest, work, lock):
         }
         print(f"{target}: declared workspace tests ran {sum(cases.values())} cases")
     if engines.keys() == model["targets"].keys():
-        frozen(work / "workspace-tests.engine.json", dict(model, schema="amber-workspace-engine-tests-v1", targets=engines))
+        frozen(work / "workspace-tests.engine.json", dict(model, schema="amber-workspace-engine-tests-v2", targets=engines))
     else:
         (work / "workspace-tests.engine.json").unlink(missing_ok=True)
 

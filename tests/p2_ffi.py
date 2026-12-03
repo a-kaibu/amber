@@ -44,7 +44,7 @@ def run_client(argv, request, expected, artifact, proof, rows, input_path, runne
     started = time.perf_counter()
     process = subprocess.run([str(arg) for arg in argv], input=request,
                              capture_output=True, timeout=20, env={**os.environ, "PATH": ""})
-    elapsed = (time.perf_counter() - started) * 1000
+    elapsed = max(1, int((time.perf_counter() - started) * 1_000_000_000))
     assert process.returncode == 0, (argv, process.stderr)
     assert process.stdout == expected, (
         argv, next((i for i, (a, b) in enumerate(zip(process.stdout, expected)) if a != b), None),
@@ -52,7 +52,7 @@ def run_client(argv, request, expected, artifact, proof, rows, input_path, runne
     raw = sidecar(artifact, f".{runner}.trace")
     raw.write_bytes(process.stdout)
     frozen(sidecar(artifact, f".{runner}.json"), {
-        "schema": "amber-ffi-receipt-v1",
+        "schema": "amber-ffi-receipt-v2",
         "artifact": digest(artifact),
         "proof": digest(proof),
         "expected_contract_set": digest(lock),
@@ -62,7 +62,7 @@ def run_client(argv, request, expected, artifact, proof, rows, input_path, runne
         "environment": platform.platform(),
         "cases": len(rows),
         "test": "passed",
-        "runner_ms": elapsed,
+        "runner_ns": elapsed,
     })
     print(f"{runner}: {len(rows)} operations match the public Up trace")
 
@@ -145,7 +145,7 @@ def main():
     guarded_file = sidecar(shared, ".native.trace.json")
     frozen(guarded_file, json.loads(guarded))
     frozen(sidecar(shared, ".native.json"), {
-        "schema": "amber-native-component-receipt-v1",
+        "schema": "amber-native-component-receipt-v2",
         "artifact": digest(shared),
         "proof": digest(sidecar(shared, ".proof.json")),
         "trace": digest(guarded_file),

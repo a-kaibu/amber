@@ -38,7 +38,7 @@ amber-machine audit ARTIFACT LAYOUT LOCK PROOF [--trust TRUST]
 amber-machine model ARTIFACT LAYOUT LOCK INPUT
 amber-machine replay ARTIFACT LAYOUT LOCK RECORD [--trust TRUST]
 amber-machine gate ARTIFACT_DIR LOCK CORPUS [--trust TRUST]
-amber-machine keygen SECRET_KEY PUBLIC_KEY
+amber-machine keygen SECRET_KEY PUBLIC_KEY [--roles proof,model_test,engine_test,ffi_test]
 amber-machine sign INPUT SECRET_KEY OUTPUT
 amber-machine trust OUTPUT PUBLIC_KEY...
 ```
@@ -47,9 +47,9 @@ amber-machine trust OUTPUT PUBLIC_KEY...
 
 ### 証拠と実行記録の発行者認証
 
-`keygen` は Ed25519 の発行者鍵と検証鍵を出力し、`trust` は1個以上の検証鍵から信頼集合を作る。`sign` は任意の JSON 記録を正規化して署名し、最上位に `attestation` を追加する。`verify ... --sign-key` は証拠または反例記録へ発行者署名を付ける。`audit`、`replay`、`test`、`gate` に `--trust` を渡すと、証拠・反例記録・モデル/エンジン/FFI/ワークスペース試験記録に信頼済み発行者の署名があることを先に検査する。署名は JSON の正規形に対するもので、インデントやオブジェクトキー順の差だけでは無効にならない。
+`keygen` は Ed25519 の発行者鍵と検証鍵を出力し、`trust` は1個以上の検証鍵から信頼集合を作る。検証鍵には `proof`、`model_test`、`engine_test`、`ffi_test` の役割があり、`keygen ... --roles proof,model_test` のように限定できる。`sign` は整数のみを含む JSON 記録を `amber-canonical-json-v1` で正規化して署名し、最上位に `attestation` を追加する。`verify ... --sign-key` は証拠または反例記録へ発行者署名を付ける。`audit`、`replay`、`test`、`gate` に `--trust` を渡すと、証拠・反例記録・モデル/エンジン/FFI/ワークスペース試験記録に、用途に適した役割を持つ信頼済み発行者の署名があることを先に検査する。署名は JSON の正規形に対するもので、インデントやオブジェクトキー順の差だけでは無効にならない。
 
-署名は後方互換のため既定では任意だが、契約セットに `"require_attestation": true` を置くと、対応するポリシーに結び付く監査・再生・ゲートでは `--trust` が必須になる。信頼集合を渡した場合は署名の省略、別鍵、本文改変を拒否する。秘密鍵は署名側だけに置き、信頼集合には公開鍵だけを入れる。
+署名は後方互換のため既定では任意だが、署名付き記録を信頼集合なしで監査することはない。契約セットに `"require_attestation": true` を置くと、対応するポリシーに結び付く監査・再生・ゲートでは `--trust` が必須になる。信頼集合を渡した場合は署名の省略、別鍵、役割違い、payload digest の不一致、本文改変を拒否する。秘密鍵は署名側だけに置き、信頼集合には公開鍵と役割だけを入れる。
 
 `replay` は記録した入口、長さ、入力バッファー、初期状態を使ってモデル上で命令を実行する。契約違反の値が確認できるか、同じ命令位置で同じ実行時の違反に到達した場合に `model_replayed: true` を返す。具体的な入力で再現できない診断には反例ファイルを出力しない。
 
