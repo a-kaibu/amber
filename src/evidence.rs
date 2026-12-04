@@ -9,13 +9,14 @@ use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
 
 /// Version of the machine-checkable evidence representation. This is distinct
 /// from the outer proof-document schema, which also binds the artifact and model.
-pub const EVIDENCE_FORMAT: &str = "amber-machine-evidence-v13";
+pub const EVIDENCE_FORMAT: &str = "amber-machine-evidence-v14";
 /// Versioned external-prover request shape. Requests were unversioned inline
 /// obligation arrays before evidence v9. Schema v1 introduced the compact
 /// table encoding; schema v2 adds explicit WASI errno-case claims. Schema v3
 /// carries untrusted scalar-Wasm stream-transition witness hints separately
-/// from the regenerated obligations they may help the generator prove.
-pub const PROVER_REQUEST_SCHEMA: &str = "amber-machine-prover-request-v4";
+/// from the regenerated obligations they may help the generator prove. Schema
+/// v5 adds the corresponding untrusted scalar-native terminal witness hints.
+pub const PROVER_REQUEST_SCHEMA: &str = "amber-machine-prover-request-v5";
 const CALLEE_WITNESS_DOMAIN: &[u8] = b"amber-callee-contract-v1\0";
 
 /// Compact commitment to the contiguous block of callee-contract obligations
@@ -60,6 +61,11 @@ pub enum Rule {
         lemma: crate::stream_proof::Lemma,
         case: u16,
         witness: crate::stream_proof::WasmTransitionWitness,
+    },
+    CheckedNativeTransition {
+        lemma: crate::stream_proof::Lemma,
+        case: u16,
+        witness: crate::stream_proof::NativeTransitionWitness,
     },
     CheckedStreamRank {
         case: u16,
@@ -297,8 +303,11 @@ pub struct ProverRequest {
     pub obligations: Vec<CompactObligation>,
     /// Untrusted generation hints, canonicalized in obligation order. They are
     /// not part of the trusted claim expansion and are never sufficient as
-    /// evidence; a v13 checked transition must be independently validated.
+    /// evidence; a v14 checked transition must be independently validated.
     pub stream_witnesses: Vec<crate::stream_proof::WasmTransitionHint>,
+    /// Native hints are likewise untrusted generation input. They are kept in
+    /// target-specific canonical order and never expand the trusted claims.
+    pub native_stream_witnesses: Vec<crate::stream_proof::NativeTransitionHint>,
 }
 
 #[derive(Debug, Clone, Eq, PartialEq, Serialize, Deserialize)]
@@ -592,7 +601,7 @@ fn expand_claim(claim: &CompactClaim, bitvectors: &[Bv]) -> Answer<Claim> {
     })
 }
 
-fn validate_stream_hints(
+fn validate_wasm_stream_hints(
     obligations: &[Obligation],
     hints: &[crate::stream_proof::WasmTransitionHint],
 ) -> Answer<()> {
@@ -641,20 +650,92 @@ fn validate_stream_hints(
     Ok(())
 }
 
+fn validate_native_stream_hints(
+    obligations: &[Obligation],
+    hints: &[crate::stream_proof::NativeTransitionHint],
+) -> Answer<()> {
+    let mut positions = HashMap::new();
+    for (index, obligation) in obligations.iter().enumerate() {
+        require(
+            positions.insert(obligation.id.as_str(), index).is_none(),
+            format!("duplicate obligation id {}", obligation.id),
+        )?;
+    }
+    let mut previous = None;
+    for hint in hints {
+        let index = *positions.get(hint.obligation.as_str()).ok_or_else(|| {
+            format!(
+                "native stream witness hint names unknown obligation {}",
+                hint.obligation
+            )
+        })?;
+        require(
+            previous.is_none_or(|prior| prior < index),
+            "native stream witness hints are not unique in canonical obligation order",
+        )?;
+        previous = Some(index);
+        let obligation = &obligations[index];
+        let Claim::Transition { lemma, case } = obligation.claim else {
+            return Err(format!(
+                "native stream witness hint {} is attached to a non-transition obligation",
+                hint.obligation
+            ));
+        };
+        require(
+            matches!(
+                lemma,
+                crate::stream_proof::Lemma::Requirements
+                    | crate::stream_proof::Lemma::InitCases
+                    | crate::stream_proof::Lemma::ResetEstablishes
+                    | crate::stream_proof::Lemma::StepEntry
+                    | crate::stream_proof::Lemma::StepExit
+            ),
+            "only scalar native terminal facts can use native path witnesses",
+        )?;
+        require(
+            hint.witness.role == obligation.entry
+                && hint.witness.lemma == lemma
+                && hint.witness.case == case,
+            format!(
+                "native stream witness hint {} does not match its obligation",
+                hint.obligation
+            ),
+        )?;
+    }
+    Ok(())
+}
+
+fn validate_stream_hints(
+    obligations: &[Obligation],
+    hints: &crate::stream_proof::StreamWitnessHints,
+) -> Answer<()> {
+    validate_wasm_stream_hints(obligations, &hints.wasm)?;
+    validate_native_stream_hints(obligations, &hints.native)?;
+    require(
+        !hints.wasm.iter().any(|wasm| {
+            hints
+                .native
+                .iter()
+                .any(|native| native.obligation == wasm.obligation)
+        }),
+        "Wasm and native stream witness hints cannot name the same obligation",
+    )
+}
+
 impl ProverRequest {
     /// Canonical compact encoding of regenerated obligations. Table indexes
     /// are assigned in first-use order while scanning obligations in their
     /// deterministic proof order, with `actual` before `expected` in a claim.
     pub fn encode(obligations: &[Obligation]) -> Answer<Self> {
-        Self::encode_with_stream_hints(obligations, &[])
+        Self::encode_with_stream_hints(obligations, &Default::default())
     }
 
-    /// Canonical v3 request encoding. Witness hints remain untrusted input to
+    /// Canonical compact request encoding. Witness hints remain untrusted input to
     /// the generator and are carried separately rather than being expanded
     /// into, or confused with, the regenerated obligation claims.
     pub fn encode_with_stream_hints(
         obligations: &[Obligation],
-        stream_witnesses: &[crate::stream_proof::WasmTransitionHint],
+        stream_witnesses: &crate::stream_proof::StreamWitnessHints,
     ) -> Answer<Self> {
         validate_stream_hints(obligations, stream_witnesses)?;
         let mut interner = BvInterner::default();
@@ -672,7 +753,8 @@ impl ProverRequest {
             schema: PROVER_REQUEST_SCHEMA.into(),
             bitvectors: interner.finish(),
             obligations,
-            stream_witnesses: stream_witnesses.to_vec(),
+            stream_witnesses: stream_witnesses.wasm.clone(),
+            native_stream_witnesses: stream_witnesses.native.clone(),
         })
     }
 
@@ -682,10 +764,7 @@ impl ProverRequest {
     /// one table DAG.
     pub fn decode_with_witnesses(
         &self,
-    ) -> Answer<(
-        Vec<Obligation>,
-        Vec<crate::stream_proof::WasmTransitionHint>,
-    )> {
+    ) -> Answer<(Vec<Obligation>, crate::stream_proof::StreamWitnessHints)> {
         require(
             self.schema == PROVER_REQUEST_SCHEMA,
             format!("unsupported proof request schema {}", self.schema),
@@ -704,8 +783,12 @@ impl ProverRequest {
                 })
             })
             .collect::<Answer<_>>()?;
-        validate_stream_hints(&obligations, &self.stream_witnesses)?;
-        Ok((obligations, self.stream_witnesses.clone()))
+        let hints = crate::stream_proof::StreamWitnessHints {
+            wasm: self.stream_witnesses.clone(),
+            native: self.native_stream_witnesses.clone(),
+        };
+        validate_stream_hints(&obligations, &hints)?;
+        Ok((obligations, hints))
     }
 
     pub fn decode(&self) -> Answer<Vec<Obligation>> {
@@ -1000,16 +1083,23 @@ fn stream_rank_spans(obligations: &[Obligation]) -> Answer<Vec<u8>> {
 }
 
 pub fn produce(obligations: &[Obligation]) -> Answer<Decision> {
-    produce_with_stream_hints(obligations, &[])
+    produce_with_stream_hints(obligations, &Default::default())
 }
 
 pub fn produce_with_stream_hints(
     obligations: &[Obligation],
-    stream_witnesses: &[crate::stream_proof::WasmTransitionHint],
+    stream_witnesses: &crate::stream_proof::StreamWitnessHints,
 ) -> Answer<Decision> {
     validate_stream_hints(obligations, stream_witnesses)?;
     let witness_hints: HashMap<&str, &crate::stream_proof::WasmTransitionWitness> =
         stream_witnesses
+            .wasm
+            .iter()
+            .map(|hint| (hint.obligation.as_str(), &hint.witness))
+            .collect();
+    let native_witness_hints: HashMap<&str, &crate::stream_proof::NativeTransitionWitness> =
+        stream_witnesses
+            .native
             .iter()
             .map(|hint| (hint.obligation.as_str(), &hint.witness))
             .collect();
@@ -1239,6 +1329,12 @@ pub fn produce_with_stream_hints(
                         case: *case,
                         witness: crate::stream_proof::scalar_wasm_rank_certificate(),
                     }
+                } else if let Some(witness) = native_witness_hints.get(obligation.id.as_str()) {
+                    Rule::CheckedNativeTransition {
+                        lemma: *lemma,
+                        case: *case,
+                        witness: (*witness).clone(),
+                    }
                 } else if let Some(witness) = witness_hints.get(obligation.id.as_str()) {
                     Rule::CheckedWasmTransition {
                         lemma: *lemma,
@@ -1425,6 +1521,36 @@ pub fn check(
                         |reason| format!("invalid proof step for {}: {reason}", obligation.id),
                     )?;
                     true
+                } else {
+                    false
+                }
+            }
+            (
+                Claim::Transition { lemma, case },
+                Rule::CheckedNativeTransition {
+                    lemma: checked_lemma,
+                    case: checked_case,
+                    witness,
+                },
+            ) => {
+                if lemma == checked_lemma
+                    && case == checked_case
+                    && transition_kind
+                        == Some(
+                            crate::stream_proof::TransitionEvidenceKind::CheckedNativeScalarTerminal,
+                        )
+                {
+                    let validated = crate::stream_proof::validate_native_transition(
+                        program,
+                        obligation.entry,
+                        *lemma,
+                        *case,
+                        witness,
+                    )
+                    .map_err(|reason| {
+                        format!("invalid proof step for {}: {reason}", obligation.id)
+                    })?;
+                    validated.terminal_offset == obligation.offset && validated.callee_offset.is_none()
                 } else {
                     false
                 }
@@ -1774,7 +1900,7 @@ mod tests {
     fn scalar_wasm_stream_evidence() -> (Program, Vec<Obligation>, Vec<Bv>, Vec<Step>) {
         let program = scalar_wasm_stream_program();
         let derived = program.derive(FUEL).unwrap();
-        assert_eq!(derived.stream_witnesses.len(), 78);
+        assert_eq!(derived.stream_witnesses.wasm.len(), 78);
         let request = ProverRequest::encode_with_stream_hints(
             &derived.obligations,
             &derived.stream_witnesses,
@@ -1790,6 +1916,49 @@ mod tests {
         };
         check(&program, &obligations, &bitvectors, &steps).unwrap();
         (program, obligations, bitvectors, steps)
+    }
+
+    fn scalar_native_stream_program() -> Program {
+        let package = crate::source::parse(include_str!("../examples/up-stream.amber")).unwrap();
+        let (bytes, spans, _) = crate::native::link(&package).unwrap();
+        Program::Native(crate::native::inspect(&bytes, &spans, Stage::P1Stream).unwrap())
+    }
+
+    fn scalar_native_stream_evidence() -> (Program, Vec<Obligation>, Vec<Bv>, Vec<Step>) {
+        let program = scalar_native_stream_program();
+        let derived = program.derive(FUEL).unwrap();
+        assert_eq!(derived.stream_witnesses.native.len(), 70);
+        assert!(derived.stream_witnesses.wasm.is_empty());
+        let request = ProverRequest::encode_with_stream_hints(
+            &derived.obligations,
+            &derived.stream_witnesses,
+        )
+        .unwrap();
+        assert_eq!(request.schema, PROVER_REQUEST_SCHEMA);
+        assert_eq!(request.native_stream_witnesses.len(), 70);
+        let (obligations, hints) = request.decode_with_witnesses().unwrap();
+        let Decision::Evidence {
+            bitvectors, steps, ..
+        } = produce_with_stream_hints(&obligations, &hints).unwrap()
+        else {
+            panic!("the scalar native stream artifact produces evidence");
+        };
+        check(&program, &obligations, &bitvectors, &steps).unwrap();
+        (program, obligations, bitvectors, steps)
+    }
+
+    fn checked_native_witness_mut<'a>(
+        steps: &'a mut [Step],
+        obligation: &str,
+    ) -> &'a mut crate::stream_proof::NativeTransitionWitness {
+        let step = steps
+            .iter_mut()
+            .find(|step| step.obligation == obligation)
+            .unwrap();
+        let Rule::CheckedNativeTransition { witness, .. } = &mut step.rule else {
+            panic!("{obligation} uses a checked native transition witness");
+        };
+        witness
     }
 
     fn checked_witness_mut<'a>(
@@ -2518,6 +2687,111 @@ mod tests {
     }
 
     #[test]
+    fn scalar_native_stream_witnesses_cover_terminal_facts_and_leave_explicit_assumptions() {
+        let (_program, _obligations, _bitvectors, steps) = scalar_native_stream_evidence();
+        let checked: Vec<_> = steps
+            .iter()
+            .filter(|step| matches!(step.rule, Rule::CheckedNativeTransition { .. }))
+            .collect();
+        assert_eq!(checked.len(), 70);
+        for (prefix, count) in [
+            ("up_requirements.Requirements.", 1),
+            ("up_init.InitCases.", 4),
+            ("up_reset.ResetEstablishes.", 1),
+            ("up_step.StepEntry.", 8),
+            ("up_step.StepExit.", 56),
+        ] {
+            assert_eq!(
+                checked
+                    .iter()
+                    .filter(|step| step.obligation.starts_with(prefix))
+                    .count(),
+                count,
+                "{prefix}"
+            );
+        }
+        let assumed: Vec<_> = steps
+            .iter()
+            .filter_map(|step| match &step.rule {
+                Rule::AssumedTransition { lemma, reason, .. } => Some((*lemma, *reason)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(assumed.len(), 9);
+        assert_eq!(
+            assumed
+                .iter()
+                .filter(|(lemma, _)| *lemma == crate::stream_proof::Lemma::StepBackedge)
+                .count(),
+            8
+        );
+        assert_eq!(
+            assumed
+                .iter()
+                .filter(|(lemma, _)| *lemma == crate::stream_proof::Lemma::StepRank)
+                .count(),
+            1
+        );
+        assert!(
+            steps
+                .iter()
+                .all(|step| !matches!(step.rule, Rule::CheckedStreamRank { .. }))
+        );
+    }
+
+    #[test]
+    fn scalar_native_stream_hints_are_linked_but_untrusted() {
+        let program = scalar_native_stream_program();
+        let derived = program.derive(FUEL).unwrap();
+        let request = ProverRequest::encode_with_stream_hints(
+            &derived.obligations,
+            &derived.stream_witnesses,
+        )
+        .unwrap();
+        let mut duplicate = request.clone();
+        duplicate
+            .native_stream_witnesses
+            .push(duplicate.native_stream_witnesses[0].clone());
+        assert!(duplicate.decode_with_witnesses().is_err());
+        let mut wrong_case = request.clone();
+        wrong_case.native_stream_witnesses[0].witness.case ^= 1;
+        assert!(wrong_case.decode_with_witnesses().is_err());
+
+        let mut backedge = request.clone();
+        let mut hint = backedge
+            .native_stream_witnesses
+            .iter()
+            .find(|hint| hint.witness.role == Role::UpStep)
+            .unwrap()
+            .clone();
+        hint.obligation = "up_step.StepBackedge.0".into();
+        hint.witness.lemma = crate::stream_proof::Lemma::StepBackedge;
+        hint.witness.case = 0;
+        backedge.native_stream_witnesses = vec![hint];
+        assert!(backedge.decode_with_witnesses().is_err());
+
+        let (obligations, hints) = request.decode_with_witnesses().unwrap();
+        let target = hints.native[0].obligation.clone();
+        let reduced = crate::stream_proof::StreamWitnessHints {
+            wasm: Vec::new(),
+            native: hints
+                .native
+                .iter()
+                .filter(|hint| hint.obligation != target)
+                .cloned()
+                .collect(),
+        };
+        let Decision::Evidence { steps, .. } =
+            produce_with_stream_hints(&obligations, &reduced).unwrap()
+        else {
+            panic!("missing native hint becomes an explicit assumption")
+        };
+        let step = steps.iter().find(|step| step.obligation == target).unwrap();
+        assert!(matches!(step.rule, Rule::AssumedTransition { .. }));
+        assert!(check(&program, &obligations, &[], &steps).is_err());
+    }
+
+    #[test]
     fn scalar_wasm_stream_witnesses_cover_terminal_facts_and_leave_explicit_assumptions() {
         let (_program, _obligations, _bitvectors, steps) = scalar_wasm_stream_evidence();
         let checked: Vec<_> = steps
@@ -2558,6 +2832,371 @@ mod tests {
     }
 
     #[test]
+    fn scalar_native_stream_witness_tampering_is_rejected() {
+        let (program, obligations, bitvectors, steps) = scalar_native_stream_evidence();
+        let reject = |obligation: &str,
+                      mutate: fn(&mut crate::stream_proof::NativeTransitionWitness),
+                      expected: &str| {
+            let mut forged = steps.clone();
+            mutate(checked_native_witness_mut(&mut forged, obligation));
+            let error = check(&program, &obligations, &bitvectors, &forged)
+                .err()
+                .unwrap_or_else(|| {
+                    panic!("mutation unexpectedly accepted for {obligation}: {expected}")
+                });
+            assert!(error.contains(expected), "{expected}: {error}");
+        };
+        let init = "up_init.InitCases.0";
+        let entry = "up_step.StepEntry.0";
+        let exit = "up_step.StepExit.3";
+
+        reject(
+            init,
+            |witness| witness.entry_pc += 1,
+            "witness entry does not match",
+        );
+        reject(
+            init,
+            |witness| witness.entry_offset += 1,
+            "witness entry does not match",
+        );
+        reject(
+            init,
+            |witness| witness.steps[0].pc += 1,
+            "wrong program counter",
+        );
+        reject(
+            init,
+            |witness| witness.steps[0].offset += 1,
+            "wrong artifact byte offset",
+        );
+        reject(
+            init,
+            |witness| {
+                witness.steps[0].next_pc = witness.steps[0].next_pc.map(|pc| pc + 1);
+            },
+            "wrong successor program counter",
+        );
+        reject(
+            init,
+            |witness| {
+                let branch = witness
+                    .steps
+                    .iter_mut()
+                    .find_map(|step| step.branch.as_mut())
+                    .unwrap();
+                branch.taken = !branch.taken;
+            },
+            "wrong branch outcome",
+        );
+        reject(
+            init,
+            |witness| {
+                let branch = witness
+                    .steps
+                    .iter_mut()
+                    .find_map(|step| step.branch.as_mut())
+                    .unwrap();
+                branch.target_offset += 1;
+            },
+            "wrong branch outcome",
+        );
+        reject(
+            init,
+            |witness| {
+                let branch = witness
+                    .steps
+                    .iter_mut()
+                    .find_map(|step| step.branch.as_mut())
+                    .unwrap();
+                branch.target_pc += 1;
+            },
+            "wrong branch outcome",
+        );
+        reject(
+            init,
+            |witness| {
+                let write = witness.steps[0]
+                    .registers
+                    .first_mut()
+                    .expect("first init instruction writes eax");
+                write.width = 64;
+            },
+            "wrong register writes",
+        );
+        reject(
+            init,
+            |witness| {
+                let flags = witness
+                    .steps
+                    .iter_mut()
+                    .find_map(|step| step.flags.as_mut())
+                    .unwrap();
+                match flags {
+                    crate::stream_proof::NativeFlagsWitness::Compare { zf, .. } => {
+                        *zf = match *zf {
+                            crate::stream_proof::NativeFlagFact::True => {
+                                crate::stream_proof::NativeFlagFact::False
+                            }
+                            _ => crate::stream_proof::NativeFlagFact::True,
+                        };
+                    }
+                    crate::stream_proof::NativeFlagsWitness::Test { zf, .. } => {
+                        *zf = crate::stream_proof::NativeFlagFact::Unknown;
+                    }
+                    crate::stream_proof::NativeFlagsWitness::Invalidated => {
+                        *flags = crate::stream_proof::NativeFlagsWitness::Test {
+                            width: 32,
+                            value: crate::stream_proof::Term::N(0),
+                            zf: crate::stream_proof::NativeFlagFact::True,
+                            cf: crate::stream_proof::NativeFlagFact::False,
+                        };
+                    }
+                }
+            },
+            "wrong flags provenance",
+        );
+        reject(
+            init,
+            |witness| {
+                let step = witness
+                    .steps
+                    .iter_mut()
+                    .find(|step| step.memory.is_some())
+                    .unwrap();
+                step.memory = None;
+            },
+            "wrong workspace memory access",
+        );
+        reject(
+            entry,
+            |witness| {
+                let frame = witness
+                    .steps
+                    .iter_mut()
+                    .find_map(|step| step.frame.as_mut())
+                    .unwrap();
+                match frame {
+                    crate::stream_proof::NativeFrameWitness::Push { position, .. }
+                    | crate::stream_proof::NativeFrameWitness::Write { position, .. } => {
+                        *position += 1
+                    }
+                    crate::stream_proof::NativeFrameWitness::Adjust { sp_after, .. } => {
+                        *sp_after += 8
+                    }
+                    crate::stream_proof::NativeFrameWitness::Pop { position, .. }
+                    | crate::stream_proof::NativeFrameWitness::Read { position, .. } => {
+                        *position += 1
+                    }
+                }
+            },
+            "wrong stack frame transition",
+        );
+        reject(
+            exit,
+            |witness| {
+                let crate::stream_proof::NativeTerminalWitness::Returned { pc, .. } =
+                    &mut witness.terminal
+                else {
+                    panic!("step-exit witness returns")
+                };
+                *pc += 1;
+            },
+            "return terminal does not match",
+        );
+        reject(
+            exit,
+            |witness| {
+                let crate::stream_proof::NativeTerminalWitness::Returned { offset, .. } =
+                    &mut witness.terminal
+                else {
+                    panic!("step-exit witness returns")
+                };
+                *offset += 1;
+            },
+            "return terminal does not match",
+        );
+        reject(
+            exit,
+            |witness| {
+                let crate::stream_proof::NativeTerminalWitness::Returned { result, .. } =
+                    &mut witness.terminal
+                else {
+                    panic!("step-exit witness returns")
+                };
+                let crate::stream_proof::Term::Reply(code) = result else {
+                    panic!("step-exit result is a packed stream reply")
+                };
+                *result = crate::stream_proof::Term::Reply(*code + 1);
+            },
+            "terminal result packing",
+        );
+        reject(
+            exit,
+            |witness| {
+                let crate::stream_proof::NativeTerminalWitness::Returned { frame, .. } =
+                    &mut witness.terminal
+                else {
+                    panic!("step-exit witness returns")
+                };
+                frame.sp = -8;
+            },
+            "return terminal frame",
+        );
+        reject(
+            exit,
+            |witness| {
+                let crate::stream_proof::NativeTerminalWitness::Returned { callee_saved, .. } =
+                    &mut witness.terminal
+                else {
+                    panic!("step-exit witness returns")
+                };
+                callee_saved[0].value = crate::stream_proof::Term::N(0);
+            },
+            "callee-saved registers",
+        );
+        reject(
+            init,
+            |witness| {
+                witness.writes.pop();
+            },
+            "final workspace writes",
+        );
+        reject(init, |witness| witness.case ^= 1, "role, lemma or case");
+        reject(
+            init,
+            |witness| witness.role = Role::UpReset,
+            "role, lemma or case",
+        );
+
+        reject(
+            init,
+            |witness| {
+                witness.steps[0].registers[0].value = crate::stream_proof::Term::N(0);
+            },
+            "wrong register writes",
+        );
+        reject(
+            init,
+            |witness| {
+                let step = witness
+                    .steps
+                    .iter_mut()
+                    .find(|step| step.registers.len() > 1)
+                    .unwrap();
+                step.registers.reverse();
+            },
+            "not unique in canonical order",
+        );
+        reject(
+            init,
+            |witness| {
+                let write = witness.steps[0].registers[0].clone();
+                witness.steps[0].registers.push(write);
+            },
+            "not unique in canonical order",
+        );
+        reject(
+            init,
+            |witness| {
+                let flags = witness
+                    .steps
+                    .iter_mut()
+                    .find_map(|step| {
+                        step.flags.as_mut().filter(|flags| {
+                            matches!(
+                                flags,
+                                crate::stream_proof::NativeFlagsWitness::Compare { .. }
+                            )
+                        })
+                    })
+                    .unwrap();
+                let crate::stream_proof::NativeFlagsWitness::Compare { width, .. } = flags else {
+                    unreachable!()
+                };
+                *width = if *width == 64 { 32 } else { 64 };
+            },
+            "wrong flags provenance",
+        );
+        reject(
+            init,
+            |witness| {
+                let access = witness
+                    .steps
+                    .iter_mut()
+                    .find_map(|step| step.memory.as_mut())
+                    .unwrap();
+                match access {
+                    crate::stream_proof::NativeMemoryWitness::Read { displacement, .. }
+                    | crate::stream_proof::NativeMemoryWitness::Write { displacement, .. }
+                    | crate::stream_proof::NativeMemoryWitness::ReadWrite {
+                        displacement, ..
+                    } => *displacement += 1,
+                }
+            },
+            "wrong workspace memory access",
+        );
+        reject(
+            exit,
+            |witness| {
+                let crate::stream_proof::NativeTerminalWitness::Returned {
+                    pc,
+                    offset,
+                    frame,
+                    callee_saved,
+                    ..
+                } = &witness.terminal
+                else {
+                    panic!("step-exit witness returns")
+                };
+                witness.terminal = crate::stream_proof::NativeTerminalWitness::LoopHeader {
+                    pc: *pc,
+                    offset: *offset,
+                    frame: frame.clone(),
+                    registers: callee_saved.clone(),
+                };
+            },
+            "loop-header terminal follows an executed return",
+        );
+        reject(
+            init,
+            |witness| {
+                witness.writes[0].value = crate::stream_proof::Term::N(0);
+            },
+            "final workspace writes",
+        );
+        reject(
+            init,
+            |witness| {
+                witness.writes.reverse();
+            },
+            "canonical slot order",
+        );
+
+        // A native witness cannot be transplanted across roles or cases.
+        let donor = steps.iter().find(|step| step.obligation == init).unwrap();
+        let Rule::CheckedNativeTransition { witness, .. } = &donor.rule else {
+            panic!("init donor")
+        };
+        let donor = witness.clone();
+        let mut forged = steps.clone();
+        *checked_native_witness_mut(&mut forged, "up_reset.ResetEstablishes.0") = donor;
+        assert!(check(&program, &obligations, &bitvectors, &forged).is_err());
+
+        // The checked native rule is target-specific and cannot be recycled as
+        // a Wasm proof for the same structural fact.
+        assert!(
+            check(
+                &scalar_wasm_stream_program(),
+                &obligations,
+                &bitvectors,
+                &steps
+            )
+            .is_err()
+        );
+    }
+
+    #[test]
     fn scalar_wasm_stream_witness_tampering_is_rejected() {
         let (program, obligations, bitvectors, steps) = scalar_wasm_stream_evidence();
         let reject = |obligation: &str,
@@ -2565,7 +3204,11 @@ mod tests {
                       expected: &str| {
             let mut forged = steps.clone();
             mutate(checked_witness_mut(&mut forged, obligation));
-            let error = check(&program, &obligations, &bitvectors, &forged).unwrap_err();
+            let error = check(&program, &obligations, &bitvectors, &forged)
+                .err()
+                .unwrap_or_else(|| {
+                    panic!("mutation unexpectedly accepted for {obligation}: {expected}")
+                });
             assert!(error.contains(expected), "{expected}: {error}");
         };
         let init = "up_init.InitCases.0";
@@ -2751,7 +3394,7 @@ mod tests {
         )
         .unwrap();
         let (obligations, hints) = request.decode_with_witnesses().unwrap();
-        assert_eq!(hints.len(), 78);
+        assert_eq!(hints.wasm.len(), 78);
 
         let mut duplicate = request.clone();
         duplicate
@@ -2767,12 +3410,17 @@ mod tests {
         // for generation; it only downgrades the generated step to an explicit
         // assumption, which artifact-aware evidence checking rejects for this
         // scalar Wasm terminal fact.
-        let target = hints[0].obligation.clone();
-        let reduced: Vec<_> = hints
+        let target = hints.wasm[0].obligation.clone();
+        let reduced_wasm: Vec<_> = hints
+            .wasm
             .iter()
             .filter(|hint| hint.obligation != target)
             .cloned()
             .collect();
+        let reduced = crate::stream_proof::StreamWitnessHints {
+            wasm: reduced_wasm,
+            native: Vec::new(),
+        };
         let Decision::Evidence { steps, .. } =
             produce_with_stream_hints(&obligations, &reduced).unwrap()
         else {

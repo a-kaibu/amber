@@ -428,6 +428,293 @@ pub struct WasmTransitionHint {
     pub witness: WasmTransitionWitness,
 }
 
+/// General-purpose registers tracked by the scalar native stream checker.
+/// `rsp` is not a value register here: stack shape is represented separately
+/// in entry-`rsp`-relative frame facts. The declaration order is the canonical
+/// evidence ordering for register-write lists.
+#[derive(Debug, Copy, Clone, Eq, PartialEq, Ord, PartialOrd, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum NativeRegister {
+    Rax,
+    Rbx,
+    Rdi,
+    Rsi,
+    Rdx,
+    Rcx,
+    R8,
+    R9,
+    R12,
+    R13,
+    R14,
+    R15,
+}
+
+/// One architectural register write performed by a native instruction. A
+/// 32-bit write means that the upper 32 bits of the architectural register
+/// were zeroed; `value` is the resulting full register value in the stream
+/// calculus, not merely the low half of a wider stale value.
+#[derive(Debug, Copy, Clone, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct NativeRegisterWriteWitness {
+    pub register: NativeRegister,
+    pub width: u8,
+    pub value: Term,
+}
+
+/// A terminal register fact. Unlike an instruction write this is a value in
+/// the full architectural register, so it has no write-width field.
+#[derive(Debug, Copy, Clone, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct NativeRegisterValueWitness {
+    pub register: NativeRegister,
+    pub value: Term,
+}
+
+#[derive(Debug, Copy, Clone, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum NativeBranchCondition {
+    Zero,
+    Nonzero,
+    Above,
+    Below,
+    Always,
+}
+
+/// Native branch outcome and the independently decoded target. The target is
+/// included for taken and untaken conditional branches alike; evidence
+/// validation recomputes both the condition and the target from the artifact.
+#[derive(Debug, Copy, Clone, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct NativeBranchWitness {
+    pub condition: NativeBranchCondition,
+    pub taken: bool,
+    pub target_pc: usize,
+    pub target_offset: usize,
+}
+
+/// Three-valued ZF/CF fact in the narrow symbolic stream calculus. `Unknown`
+/// is explicit rather than a stale or guessed flag value. Branches are never
+/// evaluated from these witness fields; validation recomputes the artifact
+/// transition and merely requires this certificate to agree with the facts
+/// that the calculus can establish.
+#[derive(Debug, Copy, Clone, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum NativeFlagFact {
+    True,
+    False,
+    Unknown,
+}
+
+/// Flag provenance after one native instruction. `compare` and `test` retain
+/// exact operand, width, ZF and CF facts for the admitted scalar stream
+/// instructions. `invalidated` means the instruction writes flags outside the
+/// tracked relations, so no older comparison may be reused by a later branch.
+#[derive(Debug, Copy, Clone, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case", tag = "flags", deny_unknown_fields)]
+pub enum NativeFlagsWitness {
+    Compare {
+        width: u8,
+        left: Term,
+        right: Term,
+        zf: NativeFlagFact,
+        cf: NativeFlagFact,
+    },
+    Test {
+        width: u8,
+        value: Term,
+        zf: NativeFlagFact,
+        cf: NativeFlagFact,
+    },
+    Invalidated,
+}
+
+/// Workspace memory effect of one native instruction. Read-modify-write
+/// instructions use `read_write`; all other admitted instructions access at
+/// most one workspace slot once. Displacements are the decoded static
+/// displacements from the workspace base after the dynamic base has been
+/// checked to be exactly that base.
+#[derive(Debug, Copy, Clone, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case", tag = "memory", deny_unknown_fields)]
+pub enum NativeMemoryWitness {
+    Read {
+        displacement: usize,
+        size: usize,
+        value: Term,
+    },
+    Write {
+        displacement: usize,
+        size: usize,
+        value: Term,
+    },
+    ReadWrite {
+        displacement: usize,
+        size: usize,
+        read: Term,
+        write: Term,
+    },
+}
+
+/// One stack-frame transition. Positions are byte positions relative to the
+/// entry `rsp`, not to the current `rsp`; this makes the witness independent
+/// of later frame-pointer arithmetic and exposes the exact canonical frame.
+#[derive(Debug, Copy, Clone, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case", tag = "frame", deny_unknown_fields)]
+pub enum NativeFrameWitness {
+    Adjust {
+        sp_before: i32,
+        sp_after: i32,
+    },
+    Push {
+        sp_before: i32,
+        sp_after: i32,
+        position: i32,
+        width: usize,
+        value: Term,
+    },
+    Pop {
+        sp_before: i32,
+        sp_after: i32,
+        position: i32,
+        width: usize,
+        value: Term,
+    },
+    Read {
+        sp_before: i32,
+        sp_after: i32,
+        position: i32,
+        width: usize,
+        value: Term,
+    },
+    Write {
+        sp_before: i32,
+        sp_after: i32,
+        position: i32,
+        width: usize,
+        value: Term,
+    },
+}
+
+/// Sparse exact certificate for one native instruction transition. `pc` is
+/// the ordinal in the independently decoded instruction-key order and
+/// `offset` is the native artifact byte offset used as the `native::Code`
+/// key. Post-state is represented only by architectural effects: register
+/// writes, flag provenance, workspace memory, stack-frame access and control
+/// transfer. The checker reconstructs the complete symbolic state itself.
+#[derive(Debug, Clone, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct NativeStepWitness {
+    pub pc: usize,
+    pub offset: usize,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next_pc: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub branch: Option<NativeBranchWitness>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub registers: Vec<NativeRegisterWriteWitness>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub flags: Option<NativeFlagsWitness>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub memory: Option<NativeMemoryWitness>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub frame: Option<NativeFrameWitness>,
+}
+
+#[derive(Debug, Copy, Clone, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct NativeFrameSlotWitness {
+    pub position: i32,
+    pub width: usize,
+    pub value: Term,
+}
+
+/// Complete frame shape at a terminal observation. Entries are sorted by
+/// entry-`rsp`-relative position. At a correct return this is the empty frame
+/// at `sp == 0`; at the up_step loop header it is the canonical 56-byte frame.
+#[derive(Debug, Clone, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct NativeFrameShapeWitness {
+    pub sp: i32,
+    pub slots: Vec<NativeFrameSlotWitness>,
+}
+
+/// Terminal observation for a scalar native stream path. A return includes
+/// the checked packed result, the exact empty frame, and every callee-saved
+/// register value. A loop-header stop includes the canonical induction
+/// registers and frame established by the transition.
+#[derive(Debug, Clone, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case", tag = "terminal", deny_unknown_fields)]
+pub enum NativeTerminalWitness {
+    Returned {
+        pc: usize,
+        offset: usize,
+        result: Term,
+        frame: NativeFrameShapeWitness,
+        callee_saved: Vec<NativeRegisterValueWitness>,
+    },
+    LoopHeader {
+        pc: usize,
+        offset: usize,
+        frame: NativeFrameShapeWitness,
+        registers: Vec<NativeRegisterValueWitness>,
+    },
+}
+
+/// Canonical final native workspace effect. Entries are sorted by
+/// `(offset, size)`, just as in the scalar Wasm witness format.
+#[derive(Debug, Copy, Clone, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct NativeWriteWitness {
+    pub offset: usize,
+    pub size: usize,
+    pub value: Term,
+}
+
+/// Explicit path certificate for one machine-checked scalar x86-64 native
+/// stream terminal transition. The certificate is evidence input only:
+/// validation decodes the artifact independently, reexecutes each admitted
+/// instruction, reconstructs symbolic machine/frame/memory state, and rejects
+/// any disagreement in control flow, width, flags, memory, stack shape,
+/// terminal packing, callee-saved restoration or final workspace effects.
+#[derive(Debug, Clone, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct NativeTransitionWitness {
+    pub role: Role,
+    pub lemma: Lemma,
+    pub case: u16,
+    pub entry_pc: usize,
+    pub entry_offset: usize,
+    pub steps: Vec<NativeStepWitness>,
+    pub terminal: NativeTerminalWitness,
+    pub writes: Vec<NativeWriteWitness>,
+}
+
+/// Artifact-validated facts obtained by replaying a scalar native transition
+/// witness. As with Wasm, these are checker outputs rather than wire fields.
+#[derive(Debug, Copy, Clone, Eq, PartialEq)]
+pub struct ValidatedNativeTransition {
+    pub terminal_offset: usize,
+    pub callee_offset: Option<usize>,
+}
+
+/// Untrusted native witness hint carried separately from Wasm hints on the
+/// prover-request wire. It is generation input only and is never evidence by
+/// itself.
+#[derive(Debug, Clone, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct NativeTransitionHint {
+    pub obligation: String,
+    pub witness: NativeTransitionWitness,
+}
+
+/// Untrusted stream-transition hints partitioned by target. Keeping the
+/// collections separate preserves the compact Wasm request shape while making
+/// native witness generation explicitly target-specific.
+#[derive(Debug, Default, Clone, Eq, PartialEq)]
+pub struct StreamWitnessHints {
+    pub wasm: Vec<WasmTransitionHint>,
+    pub native: Vec<NativeTransitionHint>,
+}
+
 /// Structured arithmetic predicate in the scalar stream rank certificate.
 /// The first checker admits exactly one canonical certificate rather than a
 /// general expression language; the structure makes the induction invariant
@@ -590,8 +877,17 @@ pub enum LegacyTransitionReason {
 #[derive(Debug, Copy, Clone, Eq, PartialEq)]
 pub enum TransitionEvidenceKind {
     CheckedWasmScalarTerminal,
+    CheckedNativeScalarTerminal,
     CheckedStreamRank,
     Assumed(LegacyTransitionReason),
+}
+
+/// Witness generated by the target-specific proof-search oracle. It is
+/// untrusted until the evidence checker independently replays it.
+#[derive(Debug, Clone, Eq, PartialEq)]
+pub enum GeneratedStreamWitness {
+    Wasm(WasmTransitionWitness),
+    Native(NativeTransitionWitness),
 }
 
 #[derive(Debug, Clone, Eq, PartialEq)]
@@ -769,7 +1065,7 @@ struct Path {
     stop: Stop,
     effect: Effect,
     at: usize,
-    witness: Option<WasmTransitionWitness>,
+    witness: Option<GeneratedStreamWitness>,
 }
 
 struct Fault {
@@ -778,13 +1074,13 @@ struct Fault {
     exhausted: bool,
 }
 
-/// Conservative byte-width side condition for scalar Wasm `store8` in the
+/// Conservative byte-width side condition for scalar stream byte-store in the
 /// stream calculus. A real store truncates modulo 256. Rather than silently
 /// preserving a wide symbolic value, this slice admits only stores whose value
 /// is already byte-width under the stream representation or the case-local
 /// init precondition. Wider byte stores remain outside the machine-checked
 /// fragment and fail closed instead of being modeled incorrectly.
-fn wasm_byte_store_admitted(case: Case, term: Term) -> bool {
+fn byte_store_admitted(case: Case, term: Term) -> bool {
     match term {
         N(value) => value <= u8::MAX as u64,
         // Phase and column are byte fields of the opaque stream representation.
@@ -972,7 +1268,7 @@ fn run_wasm(
                 Store8(off) => {
                     let term = pop(&mut stack)?;
                     require(
-                        wasm_byte_store_admitted(case, term),
+                        byte_store_admitted(case, term),
                         "byte store outside the admitted byte-width stream values",
                     )?;
                     effect.write(pop(&mut stack)?, off as usize, 1, term)?;
@@ -1072,14 +1368,14 @@ fn run_wasm(
                     },
                     Stop::Header => WasmTerminalWitness::LoopHeader { pc, offset: at },
                 };
-                finish_wasm_witness(
+                GeneratedStreamWitness::Wasm(finish_wasm_witness(
                     case,
                     entry,
                     entry_offset,
                     witness_steps.take().unwrap_or_default(),
                     terminal,
                     &effect,
-                )
+                ))
             });
             return Ok(Path {
                 stop,
@@ -1251,7 +1547,7 @@ fn check_wasm_instruction(
         Store8(off) => {
             let term = pop(&mut state.stack)?;
             require(
-                wasm_byte_store_admitted(case, term),
+                byte_store_admitted(case, term),
                 "byte store outside the admitted byte-width stream values",
             )?;
             state
@@ -1562,8 +1858,8 @@ fn saved_register(name: &str) -> Option<usize> {
 
 #[derive(Debug, Copy, Clone)]
 enum Flags {
-    Compare(Term, Term),
-    Test(Term),
+    Compare { left: Term, right: Term, width: u8 },
+    Test { value: Term, width: u8 },
 }
 
 struct Frame {
@@ -1637,10 +1933,25 @@ impl Frame {
     }
 }
 
+fn check_flag_width(width: u8) -> Answer<()> {
+    require(
+        matches!(width, 8 | 32 | 64),
+        "branch flags have an unsupported operand width",
+    )
+}
+
 fn flag_eq(case: Case, flags: Option<Flags>) -> Answer<bool> {
     match flags {
-        Some(Flags::Compare(l, r)) => case.equal(l, r),
-        Some(Flags::Test(l)) => case.equal(l, N(0)),
+        Some(Flags::Compare {
+            left, right, width, ..
+        }) => {
+            check_flag_width(width)?;
+            case.equal(left, right)
+        }
+        Some(Flags::Test { value, width }) => {
+            check_flag_width(width)?;
+            case.equal(value, N(0))
+        }
         None => Err("branch uses unspecified flags".into()),
     }
 }
@@ -1717,7 +2028,12 @@ fn run_native(
             at = *next;
             match *op {
                 Imm(Reg::A, n) => regs[RAX] = N(n.into()),
-                Test(Reg::N) => flags = Some(Flags::Test(regs[RDX])),
+                Test(Reg::N) => {
+                    flags = Some(Flags::Test {
+                        value: regs[RDX],
+                        width: 64,
+                    })
+                }
                 Jump(equal, to) => {
                     if flag_eq(case, flags)? == equal {
                         at = to;
@@ -1728,11 +2044,17 @@ fn run_native(
                         Branch::Zero => flag_eq(case, flags)?,
                         Branch::Nonzero => !flag_eq(case, flags)?,
                         Branch::Above => match flags {
-                            Some(Flags::Compare(l, r)) => case.above(l, r)?,
+                            Some(Flags::Compare { left, right, width }) => {
+                                check_flag_width(width)?;
+                                case.above(left, right)?
+                            }
                             _ => return Err("unsigned jump has no comparison".into()),
                         },
                         Branch::Below => match flags {
-                            Some(Flags::Compare(l, r)) => case.below(l, r)?,
+                            Some(Flags::Compare { left, right, width }) => {
+                                check_flag_width(width)?;
+                                case.below(left, right)?
+                            }
                             _ => return Err("unsigned jump has no comparison".into()),
                         },
                         Branch::Always => true,
@@ -1797,14 +2119,20 @@ fn execute_native(
     flags: &mut Option<Flags>,
     case: Case,
 ) -> Answer<()> {
-    let cmp = |l, r| Some(Flags::Compare(l, r));
+    let cmp = |l, r, width| {
+        Some(Flags::Compare {
+            left: l,
+            right: r,
+            width,
+        })
+    };
     match op {
         "mov eax, esi" => r[RAX] = low32(r[RSI]),
         "dec eax" if r[RAX] == V(Width) => {
             r[RAX] = Plus(Width, -1);
             *flags = None;
         }
-        "cmp eax, 63" => *flags = cmp(low32(r[RAX]), N(63)),
+        "cmp eax, 63" => *flags = cmp(low32(r[RAX]), N(63), 32),
         "mov esi, esi" => r[RSI] = low32(r[RSI]),
         "mov rax, rdx" => r[RAX] = r[RDX],
         "mul rsi" if r[RAX] == V(Rows) && r[RSI] == V(Width) => {
@@ -1814,12 +2142,15 @@ fn execute_native(
         }
         "xor eax, eax" => {
             r[RAX] = N(0);
-            *flags = Some(Flags::Test(N(0)));
+            *flags = Some(Flags::Test {
+                value: N(0),
+                width: 32,
+            });
         }
         "movzx eax, byte [rdi + 16]" => r[RAX] = memory.read(case, r[RDI], up::WIDTH, 1)?,
-        "cmp byte [rdi + 18], 0" => *flags = cmp(memory.read(case, r[RDI], up::PHASE, 1)?, N(0)),
-        "cmp edx, 64" => *flags = cmp(low32(r[RDX]), N(64)),
-        "cmp r8d, 64" => *flags = cmp(low32(r[R8]), N(64)),
+        "cmp byte [rdi + 18], 0" => *flags = cmp(memory.read(case, r[RDI], up::PHASE, 1)?, N(0), 8),
+        "cmp edx, 64" => *flags = cmp(low32(r[RDX]), N(64), 32),
+        "cmp r8d, 64" => *flags = cmp(low32(r[R8]), N(64), 32),
         "sub rsp, 16" => {
             frame.move_sp(-16)?;
             *flags = None;
@@ -1836,12 +2167,17 @@ fn execute_native(
         "mov dword [rsp + 4], r9d" => frame.put(4, 4, low32(r[R9]))?,
         "xor ebx, ebx" => {
             r[RBX] = N(0);
-            *flags = Some(Flags::Test(N(0)));
+            *flags = Some(Flags::Test {
+                value: N(0),
+                width: 32,
+            });
         }
-        "cmp ebx, r15d" => *flags = cmp(low32(r[RBX]), low32(r[R15])),
+        "cmp ebx, r15d" => *flags = cmp(low32(r[RBX]), low32(r[R15]), 32),
         "mov rax, qword [r12 + 8]" => r[RAX] = memory.read(case, r[R12], up::TOTAL, 8)?,
-        "cmp rax, qword [r12]" => *flags = cmp(r[RAX], memory.read(case, r[R12], up::BUDGET, 8)?),
-        "cmp ebx, dword [rsp]" => *flags = cmp(low32(r[RBX]), frame.get(0, 4)?),
+        "cmp rax, qword [r12]" => {
+            *flags = cmp(r[RAX], memory.read(case, r[R12], up::BUDGET, 8)?, 64)
+        }
+        "cmp ebx, dword [rsp]" => *flags = cmp(low32(r[RBX]), frame.get(0, 4)?, 32),
         "mov eax, r15d" => r[RAX] = low32(r[R15]),
         "mov eax, dword [rsp]" => r[RAX] = frame.get(0, 4)?,
         "sub eax, ebx" if matches!(r[RAX], V(InputLen | OutputLen)) && r[RBX] == V(Processed) => {
@@ -1861,8 +2197,8 @@ fn execute_native(
             r[RAX] = Term::Remaining(Budget);
             *flags = None;
         }
-        "cmp eax, 16" => *flags = cmp(low32(r[RAX]), N(LANES)),
-        "cmp rax, 16" => *flags = cmp(r[RAX], N(LANES)),
+        "cmp eax, 16" => *flags = cmp(low32(r[RAX]), N(LANES), 32),
+        "cmp rax, 16" => *flags = cmp(r[RAX], N(LANES), 64),
         "mov ecx, 16" => r[RCX] = N(LANES),
         "add qword [r12 + 8], 16" => {
             let term = add(memory.read(case, r[R12], up::TOTAL, 8)?, N(LANES), 64)?;
@@ -1895,7 +2231,7 @@ fn execute_native(
             *flags = None;
         }
         "cmp al, byte [r12 + 16]" if r[RAX] == Plus(Col, case.span()) => {
-            *flags = cmp(r[RAX], memory.read(case, r[R12], up::WIDTH, 1)?)
+            *flags = cmp(r[RAX], memory.read(case, r[R12], up::WIDTH, 1)?, 8)
         }
         "mov byte [r12 + 17], al" if r[RAX] == N(0) || r[RAX] == Plus(Col, case.span()) => {
             memory.write(r[R12], up::COLUMN, 1, r[RAX])?
@@ -1904,8 +2240,10 @@ fn execute_native(
             r[RBX] = add(low32(r[RBX]), N(1), 32)?;
             *flags = None;
         }
-        "cmp dword [rsp + 4], 0" => *flags = cmp(frame.get(4, 4)?, N(0)),
-        "cmp byte [r12 + 17], 0" => *flags = cmp(memory.read(case, r[R12], up::COLUMN, 1)?, N(0)),
+        "cmp dword [rsp + 4], 0" => *flags = cmp(frame.get(4, 4)?, N(0), 32),
+        "cmp byte [r12 + 17], 0" => {
+            *flags = cmp(memory.read(case, r[R12], up::COLUMN, 1)?, N(0), 8)
+        }
         "mov byte [r12 + 18], 1" => memory.write(r[R12], up::PHASE, 1, N(1))?,
         "mov byte [r12 + 18], 2" => memory.write(r[R12], up::PHASE, 1, N(2))?,
         "mov byte [rdi + 18], 2" => memory.write(r[RDI], up::PHASE, 1, N(2))?,
@@ -1942,6 +2280,1037 @@ fn execute_native(
     Ok(())
 }
 
+fn native_register(index: usize) -> NativeRegister {
+    match index {
+        RAX => NativeRegister::Rax,
+        RBX => NativeRegister::Rbx,
+        RDI => NativeRegister::Rdi,
+        RSI => NativeRegister::Rsi,
+        RDX => NativeRegister::Rdx,
+        RCX => NativeRegister::Rcx,
+        R8 => NativeRegister::R8,
+        R9 => NativeRegister::R9,
+        R12 => NativeRegister::R12,
+        R13 => NativeRegister::R13,
+        R14 => NativeRegister::R14,
+        R15 => NativeRegister::R15,
+        _ => unreachable!("native register index"),
+    }
+}
+
+fn native_flag_fact(value: bool) -> NativeFlagFact {
+    if value {
+        NativeFlagFact::True
+    } else {
+        NativeFlagFact::False
+    }
+}
+
+fn native_compare_witness(case: Case, left: Term, right: Term, width: u8) -> NativeFlagsWitness {
+    let equality = case.equal(left, right).ok();
+    let above = case.above(left, right).ok();
+    let below = case.above(right, left).ok();
+    let zf = match equality {
+        Some(zero) => native_flag_fact(zero),
+        None if above == Some(true) || below == Some(true) => NativeFlagFact::False,
+        None => NativeFlagFact::Unknown,
+    };
+    let cf = match below {
+        Some(carry) => native_flag_fact(carry),
+        None if equality == Some(true) || above == Some(true) => NativeFlagFact::False,
+        None => NativeFlagFact::Unknown,
+    };
+    NativeFlagsWitness::Compare {
+        width,
+        left,
+        right,
+        zf,
+        cf,
+    }
+}
+
+fn native_test_witness(case: Case, value: Term, width: u8) -> NativeFlagsWitness {
+    let zf = case
+        .equal(value, N(0))
+        .map(native_flag_fact)
+        .unwrap_or(NativeFlagFact::Unknown);
+    NativeFlagsWitness::Test {
+        width,
+        value,
+        zf,
+        cf: NativeFlagFact::False,
+    }
+}
+
+struct NativeValidationState {
+    regs: [Term; 12],
+    frame: Frame,
+    effect: Effect,
+    flags: Option<Flags>,
+    pc: usize,
+}
+
+fn initial_native_validation_state(case: Case, entry: usize) -> NativeValidationState {
+    let mut regs = [Term::Unset; 12];
+    for reg in SAVED {
+        regs[reg] = Term::Saved(reg);
+    }
+    match case.role {
+        Role::UpInit => {
+            regs[RDI] = WS;
+            regs[RSI] = Term::Raw(Width);
+            regs[RDX] = V(Rows);
+        }
+        Role::UpReset => regs[RDI] = WS,
+        Role::UpStep => {
+            regs[RDI] = WS;
+            regs[RSI] = IN;
+            regs[RDX] = Term::Raw(InputLen);
+            regs[RCX] = OUT;
+            regs[R8] = Term::Raw(OutputLen);
+            regs[R9] = Term::Raw(Final);
+        }
+        _ => {}
+    }
+    let mut frame = Frame::new();
+    if case.loop_body {
+        for reg in VOLATILE {
+            regs[reg] = Term::Unset;
+        }
+        regs[RBX] = V(Processed);
+        regs[R12] = WS;
+        regs[R13] = IN;
+        regs[R14] = OUT;
+        regs[R15] = V(InputLen);
+        frame = Frame::loop_frame();
+    }
+    NativeValidationState {
+        regs,
+        frame,
+        effect: Effect::empty(),
+        flags: None,
+        pc: entry,
+    }
+}
+
+fn validate_native_header_state(case: Case, state: &NativeValidationState) -> Answer<()> {
+    require(
+        case.role == Role::UpStep,
+        "native loop header state is outside up_step",
+    )?;
+    require(
+        state.regs[RBX]
+            == if case.loop_body {
+                Plus(Processed, case.span())
+            } else {
+                N(0)
+            }
+            && [
+                state.regs[R12],
+                state.regs[R13],
+                state.regs[R14],
+                state.regs[R15],
+            ] == [WS, IN, OUT, V(InputLen)]
+            && state.frame.canonical_loop(),
+        "loop header registers or stack frame violate the inductive state",
+    )
+}
+
+fn native_pc(offsets: &[usize], offset: usize) -> Answer<usize> {
+    offsets.binary_search(&offset).map_err(|_| {
+        format!("native instruction byte offset {offset} is not a decoded instruction key")
+    })
+}
+
+fn canonical_native_writes(effect: &Effect) -> Vec<NativeWriteWitness> {
+    effect
+        .writes
+        .iter()
+        .map(|(&(offset, size), &value)| NativeWriteWitness {
+            offset,
+            size,
+            value,
+        })
+        .collect()
+}
+
+fn finish_native_witness(
+    case: Case,
+    entry_pc: usize,
+    entry_offset: usize,
+    steps: Vec<NativeStepWitness>,
+    terminal: NativeTerminalWitness,
+    effect: &Effect,
+) -> NativeTransitionWitness {
+    NativeTransitionWitness {
+        role: case.role,
+        lemma: case.lemma(),
+        case: case.mask,
+        entry_pc,
+        entry_offset,
+        steps,
+        terminal,
+        writes: canonical_native_writes(effect),
+    }
+}
+
+fn native_frame_shape(frame: &Frame) -> NativeFrameShapeWitness {
+    NativeFrameShapeWitness {
+        sp: frame.sp,
+        slots: frame
+            .memory
+            .iter()
+            .map(|(&position, &(width, value))| NativeFrameSlotWitness {
+                position,
+                width,
+                value,
+            })
+            .collect(),
+    }
+}
+
+fn native_callee_saved(regs: &[Term; 12]) -> Vec<NativeRegisterValueWitness> {
+    SAVED
+        .into_iter()
+        .map(|reg| NativeRegisterValueWitness {
+            register: native_register(reg),
+            value: regs[reg],
+        })
+        .collect()
+}
+
+fn native_loop_registers(regs: &[Term; 12]) -> Vec<NativeRegisterValueWitness> {
+    [RBX, R12, R13, R14, R15]
+        .into_iter()
+        .map(|reg| NativeRegisterValueWitness {
+            register: native_register(reg),
+            value: regs[reg],
+        })
+        .collect()
+}
+
+fn validate_native_register_writes(writes: &[NativeRegisterWriteWitness]) -> Answer<()> {
+    require(
+        writes
+            .windows(2)
+            .all(|pair| pair[0].register < pair[1].register),
+        "native register writes are not unique in canonical order",
+    )?;
+    require(
+        writes
+            .iter()
+            .all(|write| matches!(write.width, 32 | 64) && write.value != Term::Unset),
+        "native register write has an unsupported width or unspecified value",
+    )
+}
+
+fn validate_native_register_values(values: &[NativeRegisterValueWitness]) -> Answer<()> {
+    require(
+        values
+            .windows(2)
+            .all(|pair| pair[0].register < pair[1].register),
+        "native terminal registers are not unique in canonical order",
+    )
+}
+
+fn validate_native_frame_shape(shape: &NativeFrameShapeWitness) -> Answer<()> {
+    require(
+        shape
+            .slots
+            .windows(2)
+            .all(|pair| pair[0].position < pair[1].position),
+        "native terminal frame slots are not unique in canonical order",
+    )?;
+    require(
+        (-64..=0).contains(&shape.sp) && shape.sp % 8 == 0,
+        "native terminal frame has a noncanonical stack pointer",
+    )
+}
+
+#[derive(Debug, Clone)]
+struct NativeInstructionOutcome {
+    next_offset: Option<usize>,
+    branch: Option<NativeBranchWitness>,
+    registers: Vec<NativeRegisterWriteWitness>,
+    flags: Option<NativeFlagsWitness>,
+    memory: Option<NativeMemoryWitness>,
+    frame: Option<NativeFrameWitness>,
+    returned: Option<Term>,
+}
+
+impl NativeInstructionOutcome {
+    fn sequential(next: usize) -> Self {
+        Self {
+            next_offset: Some(next),
+            branch: None,
+            registers: Vec::new(),
+            flags: None,
+            memory: None,
+            frame: None,
+            returned: None,
+        }
+    }
+}
+
+fn record_native_register(
+    outcome: &mut NativeInstructionOutcome,
+    register: usize,
+    width: u8,
+    value: Term,
+) {
+    outcome.registers.push(NativeRegisterWriteWitness {
+        register: native_register(register),
+        width,
+        value,
+    });
+}
+
+fn invalidate_native_flags(
+    state: &mut NativeValidationState,
+    outcome: &mut NativeInstructionOutcome,
+) {
+    state.flags = None;
+    outcome.flags = Some(NativeFlagsWitness::Invalidated);
+}
+
+fn set_native_compare(
+    state: &mut NativeValidationState,
+    outcome: &mut NativeInstructionOutcome,
+    case: Case,
+    left: Term,
+    right: Term,
+    width: u8,
+) {
+    state.flags = Some(Flags::Compare { left, right, width });
+    outcome.flags = Some(native_compare_witness(case, left, right, width));
+}
+
+fn set_native_test(
+    state: &mut NativeValidationState,
+    outcome: &mut NativeInstructionOutcome,
+    case: Case,
+    value: Term,
+    width: u8,
+) {
+    state.flags = Some(Flags::Test { value, width });
+    outcome.flags = Some(native_test_witness(case, value, width));
+}
+
+/// Small-step checker for the exact scalar x86-64 instruction spellings that
+/// occur on terminal transition paths in the stream artifact. This is separate
+/// from the legacy `execute_native` oracle. Instructions used only inside the
+/// loop body or vector slice fail closed here; native backedges remain outside
+/// this evidence rule regardless.
+fn check_native_stream_instruction(
+    op: &str,
+    state: &mut NativeValidationState,
+    outcome: &mut NativeInstructionOutcome,
+    case: Case,
+) -> Answer<()> {
+    let r = &mut state.regs;
+    let frame = &mut state.frame;
+    let memory = &mut state.effect;
+    let read_memory = |memory: &Effect, base: Term, displacement: usize, size: usize| {
+        memory.read(case, base, displacement, size).map(|value| {
+            (
+                value,
+                NativeMemoryWitness::Read {
+                    displacement,
+                    size,
+                    value,
+                },
+            )
+        })
+    };
+    match op {
+        "mov eax, esi" => {
+            r[RAX] = low32(r[RSI]);
+            record_native_register(outcome, RAX, 32, r[RAX]);
+        }
+        "dec eax" if r[RAX] == V(Width) => {
+            r[RAX] = Plus(Width, -1);
+            record_native_register(outcome, RAX, 32, r[RAX]);
+            invalidate_native_flags(state, outcome);
+        }
+        "cmp eax, 63" => {
+            let left = low32(r[RAX]);
+            set_native_compare(state, outcome, case, left, N(63), 32);
+        }
+        "mov esi, esi" => {
+            r[RSI] = low32(r[RSI]);
+            record_native_register(outcome, RSI, 32, r[RSI]);
+        }
+        "mov rax, rdx" => {
+            r[RAX] = r[RDX];
+            record_native_register(outcome, RAX, 64, r[RAX]);
+        }
+        "mul rsi" if r[RAX] == V(Rows) && r[RSI] == V(Width) => {
+            r[RAX] = Term::BudgetProduct;
+            r[RDX] = Term::ProductHigh;
+            record_native_register(outcome, RAX, 64, r[RAX]);
+            record_native_register(outcome, RDX, 64, r[RDX]);
+            invalidate_native_flags(state, outcome);
+        }
+        "xor eax, eax" => {
+            r[RAX] = N(0);
+            record_native_register(outcome, RAX, 32, r[RAX]);
+            set_native_test(state, outcome, case, N(0), 32);
+        }
+        "movzx eax, byte [rdi + 16]" => {
+            let (value, access) = read_memory(memory, r[RDI], up::WIDTH, 1)?;
+            r[RAX] = value;
+            record_native_register(outcome, RAX, 32, value);
+            outcome.memory = Some(access);
+        }
+        "cmp byte [rdi + 18], 0" => {
+            let (value, access) = read_memory(memory, r[RDI], up::PHASE, 1)?;
+            outcome.memory = Some(access);
+            set_native_compare(state, outcome, case, value, N(0), 8);
+        }
+        "cmp edx, 64" => {
+            let left = low32(r[RDX]);
+            set_native_compare(state, outcome, case, left, N(64), 32);
+        }
+        "cmp r8d, 64" => {
+            let left = low32(r[R8]);
+            set_native_compare(state, outcome, case, left, N(64), 32);
+        }
+        "sub rsp, 16" | "add rsp, 16" => {
+            let sp_before = frame.sp;
+            frame.move_sp(if op == "sub rsp, 16" { -16 } else { 16 })?;
+            let sp_after = frame.sp;
+            invalidate_native_flags(state, outcome);
+            outcome.frame = Some(NativeFrameWitness::Adjust {
+                sp_before,
+                sp_after,
+            });
+        }
+        "mov r12, rdi" => {
+            r[R12] = r[RDI];
+            record_native_register(outcome, R12, 64, r[R12]);
+        }
+        "mov r13, rsi" => {
+            r[R13] = r[RSI];
+            record_native_register(outcome, R13, 64, r[R13]);
+        }
+        "mov r14, rcx" => {
+            r[R14] = r[RCX];
+            record_native_register(outcome, R14, 64, r[R14]);
+        }
+        "mov r15d, edx" => {
+            r[R15] = low32(r[RDX]);
+            record_native_register(outcome, R15, 32, r[R15]);
+        }
+        "mov dword [rsp], r8d" | "mov dword [rsp + 4], r9d" => {
+            let (offset, source) = if op == "mov dword [rsp], r8d" {
+                (0, R8)
+            } else {
+                (4, R9)
+            };
+            let value = low32(r[source]);
+            let sp_before = frame.sp;
+            frame.put(offset, 4, value)?;
+            outcome.frame = Some(NativeFrameWitness::Write {
+                sp_before,
+                sp_after: frame.sp,
+                position: frame.sp + offset,
+                width: 4,
+                value,
+            });
+        }
+        "xor ebx, ebx" => {
+            r[RBX] = N(0);
+            record_native_register(outcome, RBX, 32, r[RBX]);
+            set_native_test(state, outcome, case, N(0), 32);
+        }
+        "cmp ebx, r15d" => {
+            let left = low32(r[RBX]);
+            let right = low32(r[R15]);
+            set_native_compare(state, outcome, case, left, right, 32);
+        }
+        "mov rax, qword [r12 + 8]" => {
+            let (value, access) = read_memory(memory, r[R12], up::TOTAL, 8)?;
+            r[RAX] = value;
+            record_native_register(outcome, RAX, 64, value);
+            outcome.memory = Some(access);
+        }
+        "cmp rax, qword [r12]" => {
+            let (value, access) = read_memory(memory, r[R12], up::BUDGET, 8)?;
+            outcome.memory = Some(access);
+            let left = r[RAX];
+            set_native_compare(state, outcome, case, left, value, 64);
+        }
+        "cmp ebx, dword [rsp]" => {
+            let value = frame.get(0, 4)?;
+            outcome.frame = Some(NativeFrameWitness::Read {
+                sp_before: frame.sp,
+                sp_after: frame.sp,
+                position: frame.sp,
+                width: 4,
+                value,
+            });
+            let left = low32(r[RBX]);
+            set_native_compare(state, outcome, case, left, value, 32);
+        }
+        "cmp dword [rsp + 4], 0" => {
+            let value = frame.get(4, 4)?;
+            outcome.frame = Some(NativeFrameWitness::Read {
+                sp_before: frame.sp,
+                sp_after: frame.sp,
+                position: frame.sp + 4,
+                width: 4,
+                value,
+            });
+            set_native_compare(state, outcome, case, value, N(0), 32);
+        }
+        "cmp byte [r12 + 17], 0" => {
+            let (value, access) = read_memory(memory, r[R12], up::COLUMN, 1)?;
+            outcome.memory = Some(access);
+            set_native_compare(state, outcome, case, value, N(0), 8);
+        }
+        "mov byte [r12 + 18], 1" | "mov byte [r12 + 18], 2" | "mov byte [rdi + 18], 2" => {
+            let (base, value) = match op {
+                "mov byte [r12 + 18], 1" => (r[R12], N(1)),
+                "mov byte [r12 + 18], 2" => (r[R12], N(2)),
+                _ => (r[RDI], N(2)),
+            };
+            memory.write(base, up::PHASE, 1, value)?;
+            outcome.memory = Some(NativeMemoryWitness::Write {
+                displacement: up::PHASE,
+                size: 1,
+                value,
+            });
+        }
+        "imul ebx, ebx, 65792" if r[RBX] == V(Processed) => {
+            r[RBX] = Term::Counts;
+            record_native_register(outcome, RBX, 32, r[RBX]);
+            invalidate_native_flags(state, outcome);
+        }
+        "add eax, ebx" => {
+            r[RAX] = add(low32(r[RAX]), low32(r[RBX]), 32)?;
+            record_native_register(outcome, RAX, 32, r[RAX]);
+            invalidate_native_flags(state, outcome);
+        }
+        "mov qword [rdi], rax" => {
+            memory.write(r[RDI], 0, 8, r[RAX])?;
+            outcome.memory = Some(NativeMemoryWitness::Write {
+                displacement: 0,
+                size: 8,
+                value: r[RAX],
+            });
+        }
+        "mov qword [rdi + 16], rsi" => {
+            memory.write(r[RDI], 16, 8, r[RSI])?;
+            outcome.memory = Some(NativeMemoryWitness::Write {
+                displacement: 16,
+                size: 8,
+                value: r[RSI],
+            });
+        }
+        _ => {
+            if let Some(reg) = op.strip_prefix("push ").and_then(saved_register) {
+                let sp_before = frame.sp;
+                let value = r[reg];
+                frame.move_sp(-8)?;
+                frame.put(0, 8, value)?;
+                outcome.frame = Some(NativeFrameWitness::Push {
+                    sp_before,
+                    sp_after: frame.sp,
+                    position: frame.sp,
+                    width: 8,
+                    value,
+                });
+            } else if let Some(reg) = op.strip_prefix("pop ").and_then(saved_register) {
+                let sp_before = frame.sp;
+                let position = frame.sp;
+                let value = frame.get(0, 8)?;
+                r[reg] = value;
+                record_native_register(outcome, reg, 64, value);
+                frame.move_sp(8)?;
+                outcome.frame = Some(NativeFrameWitness::Pop {
+                    sp_before,
+                    sp_after: frame.sp,
+                    position,
+                    width: 8,
+                    value,
+                });
+            } else if let Some(off) = op
+                .strip_prefix("mov qword [rdi + ")
+                .and_then(|rest| rest.strip_suffix("], rax"))
+                .and_then(|token| token.parse::<usize>().ok())
+            {
+                memory.write(r[RDI], off, 8, r[RAX])?;
+                outcome.memory = Some(NativeMemoryWitness::Write {
+                    displacement: off,
+                    size: 8,
+                    value: r[RAX],
+                });
+            } else {
+                return Err(format!(
+                    "instruction is outside the scalar native terminal witness slice: {op}"
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
+fn native_branch_condition(branch: native::Branch) -> NativeBranchCondition {
+    match branch {
+        native::Branch::Zero => NativeBranchCondition::Zero,
+        native::Branch::Nonzero => NativeBranchCondition::Nonzero,
+        native::Branch::Above => NativeBranchCondition::Above,
+        native::Branch::Below => NativeBranchCondition::Below,
+        native::Branch::Always => NativeBranchCondition::Always,
+    }
+}
+
+fn check_native_branch(
+    state: &NativeValidationState,
+    outcome: &mut NativeInstructionOutcome,
+    case: Case,
+    condition: NativeBranchCondition,
+    target: usize,
+    offsets: &[usize],
+) -> Answer<()> {
+    let flags = state.flags;
+    let taken = match condition {
+        NativeBranchCondition::Zero => flag_eq(case, flags)?,
+        NativeBranchCondition::Nonzero => !flag_eq(case, flags)?,
+        NativeBranchCondition::Above => match flags {
+            Some(Flags::Compare { left, right, width }) => {
+                check_flag_width(width)?;
+                case.above(left, right)?
+            }
+            _ => return Err("unsigned jump has no comparison".into()),
+        },
+        NativeBranchCondition::Below => match flags {
+            Some(Flags::Compare { left, right, width }) => {
+                check_flag_width(width)?;
+                case.below(left, right)?
+            }
+            _ => return Err("unsigned jump has no comparison".into()),
+        },
+        NativeBranchCondition::Always => true,
+    };
+    outcome.branch = Some(NativeBranchWitness {
+        condition,
+        taken,
+        target_pc: native_pc(offsets, target)?,
+        target_offset: target,
+    });
+    if taken {
+        outcome.next_offset = Some(target);
+    }
+    Ok(())
+}
+
+/// Execute one decoded native instruction for witness checking. Evidence `pc`
+/// values are ordinals in the sorted decoded key vector; execution itself uses
+/// the independent byte keys of `native::Code`.
+fn check_native_instruction(
+    at: usize,
+    op: &native::Op,
+    sequential: usize,
+    state: &mut NativeValidationState,
+    case: Case,
+    offsets: &[usize],
+) -> Answer<NativeInstructionOutcome> {
+    use native::Op::*;
+    let mut outcome = NativeInstructionOutcome::sequential(sequential);
+    match *op {
+        Imm(native::Reg::A, value) => {
+            state.regs[RAX] = N(u64::from(value));
+            record_native_register(&mut outcome, RAX, 32, state.regs[RAX]);
+        }
+        Test(native::Reg::N) => {
+            let value = state.regs[RDX];
+            set_native_test(state, &mut outcome, case, value, 64);
+        }
+        Jump(equal, target) => {
+            let condition = if equal {
+                NativeBranchCondition::Zero
+            } else {
+                NativeBranchCondition::Nonzero
+            };
+            check_native_branch(state, &mut outcome, case, condition, target, offsets)?;
+        }
+        NearJump(branch, target) => {
+            let condition = native_branch_condition(branch);
+            check_native_branch(state, &mut outcome, case, condition, target, offsets)?;
+        }
+        Ret => {
+            require(
+                state.frame.sp == 0
+                    && SAVED
+                        .into_iter()
+                        .all(|reg| state.regs[reg] == Term::Saved(reg)),
+                "return changes the stack pointer or a callee-saved register",
+            )?;
+            outcome.returned = Some(low32(state.regs[RAX]));
+            outcome.next_offset = None;
+        }
+        Nop => {}
+        Stream(op) => check_native_stream_instruction(op, state, &mut outcome, case)?,
+        Call(_) => {
+            return Err(format!(
+                "call at byte {at} is outside the scalar native terminal witness slice"
+            ));
+        }
+        _ => {
+            return Err("instruction outside the scalar native terminal witness checker".into());
+        }
+    }
+    outcome.registers.sort_by_key(|write| write.register);
+    require(
+        outcome
+            .registers
+            .windows(2)
+            .all(|pair| pair[0].register != pair[1].register),
+        "instruction writes the same native register twice",
+    )?;
+    Ok(outcome)
+}
+
+fn validate_native_writes(witness: &NativeTransitionWitness, effect: &Effect) -> Answer<()> {
+    require(
+        witness
+            .writes
+            .windows(2)
+            .all(|pair| (pair[0].offset, pair[0].size) < (pair[1].offset, pair[1].size)),
+        "final workspace writes are not in canonical slot order",
+    )?;
+    require(
+        witness.writes == canonical_native_writes(effect),
+        "final workspace writes differ from the validated memory effects",
+    )
+}
+
+/// Generate an untrusted native witness with the small-step checker. The
+/// legacy `run_native`/`execute_native` oracle remains the model and backedge
+/// proof-search engine; evidence validation independently replays this same
+/// small-step transition relation rather than trusting this generated trace.
+fn run_native_witnessed(
+    body: &native::Code,
+    header: Option<usize>,
+    case: Case,
+    fuel: usize,
+) -> Result<Path, Fault> {
+    let entry = if case.loop_body {
+        header.unwrap()
+    } else {
+        *body.first_key_value().unwrap().0
+    };
+    let offsets: Vec<usize> = body.keys().copied().collect();
+    let entry_pc = native_pc(&offsets, entry).map_err(|reason| Fault {
+        at: entry,
+        reason,
+        exhausted: false,
+    })?;
+    let mut state = initial_native_validation_state(case, entry);
+    let mut witness_steps = Vec::new();
+    for tick in 0..fuel {
+        let here = state.pc;
+        let generated = (|| -> Answer<(Option<NativeStepWitness>, Option<Stop>)> {
+            if Some(state.pc) == header && (!case.loop_body || tick > 0) {
+                validate_native_header_state(case, &state)?;
+                return Ok((None, Some(Stop::Header)));
+            }
+            let Some((op, sequential)) = body.get(&state.pc) else {
+                return Err("native program counter outside entry".into());
+            };
+            let outcome =
+                check_native_instruction(state.pc, op, *sequential, &mut state, case, &offsets)?;
+            let step = NativeStepWitness {
+                pc: native_pc(&offsets, state.pc)?,
+                offset: state.pc,
+                next_pc: outcome
+                    .next_offset
+                    .map(|next| native_pc(&offsets, next))
+                    .transpose()?,
+                branch: outcome.branch,
+                registers: outcome.registers,
+                flags: outcome.flags,
+                memory: outcome.memory,
+                frame: outcome.frame,
+            };
+            if let Some(result) = outcome.returned {
+                return Ok((Some(step), Some(Stop::Returned(result))));
+            }
+            state.pc = outcome
+                .next_offset
+                .ok_or("nonterminal native step lacks a successor")?;
+            Ok((Some(step), None))
+        })()
+        .map_err(|reason| Fault {
+            at: here,
+            reason,
+            exhausted: false,
+        })?;
+        if let Some(step) = generated.0 {
+            witness_steps.push(step);
+        }
+        if let Some(stop) = generated.1 {
+            let terminal_pc = native_pc(&offsets, here).map_err(|reason| Fault {
+                at: here,
+                reason: reason.clone(),
+                exhausted: false,
+            })?;
+            let terminal = match stop {
+                Stop::Returned(result) => NativeTerminalWitness::Returned {
+                    pc: terminal_pc,
+                    offset: here,
+                    result,
+                    frame: native_frame_shape(&state.frame),
+                    callee_saved: native_callee_saved(&state.regs),
+                },
+                Stop::Header => NativeTerminalWitness::LoopHeader {
+                    pc: terminal_pc,
+                    offset: here,
+                    frame: native_frame_shape(&state.frame),
+                    registers: native_loop_registers(&state.regs),
+                },
+            };
+            let witness = finish_native_witness(
+                case,
+                entry_pc,
+                entry,
+                witness_steps,
+                terminal,
+                &state.effect,
+            );
+            return Ok(Path {
+                stop,
+                effect: state.effect,
+                at: here,
+                witness: Some(GeneratedStreamWitness::Native(witness)),
+            });
+        }
+    }
+    Err(Fault {
+        at: state.pc,
+        reason: "live proof path reached fuel limit".into(),
+        exhausted: true,
+    })
+}
+
+/// Validate one explicit scalar native stream terminal-transition witness
+/// against this independently decoded artifact. Witness fields are never
+/// authoritative: every transition and terminal fact must agree with the
+/// small-step checker output and with the fixed stream contract.
+fn validate_native_path(
+    body: &native::Code,
+    header: Option<usize>,
+    case: Case,
+    witness: &NativeTransitionWitness,
+) -> Answer<ValidatedNativeTransition> {
+    let entry = if case.loop_body {
+        header.ok_or("loop-body witness lacks its decoded loop header")?
+    } else {
+        *body
+            .first_key_value()
+            .ok_or("decoded native entry is empty")?
+            .0
+    };
+    let offsets: Vec<usize> = body.keys().copied().collect();
+    let entry_pc = native_pc(&offsets, entry)?;
+    require(
+        witness.entry_pc == entry_pc && witness.entry_offset == entry,
+        "witness entry does not match the independently decoded artifact",
+    )?;
+    let mut state = initial_native_validation_state(case, entry);
+    let mut returned = None;
+    for (index, step) in witness.steps.iter().enumerate() {
+        if Some(state.pc) == header && (!case.loop_body || index > 0) {
+            return Err("witness continues after reaching the terminal loop header".into());
+        }
+        let pc = native_pc(&offsets, state.pc)?;
+        require(
+            step.pc == pc,
+            format!("witness step {index} has the wrong program counter"),
+        )?;
+        require(
+            step.offset == state.pc,
+            format!("witness step {index} has the wrong artifact byte offset"),
+        )?;
+        validate_native_register_writes(&step.registers)
+            .map_err(|reason| format!("witness step {index}: {reason}"))?;
+        let Some((op, sequential)) = body.get(&state.pc) else {
+            return Err("witness program counter is outside the decoded instruction vector".into());
+        };
+        let outcome =
+            check_native_instruction(state.pc, op, *sequential, &mut state, case, &offsets)
+                .map_err(|reason| {
+                    format!("witness step {index} at byte {}: {reason}", step.offset)
+                })?;
+        let next_pc = outcome
+            .next_offset
+            .map(|next| native_pc(&offsets, next))
+            .transpose()?;
+        require(
+            step.next_pc == next_pc,
+            format!("witness step {index} has the wrong successor program counter"),
+        )?;
+        require(
+            step.branch == outcome.branch,
+            format!("witness step {index} has the wrong branch outcome"),
+        )?;
+        require(
+            step.registers == outcome.registers,
+            format!("witness step {index} has the wrong register writes"),
+        )?;
+        require(
+            step.flags == outcome.flags,
+            format!("witness step {index} has the wrong flags provenance"),
+        )?;
+        require(
+            step.memory == outcome.memory,
+            format!("witness step {index} has the wrong workspace memory access"),
+        )?;
+        require(
+            step.frame == outcome.frame,
+            format!("witness step {index} has the wrong stack frame transition"),
+        )?;
+        if let Some(result) = outcome.returned {
+            require(
+                index + 1 == witness.steps.len(),
+                "witness has instructions after terminal return",
+            )?;
+            returned = Some((result, step.pc, step.offset));
+        } else {
+            state.pc = outcome
+                .next_offset
+                .ok_or("nonterminal witness step lacks a successor program counter")?;
+        }
+    }
+
+    let (stop, terminal_offset) = match &witness.terminal {
+        NativeTerminalWitness::Returned {
+            pc,
+            offset,
+            result,
+            frame,
+            callee_saved,
+        } => {
+            let Some((actual, actual_pc, actual_offset)) = returned else {
+                return Err(
+                    "witness terminal claims a return that the path does not execute".into(),
+                );
+            };
+            require(
+                *pc == actual_pc && *offset == actual_offset,
+                "return terminal does not match the executed artifact instruction",
+            )?;
+            require(
+                *result == actual,
+                "terminal result packing differs from the validated return value",
+            )?;
+            validate_native_frame_shape(frame)?;
+            validate_native_register_values(callee_saved)?;
+            require(
+                frame == &native_frame_shape(&state.frame),
+                "return terminal frame differs from the validated empty frame",
+            )?;
+            require(
+                callee_saved == &native_callee_saved(&state.regs),
+                "return terminal callee-saved registers differ from the validated restoration",
+            )?;
+            (Stop::Returned(actual), *offset)
+        }
+        NativeTerminalWitness::LoopHeader {
+            pc,
+            offset,
+            frame,
+            registers,
+        } => {
+            require(
+                returned.is_none(),
+                "loop-header terminal follows an executed return",
+            )?;
+            require(
+                !case.loop_body || !witness.steps.is_empty(),
+                "loop-body witness stops at its entry without executing an iteration",
+            )?;
+            require(
+                Some(state.pc) == header && *pc == native_pc(&offsets, state.pc)?,
+                "witness path does not end at the decoded loop header",
+            )?;
+            require(
+                *offset == state.pc,
+                "loop-header terminal has the wrong artifact byte offset",
+            )?;
+            validate_native_header_state(case, &state)?;
+            validate_native_frame_shape(frame)?;
+            validate_native_register_values(registers)?;
+            require(
+                frame == &native_frame_shape(&state.frame),
+                "loop-header terminal frame differs from the canonical frame",
+            )?;
+            require(
+                registers == &native_loop_registers(&state.regs),
+                "loop-header terminal registers differ from the inductive machine state",
+            )?;
+            (Stop::Header, *offset)
+        }
+    };
+    validate_native_writes(witness, &state.effect)?;
+    let path = Path {
+        stop,
+        effect: state.effect,
+        at: terminal_offset,
+        witness: None,
+    };
+    check_path(case.lemma(), case, &path)?;
+    Ok(ValidatedNativeTransition {
+        terminal_offset,
+        callee_offset: path.effect.call,
+    })
+}
+
+/// Public entry point used only by evidence validation. The structural goal
+/// and decoded entry shape are regenerated independently before replay.
+pub fn validate_native_transition(
+    program: &Program,
+    role: Role,
+    lemma: Lemma,
+    case_bits: u16,
+    witness: &NativeTransitionWitness,
+) -> Answer<ValidatedNativeTransition> {
+    let Program::Native(entries) = program else {
+        return Err("checked native transition witness applied to a non-native artifact".into());
+    };
+    let (goal, entry) = structural_goal_entry(program, role, lemma, case_bits)?;
+    require(
+        machine_checked_native_goal(program, goal),
+        format!("{lemma:?} case {case_bits} is outside the machine-checked scalar native slice"),
+    )?;
+    require(
+        witness.role == role && witness.lemma == lemma && witness.case == case_bits,
+        "witness role, lemma or case does not match the stream obligation",
+    )?;
+    let GoalShape::Transition {
+        loop_body,
+        vector: false,
+    } = goal.shape
+    else {
+        return Err("native witness goal is not a scalar transition".into());
+    };
+    let case = Case {
+        mask: case_bits,
+        role,
+        loop_body,
+        vector: false,
+    };
+    require(
+        entry.header_pc.is_some() == (role == Role::UpStep),
+        "decoded stream entry shape is inconsistent with its role",
+    )?;
+    let body = entries
+        .get(&role)
+        .ok_or("decoded artifact lacks the witness stream entry")?;
+    validate_native_path(body, entry.header_pc, case, witness)
+}
+
 /// Facts obtained while validating one structural goal. For transitions these
 /// are execution-derived path facts; the rank check has no machine path and
 /// uses the statically scanned entry offset. These witness details fill the
@@ -1958,7 +3327,7 @@ pub struct PathFact {
 #[derive(Debug, Clone)]
 pub struct ProvenStreamPath {
     pub fact: PathFact,
-    pub witness: Option<WasmTransitionWitness>,
+    pub witness: Option<GeneratedStreamWitness>,
 }
 
 fn check_path(expected: Lemma, case: Case, path: &Path) -> Answer<()> {
@@ -2134,6 +3503,9 @@ fn run_case(
 ) -> Result<Path, Diagnostic> {
     let role = case.role;
     match program {
+        Program::Native(entries) if collect_witness => {
+            run_native_witnessed(&entries[&role], header, case, fuel)
+        }
         Program::Native(entries) => run_native(&entries[&role], header, case, fuel),
         Program::Wasm(entries) => run_wasm(&entries[&role], header, case, fuel, collect_witness),
     }
@@ -2159,6 +3531,19 @@ fn machine_checked_wasm_goal(program: &Program, goal: StreamGoal) -> bool {
         )
 }
 
+fn machine_checked_native_goal(program: &Program, goal: StreamGoal) -> bool {
+    matches!(program, Program::Native(_))
+        && matches!(goal.shape, GoalShape::Transition { vector: false, .. })
+        && matches!(
+            goal.lemma,
+            Lemma::Requirements
+                | Lemma::InitCases
+                | Lemma::ResetEstablishes
+                | Lemma::StepEntry
+                | Lemma::StepExit
+        )
+}
+
 fn structural_goal_entry(
     program: &Program,
     role: Role,
@@ -2178,10 +3563,10 @@ fn structural_goal_entry(
     Ok((goal, entry))
 }
 
-/// Classify a structurally existing stream fact for evidence v13. The current
-/// machine-checked slice is scalar core-Wasm transition evidence, including
-/// compositional scalar backedges, plus the target-independent finite rank
-/// arithmetic. Other targets remain explicitly assumed.
+/// Classify a structurally existing stream fact for evidence v14. The
+/// machine-checked slices are scalar core-Wasm transitions and rank, plus
+/// scalar x86-64 native terminal transitions. Native backedges/rank and all
+/// vector facts remain explicitly assumed.
 pub fn transition_evidence_kind(
     program: &Program,
     role: Role,
@@ -2196,6 +3581,9 @@ pub fn transition_evidence_kind(
         GoalShape::Rank => TransitionEvidenceKind::Assumed(
             LegacyTransitionReason::StepRankOutsideMachineCheckedSlice,
         ),
+        GoalShape::Transition { .. } if machine_checked_native_goal(program, goal) => {
+            TransitionEvidenceKind::CheckedNativeScalarTerminal
+        }
         GoalShape::Transition { .. } if machine_checked_wasm_goal(program, goal) => {
             TransitionEvidenceKind::CheckedWasmScalarTerminal
         }
@@ -2283,7 +3671,8 @@ pub fn prove_goals(
                         "structural stream goal lacks its entry shape",
                     )
                 })?;
-                let collect_witness = machine_checked_wasm_goal(program, goal);
+                let collect_witness = machine_checked_wasm_goal(program, goal)
+                    || machine_checked_native_goal(program, goal);
                 let path = run_case(program, entry.header_pc, case, fuel, collect_witness)?;
                 check_path(goal.lemma, case, &path).map_err(|reason| {
                     diagnostic(
@@ -2797,5 +4186,16 @@ mod tests {
             goal.shape,
             GoalShape::Rank | GoalShape::Transition { vector: true, .. }
         )));
+        for goal in enumeration.goals() {
+            assert!(matches!(
+                transition_evidence_kind(
+                    &native_stream_program(true),
+                    goal.role(),
+                    goal.lemma(),
+                    goal.case()
+                ),
+                Ok(TransitionEvidenceKind::Assumed(_))
+            ));
+        }
     }
 }

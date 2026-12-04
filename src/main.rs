@@ -25,7 +25,7 @@ use std::{
 };
 
 const LAYOUT_SCHEMA: &str = "amber-machine-layout-v1";
-const PROOF_SCHEMA: &str = "amber-machine-proof-v13";
+const PROOF_SCHEMA: &str = "amber-machine-proof-v14";
 const REPLAY_SCHEMA: &str = "amber-machine-replay-v6";
 
 #[derive(Debug, Clone, Eq, PartialEq, Serialize, Deserialize)]
@@ -597,7 +597,7 @@ fn build(input: &workspace::Loaded, target: Target) -> Answer<(Vec<u8>, Layout, 
 fn external_proof(
     generator: &Path,
     problems: &[Obligation],
-    stream_witnesses: &[stream_proof::WasmTransitionHint],
+    stream_witnesses: &stream_proof::StreamWitnessHints,
     limit: Duration,
 ) -> Result<(evidence::ProverResponse, usize, usize), Diagnostic> {
     if limit.is_zero() {

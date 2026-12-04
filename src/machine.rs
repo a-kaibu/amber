@@ -1339,7 +1339,7 @@ pub struct Obligation {
 #[derive(Debug)]
 pub struct DerivedObligations {
     pub obligations: Vec<Obligation>,
-    pub stream_witnesses: Vec<crate::stream_proof::WasmTransitionHint>,
+    pub stream_witnesses: crate::stream_proof::StreamWitnessHints,
 }
 
 struct ResultValue {
@@ -2548,7 +2548,7 @@ impl Program {
             }
             return Ok(DerivedObligations {
                 obligations: result,
-                stream_witnesses: Vec::new(),
+                stream_witnesses: Default::default(),
             });
         }
         let mut result = Vec::new();
@@ -2619,7 +2619,7 @@ impl Program {
                 "proof path count differs from the structural stream goal count",
             ));
         }
-        let mut stream_witnesses = Vec::new();
+        let mut stream_witnesses = crate::stream_proof::StreamWitnessHints::default();
         for (goal, path) in stream_goals.goals().iter().zip(&stream_paths) {
             let id = goal.obligation_id();
             if let Some(length) = goal.callee_length() {
@@ -2641,10 +2641,24 @@ impl Program {
                 });
             }
             if let Some(witness) = &path.witness {
-                stream_witnesses.push(crate::stream_proof::WasmTransitionHint {
-                    obligation: id.clone(),
-                    witness: witness.clone(),
-                });
+                match witness {
+                    crate::stream_proof::GeneratedStreamWitness::Wasm(witness) => {
+                        stream_witnesses
+                            .wasm
+                            .push(crate::stream_proof::WasmTransitionHint {
+                                obligation: id.clone(),
+                                witness: witness.clone(),
+                            });
+                    }
+                    crate::stream_proof::GeneratedStreamWitness::Native(witness) => {
+                        stream_witnesses
+                            .native
+                            .push(crate::stream_proof::NativeTransitionHint {
+                                obligation: id.clone(),
+                                witness: witness.clone(),
+                            });
+                    }
+                }
             }
             result.push(Obligation {
                 id,
