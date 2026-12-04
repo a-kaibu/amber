@@ -1045,14 +1045,28 @@ fn gate(
     )?;
     let release = policy.release_policy();
     require(
-        matches!(policy.stage, Stage::P0 | Stage::P1Stream | Stage::P2Stream),
-        "release requires verified stream entry points and execution receipts",
+        matches!(
+            policy.stage,
+            Stage::P0 | Stage::P1Stream | Stage::P2Stream | Stage::WasiStdout
+        ),
+        "release requires verified entry points and execution receipts",
     )?;
-    let corpus_digest = digest(&read(corpus)?);
+    let corpus_bytes = read(corpus)?;
+    let corpus_digest = digest(&corpus_bytes);
     require(
         corpus_digest == policy.test_corpus,
         "test corpus differs from the independently approved contract set",
     )?;
+    let corpus_json: Value = parse_json(&corpus_bytes)?;
+    let corpus_cases = match corpus_json.get("cases") {
+        Some(cases) => Some(
+            cases
+                .as_array()
+                .ok_or("test corpus cases field is not an array")?
+                .len(),
+        ),
+        None => None,
+    };
     let operations = if let Some(policy) = &policy.stream {
         let bytes = read(&directory.join("oracle-operations.json"))?;
         require(
@@ -1098,7 +1112,8 @@ fn gate(
                     && receipt.corpus == corpus_digest
                     && receipt.test == "passed"
                     && operations.map_or(
-                        receipt.cases >= 23 && receipt.stream.is_none(),
+                        corpus_cases.map_or(receipt.cases >= 23, |count| receipt.cases == count)
+                            && receipt.stream.is_none(),
                         |(count, _)| receipt.cases == count,
                     )
                     && !receipt.environment.is_empty(),

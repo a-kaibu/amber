@@ -127,7 +127,7 @@ python3 tests/p3_sub.py \
 
 証拠 v11 / proof v11 の `checked_wasi_errno_case` は errno、順序付き host event、終端を完全に照合し、fd、iovec ポインター、個数、nwritten ポインター、呼出し回数、guard のいずれかを変えた成果物は該当 errno の入力として反例 replay できる。追加 import、import 欠落、export 変更、payload または data segment 変更は loader/profile 検査で拒否する。errno は各ケースで concrete なので、errno を使う意味のある算術や制御は具体値として扱うが、ゲストのリニアメモリ読み書きを含む一般メモリモデルは引き続き unsupported である。
 
-ホスト側の前提は証拠 binding に列挙する。Preview1 のスカラー ABI、errno 結果がゼロ拡張された有効タグ 0〜76 であること、固定メモリ画像、`_start` 前に外部がメモリを変更しないこと、ホスト書込みがこの呼出しの nwritten セル（オフセット8の4バイト）だけに収まることである。`tests/wasi-runner.mjs` は Node で singleton import だけを供給し、iovec テーブルと payload の境界・重なりを検査する。制御 errno は 0〜76 に限り、errno 0 では nwritten セルだけを更新して return、1〜76 ではそのセルへ書かず trap を期待する。契約セットの release 実行器 ID は `node-wasi-stdout-errno-guard`。stdout バイトの実際の配送はこの実行器でも主張しない。
+ホスト側の前提は証拠 binding に列挙する。Preview1 のスカラー ABI、errno 結果がゼロ拡張された有効タグ 0〜76 であること、固定メモリ画像、`_start` 前に外部がメモリを変更しないこと、ホスト書込みがこの呼出しの nwritten セル（オフセット8の4バイト）だけに収まることである。`tests/wasi-runner.mjs` は Node で singleton import だけを供給し、iovec テーブルと payload の境界・重なりを検査する。制御 errno は 0〜76 に限り、errno 0 では nwritten セルだけを更新して return、1〜76 ではそのセルへ書かず trap を期待する。契約セットの release 実行器 ID は `node-wasi-stdout-errno-guard`。stdout バイトの実際の配送はこの実行器でも主張しない。統合試験は77ケースすべてを model と Node で実行し、digest 付き receipt を書いて `gate` まで通す。非ストリーム receipt は実行内容そのものではなく承認済み runner の成功記録を束ねるものであり、発行側の信頼前提はほかの release と同じである。
 
 ```sh
 python3 tests/wasi_stdout.py \

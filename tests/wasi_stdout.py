@@ -3,11 +3,13 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import platform
 import shutil
 import subprocess
 
 ROOT = Path(__file__).resolve().parents[1]
 LOCK = ROOT / "examples/wasi-stdout-contract-set.json"
+CORPUS = ROOT / "examples/wasi-stdout-corpus.json"
 SOURCE = ROOT / "examples/wasi-stdout.amber"
 RUNNER = ROOT / "tests/wasi-runner.mjs"
 ENV = {**os.environ, "PATH": ""}
@@ -47,6 +49,10 @@ def write(file, value):
     file.write_text(json.dumps(value, indent=2) + "\n", encoding="utf-8")
 
 
+def checksum(path):
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
 def execute(command, expected=0, timeout=20, env=ENV):
     outcome = subprocess.run([str(arg) for arg in command], env=env, capture_output=True, timeout=timeout)
     assert outcome.returncode == expected, (command, outcome.returncode, outcome.stdout, outcome.stderr)
@@ -59,6 +65,21 @@ def cli(tool, *arguments, code=0):
 
 def sidecar(file, suffix):
     return Path(str(file) + suffix)
+
+
+def receipt(path, layout, target, tag, runner, environment, count):
+    write(sidecar(path, f".{tag}.json"), {
+        "schema": "amber-machine-test-v2",
+        "artifact": checksum(path),
+        "layout": checksum(layout),
+        "target": target,
+        "expected_contract_set": checksum(LOCK),
+        "runner": runner,
+        "environment": environment,
+        "corpus": checksum(CORPUS),
+        "test": "passed",
+        "cases": count,
+    })
 
 
 def uleb(value):
@@ -164,7 +185,7 @@ def positive(tool, prover, node, work):
     audited = cli(tool, "audit", artifact, layout, LOCK, proof)
     assert audited["proof"] == "verified" and audited["detail"]["obligations"] == 77
 
-    for errno in (0, 1, 28, 76):
+    for errno in range(77):
         case = work / f"input-{errno}.json"
         write(case, input_case(errno))
         model = cli(tool, "model", artifact, layout, LOCK, case)
@@ -197,10 +218,27 @@ def positive(tool, prover, node, work):
     assert engine["output_delivery"] == "not_claimed"
     assert engine["memory_mutation_footprint"] == [{"offset": 8, "length": 4}]
     assert all(change["offset"] >= 8 and change["offset"] + change["length"] <= 12 for change in engine["memory_mutations"])
-    nonzero = json.loads(execute([node, RUNNER, artifact, "28"]))
-    assert nonzero["test"] == "passed" and nonzero["errno"] == 28 and nonzero["termination"] == "trap"
-    assert nonzero["events"][0]["nwritten_after_hex"] == "00000000"
-    assert nonzero["memory_mutations"] == [] and nonzero["memory_mutation_footprint"] == []
+    for errno in range(1, 77):
+        nonzero = json.loads(execute([node, RUNNER, artifact, str(errno)]))
+        assert nonzero["test"] == "passed" and nonzero["errno"] == errno
+        assert nonzero["termination"] == "trap" and len(nonzero["events"]) == 1
+        assert nonzero["events"][0]["fd"] == 1 and nonzero["events"][0]["nwritten_after_hex"] == "00000000"
+        assert nonzero["memory_mutations"] == [] and nonzero["memory_mutation_footprint"] == []
+
+    receipt(artifact, layout, "wasm32-core", "model", "amber-model", platform.platform(), 77)
+    node_info = execute([node, "--version"]).decode().strip()
+    receipt(artifact, layout, "wasm32-core", "engine", "node-wasi-stdout-errno-guard", node_info, 77)
+    gated = cli(tool, "gate", work, LOCK, CORPUS)
+    assert gated["proof"] == "verified" and gated["test"] == "passed"
+    assert gated["detail"]["wasm32-core"]["obligations"] == 77
+
+    engine_receipt = sidecar(artifact, ".engine.json")
+    engine_data = json.loads(engine_receipt.read_text(encoding="utf-8"))
+    tampered = dict(engine_data)
+    tampered["cases"] = 76
+    write(engine_receipt, tampered)
+    cli(tool, "gate", work, LOCK, CORPUS, code=1)
+    write(engine_receipt, engine_data)
     return artifact, layout, proof
 
 
@@ -426,7 +464,7 @@ def main():
     work.mkdir(parents=True)
     artifact, layout, proof = positive(args.tool.resolve(), args.prover.resolve(), args.node.resolve(), work)
     negatives(args.tool.resolve(), args.prover.resolve(), args.node.resolve(), work, artifact, layout, proof)
-    print("WASI stdout fd_write errno-guard proof, offline audit, model, Node engine, and mutation negatives passed")
+    print("WASI stdout fd_write errno-guard proof, offline audit, release gate, model, Node engine, and mutation negatives passed")
     print("Linux execution not_run: this stage intentionally has no native target")
 
 
