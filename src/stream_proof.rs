@@ -408,6 +408,16 @@ pub struct WasmTransitionWitness {
     pub writes: Vec<WasmWriteWitness>,
 }
 
+/// Artifact-validated facts obtained by replaying a scalar Wasm transition
+/// witness. These are checker outputs, not wire fields: evidence validation
+/// compares them with the regenerated obligation and callee-composition
+/// locations instead of trusting either the prover or the generation oracle.
+#[derive(Debug, Copy, Clone, Eq, PartialEq)]
+pub struct ValidatedWasmTransition {
+    pub terminal_offset: usize,
+    pub callee_offset: Option<usize>,
+}
+
 /// Untrusted witness hint carried from the verifier to the external proof
 /// generator in prover-request schema v3. The proof generator may copy or drop
 /// it, but audit never treats the request-side hint itself as evidence.
@@ -1197,7 +1207,7 @@ fn validate_wasm_path(
     header: Option<usize>,
     case: Case,
     witness: &WasmTransitionWitness,
-) -> Answer<usize> {
+) -> Answer<ValidatedWasmTransition> {
     let entry = if case.loop_body {
         header.ok_or("loop-body witness lacks its decoded loop header")?
     } else {
@@ -1307,7 +1317,10 @@ fn validate_wasm_path(
         witness: None,
     };
     check_path(case.lemma(), case, &path)?;
-    Ok(terminal_offset)
+    Ok(ValidatedWasmTransition {
+        terminal_offset,
+        callee_offset: path.effect.call,
+    })
 }
 
 /// Validate one explicit scalar core-Wasm terminal-transition witness against
@@ -1320,7 +1333,7 @@ pub fn validate_wasm_transition(
     lemma: Lemma,
     case_bits: u16,
     witness: &WasmTransitionWitness,
-) -> Answer<usize> {
+) -> Answer<ValidatedWasmTransition> {
     let Program::Wasm(entries) = program else {
         return Err("checked Wasm transition witness applied to a non-Wasm artifact".into());
     };

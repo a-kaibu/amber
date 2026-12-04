@@ -608,11 +608,9 @@ fn external_proof(
         ));
     }
     let failure = |error| Diagnostic::error(Status::Error, "external-generator", error);
-    let input = serde_json::to_vec(&evidence::ProverRequest::encode_with_stream_hints(
-        problems,
-        stream_witnesses,
-    ))
-    .map_err(|e| failure(e.to_string()))?;
+    let request = evidence::ProverRequest::encode_with_stream_hints(problems, stream_witnesses)
+        .map_err(|e| failure(e.to_string()))?;
+    let input = serde_json::to_vec(&request).map_err(|e| failure(e.to_string()))?;
     if input.len() > MAX_WIRE {
         return Err(failure("proof request exceeds bound".into()));
     }

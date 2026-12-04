@@ -298,7 +298,7 @@ pub struct ProverRequest {
 }
 
 #[derive(Debug, Clone, Eq, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case", tag = "input")]
+#[serde(rename_all = "snake_case", tag = "input", deny_unknown_fields)]
 pub enum Input {
     Add {
         a: u64,
@@ -404,7 +404,7 @@ impl Input {
 }
 
 #[derive(Debug, Clone, Eq, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case", tag = "decision")]
+#[serde(rename_all = "snake_case", tag = "decision", deny_unknown_fields)]
 pub enum Decision {
     Evidence {
         format: String,
@@ -418,6 +418,7 @@ pub enum Decision {
 }
 
 #[derive(Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct ProverResponse {
     #[serde(flatten)]
     pub decision: Decision,
@@ -592,11 +593,14 @@ fn validate_stream_hints(
     obligations: &[Obligation],
     hints: &[crate::stream_proof::WasmTransitionHint],
 ) -> Answer<()> {
-    let positions: HashMap<&str, usize> = obligations
-        .iter()
-        .enumerate()
-        .map(|(index, obligation)| (obligation.id.as_str(), index))
-        .collect();
+    let mut positions = HashMap::new();
+    for (index, obligation) in obligations.iter().enumerate() {
+        require(
+            positions.insert(obligation.id.as_str(), index).is_none(),
+            format!("duplicate obligation id {}", obligation.id),
+        )?;
+    }
+    let positions: HashMap<&str, usize> = positions;
     let mut previous = None;
     for hint in hints {
         let index = *positions.get(hint.obligation.as_str()).ok_or_else(|| {
@@ -638,7 +642,7 @@ impl ProverRequest {
     /// Canonical compact encoding of regenerated obligations. Table indexes
     /// are assigned in first-use order while scanning obligations in their
     /// deterministic proof order, with `actual` before `expected` in a claim.
-    pub fn encode(obligations: &[Obligation]) -> Self {
+    pub fn encode(obligations: &[Obligation]) -> Answer<Self> {
         Self::encode_with_stream_hints(obligations, &[])
     }
 
@@ -648,7 +652,8 @@ impl ProverRequest {
     pub fn encode_with_stream_hints(
         obligations: &[Obligation],
         stream_witnesses: &[crate::stream_proof::WasmTransitionHint],
-    ) -> Self {
+    ) -> Answer<Self> {
+        validate_stream_hints(obligations, stream_witnesses)?;
         let mut interner = BvInterner::default();
         let obligations = obligations
             .iter()
@@ -660,12 +665,12 @@ impl ProverRequest {
                 claim: compact_claim(&obligation.claim, &mut interner),
             })
             .collect();
-        Self {
+        Ok(Self {
             schema: PROVER_REQUEST_SCHEMA.into(),
             bitvectors: interner.finish(),
             obligations,
             stream_witnesses: stream_witnesses.to_vec(),
-        }
+        })
     }
 
     /// Decode a compact request after validating its schema, canonical table,
@@ -1344,7 +1349,7 @@ pub fn check(
                             crate::stream_proof::TransitionEvidenceKind::CheckedWasmScalarTerminal,
                         )
                 {
-                    let terminal_offset = crate::stream_proof::validate_wasm_transition(
+                    let validated = crate::stream_proof::validate_wasm_transition(
                         program,
                         obligation.entry,
                         *lemma,
@@ -1354,7 +1359,16 @@ pub fn check(
                     .map_err(|reason| {
                         format!("invalid proof step for {}: {reason}", obligation.id)
                     })?;
-                    terminal_offset == obligation.offset
+                    let callee_matches = if *lemma == crate::stream_proof::Lemma::StepBackedge {
+                        let dependency = format!("{}.callee", obligation.id);
+                        obligations
+                            .iter()
+                            .find(|item| item.id == dependency)
+                            .is_some_and(|item| Some(item.offset) == validated.callee_offset)
+                    } else {
+                        validated.callee_offset.is_none()
+                    };
+                    validated.terminal_offset == obligation.offset && callee_matches
                 } else {
                     false
                 }
@@ -1669,7 +1683,8 @@ mod tests {
         let request = ProverRequest::encode_with_stream_hints(
             &derived.obligations,
             &derived.stream_witnesses,
-        );
+        )
+        .unwrap();
         assert_eq!(request.schema, PROVER_REQUEST_SCHEMA);
         let (obligations, hints) = request.decode_with_witnesses().unwrap();
         let Decision::Evidence {
@@ -2138,7 +2153,7 @@ mod tests {
                 }
             })
         );
-        let request = ProverRequest::encode(&obligations);
+        let request = ProverRequest::encode(&obligations).unwrap();
         assert_eq!(request.decode().unwrap(), obligations);
 
         let mut wrong = expected.clone();
@@ -2315,7 +2330,7 @@ mod tests {
             bv_obligation("avg.length-2.byte-1", first.clone(), second.clone()),
             bv_obligation("avg.length-2.byte-2", suffix.clone(), suffix.clone()),
         ];
-        let request = ProverRequest::encode(&obligations);
+        let request = ProverRequest::encode(&obligations).unwrap();
         assert_eq!(request.schema, PROVER_REQUEST_SCHEMA);
         assert_eq!(
             request.bitvectors,
@@ -2588,6 +2603,20 @@ mod tests {
         step.depends_on.clear();
         assert!(check(&program, &obligations, &bitvectors, &forged).is_err());
 
+        // Even if a forged proof consistently rewrites both the regenerated
+        // callee obligation and its step, the compositional offset must still
+        // be the call offset independently observed while validating the
+        // backedge witness.
+        let mut wrong_obligations = obligations.clone();
+        let mut forged = steps.clone();
+        let callee_index = wrong_obligations
+            .iter()
+            .position(|item| item.id == "up_step.StepBackedge.0.callee")
+            .unwrap();
+        wrong_obligations[callee_index].offset += 1;
+        forged[callee_index].offset += 1;
+        assert!(check(&program, &wrong_obligations, &bitvectors, &forged).is_err());
+
         // The same checked rule is not evidence for a native artifact: native
         // stream facts in this slice must remain explicitly assumed.
         assert!(check(&native_stream_shell(), &obligations, &bitvectors, &steps).is_err());
@@ -2600,7 +2629,8 @@ mod tests {
         let request = ProverRequest::encode_with_stream_hints(
             &derived.obligations,
             &derived.stream_witnesses,
-        );
+        )
+        .unwrap();
         let (obligations, hints) = request.decode_with_witnesses().unwrap();
         assert_eq!(hints.len(), 78);
 
