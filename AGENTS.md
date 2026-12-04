@@ -1,0 +1,43 @@
+# Amber repository agent notes
+
+## Toolchain on this Windows host
+
+Use the pinned Rust 1.100.0 gnullvm toolchain explicitly; the system PATH may otherwise select an incompatible MSVC linker/toolchain mixture:
+
+```sh
+export PATH="/c/Users/kota/prj/amber/target/bootstrap/rustup-home/toolchains/1.100.0-x86_64-pc-windows-gnullvm/bin:$PATH"
+cargo fmt --all
+cargo test --locked
+cargo build --release --locked
+```
+
+Useful local tools:
+
+- Python: `C:\Users\kota\AppData\Roaming\uv\python\cpython-3.11.13-windows-x86_64-none\python.exe`
+- Node: `C:\Users\kota\.vite-plus\bin\node.exe`
+- C++: `C:\Strawberry\c\bin\g++.exe`
+- Go: `C:\Program Files\Go\bin\go.exe`
+
+## Core validation commands
+
+After a release build, representative local gates are:
+
+```sh
+PY=/c/Users/kota/AppData/Roaming/uv/python/cpython-3.11.13-windows-x86_64-none/python.exe
+NODE=/c/Users/kota/.vite-plus/bin/node.exe
+"$PY" tests/p0.py --tool target/release/amber-machine.exe --prover target/release/amber-prover.exe --node "$NODE" --out target/p0-check
+"$PY" tests/p1_stream.py --tool target/release/amber-machine.exe --prover target/release/amber-prover.exe --node "$NODE" --out target/p1-stream-check
+"$PY" tests/p1_stream.py --simd --tool target/release/amber-machine.exe --prover target/release/amber-prover.exe --node "$NODE" --out target/p2-stream-check
+"$PY" tests/p1_stream.py --simd --workspace --tool target/release/amber-machine.exe --prover target/release/amber-prover.exe --node "$NODE" --out target/p2-workspace-check
+"$PY" tests/workspace_runner.py --regressions --tool target/release/amber-machine.exe --prover target/release/amber-prover.exe --node "$NODE" --out target/workspace-check
+"$PY" tests/p2_ffi.py --workspace --release --tool target/release/amber-machine.exe --prover target/release/amber-prover.exe --cxx 'C:/Strawberry/c/bin/g++.exe' --go 'C:/Program Files/Go/bin/go.exe' --out target/p2-ffi-check
+"$PY" tests/p3_sub.py --tool target/release/amber-machine.exe --prover target/release/amber-prover.exe --node "$NODE" --out target/p3-check
+"$PY" tests/wasi_stdout.py --tool target/release/amber-machine.exe --prover target/release/amber-prover.exe --node "$NODE" --out target/wasi-check
+"$PY" tests/attestation.py --tool target/release/amber-machine.exe --prover target/release/amber-prover.exe --out target/attestation-check
+```
+
+On this Windows host, Linux execution is expected to be reported as `not_run`. Do not treat that as a test failure; full Linux execution requires CI or a Linux x86-64 host.
+
+## Evidence discipline
+
+Stream witness hints in prover requests are untrusted generation input only. Audit must regenerate obligations from the decoded artifact and independently validate evidence embedded in the proof. Do not weaken exact artifact/layout/contract-set/binding checks to make tests pass.
