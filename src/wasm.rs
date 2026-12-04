@@ -518,6 +518,107 @@ struct Frame {
     entry: usize,
     is_loop: bool,
     height: usize,
+    unreachable: bool,
+}
+
+// WebAssembly validation uses a bottom operand type after unconditional control
+// transfers. Bottom is produced by polymorphic underflow but is never itself pushed by
+// the narrow instruction set, so the value stack can hold concrete types while pops
+// represent bottom implicitly.
+struct ValidationStack {
+    values: Vec<Type>,
+    frames: Vec<Frame>,
+    outer_unreachable: bool,
+}
+
+impl ValidationStack {
+    fn new() -> Self {
+        Self {
+            values: Vec::new(),
+            frames: Vec::new(),
+            outer_unreachable: false,
+        }
+    }
+
+    fn floor(&self) -> usize {
+        self.frames.last().map_or(0, |frame| frame.height)
+    }
+
+    fn is_unreachable(&self) -> bool {
+        self.frames
+            .last()
+            .map_or(self.outer_unreachable, |frame| frame.unreachable)
+    }
+
+    fn push(&mut self, ty: Type) {
+        self.values.push(ty);
+    }
+
+    fn pop_any(&mut self, offset: usize) -> Answer<()> {
+        let floor = self.floor();
+        if self.values.len() == floor {
+            require(
+                self.is_unreachable(),
+                format!("Wasm operand type at byte {offset}"),
+            )?;
+        } else {
+            self.values.pop();
+        }
+        Ok(())
+    }
+
+    fn pop(&mut self, ty: Type, offset: usize) -> Answer<()> {
+        let floor = self.floor();
+        if self.values.len() == floor {
+            require(
+                self.is_unreachable(),
+                format!("Wasm operand type at byte {offset}"),
+            )?;
+            return Ok(());
+        }
+        let actual = self.values.pop().expect("operand height checked");
+        require(actual == ty, format!("Wasm operand type at byte {offset}"))
+    }
+
+    fn unreachable(&mut self) {
+        let floor = self.floor();
+        self.values.truncate(floor);
+        if let Some(frame) = self.frames.last_mut() {
+            frame.unreachable = true;
+        } else {
+            self.outer_unreachable = true;
+        }
+    }
+
+    fn push_frame(&mut self, entry: usize, is_loop: bool) {
+        self.frames.push(Frame {
+            entry,
+            is_loop,
+            height: self.values.len(),
+            unreachable: false,
+        });
+    }
+
+    fn pop_frame(&mut self, offset: usize) -> Answer<Option<Frame>> {
+        let Some(frame) = self.frames.pop() else {
+            return Ok(None);
+        };
+        require(
+            self.values.len() == frame.height,
+            format!("invalid void block result at byte {offset}"),
+        )?;
+        Ok(Some(frame))
+    }
+
+    fn finish(&mut self, result: &[Type], offset: usize) -> Answer<()> {
+        for ty in result.iter().rev() {
+            self.pop(*ty, offset)?;
+        }
+        require(
+            self.values.is_empty(),
+            "invalid Wasm function result or trailing bytes",
+        )
+    }
 }
 
 fn signature(role: Role) -> (&'static [Type], &'static [Type]) {
@@ -565,24 +666,11 @@ fn body(
     if role.is_png_paeth() {
         locals.extend([I32; 7]);
     }
-    let mut stack = Vec::new();
-    let mut frames: Vec<Frame> = Vec::new();
+    let mut validation = ValidationStack::new();
     let mut code: Code = Vec::new();
-    let mut returning = false;
     while !reader.done() {
         let offset = reader.offset();
         let opcode = reader.byte()?;
-        let floor = frames.last().map_or(0, |f| f.height);
-        let pop = |stack: &mut Vec<Type>, ty: Type| {
-            require(
-                stack.len() > floor && stack.pop() == Some(ty),
-                format!("Wasm operand type at byte {offset}"),
-            )
-        };
-        require(
-            !returning || opcode == 0x0b,
-            format!("unsupported bytes after return at {offset}"),
-        )?;
         let op = match opcode {
             0x20..=0x22 => {
                 let local = reader.number()? as usize;
@@ -591,37 +679,37 @@ fn body(
                     .ok_or_else(|| format!("invalid local at byte {offset}"))?;
                 match opcode {
                     0x20 => {
-                        stack.push(ty);
+                        validation.push(ty);
                         Op::Get(local)
                     }
                     0x21 => {
-                        pop(&mut stack, ty)?;
+                        validation.pop(ty, offset)?;
                         Op::Set(local)
                     }
                     _ => {
-                        pop(&mut stack, ty)?;
-                        stack.push(ty);
+                        validation.pop(ty, offset)?;
+                        validation.push(ty);
                         Op::Tee(local)
                     }
                 }
             }
             0x41 if role.is_stream() => Op::I32Const({
-                stack.push(I32);
+                validation.push(I32);
                 reader.signed(32)? as u32
             }),
             0x42 if role.is_stream() => {
-                stack.push(I64);
+                validation.push(I64);
                 Op::Const64(reader.signed(64)? as u64)
             }
             0x41 => {
-                stack.push(Type::I32);
+                validation.push(Type::I32);
                 Op::I32Const(reader.signed(32)? as u32)
             }
             0x6a | 0x6b | 0x7c | 0x7d => {
                 let ty = if opcode < 0x7c { Type::I32 } else { Type::I64 };
-                pop(&mut stack, ty)?;
-                pop(&mut stack, ty)?;
-                stack.push(ty);
+                validation.pop(ty, offset)?;
+                validation.pop(ty, offset)?;
+                validation.push(ty);
                 match opcode {
                     0x6a => Op::I32Add,
                     0x6b => Op::I32Sub,
@@ -630,14 +718,14 @@ fn body(
                 }
             }
             0x45 => {
-                pop(&mut stack, Type::I32)?;
-                stack.push(Type::I32);
+                validation.pop(Type::I32, offset)?;
+                validation.push(Type::I32);
                 Op::I32Eqz
             }
             0x71 | 0x73 if role.is_crc32() => {
-                pop(&mut stack, Type::I32)?;
-                pop(&mut stack, Type::I32)?;
-                stack.push(Type::I32);
+                validation.pop(Type::I32, offset)?;
+                validation.pop(Type::I32, offset)?;
+                validation.push(Type::I32);
                 if opcode == 0x71 {
                     Op::I32And
                 } else {
@@ -645,22 +733,22 @@ fn body(
                 }
             }
             0x76 if role.is_crc32() || role.is_png_average() => {
-                pop(&mut stack, Type::I32)?;
-                pop(&mut stack, Type::I32)?;
-                stack.push(Type::I32);
+                validation.pop(Type::I32, offset)?;
+                validation.pop(Type::I32, offset)?;
+                validation.push(Type::I32);
                 Op::I32ShrU
             }
             0x4d if role.is_png_paeth() => {
-                pop(&mut stack, Type::I32)?;
-                pop(&mut stack, Type::I32)?;
-                stack.push(Type::I32);
+                validation.pop(Type::I32, offset)?;
+                validation.pop(Type::I32, offset)?;
+                validation.push(Type::I32);
                 Op::I32LeU
             }
             0x1b if role.is_png_paeth() => {
-                pop(&mut stack, Type::I32)?;
-                pop(&mut stack, Type::I32)?;
-                pop(&mut stack, Type::I32)?;
-                stack.push(Type::I32);
+                validation.pop(Type::I32, offset)?;
+                validation.pop(Type::I32, offset)?;
+                validation.pop(Type::I32, offset)?;
+                validation.push(Type::I32);
                 Op::Select
             }
             0x29 | 0x37 if role.is_stream() => {
@@ -671,11 +759,11 @@ fn body(
                 let store = opcode == 0x37;
                 let displacement = reader.number()?;
                 if store {
-                    pop(&mut stack, I64)?;
+                    validation.pop(I64, offset)?;
                 }
-                pop(&mut stack, I32)?;
+                validation.pop(I32, offset)?;
                 if !store {
-                    stack.push(I64);
+                    validation.push(I64);
                 }
                 Op::WordMemory {
                     offset: displacement,
@@ -688,12 +776,12 @@ fn body(
                     format!("unsupported memory alignment at byte {offset}"),
                 )?;
                 let disp = reader.number()?;
-                pop(&mut stack, Type::I32)?;
+                validation.pop(Type::I32, offset)?;
                 if opcode == 0x2d {
-                    stack.push(Type::I32);
+                    validation.push(Type::I32);
                     Op::Load8(disp)
                 } else {
-                    pop(&mut stack, Type::I32)?;
+                    validation.pop(Type::I32, offset)?;
                     Op::Store8(disp)
                 }
             }
@@ -703,26 +791,23 @@ fn body(
                     format!("only void block types at byte {offset}"),
                 )?;
                 if opcode == 0x04 {
-                    pop(&mut stack, Type::I32)?;
+                    validation.pop(Type::I32, offset)?;
                 }
                 let is_loop = opcode == 0x03;
-                frames.push(Frame {
-                    entry: code.len(),
-                    is_loop,
-                    height: stack.len(),
-                });
+                validation.push_frame(code.len(), is_loop);
                 if is_loop { Op::Loop } else { Op::If(0) }
             }
             0x0d => {
                 let depth = reader.number()? as usize;
-                let index = frames
+                let index = validation
+                    .frames
                     .len()
                     .checked_sub(depth + 1)
                     .ok_or("invalid Wasm label depth")?;
-                let target = frames[index];
-                pop(&mut stack, Type::I32)?;
+                let target = validation.frames[index];
+                validation.pop(Type::I32, offset)?;
                 require(
-                    target.is_loop && stack.len() == target.height,
+                    target.is_loop && validation.values.len() == target.height,
                     format!("unsupported branch shape at byte {offset}"),
                 )?;
                 Op::BrIf(target.entry + 1)
@@ -735,9 +820,9 @@ fn body(
                         format!("unapproved WASI import call at file byte {offset}"),
                     )?;
                     for _ in 0..4 {
-                        pop(&mut stack, Type::I32)?;
+                        validation.pop(Type::I32, offset)?;
                     }
-                    stack.push(Type::I32);
+                    validation.push(Type::I32);
                     Op::CallImport(HostImport::FdWrite)
                 } else {
                     let index = to - imported_functions;
@@ -753,28 +838,20 @@ fn body(
                     )?;
                     let (inputs, outputs) = signature(callee);
                     for ty in inputs.iter().rev() {
-                        pop(&mut stack, *ty)?;
+                        validation.pop(*ty, offset)?;
                     }
-                    stack.extend_from_slice(outputs);
+                    for ty in outputs {
+                        validation.push(*ty);
+                    }
                     Op::Call(callee)
                 }
             }
             0x1a if role == Role::WasiStart => {
-                require(
-                    stack.len() > floor,
-                    format!("Wasm operand type at byte {offset}"),
-                )?;
-                stack.pop();
+                validation.pop_any(offset)?;
                 Op::Drop
             }
             0x0b => {
-                if let Some(frame) = frames.pop() {
-                    require(
-                        returning || stack.len() == frame.height,
-                        format!("invalid void block result at byte {offset}"),
-                    )?;
-                    stack.truncate(frame.height);
-                    returning = false;
+                if let Some(frame) = validation.pop_frame(offset)? {
                     let next = code.len() + 1;
                     if !frame.is_loop {
                         code[frame.entry].op = Op::If(next);
@@ -782,9 +859,10 @@ fn body(
                     Op::End
                 } else {
                     require(
-                        reader.done() && (returning || stack == result),
+                        reader.done(),
                         "invalid Wasm function result or trailing bytes",
                     )?;
+                    validation.finish(result, offset)?;
                     code.push(Instruction {
                         offset,
                         op: Op::Return,
@@ -793,25 +871,28 @@ fn body(
                 }
             }
             0x0f => {
-                // A return may discard enclosing operands, but this profile needs only empty
-                // enclosing stacks and explicit ABI results.
-                require(
-                    stack == result && floor == 0,
-                    format!("invalid return operands at byte {offset}"),
-                )?;
-                returning = true;
+                // A return may discard enclosing operands, so validation consumes only the
+                // explicit ABI results before the remainder of the frame becomes
+                // stack-polymorphic.
+                for ty in result.iter().rev() {
+                    validation.pop(*ty, offset)?;
+                }
+                validation.unreachable();
                 Op::Return
             }
-            0x00 if role == Role::WasiStart => Op::Unreachable,
+            0x00 if role == Role::WasiStart => {
+                validation.unreachable();
+                Op::Unreachable
+            }
             0x01 => Op::Nop,
             _ => {
                 if role.is_stream()
                     && let Some(number) = STREAM_NUMBERS.iter().find(|number| number.code == opcode)
                 {
                     for ty in number.operands {
-                        pop(&mut stack, *ty)?;
+                        validation.pop(*ty, offset)?;
                     }
-                    stack.push(number.output);
+                    validation.push(number.output);
                     code.push(Instruction {
                         offset,
                         op: Op::StreamNumber(opcode),
@@ -980,6 +1061,318 @@ mod tests {
         }
         assert_eq!(at, bytes.len());
         ids
+    }
+
+    fn wasi_module(expression: &[u8]) -> Vec<u8> {
+        let mut function = vec![0];
+        function.extend(expression);
+        let mut code = vec![1];
+        code.extend(leb(function.len() as u32));
+        code.extend(function);
+        let mut file = MAGIC.to_vec();
+        for (id, contents) in [
+            (1, WASI_TYPES),
+            (2, WASI_IMPORTS),
+            (3, WASI_FUNCTIONS),
+            (5, MEMORY),
+            (7, WASI_EXPORTS),
+        ] {
+            file.push(id);
+            sized(&mut file, contents);
+        }
+        file.push(10);
+        sized(&mut file, &code);
+        file.push(11);
+        sized(&mut file, &wasi_data_section());
+        file
+    }
+
+    fn validate_wasi_expression(expression: &[u8]) -> Answer<Vec<Op>> {
+        let bytes = wasi_module(expression);
+        inspect(&bytes, Stage::WasiStdout).map(|decoded| {
+            decoded[&Role::WasiStart]
+                .iter()
+                .map(|instruction| instruction.op)
+                .collect()
+        })
+    }
+
+    fn validate_role_expression(role: Role, expression: &[u8]) -> Answer<Vec<Op>> {
+        let mut bytes = local_declarations(role).to_vec();
+        bytes.extend(expression);
+        let roles = Stage::P0.roles(Target::Wasm);
+        body(Reader::new(&bytes, 0), role, &roles, 0)
+            .map(|code| code.iter().map(|instruction| instruction.op).collect())
+    }
+
+    #[test]
+    fn operand_before_unreachable_is_purged_inside_the_guard() {
+        let ops = validate_wasi_expression(&[
+            0x41, 1, // guard condition
+            0x04, 0x40, // if
+            0x41, 7,    // operand discarded by the unconditional trap
+            0x00, // unreachable
+            0x0b, // end if
+            0x0b, // end function
+        ])
+        .unwrap();
+        assert_eq!(
+            ops,
+            [
+                Op::I32Const(1),
+                Op::If(5),
+                Op::I32Const(7),
+                Op::Unreachable,
+                Op::End,
+                Op::Return,
+            ]
+        );
+    }
+
+    #[test]
+    fn arithmetic_after_unreachable_uses_stack_polymorphic_operands_without_decode_pruning() {
+        let ops = validate_wasi_expression(&[
+            0x41, 1, // guard condition
+            0x04, 0x40, // if
+            0x00, // unreachable
+            0x6a, // dead i32.add with two bottom operands
+            0x1a, // drop the concrete dead i32 result
+            0x0b, // end if
+            0x0b, // end function
+        ])
+        .unwrap();
+        assert_eq!(
+            ops,
+            [
+                Op::I32Const(1),
+                Op::If(6),
+                Op::Unreachable,
+                Op::I32Add,
+                Op::Drop,
+                Op::End,
+                Op::Return,
+            ]
+        );
+    }
+
+    #[test]
+    fn nested_dead_if_has_its_own_reachable_frame_until_unreachable() {
+        let ops = validate_wasi_expression(&[
+            0x41, 1, // guard condition
+            0x04, 0x40, // outer if
+            0x00, // outer unreachable
+            0x04, 0x40, // nested if; its condition is bottom in the dead outer frame
+            0x00, // nested unreachable makes the nested frame polymorphic
+            0x6a, // dead i32.add
+            0x1a, // drop
+            0x0b, // end nested if
+            0x0b, // end outer if
+            0x0b, // end function
+        ])
+        .unwrap();
+        assert_eq!(
+            ops,
+            [
+                Op::I32Const(1),
+                Op::If(9),
+                Op::Unreachable,
+                Op::If(8),
+                Op::Unreachable,
+                Op::I32Add,
+                Op::Drop,
+                Op::End,
+                Op::End,
+                Op::Return,
+            ]
+        );
+    }
+
+    #[test]
+    fn direct_eqz_return_guard_is_valid_wasi_control_flow() {
+        let ops = validate_wasi_expression(&[
+            0x41, 1, // fd
+            0x41, 0, // iovs
+            0x41, 1, // iovs_len
+            0x41, 8, // nwritten
+            0x10, 0,    // fd_write
+            0x45, // i32.eqz: success enters the early return
+            0x04, 0x40, // if
+            0x0f, // return for errno zero
+            0x0b, // end if
+            0x00, // explicit trap for nonzero errno
+            0x0b, // end function
+        ])
+        .unwrap();
+        assert_eq!(
+            ops,
+            [
+                Op::I32Const(1),
+                Op::I32Const(0),
+                Op::I32Const(1),
+                Op::I32Const(8),
+                Op::CallImport(HostImport::FdWrite),
+                Op::I32Eqz,
+                Op::If(9),
+                Op::Return,
+                Op::End,
+                Op::Unreachable,
+                Op::Return,
+            ]
+        );
+    }
+
+    #[test]
+    fn return_marks_dead_code_stack_polymorphic() {
+        let ops = validate_wasi_expression(&[
+            0x41, 1,    // an operand that void return may discard
+            0x0f, // return
+            0x6a, // dead i32.add with bottom operands
+            0x1a, // drop
+            0x0b, // end function
+        ])
+        .unwrap();
+        assert_eq!(
+            ops,
+            [
+                Op::I32Const(1),
+                Op::Return,
+                Op::I32Add,
+                Op::Drop,
+                Op::Return,
+            ]
+        );
+
+        let add = validate_role_expression(
+            Role::Add,
+            &[
+                0x20, 0,    // first i64 parameter is the explicit return result
+                0x0f, // return
+                0x7c, // dead i64.add with bottom operands
+                0x21, 0,    // local.set consumes the concrete dead i64 result
+                0x0b, // end function
+            ],
+        )
+        .unwrap();
+        assert_eq!(
+            add,
+            [Op::Get(0), Op::Return, Op::I64Add, Op::Set(0), Op::Return,]
+        );
+
+        let extra_operands = validate_role_expression(
+            Role::Add,
+            &[
+                0x20, 0, // discarded enclosing operand
+                0x20, 0,    // explicit i64 return result
+                0x0f, // return
+                0x0b, // end function
+            ],
+        )
+        .unwrap();
+        assert_eq!(
+            extra_operands,
+            [Op::Get(0), Op::Get(0), Op::Return, Op::Return]
+        );
+    }
+
+    #[test]
+    fn approved_import_calls_in_dead_code_still_have_valid_signatures() {
+        let ops = validate_wasi_expression(&[
+            0x00, // unreachable
+            0x10, 0,    // fd_write receives four bottom i32 operands
+            0x1a, // drop the concrete errno result
+            0x0b, // end function
+        ])
+        .unwrap();
+        assert_eq!(
+            ops,
+            [
+                Op::Unreachable,
+                Op::CallImport(HostImport::FdWrite),
+                Op::Drop,
+                Op::Return,
+            ]
+        );
+    }
+
+    #[test]
+    fn dead_code_is_still_decoded_and_validated() {
+        for (name, expression, expected) in [
+            (
+                "noncanonical i32.const immediate",
+                &[0x00, 0x41, 0x80, 0x00, 0x0b][..],
+                "non-canonical Wasm signed LEB",
+            ),
+            (
+                "invalid local index",
+                &[0x00, 0x20, 0x00, 0x1a, 0x0b][..],
+                "invalid local",
+            ),
+            (
+                "invalid label depth",
+                &[0x00, 0x0d, 0x02, 0x0b][..],
+                "invalid Wasm label depth",
+            ),
+            (
+                "unapproved opcode",
+                &[0x00, 0x6c, 0x0b][..],
+                "unsupported Wasm opcode 0x6c",
+            ),
+            (
+                "unapproved memory alignment",
+                &[0x00, 0x2d, 0x01, 0x00, 0x1a, 0x0b][..],
+                "unsupported memory alignment",
+            ),
+            (
+                "unapproved recursive function call",
+                &[0x00, 0x10, 0x01, 0x0b][..],
+                "unapproved Wasm call target",
+            ),
+            (
+                "invalid function index",
+                &[0x00, 0x10, 0x02, 0x0b][..],
+                "invalid Wasm function index",
+            ),
+            (
+                "concrete wrong-type arithmetic input",
+                &[0x00, 0x41, 1, 0x7c, 0x1a, 0x0b][..],
+                "Wasm operand type",
+            ),
+            (
+                "unbalanced dead arithmetic result",
+                &[0x00, 0x6a, 0x0b][..],
+                "invalid Wasm function result",
+            ),
+            (
+                "nested frame starts reachable",
+                &[
+                    0x41, 1, 0x04, 0x40, 0x00, 0x04, 0x40, 0x6a, 0x1a, 0x0b, 0x0b, 0x0b,
+                ][..],
+                "Wasm operand type",
+            ),
+            (
+                "wrong concrete fd_write input type",
+                &[0x00, 0x7c, 0x10, 0x00, 0x1a, 0x0b][..],
+                "Wasm operand type",
+            ),
+        ] {
+            let error = validate_wasi_expression(expression).unwrap_err();
+            assert!(error.contains(expected), "{name}: {error}");
+        }
+
+        let error = validate_role_expression(
+            Role::Add,
+            &[
+                0x20, 0,    // explicit i64 return result
+                0x0f, // return
+                0x41, 0,    // concrete wrong-type dead function result
+                0x0b, // end function
+            ],
+        )
+        .unwrap_err();
+        assert!(error.contains("Wasm operand type"), "{error}");
+
+        let error = validate_role_expression(Role::Add, &[0x00, 0x0b]).unwrap_err();
+        assert!(error.contains("unsupported Wasm opcode 0x00"), "{error}");
     }
 
     #[test]

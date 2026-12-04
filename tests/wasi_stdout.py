@@ -146,6 +146,24 @@ def with_extra_import(data):
     return assemble(parts)
 
 
+def with_memory_growth(data):
+    parts = []
+    for section_id, payload in sections(data):
+        if section_id == 5:
+            assert payload == b"\x01\x01\x01\x01"
+            payload = b"\x01\x01\x01\x02"
+        if section_id == 10:
+            assert payload[0] == 1
+            size, at = read_uleb(payload, 1)
+            assert at + size == len(payload)
+            body = payload[at:]
+            assert body.endswith(b"\x0b")
+            body = body[:-1] + b"\x41\x01\x40\x00\x1a\x0b"
+            payload = b"\x01" + uleb(len(body)) + body
+        parts.append((section_id, payload))
+    return assemble(parts)
+
+
 def positive(tool, prover, node, work):
     artifact = work / "wasi-stdout.wasm"
     checked = cli(tool, "check", SOURCE)
@@ -330,6 +348,51 @@ def negatives(tool, prover, node, work, artifact, layout, proof):
     assert arithmetic_outcome["proof"] == "verified" and arithmetic_outcome["detail"]["obligations"] == 77
     results["errno-arithmetic-identity"] = {"proof": "verified", "obligations": 77}
 
+    # Spec-valid dead code after unreachable remains part of the artifact and is
+    # validated, but execution of the explicit trap is unchanged. The nested dead
+    # if starts a fresh validation frame and becomes polymorphic only at its own
+    # unreachable instruction.
+    dead_code_body = REQUEST + (
+        "  i32.eqz @ 45\n"
+        "  i32.eqz @ 45\n"
+        "  if @ 0440\n"
+        "  i32.const 7\n"
+        "  unreachable @ 00\n"
+        "  i32.add\n"
+        "  drop @ 1a\n"
+        "  if @ 0440\n"
+        "  unreachable @ 00\n"
+        "  i32.add\n"
+        "  drop @ 1a\n"
+        "  end @ 0b\n"
+        "  end @ 0b\n"
+    )
+    dead_code, dead_code_layout = build_source(tool, work, "stack-polymorphic-dead-code", dead_code_body)
+    dead_code_outcome = cli(tool, "verify", dead_code, dead_code_layout, LOCK, prover, work / "stack-polymorphic-dead-code.proof.json")
+    assert dead_code_outcome["proof"] == "verified" and dead_code_outcome["detail"]["obligations"] == 77
+    results["stack-polymorphic-dead-code"] = {"proof": "verified", "obligations": 77}
+
+    # A direct success guard is equivalent: errno zero returns early, while a
+    # nonzero errno skips that frame and reaches the explicit trap.
+    direct_guard_body = REQUEST + (
+        "  i32.eqz @ 45\n"
+        "  if @ 0440\n"
+        "  return @ 0f\n"
+        "  end @ 0b\n"
+        "  unreachable @ 00\n"
+    )
+    direct_guard, direct_guard_layout = build_source(tool, work, "direct-return-guard", direct_guard_body)
+    direct_guard_outcome = cli(tool, "verify", direct_guard, direct_guard_layout, LOCK, prover, work / "direct-return-guard.proof.json")
+    assert direct_guard_outcome["proof"] == "verified" and direct_guard_outcome["detail"]["obligations"] == 77
+    results["direct-return-guard"] = {"proof": "verified", "obligations": 77}
+
+    for variant in (dead_code, direct_guard):
+        for errno, termination in ((0, "return"), (1, "trap")):
+            observed = json.loads(execute([node, RUNNER, variant, str(errno)]))
+            assert observed["test"] == "passed" and observed["termination"] == termination
+            if termination == "trap":
+                assert observed["trap_message"] == "unreachable"
+
     # Wrong fixed request scalars violate the ordered host-event part of every outcome.
     pattern = bytes((0x41, 1, 0x41, 0, 0x41, 1, 0x41, 8, 0x10, 0, 0x45, 0x45, 0x04, 0x40, 0x00, 0x0b, 0x0b))
     code = original.index(pattern)
@@ -438,6 +501,12 @@ def negatives(tool, prover, node, work, artifact, layout, proof):
         rejected = json.loads(execute([node, RUNNER, artifact, bad], expected=1))
         assert rejected["test"] == "failed" and "0..=76" in rejected["error"]
     results["out-of-range-controlled-errno"] = {"status": "failed", "values": [77, 65536]}
+
+    grown = work / "memory-growth.wasm"
+    grown.write_bytes(with_memory_growth(artifact.read_bytes()))
+    rejected = json.loads(execute([node, RUNNER, grown, "0"], expected=1))
+    assert rejected["test"] == "failed" and "linear memory size changed" in rejected["error"]
+    results["memory-growth-runner-oracle"] = {"status": "failed"}
 
     policy = json.loads(LOCK.read_bytes())
     for key in ("machine", "abi", "loader"):
