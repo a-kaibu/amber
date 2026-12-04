@@ -61,5 +61,7 @@
     64
   ],
   "paeth4_random_cases": 6,
-  "paeth4_fixed_branch_cases": 1
+  "paeth4_fixed_branch_cases": 1,
+  "png2_random_cases": 8,
+  "png2_fixed_branch_cases": 1
 }

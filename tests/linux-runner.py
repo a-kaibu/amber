@@ -46,6 +46,11 @@ avg4 = (
     if "avg4_span" in layout
     else None
 )
+png2 = (
+    C.CFUNCTYPE(None, C.c_void_p, C.c_void_p, C.c_uint64)(address + layout["png2_span"][0])
+    if "png2_span" in layout
+    else None
+)
 paeth4 = (
     C.CFUNCTYPE(None, C.c_void_p, C.c_void_p, C.c_void_p, C.c_uint64)(address + layout["paeth4_span"][0])
     if "paeth4_span" in layout
@@ -89,13 +94,14 @@ def run_buffer(case):
     is_paeth = case["input"] == "paeth"
     is_avg4 = case["input"] == "avg4"
     is_paeth4 = case["input"] == "paeth4"
+    is_png2 = case["input"] == "png2"
     is_sub = case["input"] == "sub" or is_sub4
     source = case["filtered"] if is_up else case["source"]
     output = case["prior_output"]
     regions = []
 
     def reserve(key, content, writable):
-        mapping, base, width = guarded(n, content, case[key] + len(content) >= 65536)
+        mapping, base, width = guarded(64 if is_png2 else n, content, case[key] + len(content) >= 65536)
         regions.append(mapping)
         if not writable:
             assert libc.mprotect(mapping + page, page, mmap.PROT_READ) == 0
@@ -125,6 +131,9 @@ def run_buffer(case):
                 fn(dst, src, n)
                 if n == 0:
                     fn(None, None, n)
+            result = {}
+        elif is_png2:
+            png2(dst, src, n)
             result = {}
         elif is_crc32:
             crc32(dst, src, n)

@@ -298,6 +298,12 @@ pub enum Input {
         previous: Vec<u8>,
         prior_output: Vec<u8>,
     },
+    #[serde(rename = "png2")]
+    Png2 {
+        len: usize,
+        source: Vec<u8>,
+        prior_output: Vec<u8>,
+    },
     #[serde(rename = "crc32")]
     Crc32 {
         len: usize,
@@ -326,6 +332,7 @@ impl Input {
             Self::Paeth { len, .. } => (Role::PaethSpan, Some(len)),
             Self::Avg4 { len, .. } => (Role::Avg4Span, Some(len)),
             Self::Paeth4 { len, .. } => (Role::Paeth4Span, Some(len)),
+            Self::Png2 { len, .. } => (Role::Png2Span, Some(len)),
             Self::Crc32 { len, .. } => (Role::Crc32Span, Some(len)),
             Self::Up { len, commit, .. } => (
                 if commit { Role::UpCommit } else { Role::UpSpan },
@@ -740,6 +747,11 @@ fn bv_input(
             previous,
             prior_output,
         }),
+        Role::Png2Span => Ok(Input::Png2 {
+            len,
+            source,
+            prior_output,
+        }),
         _ => Err("unexpected nonlinear bitvector contract".into()),
     }
 }
@@ -966,7 +978,8 @@ pub fn produce(obligations: &[Obligation]) -> Answer<Decision> {
             Claim::BvByte { actual, expected } => {
                 if actual != expected {
                     let len = obligation.length.ok_or("buffer length missing")?;
-                    if !obligation.entry.is_png_nonlinear() {
+                    if !(obligation.entry.is_png_nonlinear() || obligation.entry == Role::Png2Span)
+                    {
                         return Err("unexpected nonlinear bitvector contract".into());
                     }
                     return Ok(Decision::Counterexample {
@@ -1217,6 +1230,17 @@ pub fn counterexample(obligations: &[Obligation], id: &str, input: &Input) -> An
                 },
             ) if Some(*len) == condition.length && *len % SUB4_BPP == 0 => {
                 bv_byte_values(actual, expected, source, previous, prior_output)?
+            }
+            (
+                Role::Png2Span,
+                Claim::BvByte { actual, expected },
+                Input::Png2 {
+                    len,
+                    source,
+                    prior_output,
+                },
+            ) if Some(*len) == condition.length && *len == PNG2_ROW_WIDTH => {
+                bv_byte_values(actual, expected, source, &[], prior_output)?
             }
             (
                 Role::Crc32Span,

@@ -82,6 +82,8 @@ struct Expect {
     #[serde(default)]
     paeth4_span: Option<String>,
     #[serde(default)]
+    png2_span: Option<String>,
+    #[serde(default)]
     crc32_span: Option<String>,
     #[serde(default)]
     sub4_len_multiple: Option<usize>,
@@ -89,6 +91,8 @@ struct Expect {
     avg4_len_multiple: Option<usize>,
     #[serde(default)]
     paeth4_len_multiple: Option<usize>,
+    #[serde(default)]
+    png2_len: Option<usize>,
     #[serde(default)]
     stream: Option<StreamPolicy>,
     #[serde(default)]
@@ -237,10 +241,12 @@ fn expect(bytes: &[u8]) -> Answer<Expect> {
             && lock.paeth_span.as_deref() == (lock.stage == Stage::P3Sub).then_some(PAETH_SPAN)
             && lock.avg4_span.as_deref() == (lock.stage == Stage::P3Sub).then_some(AVG4_SPAN)
             && lock.paeth4_span.as_deref() == (lock.stage == Stage::P3Sub).then_some(PAETH4_SPAN)
+            && lock.png2_span.as_deref() == (lock.stage == Stage::P3Sub).then_some(PNG2_SPAN)
             && lock.crc32_span.as_deref() == (lock.stage == Stage::P3Sub).then_some(CRC32_SPAN)
             && lock.sub4_len_multiple == (lock.stage == Stage::P3Sub).then_some(SUB4_BPP)
             && lock.avg4_len_multiple == (lock.stage == Stage::P3Sub).then_some(SUB4_BPP)
             && lock.paeth4_len_multiple == (lock.stage == Stage::P3Sub).then_some(SUB4_BPP)
+            && lock.png2_len == (lock.stage == Stage::P3Sub).then_some(PNG2_ROW_WIDTH)
             && stream_valid
             && match (&lock.workspace, &lock.workspace_tests) {
                 (Some(workspace), Some(plan)) => [workspace, plan].into_iter().all(|digest| {
@@ -444,6 +450,7 @@ fn candidate(artifact: &Path, layout_path: &Path, expected: &Path) -> Answer<Can
     }
     if lock.stage == Stage::P3Sub {
         premises.push("bpp4-length-multiple-of-4".into());
+        premises.push("png2-length-exactly-16".into());
     }
     if layout.format == Some(Format::LinkedStatic) {
         premises.push("host-honors-calling-contract-and-component-mappings".into());
@@ -773,6 +780,11 @@ fn verify(
                         len,
                         source: vec![0; CAP],
                         previous: vec![0; CAP],
+                        prior_output: vec![0; CAP],
+                    }),
+                    Some(Role::Png2Span) => d.length.map(|len| Input::Png2 {
+                        len,
+                        source: vec![0; CAP],
                         prior_output: vec![0; CAP],
                     }),
                     Some(Role::Crc32Span) => d.length.map(|len| Input::Crc32 {

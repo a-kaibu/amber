@@ -13,9 +13,12 @@ pub const AVG_SPAN: &str = "avg.span.v1";
 pub const PAETH_SPAN: &str = "paeth.span.v1";
 pub const AVG4_SPAN: &str = "avg4.span.v1";
 pub const PAETH4_SPAN: &str = "paeth4.span.v1";
+pub const PNG2_SPAN: &str = "png2.sub-paeth-width16.v1";
 pub const CRC32_SPAN: &str = "crc32.span.v1";
 pub const CRC32_OUTPUT_BYTES: usize = 4;
 pub const SUB4_BPP: usize = 4;
+pub const PNG2_ROW_WIDTH: usize = 16;
+pub const PNG2_OUTPUT_BYTES: usize = 2 * PNG2_ROW_WIDTH;
 pub const UP_REQUIREMENTS: &str = "up.requirements.v1";
 pub const UP_INIT: &str = "up.init.v1";
 pub const UP_STEP: &str = "up.step.v1";
@@ -131,6 +134,7 @@ impl Stage {
                 Role::Crc32Span,
                 Role::Avg4Span,
                 Role::Paeth4Span,
+                Role::Png2Span,
             ]);
         }
         if self.has_stream() {
@@ -183,6 +187,7 @@ pub enum Role {
     Crc32Span,
     Avg4Span,
     Paeth4Span,
+    Png2Span,
     UpSpan,
     UpCommit,
     UpRequirements,
@@ -204,6 +209,7 @@ impl Role {
             "paeth_span" => Ok(Self::PaethSpan),
             "avg4_span" => Ok(Self::Avg4Span),
             "paeth4_span" => Ok(Self::Paeth4Span),
+            "png2_span" => Ok(Self::Png2Span),
             "crc32_span" => Ok(Self::Crc32Span),
             "up_span" => Ok(Self::UpSpan),
             "up_requirements" => Ok(Self::UpRequirements),
@@ -226,6 +232,7 @@ impl Role {
             Self::PaethSpan => Some(PAETH_SPAN),
             Self::Avg4Span => Some(AVG4_SPAN),
             Self::Paeth4Span => Some(PAETH4_SPAN),
+            Self::Png2Span => Some(PNG2_SPAN),
             Self::Crc32Span => Some(CRC32_SPAN),
             Self::UpSpan => Some(SPAN),
             Self::UpRequirements => Some(UP_REQUIREMENTS),
@@ -269,6 +276,7 @@ impl Role {
             Self::PaethSpan => "paeth_span",
             Self::Avg4Span => "avg4_span",
             Self::Paeth4Span => "paeth4_span",
+            Self::Png2Span => "png2_span",
             Self::Crc32Span => "crc32_span",
             Self::UpSpan => "up_span",
             Self::UpRequirements => "up_requirements",
@@ -356,15 +364,15 @@ pub fn machine_profiles(stage: Stage) -> Vec<(Target, &'static str, &'static str
         Stage::P3Sub => vec![
             (
                 Target::Native,
-                "amd64-p3-sub-v7",
+                "amd64-p3-sub-v8",
                 "sysv-amd64-linux-entry-v1",
                 "elf64-fixed-rx-v1",
             ),
             (
                 Target::Wasm,
-                "wasm-core-p3-sub-v7",
-                "wasm32-p3-sub-signatures-v7",
-                "wasm-module-p3-sub-v7",
+                "wasm-core-p3-sub-v8",
+                "wasm32-p3-sub-signatures-v8",
+                "wasm-module-p3-sub-v8",
             ),
         ],
         Stage::WasiStdout => vec![(

@@ -148,6 +148,7 @@ pub(crate) fn contract_definition(id: &str, definition: &str) -> bool {
                 PAETH4_SPAN,
                 "paeth4-reconstruct-bpp4-previous-row-0-to-64-multiple-4"
             )
+            | (PNG2_SPAN, "png2-sub-paeth-rows-width16-physical64")
             | (
                 CRC32_SPAN,
                 "crc32-ieee-reflected-le4-preserve-suffix-0-to-64"

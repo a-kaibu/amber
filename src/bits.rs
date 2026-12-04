@@ -1276,6 +1276,78 @@ pub fn png_paeth4_output(index: usize) -> Bv {
     OUTPUTS.get_or_init(|| png_paeth_outputs_bpp(4))[index].clone()
 }
 
+/// Canonical expressions for the fixed two-row PNG composition. Row zero is
+/// Sub bpp=1 over `input[0..16]`; row one is Paeth bpp=1 over
+/// `input[16..32]`, using the reconstructed row-zero bytes as its previous
+/// row. This constructor is intentionally written as a specification-level
+/// recurrence rather than reading verifier execution state.
+fn png2_sub_paeth_outputs() -> Vec<Bv> {
+    let mut row0: Vec<Bv> = Vec::with_capacity(crate::common::PNG2_ROW_WIDTH);
+    for at in 0..crate::common::PNG2_ROW_WIDTH {
+        let input = zext_png_atom(Region::Input, at);
+        let left = if at == 0 {
+            Bv::const32(0)
+        } else {
+            row0[at - 1].zext32().expect("prior Sub output has width 8")
+        };
+        row0.push(
+            Bv::add32(&input, &left)
+                .expect("Sub row operands have width 32")
+                .trunc8()
+                .expect("Sub row sum has width 32"),
+        );
+    }
+
+    let mut result = row0.clone();
+    let mut row1: Vec<Bv> = Vec::with_capacity(crate::common::PNG2_ROW_WIDTH);
+    for at in 0..crate::common::PNG2_ROW_WIDTH {
+        let input = zext_png_atom(Region::Input, crate::common::PNG2_ROW_WIDTH + at);
+        let predictor = if at == 0 {
+            // At the left edge a=c=0, so the Paeth predictor is exactly b.
+            row0[0].zext32().expect("row-zero output has width 8")
+        } else {
+            let a = row1[at - 1]
+                .zext32()
+                .expect("prior Paeth output has width 8");
+            let b = row0[at].zext32().expect("row-zero output has width 8");
+            let c = row0[at - 1].zext32().expect("row-zero output has width 8");
+            let pa = Bv::absdiff32(&b, &c).expect("Paeth pa operands have width 32");
+            let pb = Bv::absdiff32(&a, &c).expect("Paeth pb operands have width 32");
+            let both = Bv::add32(&a, &b).expect("Paeth sum operands have width 32");
+            let twice_c = Bv::add32(&c, &c).expect("Paeth doubled operands have width 32");
+            let pc = Bv::absdiff32(&both, &twice_c).expect("Paeth pc operands have width 32");
+            let pa_le_pb = Bv::ule32(&pa, &pb).expect("Paeth comparisons have width 32");
+            let pa_le_pc = Bv::ule32(&pa, &pc).expect("Paeth comparisons have width 32");
+            let pb_le_pc = Bv::ule32(&pb, &pc).expect("Paeth comparisons have width 32");
+            let choose_a = Bv::select32(&pa_le_pb, &pa_le_pc, &Bv::const32(0))
+                .expect("Paeth select operands have width 32");
+            let b_or_c =
+                Bv::select32(&pb_le_pc, &b, &c).expect("Paeth select operands have width 32");
+            Bv::select32(&choose_a, &a, &b_or_c).expect("Paeth select operands have width 32")
+        };
+        row1.push(
+            Bv::add32(&input, &predictor)
+                .expect("Paeth row operands have width 32")
+                .trunc8()
+                .expect("Paeth row sum has width 32"),
+        );
+    }
+    result.extend(row1);
+    result
+}
+
+/// Canonical nonlinear expression for byte `index` of the fixed width-16
+/// Sub-then-Paeth two-row composition. Only indexes 0..32 are reconstructed;
+/// bytes 32..64 are outside this function and remain physical output atoms.
+pub fn png2_sub_paeth_output(index: usize) -> Bv {
+    assert!(
+        index < crate::common::PNG2_OUTPUT_BYTES,
+        "PNG two-row index outside the reconstructed 32-byte prefix"
+    );
+    static OUTPUTS: OnceLock<Vec<Bv>> = OnceLock::new();
+    OUTPUTS.get_or_init(png2_sub_paeth_outputs)[index].clone()
+}
+
 /// Structural GF(2) obligation for the PNG/IEEE reflected CRC32 of the first
 /// `len` input bytes. The polynomial is 0xEDB88320, the initial state is
 /// 0xffffffff, the final state is XORed with 0xffffffff, and the result lanes

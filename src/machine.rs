@@ -688,6 +688,7 @@ impl Diagnostic {
                     | Role::PaethSpan
                     | Role::Avg4Span
                     | Role::Paeth4Span
+                    | Role::Png2Span
                     | Role::Crc32Span
                     | Role::UpSpan
                     | Role::UpCommit
@@ -704,6 +705,16 @@ type Run<T> = Result<T, Diagnostic>;
 struct CallSite {
     callee: Role,
     offset: usize,
+}
+
+fn png2_input32(input: &[Byte; CAP], at: usize) -> Result<Bv, &'static str> {
+    bv_from_affine(&input[at]).and_then(|byte| byte.zext32())
+}
+
+fn png2_absdiff32(left: &Bv, right: &Bv) -> Result<Bv, &'static str> {
+    let forward = Bv::sub32(left, right)?;
+    let backward = Bv::sub32(&Bv::const32(0), &forward)?;
+    Bv::select32(&forward.signbit32()?, &backward, &forward)
 }
 
 struct Memory {
@@ -889,59 +900,170 @@ impl Memory {
         Ok(())
     }
 
-    fn callee(&mut self, callee: Role, args: &[Value], pc: usize) -> Run<()> {
+    fn callee(&mut self, caller: Role, callee: Role, args: &[Value], pc: usize) -> Run<()> {
         use Region::*;
         use Value::Pointer;
-        // These summaries may only be used while deriving the composite entry's
-        // obligations. Program::derive also mandates proofs of both actual callees.
-        let well_formed = match (self.calls.len(), callee, args) {
-            (
-                0,
-                Role::UpSpan,
-                [
-                    Pointer(Output, 0),
-                    Pointer(Input, 0),
-                    Pointer(Previous, 0),
-                    count,
-                ],
-            )
-            | (1, Role::Copy, [Pointer(Previous, 0), Pointer(Output, 0), count]) => {
-                count.constant() == Ok(self.len as u64)
+        if caller == Role::UpCommit {
+            let well_formed = match (self.calls.len(), callee, args) {
+                (
+                    0,
+                    Role::UpSpan,
+                    [
+                        Pointer(Output, 0),
+                        Pointer(Input, 0),
+                        Pointer(Previous, 0),
+                        count,
+                    ],
+                )
+                | (1, Role::Copy, [Pointer(Previous, 0), Pointer(Output, 0), count]) => {
+                    count.constant() == Ok(self.len as u64)
+                }
+                _ => false,
+            };
+            if !well_formed {
+                return Err(self.fault("call-precondition", caller, pc,
+                    "expected the linked up_span followed by copy with the required disjoint, complete spans"));
             }
-            _ => false,
-        };
+            match callee {
+                Role::UpSpan => {
+                    for at in 0..self.len {
+                        self.output[at] =
+                            StoredByte::Affine(self.input[at].combine(&self.previous[at], false));
+                        self.initialized[at] = true;
+                    }
+                }
+                Role::Copy => {
+                    if !self.initialized[..self.len].iter().all(|value| *value) {
+                        return Err(self.fault(
+                            "initialization",
+                            caller,
+                            pc,
+                            "copy reads uninitialized restored bytes",
+                        ));
+                    }
+                    for at in 0..self.len {
+                        self.previous[at] = self.output[at].affine().map_err(|error| {
+                            Diagnostic::machine(
+                                Status::Unsupported,
+                                "byte-value",
+                                caller,
+                                pc,
+                                self.len,
+                                error,
+                            )
+                        })?;
+                    }
+                }
+                _ => unreachable!("checked callee"),
+            }
+            self.calls.push(CallSite { callee, offset: pc });
+            return Ok(());
+        }
+        if caller != Role::Png2Span {
+            return Err(self.fault(
+                "call-precondition",
+                caller,
+                pc,
+                "call summaries are admitted only in approved composite entries",
+            ));
+        }
+        let len = self.len;
+        macro_rules! bv {
+            ($expression:expr) => {
+                $expression.map_err(|error| {
+                    Diagnostic::machine(
+                        Status::Unsupported,
+                        "bitvector-value",
+                        caller,
+                        pc,
+                        len,
+                        error,
+                    )
+                })?
+            };
+        }
+        let well_formed = len == PNG2_ROW_WIDTH
+            && match (self.calls.len(), callee, args) {
+                (0, Role::SubSpan, [Pointer(Output, 0), Pointer(Input, 0), count])
+                | (
+                    1,
+                    Role::PaethSpan,
+                    [
+                        Pointer(Output, 16),
+                        Pointer(Input, 16),
+                        Pointer(Output, 0),
+                        count,
+                    ],
+                ) => count.constant() == Ok(PNG2_ROW_WIDTH as u64),
+                _ => false,
+            };
         if !well_formed {
-            return Err(self.fault("call-precondition", Role::UpCommit, pc,
-                "expected the linked up_span followed by copy with the required disjoint, complete spans"));
+            return Err(self.fault(
+                "call-precondition",
+                caller,
+                pc,
+                "expected sub_span(output,input,16) followed by paeth_span(output+16,input+16,output,16)",
+            ));
         }
         match callee {
-            Role::UpSpan => {
-                for at in 0..self.len {
-                    self.output[at] =
-                        StoredByte::Affine(self.input[at].combine(&self.previous[at], false));
+            Role::SubSpan => {
+                let mut row0: Vec<Bv> = Vec::with_capacity(PNG2_ROW_WIDTH);
+                for at in 0..PNG2_ROW_WIDTH {
+                    let input = bv!(png2_input32(&self.input, at));
+                    let left = if at == 0 {
+                        Bv::const32(0)
+                    } else {
+                        bv!(row0[at - 1].zext32())
+                    };
+                    let sum = bv!(Bv::add32(&input, &left));
+                    let byte = bv!(sum.trunc8());
+                    row0.push(byte.clone());
+                    self.output[at] = StoredByte::BitVec(Box::new(byte));
                     self.initialized[at] = true;
                 }
             }
-            Role::Copy => {
-                if !self.initialized[..self.len].iter().all(|value| *value) {
+            Role::PaethSpan => {
+                if !self.initialized[..PNG2_ROW_WIDTH]
+                    .iter()
+                    .all(|value| *value)
+                {
                     return Err(self.fault(
                         "initialization",
-                        Role::UpCommit,
+                        caller,
                         pc,
-                        "copy reads uninitialized restored bytes",
+                        "Paeth previous row is not the initialized Sub output row",
                     ));
                 }
-                for at in 0..self.len {
-                    self.previous[at] = self.output[at].affine().map_err(|error| {
-                        Diagnostic::machine(
-                            Status::Unsupported,
-                            "byte-value",
-                            Role::UpCommit,
-                            pc,
-                            self.len,
-                            error,
-                        )
-                    })?;
+                let mut row0: Vec<Bv> = Vec::with_capacity(PNG2_ROW_WIDTH);
+                for at in 0..PNG2_ROW_WIDTH {
+                    row0.push(bv!(self.output[at].bitvector()));
+                }
+                let mut row1: Vec<Bv> = Vec::with_capacity(PNG2_ROW_WIDTH);
+                for at in 0..PNG2_ROW_WIDTH {
+                    let input = bv!(png2_input32(&self.input, PNG2_ROW_WIDTH + at));
+                    let predictor = if at == 0 {
+                        bv!(row0[0].zext32())
+                    } else {
+                        let a = bv!(row1[at - 1].zext32());
+                        let b = bv!(row0[at].zext32());
+                        let c = bv!(row0[at - 1].zext32());
+                        let pa = bv!(png2_absdiff32(&b, &c));
+                        let pb = bv!(png2_absdiff32(&a, &c));
+                        let both = bv!(Bv::add32(&a, &b));
+                        let twice_c = bv!(Bv::add32(&c, &c));
+                        let pc = bv!(png2_absdiff32(&both, &twice_c));
+                        let pa_le_pb = bv!(Bv::ule32(&pa, &pb));
+                        let pa_le_pc = bv!(Bv::ule32(&pa, &pc));
+                        let pb_le_pc = bv!(Bv::ule32(&pb, &pc));
+                        let choose_a = bv!(Bv::select32(&pa_le_pb, &pa_le_pc, &Bv::const32(0)));
+                        let b_or_c = bv!(Bv::select32(&pb_le_pc, &b, &c));
+                        bv!(Bv::select32(&choose_a, &a, &b_or_c))
+                    };
+                    let sum = bv!(Bv::add32(&input, &predictor));
+                    let byte = bv!(sum.trunc8());
+                    row1.push(byte.clone());
+                    self.output[PNG2_ROW_WIDTH + at] = StoredByte::BitVec(Box::new(byte));
+                    self.initialized[PNG2_ROW_WIDTH + at] = true;
                 }
             }
             _ => unreachable!("checked callee"),
@@ -951,7 +1073,7 @@ impl Memory {
     }
 
     fn finish(&self, role: Role, pc: usize) -> Run<()> {
-        if role == Role::UpCommit && self.calls.len() != 2 {
+        if matches!(role, Role::UpCommit | Role::Png2Span) && self.calls.len() != 2 {
             return Err(self.fault(
                 "call-sequence",
                 role,
@@ -961,6 +1083,8 @@ impl Memory {
         }
         let output_prefix = if role == Role::Crc32Span {
             CRC32_OUTPUT_BYTES
+        } else if role == Role::Png2Span {
+            PNG2_OUTPUT_BYTES
         } else {
             self.len
         };
@@ -973,6 +1097,7 @@ impl Memory {
                 | Role::PaethSpan
                 | Role::Avg4Span
                 | Role::Paeth4Span
+                | Role::Png2Span
                 | Role::Crc32Span
                 | Role::UpSpan
                 | Role::UpCommit
@@ -995,7 +1120,7 @@ fn arguments(role: Role, len: usize) -> Vec<Value> {
     match role {
         Role::Start | Role::WasiStart => Vec::new(),
         Role::Add => vec![W(Word::a()), W(Word::b())],
-        Role::Copy | Role::SubSpan | Role::Sub4Span | Role::Crc32Span => vec![
+        Role::Copy | Role::SubSpan | Role::Sub4Span | Role::Png2Span | Role::Crc32Span => vec![
             Pointer(Output, 0),
             Pointer(Input, 0),
             Value::number(len as u64),
@@ -1464,7 +1589,12 @@ fn native_run(
                 zero = regs[a].constant().ok().map(|value| value == 0);
             }
             Push(reg) => {
-                if role != Role::UpCommit || saved.len() == 8 {
+                let stack_limit = match role {
+                    Role::UpCommit => 8,
+                    Role::Png2Span => 3,
+                    _ => 0,
+                };
+                if saved.len() == stack_limit {
                     return Err(memory.fault(
                         "stack-bounds",
                         role,
@@ -1492,7 +1622,7 @@ fn native_run(
                 }
             }
             Call(to) => {
-                if role == Role::UpCommit {
+                if matches!(role, Role::UpCommit | Role::Png2Span) {
                     if saved.len() % 2 != 1 {
                         return Err(memory.fault(
                             "abi-alignment",
@@ -1501,8 +1631,14 @@ fn native_run(
                             "SysV call requires a 16-byte aligned stack",
                         ));
                     }
-                    let callee = [Role::UpSpan, Role::Copy]
-                        .into_iter()
+                    let approved: &[Role] = if role == Role::UpCommit {
+                        &[Role::UpSpan, Role::Copy]
+                    } else {
+                        &[Role::SubSpan, Role::PaethSpan]
+                    };
+                    let callee = approved
+                        .iter()
+                        .copied()
                         .find(|role| {
                             code[role]
                                 .first_key_value()
@@ -1522,14 +1658,19 @@ fn native_run(
                         regs[n].clone(),
                         regs[Reg::C as usize].clone(),
                     ];
-                    let arguments = if callee == Role::Copy {
+                    let arguments = if matches!(callee, Role::Copy | Role::SubSpan) {
                         &inputs[..3]
                     } else {
                         &inputs[..]
                     };
-                    memory.callee(callee, arguments, pc)?;
+                    memory.callee(role, callee, arguments, pc)?;
                     regs = std::array::from_fn(|_| Value::Unspecified);
+                    call_result = [false; 9];
                     zero = None;
+                    below = None;
+                    cmov_sign = None;
+                    cmov_above_equal = None;
+                    cmov_nonzero = None;
                 } else if role != Role::Start || continuation.is_some() || called_add {
                     return Err(unsupported("unmodeled call or stack alignment"));
                 } else {
@@ -1839,7 +1980,10 @@ fn wasm_run(
                 }
             }
             Call(callee) => {
-                let count = if matches!(callee, Role::Copy | Role::SubSpan | Role::Sub4Span) {
+                let count = if matches!(
+                    callee,
+                    Role::Copy | Role::SubSpan | Role::Sub4Span | Role::Png2Span
+                ) {
                     3
                 } else {
                     4
@@ -1848,7 +1992,7 @@ fn wasm_run(
                     .len()
                     .checked_sub(count)
                     .ok_or_else(|| unsupported("missing Wasm call operands"))?;
-                memory.callee(callee, &stack[from..], at)?;
+                memory.callee(root, callee, &stack[from..], at)?;
                 stack.truncate(from);
             }
             CallImport(import) => {
@@ -2014,6 +2158,7 @@ impl Program {
                     || code.contains_key(&Role::PaethSpan)
                     || code.contains_key(&Role::Avg4Span)
                     || code.contains_key(&Role::Paeth4Span)
+                    || code.contains_key(&Role::Png2Span)
                     || code.contains_key(&Role::Crc32Span)
             }
             Self::Wasm(code) => {
@@ -2024,6 +2169,7 @@ impl Program {
                     || code.contains_key(&Role::PaethSpan)
                     || code.contains_key(&Role::Avg4Span)
                     || code.contains_key(&Role::Paeth4Span)
+                    || code.contains_key(&Role::Png2Span)
                     || code.contains_key(&Role::Crc32Span)
             }
         };
@@ -2088,6 +2234,50 @@ impl Program {
                     offset: value.offset,
                     length: Some(len),
                     claim,
+                });
+            }
+            return Ok((value, result));
+        }
+        if role == Role::Png2Span {
+            if len != PNG2_ROW_WIDTH {
+                return Err(value.memory.fault(
+                    "length-domain",
+                    role,
+                    value.offset,
+                    "png2_span is defined only for row width 16",
+                ));
+            }
+            for at in 0..CAP {
+                let expected = if at < PNG2_OUTPUT_BYTES {
+                    crate::bits::png2_sub_paeth_output(at)
+                } else {
+                    Bv::atom8(Region::Output, at)
+                };
+                let actual = value.memory.output[at].bitvector().map_err(|error| {
+                    Diagnostic::machine(
+                        Status::Unsupported,
+                        "bitvector-value",
+                        role,
+                        value.offset,
+                        len,
+                        error,
+                    )
+                })?;
+                result.push(Obligation {
+                    id: format!("{}.length-{len}.bv-byte-{at}", role.name()),
+                    entry: role,
+                    offset: value.offset,
+                    length: Some(len),
+                    claim: Claim::BvByte { actual, expected },
+                });
+            }
+            for site in &value.memory.calls {
+                result.push(Obligation {
+                    id: format!("{}.length-{len}.callee-{}", role.name(), site.callee.name()),
+                    entry: role,
+                    offset: site.offset,
+                    length: Some(len),
+                    claim: Claim::Callee { role: site.callee },
                 });
             }
             return Ok((value, result));
@@ -2299,6 +2489,7 @@ impl Program {
             Role::PaethSpan,
             Role::Avg4Span,
             Role::Paeth4Span,
+            Role::Png2Span,
             Role::Crc32Span,
             Role::UpCommit,
         ] {
@@ -2313,6 +2504,9 @@ impl Program {
                 // The bpp=4 PNG row contract is defined only for lengths that
                 // are whole groups of four bytes. Other lengths have no proof
                 // obligations rather than vacuously verified claims.
+                if role == Role::Png2Span && n != PNG2_ROW_WIDTH {
+                    continue;
+                }
                 if (role == Role::Sub4Span || role.is_png_bpp4()) && n % SUB4_BPP != 0 {
                     continue;
                 }
@@ -2469,6 +2663,17 @@ impl Program {
                 )?;
                 shape(*len, &[source, previous, prior_output])?;
                 concrete(Role::Paeth4Span, *len, source, previous, prior_output)
+                    .map(|value| json!({"output":stored_bytes(&value.memory.output[..cap])}))
+            }
+            Input::Png2 {
+                len,
+                source,
+                prior_output,
+            } => {
+                require(cap == CAP, "PNG two-row model requires the 64-byte profile")?;
+                require(*len == PNG2_ROW_WIDTH, "png2 length must be exactly 16")?;
+                shape(*len, &[source, prior_output])?;
+                concrete(Role::Png2Span, *len, source, &[], prior_output)
                     .map(|value| json!({"output":stored_bytes(&value.memory.output[..cap])}))
             }
             Input::Crc32 {

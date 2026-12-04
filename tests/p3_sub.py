@@ -92,6 +92,14 @@ def cases():
         yield {"input": "paeth4", "len": n, **buffers()}
     for _ in range(corpus["paeth4_random_cases"]):
         yield {"input": "paeth4", "len": 4 * rng.randrange(CAP // 4 + 1), **buffers()}
+    for _ in range(corpus["png2_random_cases"]):
+        yield {"input": "png2", "len": 16, **buffers()}
+    assert corpus["png2_fixed_branch_cases"] == 1
+    row = buffers()
+    row["source"][0:4] = [0, 1, 99, 40]
+    row["source"][16:20] = [100, 157, 216, 0]
+    yield {"input": "png2", "len": 16, **row}
+
     # Across the first recurrence group, lane 0 chooses left, lane 1 chooses
     # up, and lane 2 chooses upper-left. The upper-left bytes live four positions
     # back, so this is also a wrong-lane regression oracle.
@@ -141,6 +149,23 @@ def oracle(row):
             left = (byte + predictor) % 256
             prefix.append(left)
         return {"output": prefix + row["prior_output"][row["len"]:]}
+    if row["input"] == "png2":
+        total = 0
+        previous = []
+        for byte in row["source"][:16]:
+            total = (total + byte) % 256
+            previous.append(total)
+        left = 0
+        row1 = []
+        for index, byte in enumerate(row["source"][16:32]):
+            a = 0 if index == 0 else left
+            b = previous[index]
+            c = 0 if index == 0 else previous[index - 1]
+            pa = abs(b - c); pb = abs(a - c); pc = abs(a + b - 2 * c)
+            predictor = a if pa <= pb and pa <= pc else (b if pb <= pc else c)
+            left = (byte + predictor) % 256
+            row1.append(left)
+        return {"output": previous + row1 + row["prior_output"][32:]}
     if row["input"] == "avg4":
         lanes = [0, 0, 0, 0]
         prefix = []
@@ -213,7 +238,7 @@ def check_closed_form_evidence(proof):
     assert evidence["schema"] == "amber-machine-proof-v10"
     assert evidence["evidence_format"] == "amber-machine-evidence-v10"
     table = evidence["bitvectors"]
-    assert len(table) == 318
+    assert len(table) == 350
     # Each shared table entry is itself a canonical DAG, no root DAG occurs
     # twice, and references introduce entries in first-use order 0,1,2,....
     encoded_entries = [json.dumps(entry, separators=(",", ":")) for entry in table]
@@ -327,6 +352,15 @@ def check_closed_form_evidence(proof):
     assert paeth4_first_ref == 258 and len(table[paeth4_first_ref]["nodes"]) == 35
     paeth4_late_ref = steps["paeth4_span.length-64.bv-byte-63"]["rule"]["bitvector"]
     assert paeth4_late_ref == 317 and len(table[paeth4_late_ref]["nodes"]) == 413
+    assert steps["png2_span.length-16.bv-byte-0"]["rule"]["bitvector"] == 318
+    assert steps["png2_span.length-16.bv-byte-1"]["rule"]["bitvector"] == 319
+    assert steps["png2_span.length-16.bv-byte-17"]["rule"]["bitvector"] == 335
+    assert len(table[335]["nodes"]) == 38
+    assert steps["png2_span.length-16.bv-byte-31"]["rule"]["bitvector"] == 349
+    assert len(table[349]["nodes"]) == 458
+    assert steps["png2_span.length-16.bv-byte-32"]["rule"]["bitvector"] == 32
+    assert len([x for x in evidence["obligations"] if x["entry"] == "png2_span"]) == 66
+
     for role in ("avg4_span", "paeth4_span"):
         assert sorted({step["length"] for step in evidence["obligations"] if step["entry"] == role}) == list(range(0, CAP + 1, 4))
         assert not any(step["entry"] == role and step["length"] % 4 for step in evidence["obligations"])
@@ -372,10 +406,11 @@ def positive(tool, prover, node, work):
             "paeth_span": "paeth.span.v1",
             "avg4_span": "avg4.span.v1",
             "paeth4_span": "paeth4.span.v1",
+            "png2_span": "png2.sub-paeth-width16.v1",
             "crc32_span": "crc32.span.v1",
         }
         assert binding["profile"]["machine"] == (
-            "amd64-p3-sub-v7" if target == "x86-64-linux" else "wasm-core-p3-sub-v7"
+            "amd64-p3-sub-v8" if target == "x86-64-linux" else "wasm-core-p3-sub-v8"
         )
         check_closed_form_evidence(proof)
         # Shared nonlinear-DAG evidence keeps the complete proof comfortably
@@ -385,7 +420,7 @@ def positive(tool, prover, node, work):
 
         audit = cli(auditor, "audit", artifact, layout, LOCK, proof, timeout=90)
         assert audit["proof"] == "verified"
-        assert audit["detail"]["obligations"] == (21986 if target == "x86-64-linux" else 21985)
+        assert audit["detail"]["obligations"] == (22052 if target == "x86-64-linux" else 22051)
 
         for row, answer in zip(rows, expected, strict=True):
             case = work / "model-input.json"
@@ -395,6 +430,11 @@ def positive(tool, prover, node, work):
                 data["b"] = int(data["b"])
             write(case, data)
             assert cli(tool, "model", artifact, layout, LOCK, case)["detail"] == answer
+
+        bad_png2 = next(dict(public_input(row)) for row in rows if row["input"] == "png2")
+        bad_png2["len"] = 15
+        write(case, bad_png2)
+        assert cli(tool, "model", artifact, layout, LOCK, case, code=1)["proof"] != "verified"
 
         engine = "not_run"
         if target == "wasm32-core":
@@ -1063,11 +1103,11 @@ def negatives(tool, prover, node, work, artifacts, linux):
     assert "truncation" in outcome["diagnostic"]["message"] or "noncanonical" in outcome["diagnostic"]["message"]
     results["N03-avg-bitvector-noncanonical-table"] = outcome["diagnostic"]
 
-    # The immediately stale v6 machine-profile policy is not accepted for the
-    # current v7 target-independent artifact shape.
+    # The immediately stale v7 machine-profile policy is not accepted for the
+    # current v8 target-independent artifact shape.
     wrong_profile_lock = work / "wrong-profile-contract-set.json"
     policy = json.loads(LOCK.read_bytes())
-    policy["targets"]["x86-64-linux"]["machine"] = "amd64-p3-sub-v6"
+    policy["targets"]["x86-64-linux"]["machine"] = "amd64-p3-sub-v7"
     write_compact(wrong_profile_lock, policy)
     wrong_profile = work / "wrong-profile.proof.json"
     outcome = cli(
@@ -1083,6 +1123,34 @@ def negatives(tool, prover, node, work, artifacts, linux):
     assert outcome["proof"] == "unsupported"
     assert "model, ABI, loader" in outcome["diagnostic"]["message"]
     results["N07-wrong-machine-profile"] = outcome["diagnostic"]
+
+    png2_order = work / "png2-wrong-order.elf"
+    change_occurrence(elf, png2_order, bytes.fromhex("e827fbffff"), bytes.fromhex("e8f6fbffff"), 0)
+    failure, _ = verify(png2_order, elf, "refuted")
+    assert failure["diagnostic"]["obligation"] == "call-precondition"
+    results["N04-png2-wrong-call-order"] = failure["diagnostic"]
+
+    png2_missing = work / "png2-missing-second-call.elf"
+    change_occurrence(elf, png2_missing, bytes.fromhex("e887fbffff"), bytes([0x90]) * 5, 0)
+    failure, _ = verify(png2_missing, elf, "refuted")
+    assert failure["diagnostic"]["obligation"] == "call-sequence"
+    results["N04-png2-missing-second-call"] = failure["diagnostic"]
+
+    png2_wasm_order = work / "png2-wasm-wrong-order.wasm"
+    change_occurrence(wasm, png2_wasm_order, bytes.fromhex("1002"), bytes.fromhex("1005"), 0)
+    outcome = cli(tool, "verify", png2_wasm_order, sidecar(wasm, ".layout.json"), LOCK, prover, work / "png2-wasm-order.proof.json", code=1)
+    assert outcome["proof"] != "verified"
+    results["N04-png2-wasm-wrong-call-order"] = outcome["diagnostic"]
+
+    tampered_png2 = work / "png2-tampered-bitvector-reference.proof.json"
+    evidence = json.loads(sidecar(elf, ".proof.json").read_bytes())
+    step = next(s for s in evidence["obligations"] if s["obligation"] == "png2_span.length-16.bv-byte-17")
+    assert step["rule"]["bitvector"] == 335
+    evidence["bitvectors"][335], evidence["bitvectors"][336] = evidence["bitvectors"][336], evidence["bitvectors"][335]
+    write_compact(tampered_png2, evidence)
+    outcome = cli(tool, "audit", elf, sidecar(elf, ".layout.json"), LOCK, tampered_png2, code=1)
+    assert "invalid proof step" in outcome["diagnostic"]["message"]
+    results["N03-png2-bitvector-reference-tampering"] = outcome["diagnostic"]
 
     # Neither a proof for a mutated artifact nor a proof for the other target is reusable.
     stale = cli(

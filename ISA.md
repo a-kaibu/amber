@@ -5,7 +5,7 @@
 ## x86-64 Linux
 
 - 即値の `mov edi`、`mov esi`、`mov eax` はそれぞれ `bf`、`be`、`b8` にリトルエンディアンの imm32 が続く。32ビット書込みは上位32ビットをゼロにする。
-- `jz`、`jnz` は `74`、`75` と符号付き rel8。SSE2 行処理には `jb` の `72` と `jmp` の `eb` が加わる。CRC32 と PNG Average/Paeth のエントリーでは `jz near` と `jnz near` の `0f 84/0f 85` rel32 だけを証明意味に使う。Up ストリームの near 分岐は `0f 84`、`0f 85`、`0f 87`、`0f 82`、`e9` とリトルエンディアンの rel32。`call` は `e8 rel32`。すべての変位の基準は直後の命令。
+- `jz`、`jnz` は `74`、`75` と符号付き rel8。SSE2 行処理には `jb` の `72` と `jmp` の `eb` が加わる。CRC32 と PNG Average/Paeth のエントリーでは `jz near` と `jnz near` の `0f 84/0f 85` rel32 だけを証明意味に使う。Up ストリームの near 分岐は `0f 84`、`0f 85`、`0f 87`、`0f 82`、`e9` とリトルエンディアンの rel32。`call` は `e8 rel32`。`png2_span` ではSysV alignmentを保つpush/popと、既存のinc/mov/callだけで `sub_span`→`paeth_span` の順序・引数を構成する。すべての変位の基準は直後の命令。
 - P2 ストリームの正準 relocatable fragment では、役割間 `call` を未解決の `e8 00 00 00 00` で置く。`.rela.amber.up` の各 `R_X86_64_PC32` は opcode ではなく imm32 フィールドを指し、addend は -4 固定、合成式は `S + A - P`。object の `@` 注記はこのゼロ imm32 を含む5バイトに一致しなければならない。最終 monolithic 符号化では従来どおり解決済み変位に適用する。
 - `movzx` はバイトをゼロ拡張し、`al` のモデルは他のビットが既知の経路を要求する。PNG Average の狭い入口では、32ビットのゼロ拡張値に対して加算・論理右シフトを行い、バイトstoreで初めて下位8ビットへ切り詰める。比較・分岐には ZF と符号なし大小の条件を使う。フラグが未定義の経路は拒否する。
 - `movdqu` の16バイト領域にはアラインメントを要求しない。`paddb` と `psubb` は各レーンを独立した mod 256 で計算する。スタック、入力、出力、状態の各領域は契約で分離する。
@@ -178,7 +178,7 @@
 | locals | `20` get、`21` set、`22` tee と u32 LEB |
 | 定数 | `41` i32、`42` i64 と正規符号付き LEB |
 | 比較 | `45` i32.eqz、`46` i32.eq、`4b` i32.gt_u、`51` i64.eq、`56` i64.gt_u |
-| 算術・ビット | `6a/6b/6c` i32 add/sub/mul、`72` i32.or、`7c/7d/7e/80` i64 add/sub/mul/div_u、`ad` i64.extend_i32_u。`avg_span`/`avg4_span` では `76` i32.shr_u を定数カウントに限ってモデルし、`paeth_span`/`paeth4_span` では `4d` i32.le_u と `1b` select を追加し、1ビットシフトの繰返しとして表す。`crc32_span` では `71` i32.and、`73` i32.xor、`76` i32.shr_u を追加し、ANDは定数マスク側が必要、subによる複製はゼロ/1入力に限定する |
+| 算術・ビット | `6a/6b/6c` i32 add/sub/mul、`72` i32.or、`7c/7d/7e/80` i64 add/sub/mul/div_u、`ad` i64.extend_i32_u。`avg_span`/`avg4_span` では `76` i32.shr_u を定数カウントに限ってモデルし、`paeth_span`/`paeth4_span` では `4d` i32.le_u と `1b` select を追加し、`png2_span` では direct call による部品合成だけを行い、1ビットシフトの繰返しとして表す。`crc32_span` では `71` i32.and、`73` i32.xor、`76` i32.shr_u を追加し、ANDは定数マスク側が必要、subによる複製はゼロ/1入力に限定する |
 | メモリ | `2d` load8_u、`3a` store8、`29` i64.load、`37` i64.store。align 0 と u32 LEB offset |
 | 制御 | `03 40` loop、`04 40` if、`0d` br_if と u32 LEB depth、`0b` end、`0f` return、`01` nop |
 | 呼出し | `10` と u32 LEB 関数インデックス |

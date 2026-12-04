@@ -64,8 +64,8 @@ fn profile(stage: Stage) -> ModuleProfile {
         ),
         Stage::P3Sub => core(
             b"\x03\x60\x02\x7e\x7e\x01\x7e\x60\x03\x7f\x7f\x7f\x00\x60\x04\x7f\x7f\x7f\x7f\x00",
-            b"\x09\x00\x01\x01\x01\x02\x02\x01\x02\x02",
-            b"\x0a\x03\x61\x64\x64\x00\x00\x04\x63\x6f\x70\x79\x00\x01\x06\x6d\x65\x6d\x6f\x72\x79\x02\x00\x08\x73\x75\x62\x5f\x73\x70\x61\x6e\x00\x02\x09\x73\x75\x62\x34\x5f\x73\x70\x61\x6e\x00\x03\x08\x61\x76\x67\x5f\x73\x70\x61\x6e\x00\x04\x0a\x70\x61\x65\x74\x68\x5f\x73\x70\x61\x6e\x00\x05\x0a\x63\x72\x63\x33\x32\x5f\x73\x70\x61\x6e\x00\x06\x09\x61\x76\x67\x34\x5f\x73\x70\x61\x6e\x00\x07\x0b\x70\x61\x65\x74\x68\x34\x5f\x73\x70\x61\x6e\x00\x08",
+            b"\x0a\x00\x01\x01\x01\x02\x02\x01\x02\x02\x01",
+            b"\x0b\x03\x61\x64\x64\x00\x00\x04\x63\x6f\x70\x79\x00\x01\x06\x6d\x65\x6d\x6f\x72\x79\x02\x00\x08\x73\x75\x62\x5f\x73\x70\x61\x6e\x00\x02\x09\x73\x75\x62\x34\x5f\x73\x70\x61\x6e\x00\x03\x08\x61\x76\x67\x5f\x73\x70\x61\x6e\x00\x04\x0a\x70\x61\x65\x74\x68\x5f\x73\x70\x61\x6e\x00\x05\x0a\x63\x72\x63\x33\x32\x5f\x73\x70\x61\x6e\x00\x06\x09\x61\x76\x67\x34\x5f\x73\x70\x61\x6e\x00\x07\x0b\x70\x61\x65\x74\x68\x34\x5f\x73\x70\x61\x6e\x00\x08\x09\x70\x6e\x67\x32\x5f\x73\x70\x61\x6e\x00\x09",
         ),
         Stage::P1Stream | Stage::P2Stream => core(
             b"\x07\
@@ -521,7 +521,9 @@ struct Frame {
 fn signature(role: Role) -> (&'static [Type], &'static [Type]) {
     match role {
         Role::Add => (&[Type::I64; 2], &[Type::I64]),
-        Role::Copy | Role::SubSpan | Role::Sub4Span | Role::Crc32Span => (&[Type::I32; 3], &[]),
+        Role::Copy | Role::SubSpan | Role::Sub4Span | Role::Png2Span | Role::Crc32Span => {
+            (&[Type::I32; 3], &[])
+        }
         Role::AvgSpan
         | Role::PaethSpan
         | Role::Avg4Span
@@ -740,6 +742,7 @@ fn body(
                             (role, callee),
                             (Role::UpCommit, Role::UpSpan | Role::Copy)
                                 | (Role::UpStep, Role::UpCommit)
+                                | (Role::Png2Span, Role::SubSpan | Role::PaethSpan)
                         ),
                         format!("unapproved Wasm call target at file byte {offset}"),
                     )?;
@@ -988,8 +991,8 @@ mod tests {
             ),
             (
                 include_str!("../examples/p3-sub.amber"),
-                1631,
-                "38d0ad6e2fd0546a9146f5f9a0d1cb68b6ec47b17b17c6f7514859f29052773d",
+                1671,
+                "a46ec9f2d2fa7bcf2c4a27af7fda1c198976024942639e33e32360911568da76",
             ),
             (
                 include_str!("../examples/up-stream.amber"),

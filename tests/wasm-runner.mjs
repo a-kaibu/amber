@@ -3,7 +3,7 @@ import { readFileSync } from "node:fs";
 const [file, corpus] = process.argv.slice(2);
 const { cases } = JSON.parse(readFileSync(corpus, "utf8"));
 const instance = await WebAssembly.instantiate(readFileSync(file), {});
-const { add, copy, memory, sub_span, sub4_span, avg_span, paeth_span, avg4_span, paeth4_span, crc32_span, up_span, up_commit } = instance.instance.exports;
+const { add, copy, memory, sub_span, sub4_span, avg_span, paeth_span, avg4_span, paeth4_span, png2_span, crc32_span, up_span, up_commit } = instance.instance.exports;
 const result = [];
 for (const c of cases) {
   if (c.input === "add") {
@@ -19,6 +19,7 @@ for (const c of cases) {
   const isPaeth = c.input === "paeth";
   const isAvg4 = c.input === "avg4";
   const isPaeth4 = c.input === "paeth4";
+  const isPng2 = c.input === "png2";
   const isSub = c.input === "sub" || isSub4;
   const source = isUp ? c.filtered : c.source;
   function initialize(address, values) {
@@ -33,7 +34,29 @@ for (const c of cases) {
   if (isUp || isAvg || isPaeth || isAvg4 || isPaeth4) initialize(c.prev, c.previous);
   const expectedMemory = mem.slice();
   let prefix;
-  if (isUp) {
+  if (isPng2) {
+    const row0 = [];
+    let total = 0;
+    for (const byte of source.slice(0, 16)) {
+      total = (total + byte) & 255;
+      row0.push(total);
+    }
+    const row1 = [];
+    let left = 0;
+    for (let index = 0; index < 16; index += 1) {
+      const byte = source[16 + index];
+      const a = index === 0 ? 0 : left;
+      const b = row0[index];
+      const cc = index === 0 ? 0 : row0[index - 1];
+      const pa = Math.abs(b - cc);
+      const pb = Math.abs(a - cc);
+      const pc = Math.abs(a + b - 2 * cc);
+      const predictor = pa <= pb && pa <= pc ? a : (pb <= pc ? b : cc);
+      left = (byte + predictor) & 255;
+      row1.push(left);
+    }
+    prefix = row0.concat(row1);
+  } else if (isUp) {
     prefix = source.slice(0, c.len).map((byte, i) => (byte + c.previous[i]) & 255);
   } else if (isSub4) {
     const lanes = [0, 0, 0, 0];
@@ -117,6 +140,8 @@ for (const c of cases) {
       fn(c.dst, c.src, c.len);
       if (c.len === 0) fn(-1, -1, 0);
     }
+  } else if (isPng2) {
+    png2_span(c.dst, c.src, c.len);
   } else if (isCrc32) {
     crc32_span(c.dst, c.src, c.len);
   } else {

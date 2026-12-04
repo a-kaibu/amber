@@ -7,6 +7,7 @@ contract avg.span.v1 = avg-reconstruct-bpp1-previous-row-0-to-64
 contract paeth.span.v1 = paeth-reconstruct-bpp1-previous-row-0-to-64
 contract avg4.span.v1 = avg4-reconstruct-bpp4-previous-row-0-to-64-multiple-4
 contract paeth4.span.v1 = paeth4-reconstruct-bpp4-previous-row-0-to-64-multiple-4
+contract png2.sub-paeth-width16.v1 = png2-sub-paeth-rows-width16-physical64
 contract crc32.span.v1 = crc32-ieee-reflected-le4-preserve-suffix-0-to-64
 require_target x86-64-linux
 require_target wasm32-core
@@ -400,6 +401,55 @@ again:
   dec rcx
   jnz near again
 done:
+  ret
+}
+
+
+implementation x86-64-linux png2_span implements png2.sub-paeth-width16.v1 {
+  push rdi
+  push rsi
+  push rdx
+  call sub_span
+  pop rdx
+  pop rsi
+  pop rdi
+  mov rcx, rdx
+  mov rdx, rdi
+  inc rdi
+  inc rdi
+  inc rdi
+  inc rdi
+  inc rdi
+  inc rdi
+  inc rdi
+  inc rdi
+  inc rdi
+  inc rdi
+  inc rdi
+  inc rdi
+  inc rdi
+  inc rdi
+  inc rdi
+  inc rdi
+  inc rsi
+  inc rsi
+  inc rsi
+  inc rsi
+  inc rsi
+  inc rsi
+  inc rsi
+  inc rsi
+  inc rsi
+  inc rsi
+  inc rsi
+  inc rsi
+  inc rsi
+  inc rsi
+  inc rsi
+  inc rsi
+  push rdi
+  call paeth_span
+  pop rdi
   ret
 }
 
@@ -1099,6 +1149,24 @@ implementation wasm32-core paeth4_span implements paeth4.span.v1 {
     local.tee 3
     br_if 0
   end
+  end
+}
+
+
+implementation wasm32-core png2_span implements png2.sub-paeth-width16.v1 {
+  local.get 0
+  local.get 1
+  local.get 2
+  call sub_span
+  local.get 0
+  i32.const 16
+  i32.add
+  local.get 1
+  i32.const 16
+  i32.add
+  local.get 0
+  local.get 2
+  call paeth_span
   end
 }
 

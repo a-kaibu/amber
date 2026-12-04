@@ -1004,6 +1004,9 @@ pub(crate) fn inspect_text(
                     Role::UpCommit => [Role::UpSpan, Role::Copy]
                         .into_iter()
                         .any(|callee| *to == spans[&callee].0),
+                    Role::Png2Span => [Role::SubSpan, Role::PaethSpan]
+                        .into_iter()
+                        .any(|callee| *to == spans[&callee].0),
                     Role::UpStep => *to == spans[&Role::UpCommit].0,
                     _ => false,
                 };
@@ -1011,7 +1014,7 @@ pub(crate) fn inspect_text(
             }
             if matches!(op, Op::Push(_) | Op::Pop(_)) {
                 require(
-                    *role == Role::UpCommit,
+                    matches!(*role, Role::UpCommit | Role::Png2Span),
                     format!("unapproved stack operation at file byte {at}"),
                 )?;
             }
