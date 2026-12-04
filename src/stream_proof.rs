@@ -619,6 +619,34 @@ struct Fault {
     exhausted: bool,
 }
 
+/// Conservative byte-width side condition for scalar Wasm `store8` in the
+/// stream calculus. A real store truncates modulo 256. Rather than silently
+/// preserving a wide symbolic value, this slice admits only stores whose value
+/// is already byte-width under the stream representation or the case-local
+/// init precondition. Wider byte stores remain outside the machine-checked
+/// fragment and fail closed instead of being modeled incorrectly.
+fn wasm_byte_store_admitted(case: Case, term: Term) -> bool {
+    match term {
+        N(value) => value <= u8::MAX as u64,
+        // Phase and column are byte fields of the opaque stream representation.
+        V(Phase | Col) => true,
+        // In step/reset, width is also the byte field established in the
+        // workspace. In init it is the u64 width argument, which is byte-width
+        // only in cases where the invalid-width guard is not taken.
+        V(Width) => match case.role {
+            Role::UpInit => !case.bit(0),
+            Role::UpStep | Role::UpReset => true,
+            _ => false,
+        },
+        // The loop recurrence increments a valid column within a width of at
+        // most 64. The temporary pre-wrap value can be width itself, hence at
+        // most 64, so it is byte-width even though the general `Plus` form is
+        // not a modular bitvector type.
+        Plus(Col, n) if case.role == Role::UpStep && n == case.span() => true,
+        _ => false,
+    }
+}
+
 fn wasm_local_count(role: Role) -> usize {
     match role {
         Role::UpRequirements => 0,
@@ -784,6 +812,10 @@ fn run_wasm(
                 }
                 Store8(off) => {
                     let term = pop(&mut stack)?;
+                    require(
+                        wasm_byte_store_admitted(case, term),
+                        "byte store outside the admitted byte-width stream values",
+                    )?;
                     effect.write(pop(&mut stack)?, off as usize, 1, term)?;
                     memory_witness = Some(WasmMemoryWitness::Write {
                         displacement: off as usize,
@@ -1059,6 +1091,10 @@ fn check_wasm_instruction(
         }
         Store8(off) => {
             let term = pop(&mut state.stack)?;
+            require(
+                wasm_byte_store_admitted(case, term),
+                "byte store outside the admitted byte-width stream values",
+            )?;
             state
                 .effect
                 .write(pop(&mut state.stack)?, off as usize, 1, term)?;
@@ -1109,8 +1145,18 @@ fn check_wasm_instruction(
                 next = to;
             }
         }
+        Call(Role::UpCommit) => {
+            require(
+                state.stack.len() == 4,
+                "expected an isolated up_commit operand stack",
+            )?;
+            state
+                .effect
+                .commit(case, instruction.offset, &state.stack)?;
+            state.stack.clear();
+        }
         Call(_) => {
-            return Err("call instruction outside the terminal scalar Wasm witness slice".into());
+            return Err("call target outside the scalar Wasm witness slice".into());
         }
         Return => {
             require(state.stack.len() == 1, "unexpected return operands")?;
@@ -1916,6 +1962,7 @@ fn machine_checked_wasm_goal(program: &Program, goal: StreamGoal) -> bool {
                 | Lemma::ResetEstablishes
                 | Lemma::StepEntry
                 | Lemma::StepExit
+                | Lemma::StepBackedge
         )
 }
 
@@ -1938,9 +1985,10 @@ fn structural_goal_entry(
     Ok((goal, entry))
 }
 
-/// Classify a structurally existing stream fact for evidence v12. The first
-/// machine-checked slice is exactly scalar core-Wasm terminal transition
-/// evidence; backedges, rank and other targets remain explicitly assumed.
+/// Classify a structurally existing stream fact for evidence v12. The current
+/// machine-checked slice is scalar core-Wasm transition evidence, including
+/// compositional scalar backedges; rank and other targets remain explicitly
+/// assumed.
 pub fn transition_evidence_kind(
     program: &Program,
     role: Role,
@@ -1952,13 +2000,13 @@ pub fn transition_evidence_kind(
         GoalShape::Rank => TransitionEvidenceKind::Assumed(
             LegacyTransitionReason::StepRankOutsideMachineCheckedSlice,
         ),
+        GoalShape::Transition { .. } if machine_checked_wasm_goal(program, goal) => {
+            TransitionEvidenceKind::CheckedWasmScalarTerminal
+        }
         GoalShape::Transition { .. } if goal.lemma == Lemma::StepBackedge => {
             TransitionEvidenceKind::Assumed(
                 LegacyTransitionReason::StepBackedgeOutsideMachineCheckedSlice,
             )
-        }
-        GoalShape::Transition { .. } if machine_checked_wasm_goal(program, goal) => {
-            TransitionEvidenceKind::CheckedWasmScalarTerminal
         }
         GoalShape::Transition { .. } => TransitionEvidenceKind::Assumed(
             LegacyTransitionReason::TargetOutsideMachineCheckedSlice,

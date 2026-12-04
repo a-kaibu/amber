@@ -618,11 +618,8 @@ fn validate_stream_hints(
             ));
         };
         require(
-            !matches!(
-                lemma,
-                crate::stream_proof::Lemma::StepBackedge | crate::stream_proof::Lemma::StepRank
-            ),
-            "backedge or rank facts cannot use terminal scalar Wasm witnesses",
+            !matches!(lemma, crate::stream_proof::Lemma::StepRank),
+            "rank facts cannot use scalar Wasm path witnesses",
         )?;
         require(
             hint.witness.role == obligation.entry
@@ -1208,7 +1205,14 @@ pub fn produce_with_stream_hints(
                 }
             }
         };
-        let depends_on = if index > 0 && matches!(obligation.claim, Claim::Transition { .. }) {
+        let depends_on = if index > 0
+            && matches!(
+                obligation.claim,
+                Claim::Transition {
+                    lemma: crate::stream_proof::Lemma::StepBackedge,
+                    ..
+                }
+            ) {
             let prior = &obligations[index - 1];
             if prior.id == format!("{}.callee", obligation.id)
                 && matches!(prior.claim, Claim::Callee { .. })
@@ -1249,6 +1253,17 @@ pub fn check(
     validate_bv_table(bitvectors, step_bv_references(steps))?;
     validate_dependencies(steps)?;
     for (index, (obligation, step)) in obligations.iter().zip(steps).enumerate() {
+        let expected_dependencies = if matches!(
+            obligation.claim,
+            Claim::Transition {
+                lemma: crate::stream_proof::Lemma::StepBackedge,
+                ..
+            }
+        ) {
+            vec![format!("{}.callee", obligation.id)]
+        } else {
+            Vec::new()
+        };
         let transition_kind = if let Claim::Transition { lemma, case } = &obligation.claim {
             Some(crate::stream_proof::transition_evidence_kind(
                 program,
@@ -1369,6 +1384,7 @@ pub fn check(
                 && step.entry == obligation.entry
                 && step.offset == obligation.offset
                 && step.length == obligation.length
+                && step.depends_on == expected_dependencies
                 && matches,
             format!("invalid proof step for {}", obligation.id),
         )?;
@@ -1649,7 +1665,7 @@ mod tests {
     fn scalar_wasm_stream_evidence() -> (Program, Vec<Obligation>, Vec<Bv>, Vec<Step>) {
         let program = scalar_wasm_stream_program();
         let derived = program.derive(FUEL).unwrap();
-        assert_eq!(derived.stream_witnesses.len(), 70);
+        assert_eq!(derived.stream_witnesses.len(), 78);
         let request = ProverRequest::encode_with_stream_hints(
             &derived.obligations,
             &derived.stream_witnesses,
@@ -1951,8 +1967,8 @@ mod tests {
 
     #[test]
     fn produced_callee_witnesses_audit_and_cover_stream_facts() {
-        let stream_callee = "up_step.StepExit.3.callee";
-        let stream_transition = "up_step.StepExit.3";
+        let stream_callee = "up_step.StepBackedge.0.callee";
+        let stream_transition = "up_step.StepBackedge.0";
         let obligations = vec![
             byte_obligation(Role::Copy, 1, "byte", 0),
             byte_obligation(Role::UpSpan, 1, "byte", 0),
@@ -1977,8 +1993,8 @@ mod tests {
                 offset: 0,
                 length: None,
                 claim: Claim::Transition {
-                    lemma: crate::stream_proof::Lemma::StepExit,
-                    case: 3,
+                    lemma: crate::stream_proof::Lemma::StepBackedge,
+                    case: 0,
                 },
             },
         ];
@@ -2398,13 +2414,14 @@ mod tests {
             .iter()
             .filter(|step| matches!(step.rule, Rule::CheckedWasmTransition { .. }))
             .collect();
-        assert_eq!(checked.len(), 70);
+        assert_eq!(checked.len(), 78);
         for (prefix, count) in [
             ("up_requirements.Requirements.", 1),
             ("up_init.InitCases.", 4),
             ("up_reset.ResetEstablishes.", 1),
             ("up_step.StepEntry.", 8),
             ("up_step.StepExit.", 56),
+            ("up_step.StepBackedge.", 8),
         ] {
             assert_eq!(
                 checked
@@ -2422,18 +2439,7 @@ mod tests {
                 _ => None,
             })
             .collect();
-        assert_eq!(assumed.len(), 9);
-        assert_eq!(
-            assumed
-                .iter()
-                .filter(|(lemma, reason)| {
-                    *lemma == crate::stream_proof::Lemma::StepBackedge
-                        && *reason
-                            == crate::stream_proof::LegacyTransitionReason::StepBackedgeOutsideMachineCheckedSlice
-                })
-                .count(),
-            8
-        );
+        assert_eq!(assumed.len(), 1);
         assert!(assumed.contains(&(
             crate::stream_proof::Lemma::StepRank,
             crate::stream_proof::LegacyTransitionReason::StepRankOutsideMachineCheckedSlice
@@ -2547,7 +2553,7 @@ mod tests {
         assert!(check(&program, &obligations, &bitvectors, &forged).is_err());
 
         // A witness cannot be transplanted across roles or cases, even when
-        // both facts are terminal scalar Wasm transitions.
+        // both facts are machine-checked scalar Wasm transitions.
         let donor = steps.iter().find(|step| step.obligation == init).unwrap();
         let Rule::CheckedWasmTransition { witness, .. } = &donor.rule else {
             panic!("init donor")
@@ -2568,6 +2574,20 @@ mod tests {
         *target_witness = donor;
         assert!(check(&program, &obligations, &bitvectors, &forged).is_err());
 
+        // A checked backedge composition must explicitly depend on the proof
+        // of the up_commit contract instance used by that iteration.
+        let mut forged = steps.clone();
+        let step = forged
+            .iter_mut()
+            .find(|step| step.obligation == "up_step.StepBackedge.0")
+            .unwrap();
+        assert_eq!(
+            step.depends_on,
+            ["up_step.StepBackedge.0.callee".to_string()]
+        );
+        step.depends_on.clear();
+        assert!(check(&program, &obligations, &bitvectors, &forged).is_err());
+
         // The same checked rule is not evidence for a native artifact: native
         // stream facts in this slice must remain explicitly assumed.
         assert!(check(&native_stream_shell(), &obligations, &bitvectors, &steps).is_err());
@@ -2582,7 +2602,7 @@ mod tests {
             &derived.stream_witnesses,
         );
         let (obligations, hints) = request.decode_with_witnesses().unwrap();
-        assert_eq!(hints.len(), 70);
+        assert_eq!(hints.len(), 78);
 
         let mut duplicate = request.clone();
         duplicate
