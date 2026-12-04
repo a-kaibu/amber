@@ -99,7 +99,9 @@ P1 の配布ゲートには、状態付きストリームの `requirements`、`i
 
 ## P3 Sub の行スライス
 
-`examples/p3-sub.amber` は PNG Sub の行スパンを bytes-per-pixel 1 と 4 で検証する縦断例である。`sub_span(output, input, len)` は `len` を 0〜64 として `output[i] = input[0] + … + input[i] (mod 256)` を満たす。`sub4_span(output, input, len)` は `len` を 0〜64 の4の倍数に限定し、`output[i]` を `j ≤ i` かつ `j ≡ i (mod 4)` の `input[j]` の和 mod 256 とする。どちらも64バイトの物理モデル内で `len` 以降の出力を保存する。bpp4 側は先頭4バイトを peel し、その後は初期化済みの `output[i-4]` を使う。証拠の義務は複数アトムの閉形式アフィン和で、len 64 の byte 63 は input 3,7,…,63 の16アトムだけに依存する。非倍数長はモデル入力として拒否され、証明義務も生成されない。未初期化の出力バイトの読取りは反証される。ストリーム状態、チャンク、CRC、他のフィルター、外部リンクはこのスライスの範囲外である。bpp4 追加後のプロファイルは `amd64-p3-sub-v2` と `wasm-core-p3-sub-v2` である。
+`examples/p3-sub.amber` は PNG Sub の行スパンを bytes-per-pixel 1 と 4、および PNG chunk で使うCRC32を検証する縦断例である。`sub_span(output, input, len)` は `len` を 0〜64 として `output[i] = input[0] + … + input[i] (mod 256)` を満たす。`sub4_span(output, input, len)` は `len` を 0〜64 の4の倍数に限定し、`output[i]` を `j ≤ i` かつ `j ≡ i (mod 4)` の `input[j]` の和 mod 256 とする。どちらも64バイトの物理モデル内で `len` 以降の出力を保存する。bpp4 側は先頭4バイトを peel し、その後は初期化済みの `output[i-4]` を使う。非倍数長はモデル入力として拒否され、証明義務も生成されない。
+
+`crc32_span(output, input, len)` は `len` を 0〜64 として、IEEE reflected CRC32（polynomial `0xedb88320`、初期値 `0xffffffff`、最終xor `0xffffffff`）の4バイトを little-endian で `output[0..4]` に書く。物理64バイトモデルでは `output[4..64]` を常に保存し、`len` 以降を保存するSub契約とは意図的に形が違う。実装はlookup tableを使わないbitwise CRCで、xor、定数マスク、定数論理シフト、ゼロ/1条件の複製だけを使う。証拠v6は region/index/bit の正準アトムを持つGF(2)線形バイト項を `same_bit_byte` で幅付きに監査する。変数依存どうしのANDや一般の非線形negはunsupportedであり、改変されたxor/shift/maskは反証またはunsupportedになる。len 64の出力byte 3の8レーンは合計2015個の入力bit参照を持つ。プロファイルは `amd64-p3-sub-v3` と `wasm-core-p3-sub-v3`、命令燃料上限は8192である。ストリーム状態、完全なchunk構文、他フィルター、外部リンクは範囲外である。
 
 ```sh
 python3 tests/p3_sub.py \

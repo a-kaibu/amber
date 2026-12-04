@@ -22,9 +22,9 @@ fn profile(stage: Stage) -> [&'static [u8]; 4] {
         ],
         Stage::P3Sub => [
             TYPES,
-            b"\x04\x00\x01\x01\x01",
+            b"\x05\x00\x01\x01\x01\x01",
             MEMORY,
-            b"\x05\x03add\x00\x00\x04copy\x00\x01\x06memory\x02\x00\x08sub_span\x00\x02\x09sub4_span\x00\x03",
+            b"\x06\x03add\x00\x00\x04copy\x00\x01\x06memory\x02\x00\x08sub_span\x00\x02\x09sub4_span\x00\x03\x0acrc32_span\x00\x04",
         ],
         Stage::P1Stream | Stage::P2Stream => [
             b"\x07\
@@ -57,6 +57,9 @@ pub enum Op {
     I32Add,
     I32Sub,
     I32Eqz,
+    I32And,
+    I32Xor,
+    I32ShrU,
     I64Add,
     I64Sub,
     Load8(u32),
@@ -243,6 +246,9 @@ fn encode_line(line: &Line, roles: &[Role], role: Role) -> Answer<Vec<u8>> {
         "i32.add" => &[0x6a],
         "i32.sub" => &[0x6b],
         "i32.eqz" => &[0x45],
+        "i32.and" if role == Role::Crc32Span => &[0x71],
+        "i32.xor" if role == Role::Crc32Span => &[0x73],
+        "i32.shr_u" if role == Role::Crc32Span => &[0x76],
         "i64.add" => &[0x7c],
         "i64.sub" => &[0x7d],
         "return" => &[0x0f],
@@ -251,11 +257,19 @@ fn encode_line(line: &Line, roles: &[Role], role: Role) -> Answer<Vec<u8>> {
         "end" => &[0x0b],
         "nop" => &[0x01],
         _ => {
+            if let Some(value) = text.strip_prefix("i32.const ") {
+                let value = value
+                    .parse::<i32>()
+                    .map_err(|_| "invalid i32.const value".to_owned())?;
+                let mut bytes = vec![0x41];
+                bytes.extend(sleb(i64::from(value)));
+                source::exact(line, &bytes)?;
+                return Ok(bytes);
+            }
             for (op, opcode) in [
                 ("local.get", 0x20),
                 ("local.set", 0x21),
                 ("local.tee", 0x22),
-                ("i32.const", 0x41),
                 ("i32.load8_u", 0x2d),
                 ("i32.store8", 0x3a),
                 ("br_if", 0x0d),
@@ -264,10 +278,6 @@ fn encode_line(line: &Line, roles: &[Role], role: Role) -> Answer<Vec<u8>> {
                     let value = value
                         .parse::<u32>()
                         .map_err(|_| "invalid Wasm immediate".to_owned())?;
-                    require(
-                        op != "i32.const" || value <= 63,
-                        "unsupported signed LEB form for i32.const",
-                    )?;
                     let mut bytes = vec![opcode];
                     if opcode == 0x2d || opcode == 0x3a {
                         bytes.push(0);
@@ -399,10 +409,11 @@ const STREAM_NUMBERS: &[StreamNumber] = &[
 ];
 
 fn local_declarations(role: Role) -> &'static [u8] {
-    if role == Role::UpStep {
-        b"\x02\x03\x7f\x02\x7e"
-    } else {
-        b"\x00"
+    match role {
+        Role::UpStep => b"\x02\x03\x7f\x02\x7e",
+        // crc and mask locals, both i32.
+        Role::Crc32Span => b"\x01\x02\x7f",
+        _ => b"\x00",
     }
 }
 
@@ -416,7 +427,7 @@ struct Frame {
 fn signature(role: Role) -> (&'static [Type], &'static [Type]) {
     match role {
         Role::Add => (&[Type::I64; 2], &[Type::I64]),
-        Role::Copy | Role::SubSpan | Role::Sub4Span => (&[Type::I32; 3], &[]),
+        Role::Copy | Role::SubSpan | Role::Sub4Span | Role::Crc32Span => (&[Type::I32; 3], &[]),
         Role::UpSpan | Role::UpCommit => (&[Type::I32; 4], &[]),
         Role::Start => (&[], &[]),
         Role::UpRequirements => (&[], &[I32]),
@@ -436,6 +447,9 @@ fn body(mut reader: Reader<'_>, role: Role, roles: &[Role]) -> Answer<Code> {
     let mut locals = parameters.to_vec();
     if role == Role::UpStep {
         locals.extend([I32, I32, I32, I64, I64]);
+    }
+    if role == Role::Crc32Span {
+        locals.extend([I32, I32]);
     }
     let mut stack = Vec::new();
     let mut frames: Vec<Frame> = Vec::new();
@@ -486,10 +500,8 @@ fn body(mut reader: Reader<'_>, role: Role, roles: &[Role]) -> Answer<Code> {
                 Op::Const64(reader.signed(64)? as u64)
             }
             0x41 => {
-                let n = reader.byte()?;
-                require(n <= 63, format!("unsupported i32.const at byte {offset}"))?;
                 stack.push(Type::I32);
-                Op::I32Const(u32::from(n))
+                Op::I32Const(reader.signed(32)? as u32)
             }
             0x6a | 0x6b | 0x7c | 0x7d => {
                 let ty = if opcode < 0x7c { Type::I32 } else { Type::I64 };
@@ -507,6 +519,16 @@ fn body(mut reader: Reader<'_>, role: Role, roles: &[Role]) -> Answer<Code> {
                 pop(&mut stack, Type::I32)?;
                 stack.push(Type::I32);
                 Op::I32Eqz
+            }
+            0x71 | 0x73 | 0x76 if role == Role::Crc32Span => {
+                pop(&mut stack, Type::I32)?;
+                pop(&mut stack, Type::I32)?;
+                stack.push(Type::I32);
+                match opcode {
+                    0x71 => Op::I32And,
+                    0x73 => Op::I32Xor,
+                    _ => Op::I32ShrU,
+                }
             }
             0x29 | 0x37 if role.is_stream() => {
                 require(

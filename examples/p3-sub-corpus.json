@@ -15,5 +15,13 @@
     16,
     64
   ],
-  "sub4_random_cases": 8
+  "sub4_random_cases": 8,
+  "crc32_lengths": [
+    0,
+    1,
+    2,
+    16,
+    64
+  ],
+  "crc32_random_cases": 8
 }

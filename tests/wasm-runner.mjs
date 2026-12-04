@@ -3,7 +3,7 @@ import { readFileSync } from "node:fs";
 const [file, corpus] = process.argv.slice(2);
 const { cases } = JSON.parse(readFileSync(corpus, "utf8"));
 const instance = await WebAssembly.instantiate(readFileSync(file), {});
-const { add, copy, memory, sub_span, sub4_span, up_span, up_commit } = instance.instance.exports;
+const { add, copy, memory, sub_span, sub4_span, crc32_span, up_span, up_commit } = instance.instance.exports;
 const result = [];
 for (const c of cases) {
   if (c.input === "add") {
@@ -14,6 +14,7 @@ for (const c of cases) {
   mem.fill(0x93);
   const isUp = c.input === "up";
   const isSub4 = c.input === "sub4";
+  const isCrc32 = c.input === "crc32";
   const isSub = c.input === "sub" || isSub4;
   const source = isUp ? c.filtered : c.source;
   function initialize(address, values) {
@@ -43,6 +44,16 @@ for (const c of cases) {
       total = (total + byte) & 255;
       return total;
     });
+  } else if (isCrc32) {
+    let crc = 0xffffffff;
+    for (const byte of source.slice(0, c.len)) {
+      crc ^= byte;
+      for (let bit = 0; bit < 8; bit += 1) {
+        crc = (crc >>> 1) ^ (0xedb88320 & -(crc & 1));
+      }
+    }
+    crc = (crc ^ 0xffffffff) >>> 0;
+    prefix = [crc & 255, (crc >>> 8) & 255, (crc >>> 16) & 255, (crc >>> 24) & 255];
   } else {
     prefix = source.slice(0, c.len);
   }
@@ -56,6 +67,8 @@ for (const c of cases) {
     const fn = isSub4 ? sub4_span : sub_span;
     fn(c.dst, c.src, c.len);
     if (c.len === 0) fn(-1, -1, 0);
+  } else if (isCrc32) {
+    crc32_span(c.dst, c.src, c.len);
   } else {
     copy(c.dst, c.src, c.len);
   }

@@ -31,6 +31,11 @@ sub4 = (
     if "sub4_span" in layout
     else None
 )
+crc32 = (
+    C.CFUNCTYPE(None, C.c_void_p, C.c_void_p, C.c_uint64)(address + layout["crc32_span"][0])
+    if "crc32_span" in layout
+    else None
+)
 
 
 def guarded(n, content, end):
@@ -59,6 +64,7 @@ def run_buffer(case):
     n = case["len"]
     is_up = case["input"] == "up"
     is_sub4 = case["input"] == "sub4"
+    is_crc32 = case["input"] == "crc32"
     is_sub = case["input"] == "sub" or is_sub4
     source = case["filtered"] if is_up else case["source"]
     output = case["prior_output"]
@@ -87,6 +93,9 @@ def run_buffer(case):
             fn(dst, src, n)
             if n == 0:
                 fn(None, None, n)
+            result = {}
+        elif is_crc32:
+            crc32(dst, src, n)
             result = {}
         else:
             copy(dst, src, n)

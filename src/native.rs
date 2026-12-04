@@ -59,7 +59,13 @@ pub enum Op {
     Dec(Reg),
     Load,
     Store,
+    StoreDisp(u8),
     AddByte,
+    And32Imm(Reg, u32),
+    Neg32(Reg),
+    Shr32(Reg, u8),
+    Xor32(Reg, Reg),
+    Not32(Reg),
     Push(Reg),
     Pop(Reg),
     Jump(bool, usize),
@@ -144,6 +150,7 @@ fn decode(bytes: &[u8], start: usize, end: usize, role: Role, sse2: bool) -> Ans
             [0x48, 0x89, 0xc7, ..] => (Op::Mov(Reg::D, Reg::A), 3),
             [0x48, 0x89, 0xfa, ..] => (Op::Mov(Reg::N, Reg::D), 3),
             [0x48, 0x89, 0xd1, ..] => (Op::Mov(Reg::C, Reg::N), 3),
+            [0x48, 0x89, 0xc1, ..] => (Op::Mov(Reg::C, Reg::A), 3),
             [0x48, 0x01, 0xf0, ..] => (Op::Add, 3),
             [0x48, 0x29, 0xf0, ..] => (Op::Sub, 3),
             [0x48, 0x85, 0xd2, ..] => (Op::Test(Reg::N), 3),
@@ -155,7 +162,35 @@ fn decode(bytes: &[u8], start: usize, end: usize, role: Role, sse2: bool) -> Ans
             [0x48, 0xff, 0xc9, ..] => (Op::Dec(Reg::C), 3),
             [0x0f, 0xb6, 0x06, ..] => (Op::Load, 3),
             [0x88, 0x07, ..] => (Op::Store, 2),
+            [0x88, 0x47, displacement, ..]
+                if role == Role::Crc32Span && (1..=3).contains(displacement) =>
+            {
+                (Op::StoreDisp(*displacement), 3)
+            }
             [0x02, 0x02, ..] => (Op::AddByte, 2),
+            [0x83, 0xe1, mask, ..] if role == Role::Crc32Span => {
+                (Op::And32Imm(Reg::C, u32::from(*mask)), 3)
+            }
+            [0x81, 0xe1, a, b, c, d, ..] if role == Role::Crc32Span => (
+                Op::And32Imm(Reg::C, u32::from_le_bytes([*a, *b, *c, *d])),
+                6,
+            ),
+            [0xf7, 0xd9, ..] if role == Role::Crc32Span => (Op::Neg32(Reg::C), 2),
+            [0xd1, 0xe8, ..] if role == Role::Crc32Span => (Op::Shr32(Reg::A, 1), 2),
+            [0xc1, 0xe8, shift, ..] if role == Role::Crc32Span => (Op::Shr32(Reg::A, *shift), 3),
+            [0x31, 0xc8, ..] if role == Role::Crc32Span => (Op::Xor32(Reg::A, Reg::C), 2),
+            [0xf7, 0xd0, ..] if role == Role::Crc32Span => (Op::Not32(Reg::A), 2),
+            [0x0f, opcode @ (0x84 | 0x85), a, b, c, d, ..] if role == Role::Crc32Span => (
+                Op::NearJump(
+                    if *opcode == 0x84 {
+                        Branch::Zero
+                    } else {
+                        Branch::Nonzero
+                    },
+                    target(at + 6, i32::from_le_bytes([*a, *b, *c, *d]) as i64)?,
+                ),
+                6,
+            ),
             [0x51 | 0x52 | 0x56 | 0x57 | 0x59 | 0x5a | 0x5e | 0x5f, ..] => {
                 let reg = match b[0] & 7 {
                     1 => Reg::C,
@@ -278,6 +313,14 @@ fn instruction(text: &str, role: Role, sse2: bool) -> Answer<Encoded<'_>> {
             return Ok(Encoded::Jump(0xeb, label));
         }
     }
+    if role == Role::Crc32Span {
+        if let Some(label) = text.strip_prefix("jz near ") {
+            return Ok(Encoded::NearJump(Branch::Zero, label));
+        }
+        if let Some(label) = text.strip_prefix("jnz near ") {
+            return Ok(Encoded::NearJump(Branch::Nonzero, label));
+        }
+    }
     if role.is_stream() {
         for &(mnemonic, branch) in STREAM_BRANCHES {
             if let Some(label) = text.strip_prefix(mnemonic) {
@@ -293,6 +336,7 @@ fn instruction(text: &str, role: Role, sse2: bool) -> Answer<Encoded<'_>> {
         "mov rdi, rax" => &[0x48, 0x89, 0xc7],
         "mov rdx, rdi" => &[0x48, 0x89, 0xfa],
         "mov rcx, rdx" => &[0x48, 0x89, 0xd1],
+        "mov rcx, rax" => &[0x48, 0x89, 0xc1],
         "add rax, rsi" => &[0x48, 0x01, 0xf0],
         "sub rax, rsi" => &[0x48, 0x29, 0xf0],
         "test rdx, rdx" => &[0x48, 0x85, 0xd2],
@@ -305,6 +349,14 @@ fn instruction(text: &str, role: Role, sse2: bool) -> Answer<Encoded<'_>> {
         "movzx eax, byte [rsi]" => &[0x0f, 0xb6, 0x06],
         "mov byte [rdi], al" => &[0x88, 0x07],
         "add al, byte [rdx]" => &[0x02, 0x02],
+        "and ecx, 1" if role == Role::Crc32Span => &[0x83, 0xe1, 0x01],
+        "neg ecx" if role == Role::Crc32Span => &[0xf7, 0xd9],
+        "shr eax, 1" if role == Role::Crc32Span => &[0xd1, 0xe8],
+        "xor eax, ecx" if role == Role::Crc32Span => &[0x31, 0xc8],
+        "not eax" if role == Role::Crc32Span => &[0xf7, 0xd0],
+        "mov byte [rdi+1], al" if role == Role::Crc32Span => &[0x88, 0x47, 0x01],
+        "mov byte [rdi+2], al" if role == Role::Crc32Span => &[0x88, 0x47, 0x02],
+        "mov byte [rdi+3], al" if role == Role::Crc32Span => &[0x88, 0x47, 0x03],
         "push rcx" => &[0x51],
         "push rdx" => &[0x52],
         "push rsi" => &[0x56],
@@ -325,6 +377,23 @@ fn instruction(text: &str, role: Role, sse2: bool) -> Answer<Encoded<'_>> {
             }
             if let Some(role) = text.strip_prefix("call ") {
                 return Ok(Encoded::Call(Role::parse(role)?));
+            }
+            if role == Role::Crc32Span {
+                if let Some(value) = text.strip_prefix("and ecx, ") {
+                    let value = value
+                        .parse::<u32>()
+                        .map_err(|_| "invalid ecx mask imm32".to_owned())?;
+                    let mut result = vec![0x81, 0xe1];
+                    result.extend(value.to_le_bytes());
+                    return Ok(Encoded::Bytes(result));
+                }
+                if let Some(value) = text.strip_prefix("shr eax, ") {
+                    let shift = value
+                        .parse::<u8>()
+                        .map_err(|_| "invalid eax shift count".to_owned())?;
+                    require((2..32).contains(&shift), "unsupported eax shift count")?;
+                    return Ok(Encoded::Bytes(vec![0xc1, 0xe8, shift]));
+                }
             }
             for (register, opcode) in [("edi", 0xbf), ("esi", 0xbe), ("eax", 0xb8)] {
                 if let Some(value) = text.strip_prefix(&format!("mov {register}, ")) {

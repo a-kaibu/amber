@@ -1,4 +1,5 @@
 use crate::{
+    bits::BitByte,
     common::*,
     machine::{Byte, Claim, Diagnostic, Obligation, Region, Status, Word},
 };
@@ -7,7 +8,7 @@ use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
 
 /// Version of the machine-checkable evidence representation. This is distinct
 /// from the outer proof-document schema, which also binds the artifact and model.
-pub const EVIDENCE_FORMAT: &str = "amber-machine-evidence-v5";
+pub const EVIDENCE_FORMAT: &str = "amber-machine-evidence-v6";
 const CALLEE_WITNESS_DOMAIN: &[u8] = b"amber-callee-contract-v1\0";
 
 /// Compact commitment to the contiguous block of callee-contract obligations
@@ -31,6 +32,10 @@ pub enum Rule {
     },
     SameByte {
         atom: Byte,
+    },
+    SameBitByte {
+        width: u8,
+        bits: BitByte,
     },
     CheckedDispatch {
         blocks: usize,
@@ -83,6 +88,12 @@ pub enum Input {
         source: Vec<u8>,
         prior_output: Vec<u8>,
     },
+    #[serde(rename = "crc32")]
+    Crc32 {
+        len: usize,
+        source: Vec<u8>,
+        prior_output: Vec<u8>,
+    },
     Up {
         len: usize,
         filtered: Vec<u8>,
@@ -100,6 +111,7 @@ impl Input {
             Self::Copy { len, .. } => (Role::Copy, Some(len)),
             Self::Sub { len, .. } => (Role::SubSpan, Some(len)),
             Self::Sub4 { len, .. } => (Role::Sub4Span, Some(len)),
+            Self::Crc32 { len, .. } => (Role::Crc32Span, Some(len)),
             Self::Up { len, commit, .. } => (
                 if commit { Role::UpCommit } else { Role::UpSpan },
                 Some(len),
@@ -379,6 +391,68 @@ pub fn produce(obligations: &[Obligation]) -> Answer<Decision> {
                     atom: actual.clone(),
                 }
             }
+            Claim::BitByte { actual, expected } => {
+                if actual != expected {
+                    // GF(2) terms are distinguished, if at all, at the zero
+                    // vector or at a one-hot basis vector of one referenced
+                    // input bit. The scan is over bits, not whole bytes, so a
+                    // single differing lane is replayable concrete evidence.
+                    let atoms: BTreeSet<_> = actual.atoms().chain(expected.atoms()).collect();
+                    let mut inputs: [Vec<u8>; 3] = std::array::from_fn(|_| vec![0; CAP]);
+                    let differs = |inputs: &[Vec<u8>; 3]| {
+                        let [source, previous, prior_output] = inputs;
+                        actual.eval(source, previous, prior_output)
+                            != expected.eval(source, previous, prior_output)
+                    };
+                    let mut found = differs(&inputs);
+                    if !found {
+                        for atom in atoms.iter().copied() {
+                            let bank = match atom.region {
+                                Region::Input => 0,
+                                Region::Previous => 1,
+                                Region::Output => 2,
+                            };
+                            inputs[bank][atom.index] = 1u8 << atom.bit;
+                            if differs(&inputs) {
+                                found = true;
+                                break;
+                            }
+                            inputs[bank][atom.index] = 0;
+                        }
+                    }
+                    if !found {
+                        return Err("could not construct GF(2) bit counterexample".into());
+                    }
+                    let len = obligation.length.ok_or("buffer length missing")?;
+                    let [source, previous, prior_output] = inputs;
+                    let input = match obligation.entry {
+                        Role::Crc32Span
+                            if atoms.iter().all(|atom| atom.region == Region::Input)
+                                && previous.iter().all(|byte| *byte == 0)
+                                && prior_output.iter().all(|byte| *byte == 0) =>
+                        {
+                            Input::Crc32 {
+                                len,
+                                source,
+                                prior_output,
+                            }
+                        }
+                        _ => {
+                            return Err(
+                                "GF(2) counterexample atom is outside the replayable input".into(),
+                            );
+                        }
+                    };
+                    return Ok(Decision::Counterexample {
+                        obligation: obligation.id.clone(),
+                        input,
+                    });
+                }
+                Rule::SameBitByte {
+                    width: 8,
+                    bits: actual.clone(),
+                }
+            }
             Claim::Callee { role } => {
                 let length = obligation
                     .length
@@ -437,6 +511,9 @@ pub fn check(obligations: &[Obligation], steps: &[Step]) -> Answer<()> {
             }
             (Claim::Byte { actual, expected }, Rule::SameByte { atom }) => {
                 actual == atom && expected == atom
+            }
+            (Claim::BitByte { actual, expected }, Rule::SameBitByte { width, bits }) => {
+                *width == 8 && actual == bits && expected == bits
             }
             (
                 Claim::Callee { role },
@@ -519,6 +596,17 @@ pub fn counterexample(obligations: &[Obligation], id: &str, input: &Input) -> An
             byte_values(actual, expected, source, &[], prior_output)?
         }
         (
+            Role::Crc32Span,
+            Claim::BitByte { actual, expected },
+            Input::Crc32 {
+                len,
+                source,
+                prior_output,
+            },
+        ) if Some(*len) == condition.length => {
+            bit_byte_values(actual, expected, source, prior_output)?
+        }
+        (
             role @ (Role::UpSpan | Role::UpCommit),
             Claim::Byte { actual, expected },
             Input::Up {
@@ -556,6 +644,20 @@ fn byte_values(
 ) -> Answer<(u64, u64)> {
     let evaluate = |term: &Byte| {
         term.eval(source, previous, output)
+            .map(u64::from)
+            .ok_or_else(|| "counterexample input has a missing byte".to_string())
+    };
+    Ok((evaluate(actual)?, evaluate(expected)?))
+}
+
+fn bit_byte_values(
+    actual: &BitByte,
+    expected: &BitByte,
+    source: &[u8],
+    output: &[u8],
+) -> Answer<(u64, u64)> {
+    let evaluate = |term: &BitByte| {
+        term.eval(source, &[], output)
             .map(u64::from)
             .ok_or_else(|| "counterexample input has a missing byte".to_string())
     };
@@ -721,6 +823,78 @@ mod tests {
         assert!(prior_output.iter().all(|value| *value == 0));
         let diagnostic = counterexample(&obligations, "up_span.length-4.byte-0", &input).unwrap();
         assert_eq!(diagnostic.status, Status::Refuted);
+    }
+
+    fn bit_obligation(actual: BitByte, expected: BitByte) -> Obligation {
+        Obligation {
+            id: "crc32_span.length-1.bit-byte-0".into(),
+            entry: Role::Crc32Span,
+            offset: 0,
+            length: Some(1),
+            claim: Claim::BitByte { actual, expected },
+        }
+    }
+
+    #[test]
+    fn gf2_bit_evidence_is_structural_and_counterexamples_are_one_hot_bits() {
+        let actual = BitByte::atom_byte(Region::Input, 0);
+        let equal = vec![bit_obligation(actual.clone(), actual.clone())];
+        let Decision::Evidence { format, steps } = produce(&equal).unwrap() else {
+            panic!("equal GF(2) bytes produce evidence");
+        };
+        assert_eq!(format, "amber-machine-evidence-v6");
+        check(&equal, &steps).unwrap();
+        let Rule::SameBitByte { width, bits } = &steps[0].rule else {
+            panic!("bit equality uses same_bit_byte");
+        };
+        assert_eq!(*width, 8);
+        assert_eq!(bits, &actual);
+        assert_eq!(
+            serde_json::to_value(&steps[0].rule).unwrap()["rule"],
+            json!("same_bit_byte")
+        );
+
+        let expected = BitByte::constant(0);
+        let obligations = vec![bit_obligation(actual, expected.clone())];
+        let Decision::Counterexample { obligation, input } = produce(&obligations).unwrap() else {
+            panic!("unequal GF(2) bytes must be refuted");
+        };
+        assert_eq!(obligation, "crc32_span.length-1.bit-byte-0");
+        let Input::Crc32 {
+            len,
+            source,
+            prior_output,
+        } = &input
+        else {
+            panic!("crc32 counterexample input");
+        };
+        assert_eq!(*len, 1);
+        assert_eq!(source[0], 1);
+        assert_eq!(source.iter().filter(|byte| **byte != 0).count(), 1);
+        assert!(prior_output.iter().all(|byte| *byte == 0));
+        let diagnostic = counterexample(&obligations, &obligation, &input).unwrap();
+        assert_eq!(diagnostic.status, Status::Refuted);
+
+        for rule in [
+            Rule::SameBitByte {
+                width: 32,
+                bits: expected.clone(),
+            },
+            Rule::SameBitByte {
+                width: 8,
+                bits: expected,
+            },
+        ] {
+            let forged = vec![Step {
+                obligation: obligations[0].id.clone(),
+                entry: Role::Crc32Span,
+                offset: 0,
+                length: Some(1),
+                depends_on: Vec::new(),
+                rule,
+            }];
+            assert!(check(&obligations, &forged).is_err());
+        }
     }
 
     fn byte_obligation(role: Role, len: usize, name: &str, at: usize) -> Obligation {
@@ -916,6 +1090,6 @@ mod tests {
         assert!(serde_json::from_value::<Step>(step).is_err());
 
         assert!(check_format(EVIDENCE_FORMAT).is_ok());
-        assert!(check_format("amber-machine-evidence-v4").is_err());
+        assert!(check_format("amber-machine-evidence-v5").is_err());
     }
 }

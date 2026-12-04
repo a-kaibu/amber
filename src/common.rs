@@ -9,6 +9,8 @@ pub const COPY64: &str = "copy.bytes64.v1";
 pub const SPAN: &str = "up.span.v1";
 pub const SUB_SPAN: &str = "sub.span.v1";
 pub const SUB4_SPAN: &str = "sub4.span.v1";
+pub const CRC32_SPAN: &str = "crc32.span.v1";
+pub const CRC32_OUTPUT_BYTES: usize = 4;
 pub const SUB4_BPP: usize = 4;
 pub const UP_REQUIREMENTS: &str = "up.requirements.v1";
 pub const UP_INIT: &str = "up.init.v1";
@@ -17,7 +19,7 @@ pub const UP_RESET: &str = "up.reset.v1";
 pub const COMMIT: &str = "up.commit.v1";
 pub const CAP: usize = 64;
 pub const MAX_WIRE: usize = 16 * 1024 * 1024;
-pub const FUEL: usize = 4096;
+pub const FUEL: usize = 8192;
 
 #[derive(Debug, Default, Copy, Clone, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -94,7 +96,7 @@ impl Stage {
             roles.extend([Role::UpSpan, Role::UpCommit]);
         }
         if self == Self::P3Sub {
-            roles.extend([Role::SubSpan, Role::Sub4Span]);
+            roles.extend([Role::SubSpan, Role::Sub4Span, Role::Crc32Span]);
         }
         if self.has_stream() {
             roles.extend([
@@ -141,6 +143,7 @@ pub enum Role {
     Copy,
     SubSpan,
     Sub4Span,
+    Crc32Span,
     UpSpan,
     UpCommit,
     UpRequirements,
@@ -157,6 +160,7 @@ impl Role {
             "copy" => Ok(Self::Copy),
             "sub_span" => Ok(Self::SubSpan),
             "sub4_span" => Ok(Self::Sub4Span),
+            "crc32_span" => Ok(Self::Crc32Span),
             "up_span" => Ok(Self::UpSpan),
             "up_requirements" => Ok(Self::UpRequirements),
             "up_init" => Ok(Self::UpInit),
@@ -173,6 +177,7 @@ impl Role {
             Self::Copy => Some(stage.copy_contract()),
             Self::SubSpan => Some(SUB_SPAN),
             Self::Sub4Span => Some(SUB4_SPAN),
+            Self::Crc32Span => Some(CRC32_SPAN),
             Self::UpSpan => Some(SPAN),
             Self::UpRequirements => Some(UP_REQUIREMENTS),
             Self::UpInit => Some(UP_INIT),
@@ -194,6 +199,7 @@ impl Role {
             Self::Copy => "copy",
             Self::SubSpan => "sub_span",
             Self::Sub4Span => "sub4_span",
+            Self::Crc32Span => "crc32_span",
             Self::UpSpan => "up_span",
             Self::UpRequirements => "up_requirements",
             Self::UpInit => "up_init",
@@ -279,15 +285,15 @@ pub fn machine_profiles(stage: Stage) -> [(Target, &'static str, &'static str, &
         Stage::P3Sub => [
             (
                 Target::Native,
-                "amd64-p3-sub-v2",
+                "amd64-p3-sub-v3",
                 "sysv-amd64-linux-entry-v1",
                 "elf64-fixed-rx-v1",
             ),
             (
                 Target::Wasm,
-                "wasm-core-p3-sub-v2",
-                "wasm32-p3-sub-signatures-v2",
-                "wasm-module-p3-sub-v2",
+                "wasm-core-p3-sub-v3",
+                "wasm32-p3-sub-signatures-v3",
+                "wasm-module-p3-sub-v3",
             ),
         ],
     }

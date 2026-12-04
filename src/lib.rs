@@ -1,4 +1,5 @@
 pub mod attestation;
+pub mod bits;
 pub mod common;
 pub mod elf_component;
 pub mod evidence;

@@ -5,6 +5,7 @@ import platform
 import random
 import shutil
 import sys
+import zlib
 
 # The embeddable Windows Python omits the script directory in isolated mode.
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -23,6 +24,7 @@ def cases():
     rng = random.Random(corpus["seed"])
     lengths = sorted(set(corpus["lengths"] + [3, 63]))
     sub4_lengths = sorted(set(corpus["sub4_lengths"]))
+    crc32_lengths = sorted(set(corpus["crc32_lengths"]))
 
     def buffers():
         return {
@@ -46,11 +48,19 @@ def cases():
         yield {"input": "sub4", "len": n, **buffers()}
     for _ in range(corpus["sub4_random_cases"]):
         yield {"input": "sub4", "len": 4 * rng.randrange(CAP // 4 + 1), **buffers()}
+    assert crc32_lengths == [0, 1, 2, 16, 64]
+    for n in crc32_lengths:
+        yield {"input": "crc32", "len": n, **buffers()}
+    for _ in range(corpus["crc32_random_cases"]):
+        yield {"input": "crc32", "len": rng.randrange(CAP + 1), **buffers()}
 
 
 def oracle(row):
     if row["input"] == "add":
         return {"value": str((int(row["a"]) + int(row["b"])) % (1 << 64))}
+    if row["input"] == "crc32":
+        crc = zlib.crc32(bytes(row["source"][: row["len"]])) & 0xffffffff
+        return {"output": list(crc.to_bytes(4, "little")) + row["prior_output"][4:]}
     if row["input"] == "copy":
         return {"output": row["source"][: row["len"]] + row["prior_output"][row["len"]:]}
     if row["input"] == "sub4":
@@ -73,6 +83,10 @@ def public_input(row):
     return {key: value for key, value in row.items() if key not in ("src", "dst")}
 
 
+def write_compact(file, value):
+    file.write_text(json.dumps(value, separators=(",", ":")) + chr(10), encoding="utf-8")
+
+
 def change_occurrence(source, destination, before, after, index):
     data = source.read_bytes()
     assert len(before) == len(after)
@@ -91,8 +105,8 @@ def change_occurrence(source, destination, before, after, index):
 
 def check_closed_form_evidence(proof):
     evidence = json.loads(proof.read_bytes())
-    assert evidence["schema"] == "amber-machine-proof-v5"
-    assert evidence["evidence_format"] == "amber-machine-evidence-v5"
+    assert evidence["schema"] == "amber-machine-proof-v6"
+    assert evidence["evidence_format"] == "amber-machine-evidence-v6"
     steps = {step["obligation"]: step for step in evidence["obligations"]}
 
     two = steps["sub_span.length-2.byte-1"]["rule"]["atom"]
@@ -134,6 +148,19 @@ def check_closed_form_evidence(proof):
     untouched4 = steps["sub4_span.length-0.byte-0"]["rule"]["atom"]
     assert untouched4["terms"] == [[{"region": "output", "index": 0}, 1]]
 
+    crc_empty = steps["crc32_span.length-0.bit-byte-0"]["rule"]
+    assert crc_empty["rule"] == "same_bit_byte" and crc_empty["width"] == 8
+    assert all(lane == {"constant": False, "xor": []} for lane in crc_empty["bits"]["lanes"])
+
+    crc_late = steps["crc32_span.length-64.bit-byte-3"]["rule"]["bits"]
+    assert crc_late["width"] == 8 and len(crc_late["lanes"]) == 8
+    counts = [len(lane["xor"]) for lane in crc_late["lanes"]]
+    assert sum(counts) == 2015 and min(counts) >= 239
+    assert all(atom[0] == "input" and atom[1] < CAP for lane in crc_late["lanes"] for atom in lane["xor"])
+
+    crc_suffix = steps["crc32_span.length-0.byte-4"]["rule"]["atom"]
+    assert crc_suffix["terms"] == [[{"region": "output", "index": 4}, 1]]
+
 
 def positive(tool, prover, node, work):
     artifacts = work / "artifacts"
@@ -171,15 +198,16 @@ def positive(tool, prover, node, work):
             "copy": "copy.bytes64.v1",
             "sub_span": "sub.span.v1",
             "sub4_span": "sub4.span.v1",
+            "crc32_span": "crc32.span.v1",
         }
         assert binding["profile"]["machine"] == (
-            "amd64-p3-sub-v2" if target == "x86-64-linux" else "wasm-core-p3-sub-v2"
+            "amd64-p3-sub-v3" if target == "x86-64-linux" else "wasm-core-p3-sub-v3"
         )
         check_closed_form_evidence(proof)
 
         audit = cli(auditor, "audit", artifact, layout, LOCK, proof)
         assert audit["proof"] == "verified"
-        assert audit["detail"]["obligations"] == (7330 if target == "x86-64-linux" else 7329)
+        assert audit["detail"]["obligations"] == (11490 if target == "x86-64-linux" else 11489)
 
         for row, answer in zip(rows, expected, strict=True):
             case = work / "model-input.json"
@@ -386,6 +414,58 @@ def negatives(tool, prover, node, work, artifacts, linux):
     assert failure["diagnostic"]["length"] == 8
     results["N02-wasm-sub4-initialization"] = failure["diagnostic"]
 
+    # CRC32 bitwise mutations are semantic refutations or explicit nonlinear
+    # unsupported diagnostics, never silent proofs. The one-hot input-bit
+    # counterexample is replayed through the same concrete model input shape.
+    wasm_crc_shift = work / "crc32-wasm-shift.wasm"
+    change_occurrence(wasm, wasm_crc_shift, bytes.fromhex("410176"), bytes.fromhex("410276"), 0)
+    failure, _ = verify(wasm_crc_shift, wasm, "refuted")
+    assert failure["diagnostic"]["obligation"].startswith("crc32_span.length-")
+    assert failure["diagnostic"]["entry"] == "crc32_span"
+    replay = cli(
+        tool,
+        "replay",
+        wasm_crc_shift,
+        sidecar(wasm, ".layout.json"),
+        LOCK,
+        Path(failure["detail"]["replay"]),
+    )
+    assert replay["detail"]["model_replayed"]
+    witness = replay["detail"]["input"]
+    assert witness["input"] == "crc32"
+    assert sum(byte != 0 for byte in witness["source"]) <= 1
+    assert all(byte in (0, 1, 2, 4, 8, 16, 32, 64, 128) for byte in witness["source"])
+    results["N01-wasm-crc32-shift"] = failure["diagnostic"]
+
+    native_crc_mask = work / "crc32-native-mask.elf"
+    change_occurrence(
+        elf,
+        native_crc_mask,
+        bytes.fromhex("81e12083b8ed"),
+        bytes.fromhex("81e12183b8ed"),
+        0,
+    )
+    failure, _ = verify(native_crc_mask, elf, "refuted")
+    assert failure["diagnostic"]["obligation"].startswith("crc32_span.length-")
+    replay = cli(
+        tool,
+        "replay",
+        native_crc_mask,
+        sidecar(elf, ".layout.json"),
+        LOCK,
+        Path(failure["detail"]["replay"]),
+    )
+    assert replay["detail"]["model_replayed"]
+    assert replay["detail"]["input"]["input"] == "crc32"
+    results["N01-native-crc32-mask"] = failure["diagnostic"]
+
+    wasm_crc_and = work / "crc32-wasm-nonlinear-and.wasm"
+    change_occurrence(wasm, wasm_crc_and, bytes.fromhex("2d000073"), bytes.fromhex("2d000071"), 0)
+    failure, _ = verify(wasm_crc_and, wasm, "unsupported")
+    assert failure["diagnostic"]["entry"] == "crc32_span"
+    assert "nonlinear" in failure["diagnostic"]["message"]
+    results["N06-wasm-crc32-nonlinear-and"] = failure["diagnostic"]
+
     # Inverting the length-zero branch enters the span loop with an empty approved prefix.
     native_boundary = work / "sub-boundary.elf"
     change(
@@ -430,7 +510,7 @@ def negatives(tool, prover, node, work, artifacts, linux):
     step = next(s for s in evidence["obligations"] if s["obligation"] == "sub4_span.length-4.byte-3")
     step["obligation"] = "sub4_span.length-2.byte-3"
     step["length"] = 2
-    write(invalid_domain, evidence)
+    write_compact(invalid_domain, evidence)
     outcome = cli(tool, "audit", elf, sidecar(elf, ".layout.json"), LOCK, invalid_domain, code=1)
     assert "invalid proof step" in outcome["diagnostic"]["message"]
     results["N05-invalid-length-proof"] = outcome["diagnostic"]
@@ -441,10 +521,25 @@ def negatives(tool, prover, node, work, artifacts, linux):
     step = next(s for s in evidence["obligations"] if s["obligation"] == "sub_span.length-64.byte-63")
     assert len(step["rule"]["atom"]["terms"]) == CAP
     step["rule"]["atom"]["terms"][0][1] = 2
-    write(tampered, evidence)
+    write_compact(tampered, evidence)
     outcome = cli(tool, "audit", elf, sidecar(elf, ".layout.json"), LOCK, tampered, code=1)
     assert "invalid proof step" in outcome["diagnostic"]["message"]
     results["N03-proof-tampering"] = outcome["diagnostic"]
+
+    # A forged constant or atom in width-tagged GF(2) CRC evidence is rejected.
+    tampered_bits = work / "crc32-tampered-bits.proof.json"
+    evidence = json.loads(sidecar(wasm, ".proof.json").read_bytes())
+    step = next(s for s in evidence["obligations"] if s["obligation"] == "crc32_span.length-64.bit-byte-3")
+    assert step["rule"]["rule"] == "same_bit_byte" and step["rule"]["width"] == 8
+    lane = step["rule"]["bits"]["lanes"][0]
+    if lane["xor"]:
+        lane["xor"][0][2] ^= 1
+    else:
+        lane["constant"] = not lane["constant"]
+    write_compact(tampered_bits, evidence)
+    outcome = cli(tool, "audit", wasm, sidecar(wasm, ".layout.json"), LOCK, tampered_bits, code=1)
+    assert "invalid proof step" in outcome["diagnostic"]["message"]
+    results["N03-crc32-bit-proof-tampering"] = outcome["diagnostic"]
 
     # The bpp=4 lane-closed form is narrower than a full prefix sum: byte 63 at
     # len 64 has only the 16 atoms input[3,7,...,63]. Forging one coefficient is
@@ -456,7 +551,7 @@ def negatives(tool, prover, node, work, artifacts, linux):
     assert len(terms) == 16
     assert [term[0]["index"] for term in terms] == list(range(3, CAP, 4))
     terms[0][1] = 2
-    write(tampered4, evidence)
+    write_compact(tampered4, evidence)
     outcome = cli(tool, "audit", elf, sidecar(elf, ".layout.json"), LOCK, tampered4, code=1)
     assert "invalid proof step" in outcome["diagnostic"]["message"]
     results["N03-sub4-proof-tampering"] = outcome["diagnostic"]

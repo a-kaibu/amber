@@ -23,8 +23,8 @@ use std::{
 };
 
 const LAYOUT_SCHEMA: &str = "amber-machine-layout-v1";
-const PROOF_SCHEMA: &str = "amber-machine-proof-v5";
-const REPLAY_SCHEMA: &str = "amber-machine-replay-v2";
+const PROOF_SCHEMA: &str = "amber-machine-proof-v6";
+const REPLAY_SCHEMA: &str = "amber-machine-replay-v3";
 
 #[derive(Debug, Clone, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -68,6 +68,8 @@ struct Expect {
     sub_span: Option<String>,
     #[serde(default)]
     sub4_span: Option<String>,
+    #[serde(default)]
+    crc32_span: Option<String>,
     #[serde(default)]
     sub4_len_multiple: Option<usize>,
     #[serde(default)]
@@ -185,6 +187,7 @@ fn expect(bytes: &[u8]) -> Answer<Expect> {
             && lock.up_commit.as_deref() == has_up.then_some(COMMIT)
             && lock.sub_span.as_deref() == (lock.stage == Stage::P3Sub).then_some(SUB_SPAN)
             && lock.sub4_span.as_deref() == (lock.stage == Stage::P3Sub).then_some(SUB4_SPAN)
+            && lock.crc32_span.as_deref() == (lock.stage == Stage::P3Sub).then_some(CRC32_SPAN)
             && lock.sub4_len_multiple == (lock.stage == Stage::P3Sub).then_some(SUB4_BPP)
             && stream_valid
             && match (&lock.workspace, &lock.workspace_tests) {
@@ -343,6 +346,7 @@ fn candidate(artifact: &Path, layout_path: &Path, expected: &Path) -> Answer<Can
     let model_release = digest(
         &[
             include_bytes!("common.rs").as_slice(),
+            include_bytes!("bits.rs").as_slice(),
             include_bytes!("workspace.rs").as_slice(),
             include_bytes!("source.rs").as_slice(),
             include_bytes!("workspace_test.rs").as_slice(),
@@ -687,6 +691,11 @@ fn verify(
                         source: vec![0; CAP],
                         prior_output: vec![0; CAP],
                     }),
+                    Some(Role::Crc32Span) => d.length.map(|len| Input::Crc32 {
+                        len,
+                        source: vec![0; CAP],
+                        prior_output: vec![0; CAP],
+                    }),
                     Some(role @ (Role::UpSpan | Role::UpCommit)) => d.length.map(|len| Input::Up {
                         len,
                         filtered: vec![0; CAP],
@@ -722,17 +731,22 @@ fn verify(
             let checking = Span::start();
             evidence::check(&problems, &steps)?;
             let proof_check = checking.finish();
-            write_json(
-                output,
-                &Evidence {
-                    schema: PROOF_SCHEMA.into(),
-                    evidence_format: format,
-                    binding: c.binding.clone(),
-                    generator: generator_hash,
-                    obligations: steps,
-                    attestation: None,
-                },
-            )?;
+            // v6 bitwise evidence can contain hundreds of thousands of
+            // canonical GF(2) atoms. Keep proof files compact so the fixed
+            // audit wire bound measures semantic content rather than pretty
+            // printing whitespace; attestation canonicalization is whitespace
+            // independent.
+            let evidence = Evidence {
+                schema: PROOF_SCHEMA.into(),
+                evidence_format: format,
+                binding: c.binding.clone(),
+                generator: generator_hash,
+                obligations: steps,
+                attestation: None,
+            };
+            let mut encoded = serde_json::to_vec(&evidence).map_err(|e| e.to_string())?;
+            encoded.push(b'\n');
+            fs::write(output, encoded).map_err(|e| format!("{}: {e}", output.display()))?;
             sign_file(output, signer)?;
             Ok(Report::success(
                 Status::Verified,

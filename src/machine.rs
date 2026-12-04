@@ -1,4 +1,5 @@
 use crate::{
+    bits::{BitByte, BitWord},
     common::*,
     evidence::Input,
     native::{self, Reg},
@@ -284,16 +285,74 @@ impl Byte {
         Some(value)
     }
 }
+
+/// Physical output byte storage. Existing additive contracts use affine
+/// arithmetic bytes; the CRC contract stores exact GF(2) bit lanes. Keeping
+/// the representations distinct prevents silently treating modular addition
+/// as bitwise XOR, while still sharing the same initialization and region
+/// discipline.
+#[derive(Debug, Clone)]
+enum StoredByte {
+    Affine(Byte),
+    Bits(Box<BitByte>),
+}
+
+fn bits_from_affine(byte: &Byte) -> Result<BitByte, &'static str> {
+    if byte.terms.is_empty() {
+        return Ok(BitByte::constant(byte.constant));
+    }
+    if byte.constant == 0
+        && let [(atom, 1)] = byte.terms.as_slice()
+    {
+        return Ok(BitByte::atom_byte(atom.region, atom.index));
+    }
+    Err("general affine byte arithmetic is nonlinear at bit level and unsupported")
+}
+
+impl StoredByte {
+    fn affine(&self) -> Result<Byte, &'static str> {
+        match self {
+            Self::Affine(byte) => Ok(byte.clone()),
+            Self::Bits(_) => Err("affine byte contract observes a GF(2) bitvector"),
+        }
+    }
+
+    fn bits(&self) -> Result<BitByte, &'static str> {
+        match self {
+            Self::Affine(byte) => bits_from_affine(byte),
+            Self::Bits(bits) => Ok((**bits).clone()),
+        }
+    }
+
+    fn eval(&self, input: &[u8], previous: &[u8], output: &[u8]) -> Option<u8> {
+        match self {
+            Self::Affine(byte) => byte.eval(input, previous, output),
+            Self::Bits(bits) => bits.eval(input, previous, output),
+        }
+    }
+
+    fn concrete(&self) -> Option<u8> {
+        match self {
+            Self::Affine(byte) => byte.terms.is_empty().then_some(byte.constant),
+            Self::Bits(bits) => bits.constant_value(),
+        }
+    }
+}
+
 #[derive(Debug, Clone)]
 enum Value {
     Word(Word),
     Byte(Byte),
     WideByte(Byte),
+    BitByte(Box<BitByte>),
+    Bits32(Box<BitWord>),
     Pointer(Region, usize),
     Unspecified,
 }
 
 const INVALID_VALUE: &str = "instruction observes an unmodeled or unspecified machine value";
+const NONLINEAR_AND: &str =
+    "bitwise AND of two input-dependent vectors is nonlinear and unsupported";
 
 impl Value {
     fn number(n: u64) -> Self {
@@ -303,6 +362,14 @@ impl Value {
         match self {
             Self::Word(x) => Ok(x.clone()),
             Self::Byte(x) if x.terms.is_empty() => Ok(Word::literal(x.constant.into())),
+            Self::BitByte(x) => x
+                .constant_value()
+                .map(|n| Word::literal(n.into()))
+                .ok_or(INVALID_VALUE),
+            Self::Bits32(x) => x
+                .constant_value()
+                .map(|n| Word::literal(n.into()))
+                .ok_or(INVALID_VALUE),
             _ => Err(INVALID_VALUE),
         }
     }
@@ -318,9 +385,96 @@ impl Value {
                 .constant()
                 .map(|n| Byte::literal(n as u8))
                 .ok_or(INVALID_VALUE),
+            Self::BitByte(x) => x.constant_value().map(Byte::literal).ok_or(INVALID_VALUE),
+            Self::Bits32(x) => x
+                .constant_value()
+                .map(|n| Byte::literal(n as u8))
+                .ok_or(INVALID_VALUE),
             _ => Err(INVALID_VALUE),
         }
     }
+
+    fn stored_byte(&self) -> Result<StoredByte, &'static str> {
+        match self {
+            Self::BitByte(bits) => Ok(StoredByte::Bits(bits.clone())),
+            Self::Bits32(word) => Ok(StoredByte::Bits(Box::new(word.low_byte()))),
+            _ => Ok(StoredByte::Affine(self.byte()?)),
+        }
+    }
+
+    fn bits32(&self) -> Result<BitWord, &'static str> {
+        match self {
+            Self::Bits32(word) => Ok((**word).clone()),
+            Self::BitByte(byte) => Ok(BitWord::from_byte(byte)),
+            Self::Byte(byte) | Self::WideByte(byte) => {
+                Ok(BitWord::from_byte(&bits_from_affine(byte)?))
+            }
+            Self::Word(word) => word
+                .constant()
+                .map(|n| BitWord::constant(n as u32))
+                .ok_or(INVALID_VALUE),
+            _ => Err(INVALID_VALUE),
+        }
+    }
+
+    fn bitwise_xor(&self, rhs: &Self) -> Result<Self, &'static str> {
+        let mut lhs = self.bits32()?;
+        let rhs = rhs.bits32()?;
+        lhs.xor_assign(&rhs);
+        Ok(Self::Bits32(Box::new(lhs)))
+    }
+
+    fn bitwise_and(&self, rhs: &Self) -> Result<Self, &'static str> {
+        let lhs = self.bits32()?;
+        let rhs = rhs.bits32()?;
+        if let Some(mask) = lhs.constant_value() {
+            return Ok(Self::Bits32(Box::new(rhs.anded_constant(mask))));
+        }
+        if let Some(mask) = rhs.constant_value() {
+            return Ok(Self::Bits32(Box::new(lhs.anded_constant(mask))));
+        }
+        Err(NONLINEAR_AND)
+    }
+
+    fn bitwise_shift_right(&self, count: &Self) -> Result<Self, &'static str> {
+        let shift = count.constant()? as u32;
+        let mut value = self.bits32()?;
+        // Both core Wasm i32.shr_u and 32-bit x86 shr use the count modulo 32.
+        value.shift_right_logical(shift);
+        Ok(Self::Bits32(Box::new(value)))
+    }
+
+    fn bitwise_not(&self) -> Result<Self, &'static str> {
+        let mut value = self.bits32()?;
+        value.xor_constant(u32::MAX);
+        Ok(Self::Bits32(Box::new(value)))
+    }
+
+    /// Numerically negate a word only when it is a constant or is known to be
+    /// the zero/one result of a bit mask. In the latter case `-bit` replicates
+    /// that Boolean lane through all 32 bits, which is GF(2)-linear. General
+    /// subtraction is not a bitwise-linear operation and remains on the affine
+    /// arithmetic path.
+    fn bitwise_negate(&self) -> Result<Self, &'static str> {
+        let value = self.bits32()?;
+        if let Some(constant) = value.constant_value() {
+            return Ok(Self::Bits32(Box::new(BitWord::constant(
+                constant.wrapping_neg(),
+            ))));
+        }
+        let bit = value
+            .zero_one_bit()
+            .ok_or("negation of a general input-dependent word is nonlinear and unsupported")?;
+        Ok(Self::Bits32(Box::new(BitWord::replicate(bit))))
+    }
+
+    fn zero_sub_replication(&self, rhs: &Self) -> Option<Self> {
+        (self.constant().ok()? == 0)
+            .then(|| rhs.bits32().ok()?.zero_one_bit())
+            .flatten()
+            .map(|bit| Self::Bits32(Box::new(BitWord::replicate(bit))))
+    }
+
     fn arithmetic(
         &self,
         rhs: &Self,
@@ -403,7 +557,12 @@ impl Diagnostic {
             offset: Some(offset),
             length: matches!(
                 entry,
-                Role::Copy | Role::SubSpan | Role::Sub4Span | Role::UpSpan | Role::UpCommit
+                Role::Copy
+                    | Role::SubSpan
+                    | Role::Sub4Span
+                    | Role::Crc32Span
+                    | Role::UpSpan
+                    | Role::UpCommit
             )
             .then_some(len),
             message: message.into(),
@@ -423,7 +582,7 @@ struct Memory {
     len: usize,
     input: [Byte; CAP],
     previous: [Byte; CAP],
-    output: [Byte; CAP],
+    output: [StoredByte; CAP],
     initialized: [bool; CAP],
     calls: Vec<CallSite>,
     vector_spans: Vec<(usize, usize)>,
@@ -435,7 +594,9 @@ impl Memory {
             len,
             input: std::array::from_fn(|at| Byte::from_region(Region::Input, at)),
             previous: std::array::from_fn(|at| Byte::from_region(Region::Previous, at)),
-            output: std::array::from_fn(|at| Byte::from_region(Region::Output, at)),
+            output: std::array::from_fn(|at| {
+                StoredByte::Affine(Byte::from_region(Region::Output, at))
+            }),
             initialized: [false; CAP],
             calls: Vec::new(),
             vector_spans: Vec::new(),
@@ -449,7 +610,9 @@ impl Memory {
         let mut memory = Self::new(len);
         memory.input = bytes(input);
         memory.previous = bytes(previous);
-        memory.output = bytes(output);
+        memory.output = std::array::from_fn(|at| {
+            StoredByte::Affine(Byte::literal(output.get(at).copied().unwrap_or_default()))
+        });
         memory
     }
 
@@ -468,22 +631,30 @@ impl Memory {
         if let Value::Pointer(region, offset) = *addr {
             let allowed = match (role, write, region) {
                 (
-                    Role::Copy | Role::SubSpan | Role::Sub4Span | Role::UpSpan,
+                    Role::Copy | Role::SubSpan | Role::Sub4Span | Role::Crc32Span | Role::UpSpan,
                     true,
                     Region::Output,
                 ) => true,
                 (
-                    Role::Copy | Role::SubSpan | Role::Sub4Span | Role::UpSpan,
+                    Role::Copy | Role::SubSpan | Role::Sub4Span | Role::Crc32Span | Role::UpSpan,
                     false,
                     Region::Input,
                 ) => true,
-                (Role::SubSpan | Role::Sub4Span, false, Region::Output) => true,
+                (Role::SubSpan | Role::Sub4Span | Role::Crc32Span, false, Region::Output) => true,
                 (Role::UpSpan, false, Region::Previous) => true,
                 _ => false,
             };
+            // CRC32 has a fixed four-byte little-endian output independent of
+            // the variable-length input span. All other span contracts use
+            // `len` as their physical prefix extent.
+            let extent = if role == Role::Crc32Span && region == Region::Output {
+                CRC32_OUTPUT_BYTES
+            } else {
+                self.len
+            };
             if allowed
                 && let Some(index) = offset.checked_add(displacement as usize)
-                && index < self.len
+                && index < extent
             {
                 if !write && region == Region::Output && !self.initialized[index] {
                     return Err(self.fault(
@@ -527,11 +698,14 @@ impl Memory {
     fn load(&self, addr: &Value, displacement: u32, role: Role, pc: usize) -> Run<Value> {
         let (region, index) = self.address(addr, false, displacement, role, pc)?;
         let value = match region {
-            Region::Input => self.input[index].clone(),
-            Region::Previous => self.previous[index].clone(),
-            Region::Output => self.output[index].clone(),
+            Region::Input => Value::Byte(self.input[index].clone()),
+            Region::Previous => Value::Byte(self.previous[index].clone()),
+            Region::Output => match self.output[index].clone() {
+                StoredByte::Affine(byte) => Value::Byte(byte),
+                StoredByte::Bits(bits) => Value::BitByte(bits),
+            },
         };
-        Ok(Value::Byte(value))
+        Ok(value)
     }
 
     fn store(
@@ -543,7 +717,7 @@ impl Memory {
         pc: usize,
     ) -> Run<()> {
         let (_, index) = self.address(addr, true, displacement, role, pc)?;
-        self.output[index] = value.byte().map_err(|error| {
+        self.output[index] = value.stored_byte().map_err(|error| {
             Diagnostic::machine(Status::Unsupported, "byte-value", role, pc, self.len, error)
         })?;
         self.initialized[index] = true;
@@ -578,7 +752,8 @@ impl Memory {
         match callee {
             Role::UpSpan => {
                 for at in 0..self.len {
-                    self.output[at] = self.input[at].combine(&self.previous[at], false);
+                    self.output[at] =
+                        StoredByte::Affine(self.input[at].combine(&self.previous[at], false));
                     self.initialized[at] = true;
                 }
             }
@@ -591,7 +766,18 @@ impl Memory {
                         "copy reads uninitialized restored bytes",
                     ));
                 }
-                self.previous[..self.len].clone_from_slice(&self.output[..self.len]);
+                for at in 0..self.len {
+                    self.previous[at] = self.output[at].affine().map_err(|error| {
+                        Diagnostic::machine(
+                            Status::Unsupported,
+                            "byte-value",
+                            Role::UpCommit,
+                            pc,
+                            self.len,
+                            error,
+                        )
+                    })?;
+                }
             }
             _ => unreachable!("checked callee"),
         }
@@ -608,10 +794,20 @@ impl Memory {
                 "both verified callees must run before return",
             ));
         }
+        let output_prefix = if role == Role::Crc32Span {
+            CRC32_OUTPUT_BYTES
+        } else {
+            self.len
+        };
         if matches!(
             role,
-            Role::Copy | Role::SubSpan | Role::Sub4Span | Role::UpSpan | Role::UpCommit
-        ) && !self.initialized[..self.len].iter().all(|value| *value)
+            Role::Copy
+                | Role::SubSpan
+                | Role::Sub4Span
+                | Role::Crc32Span
+                | Role::UpSpan
+                | Role::UpCommit
+        ) && !self.initialized[..output_prefix].iter().all(|value| *value)
         {
             return Err(self.fault(
                 "initialization",
@@ -630,7 +826,7 @@ fn arguments(role: Role, len: usize) -> Vec<Value> {
     match role {
         Role::Start => Vec::new(),
         Role::Add => vec![W(Word::a()), W(Word::b())],
-        Role::Copy | Role::SubSpan | Role::Sub4Span => vec![
+        Role::Copy | Role::SubSpan | Role::Sub4Span | Role::Crc32Span => vec![
             Pointer(Output, 0),
             Pointer(Input, 0),
             Value::number(len as u64),
@@ -660,6 +856,10 @@ pub enum Claim {
     Byte {
         actual: Byte,
         expected: Byte,
+    },
+    BitByte {
+        actual: BitByte,
+        expected: BitByte,
     },
     VectorDispatch {
         blocks: usize,
@@ -737,7 +937,18 @@ fn native_run(
         let mut next = *next;
         if matches!(
             op,
-            Add | Sub | Test(_) | Inc(_) | Dec(_) | AddByte | Call(_) | VectorAdvance(_)
+            Add | Sub
+                | Test(_)
+                | Inc(_)
+                | Dec(_)
+                | AddByte
+                | Call(_)
+                | VectorAdvance(_)
+                | And32Imm(..)
+                | Neg32(_)
+                | Shr32(..)
+                | Xor32(..)
+                | Not32(_)
         ) {
             below = None;
         }
@@ -781,6 +992,58 @@ fn native_run(
                 call_result[a] = false;
             }
             Store => memory.store(&regs[d], &regs[a], 0, role, pc)?,
+            StoreDisp(displacement) => {
+                memory.store(&regs[d], &regs[a], displacement.into(), role, pc)?
+            }
+            And32Imm(reg, mask) => {
+                if role != Role::Crc32Span {
+                    return Err(unsupported("bitwise AND outside crc32_span"));
+                }
+                let index = reg as usize;
+                regs[index] = regs[index]
+                    .bitwise_and(&Value::number(mask.into()))
+                    .map_err(unsupported)?;
+                call_result[index] = false;
+                zero = None;
+            }
+            Neg32(reg) => {
+                if role != Role::Crc32Span {
+                    return Err(unsupported("bitwise replication outside crc32_span"));
+                }
+                let index = reg as usize;
+                regs[index] = regs[index].bitwise_negate().map_err(unsupported)?;
+                call_result[index] = false;
+                zero = None;
+            }
+            Shr32(reg, shift) => {
+                if role != Role::Crc32Span {
+                    return Err(unsupported("bitwise shift outside crc32_span"));
+                }
+                let index = reg as usize;
+                regs[index] = regs[index]
+                    .bitwise_shift_right(&Value::number(shift.into()))
+                    .map_err(unsupported)?;
+                call_result[index] = false;
+                zero = None;
+            }
+            Xor32(to, from) => {
+                if role != Role::Crc32Span {
+                    return Err(unsupported("bitwise XOR outside crc32_span"));
+                }
+                let (to, from) = (to as usize, from as usize);
+                regs[to] = regs[to].bitwise_xor(&regs[from]).map_err(unsupported)?;
+                call_result[to] = false;
+                zero = None;
+            }
+            Not32(reg) => {
+                if role != Role::Crc32Span {
+                    return Err(unsupported("bitwise NOT outside crc32_span"));
+                }
+                let index = reg as usize;
+                regs[index] = regs[index].bitwise_not().map_err(unsupported)?;
+                call_result[index] = false;
+                zero = None;
+            }
             AddByte => {
                 // MOVZX establishes that the high bits of RAX are zero.
                 // A byte add may use this representation only on that path.
@@ -997,7 +1260,18 @@ fn native_run(
                 zero = regs[i].constant().ok().map(|value| value == 0);
                 call_result[i] = false;
             }
-            NearJump(..) | Stream(_) => {
+            NearJump(branch, to) => {
+                if role != Role::Crc32Span
+                    || !matches!(branch, native::Branch::Zero | native::Branch::Nonzero)
+                {
+                    return Err(unsupported("no proof semantics for this near branch"));
+                }
+                let zero = zero.ok_or_else(|| unsupported("undefined or symbolic ZF at branch"))?;
+                if zero == (branch == native::Branch::Zero) {
+                    next = to;
+                }
+            }
+            Stream(_) => {
                 return Err(unsupported("no proof semantics for stream instruction"));
             }
         }
@@ -1025,6 +1299,11 @@ fn wasm_run(
     let mut stack: Vec<Value> = Vec::new();
     let mut pc = 0;
     let len = memory.len;
+    if root == Role::Crc32Span {
+        // WebAssembly value locals are zero initialized. The three CRC work
+        // locals follow the three i32 parameters.
+        locals.resize(5, Value::number(0));
+    }
     for _ in 0..fuel {
         let insn = &code[pc];
         let at = insn.offset;
@@ -1055,10 +1334,30 @@ fn wasm_run(
                 } else {
                     u64::MAX
                 };
-                let v = lhs
-                    .arithmetic(&rhs, matches!(insn.op, I32Sub | I64Sub), mask, len)
-                    .map_err(unsupported)?;
+                let replicated = matches!(insn.op, I32Sub)
+                    .then(|| lhs.zero_sub_replication(&rhs))
+                    .flatten();
+                let v = if let Some(value) = replicated {
+                    value
+                } else {
+                    lhs.arithmetic(&rhs, matches!(insn.op, I32Sub | I64Sub), mask, len)
+                        .map_err(unsupported)?
+                };
                 stack.push(v);
+            }
+            I32And | I32Xor | I32ShrU => {
+                if root != Role::Crc32Span {
+                    return Err(unsupported("bitwise i32 operation outside crc32_span"));
+                }
+                let rhs = pop(&mut stack)?;
+                let lhs = pop(&mut stack)?;
+                let value = match insn.op {
+                    I32And => lhs.bitwise_and(&rhs),
+                    I32Xor => lhs.bitwise_xor(&rhs),
+                    _ => lhs.bitwise_shift_right(&rhs),
+                }
+                .map_err(unsupported)?;
+                stack.push(value);
             }
             I32Eqz => {
                 let value = pop(&mut stack)?.constant().map_err(unsupported)?;
@@ -1222,11 +1521,13 @@ impl Program {
                 code.contains_key(&Role::UpCommit)
                     || code.contains_key(&Role::SubSpan)
                     || code.contains_key(&Role::Sub4Span)
+                    || code.contains_key(&Role::Crc32Span)
             }
             Self::Wasm(code) => {
                 code.contains_key(&Role::UpCommit)
                     || code.contains_key(&Role::SubSpan)
                     || code.contains_key(&Role::Sub4Span)
+                    || code.contains_key(&Role::Crc32Span)
             }
         };
         if composite { CAP } else { Stage::P0.capacity() }
@@ -1241,6 +1542,59 @@ impl Program {
         let value = self.run(role, len, fuel)?;
         let capacity = self.capacity();
         let mut result = Vec::new();
+        if role == Role::Crc32Span {
+            // The CRC contract uses a physical 64-byte output buffer but a
+            // fixed four-byte little-endian result. Bytes 4..64 must retain
+            // their prior physical contents for every input length 0..=64.
+            let expected = crate::bits::crc32_output(len);
+            for at in 0..CAP {
+                let (name, claim) = if at < CRC32_OUTPUT_BYTES {
+                    let actual = value.memory.output[at].bits().map_err(|error| {
+                        Diagnostic::machine(
+                            Status::Unsupported,
+                            "bit-value",
+                            role,
+                            value.offset,
+                            len,
+                            error,
+                        )
+                    })?;
+                    (
+                        "bit-byte",
+                        Claim::BitByte {
+                            actual,
+                            expected: expected[at].clone(),
+                        },
+                    )
+                } else {
+                    let actual = value.memory.output[at].affine().map_err(|error| {
+                        Diagnostic::machine(
+                            Status::Unsupported,
+                            "byte-value",
+                            role,
+                            value.offset,
+                            len,
+                            error,
+                        )
+                    })?;
+                    (
+                        "byte",
+                        Claim::Byte {
+                            actual,
+                            expected: Byte::from_region(Region::Output, at),
+                        },
+                    )
+                };
+                result.push(Obligation {
+                    id: format!("{}.length-{len}.{name}-{at}", role.name()),
+                    entry: role,
+                    offset: value.offset,
+                    length: Some(len),
+                    claim,
+                });
+            }
+            return Ok((value, result));
+        }
         // In P1, range checks reject every write beyond len, even when the
         // physical buffer is larger. Such a suffix has no equality solver step.
         // The Sub span contracts are explicitly physical 64-byte models, so
@@ -1274,8 +1628,18 @@ impl Program {
             } else {
                 Byte::from_region(Region::Input, at).combine(&old_previous, false)
             };
+            let actual_output = value.memory.output[at].affine().map_err(|error| {
+                Diagnostic::machine(
+                    Status::Unsupported,
+                    "byte-value",
+                    role,
+                    value.offset,
+                    len,
+                    error,
+                )
+            })?;
             for (name, actual, wanted) in [
-                ("byte", value.memory.output[at].clone(), expected.clone()),
+                ("byte", actual_output, expected.clone()),
                 (
                     "previous",
                     value.memory.previous[at].clone(),
@@ -1370,7 +1734,13 @@ impl Program {
             Self::Wasm(entries) => entries.contains_key(&wanted),
         };
         let mut roles = vec![Role::Copy];
-        for role in [Role::UpSpan, Role::SubSpan, Role::Sub4Span, Role::UpCommit] {
+        for role in [
+            Role::UpSpan,
+            Role::SubSpan,
+            Role::Sub4Span,
+            Role::Crc32Span,
+            Role::UpCommit,
+        ] {
             if has_role(role) {
                 roles.push(role);
             }
@@ -1436,6 +1806,12 @@ impl Program {
             )
         };
         let bytes = |buffer: &[Byte]| buffer.iter().map(|byte| byte.constant).collect::<Vec<_>>();
+        let stored_bytes = |buffer: &[StoredByte]| {
+            buffer
+                .iter()
+                .map(|byte| byte.concrete().expect("concrete output byte"))
+                .collect::<Vec<_>>()
+        };
         let word = |value: ResultValue| {
             value
                 .actual
@@ -1459,7 +1835,7 @@ impl Program {
             } => {
                 shape(*len, &[source, prior_output])?;
                 concrete(Role::Copy, *len, source, &[], prior_output)
-                    .map(|value| json!({"output":bytes(&value.memory.output[..cap])}))
+                    .map(|value| json!({"output":stored_bytes(&value.memory.output[..cap])}))
             }
             Input::Sub {
                 len,
@@ -1469,7 +1845,7 @@ impl Program {
                 require(cap == CAP, "Sub model requires the 64-byte profile")?;
                 shape(*len, &[source, prior_output])?;
                 concrete(Role::SubSpan, *len, source, &[], prior_output)
-                    .map(|value| json!({"output":bytes(&value.memory.output[..cap])}))
+                    .map(|value| json!({"output":stored_bytes(&value.memory.output[..cap])}))
             }
             Input::Sub4 {
                 len,
@@ -1480,7 +1856,17 @@ impl Program {
                 require(*len % SUB4_BPP == 0, "sub4 length must be a multiple of 4")?;
                 shape(*len, &[source, prior_output])?;
                 concrete(Role::Sub4Span, *len, source, &[], prior_output)
-                    .map(|value| json!({"output":bytes(&value.memory.output[..cap])}))
+                    .map(|value| json!({"output":stored_bytes(&value.memory.output[..cap])}))
+            }
+            Input::Crc32 {
+                len,
+                source,
+                prior_output,
+            } => {
+                require(cap == CAP, "CRC32 model requires the 64-byte profile")?;
+                shape(*len, &[source, prior_output])?;
+                concrete(Role::Crc32Span, *len, source, &[], prior_output)
+                    .map(|value| json!({"output":stored_bytes(&value.memory.output[..cap])}))
             }
             Input::Up {
                 len,
@@ -1500,7 +1886,7 @@ impl Program {
                     return Ok(Err(error));
                 }
                 concrete(role, *len, filtered, previous, prior_output).map(|value| {
-                    json!({"output":bytes(&value.memory.output), "previous":bytes(&value.memory.previous)})
+                    json!({"output":stored_bytes(&value.memory.output), "previous":bytes(&value.memory.previous)})
                 })
             }
             Input::ProcessEntry => {
@@ -1538,16 +1924,23 @@ impl Program {
             self.check_up_callees(len, FUEL)?;
         }
         let value = self.run(role, len, FUEL)?.memory;
-        let evaluate = |values: &[Byte]| {
-            values
-                .iter()
-                .map(|byte| {
-                    byte.eval(input, previous, output)
-                        .expect("validated buffer shape")
-                })
-                .collect()
-        };
-        Ok((evaluate(&value.output), evaluate(&value.previous)))
+        let output_values = value
+            .output
+            .iter()
+            .map(|byte| {
+                byte.eval(input, previous, output)
+                    .expect("validated buffer shape")
+            })
+            .collect();
+        let previous_values = value
+            .previous
+            .iter()
+            .map(|byte| {
+                byte.eval(input, previous, output)
+                    .expect("validated buffer shape")
+            })
+            .collect();
+        Ok((output_values, previous_values))
     }
 
     fn check_up_callees(&self, len: usize, fuel: usize) -> Run<()> {
@@ -1681,6 +2074,22 @@ mod tests {
         let wide =
             Word::literal(u32::MAX as u64 + 1).combine(&Word::literal(0), false, u32::MAX as u64);
         assert_eq!(wide.constant(), Some(0));
+    }
+
+    #[test]
+    fn nonlinear_bitwise_and_is_rejected_but_constant_masks_are_linear() {
+        let x = Value::Byte(Byte::from_region(Region::Input, 0));
+        let y = Value::Byte(Byte::from_region(Region::Input, 1));
+        let error = x.bitwise_and(&y).unwrap_err();
+        assert!(error.contains("nonlinear"), "{error}");
+        let masked = x.bitwise_and(&Value::number(1)).unwrap();
+        let replicated = masked.bitwise_negate().unwrap();
+        let Value::Bits32(replicated) = replicated else {
+            panic!("zero-one negation produces a replicated bit word");
+        };
+        assert!(replicated.constant_value().is_none());
+        let error = x.bitwise_negate().unwrap_err();
+        assert!(error.contains("nonlinear"), "{error}");
     }
 
     #[test]
