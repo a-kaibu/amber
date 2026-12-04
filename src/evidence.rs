@@ -214,32 +214,48 @@ enum CompactClaimWire {
 
 impl<'de> Deserialize<'de> for CompactClaim {
     fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        macro_rules! canonical_expected {
+            ($actual:expr, $expected:expr) => {{
+                match $expected {
+                    Some(expected) if expected == $actual => {
+                        return Err(<D::Error as serde::de::Error>::custom(
+                            "noncanonical explicit equal expected claim value",
+                        ));
+                    }
+                    Some(expected) => expected,
+                    None => $actual.clone(),
+                }
+            }};
+        }
         Ok(match CompactClaimWire::deserialize(deserializer)? {
-            CompactClaimWire::Word { actual, expected } => Self::Word {
-                expected: expected.unwrap_or_else(|| actual.clone()),
-                actual,
-            },
-            CompactClaimWire::Byte { actual, expected } => Self::Byte {
-                expected: expected.unwrap_or_else(|| actual.clone()),
-                actual,
-            },
-            CompactClaimWire::BitByte { actual, expected } => Self::BitByte {
-                expected: expected.unwrap_or_else(|| actual.clone()),
-                actual,
-            },
-            CompactClaimWire::BvByte { actual, expected } => Self::BvByte {
-                expected: expected.unwrap_or(actual),
-                actual,
-            },
+            CompactClaimWire::Word { actual, expected } => {
+                let expected = canonical_expected!(actual, expected);
+                Self::Word { actual, expected }
+            }
+            CompactClaimWire::Byte { actual, expected } => {
+                let expected = canonical_expected!(actual, expected);
+                Self::Byte { actual, expected }
+            }
+            CompactClaimWire::BitByte { actual, expected } => {
+                let expected = canonical_expected!(actual, expected);
+                Self::BitByte { actual, expected }
+            }
+            CompactClaimWire::BvByte { actual, expected } => {
+                let expected = canonical_expected!(actual, expected);
+                Self::BvByte { actual, expected }
+            }
             CompactClaimWire::WasiErrnoCase {
                 errno,
                 actual,
                 expected,
-            } => Self::WasiErrnoCase {
-                errno,
-                expected: expected.unwrap_or_else(|| actual.clone()),
-                actual,
-            },
+            } => {
+                let expected = canonical_expected!(actual, expected);
+                Self::WasiErrnoCase {
+                    errno,
+                    actual,
+                    expected,
+                }
+            }
             CompactClaimWire::VectorDispatch { blocks } => Self::VectorDispatch { blocks },
             CompactClaimWire::Callee { role } => Self::Callee { role },
             CompactClaimWire::Transition { lemma, case } => Self::Transition { lemma, case },
@@ -2124,6 +2140,10 @@ mod tests {
             error.contains("noncanonical nonlinear bitvector table ordering"),
             "{error}"
         );
+
+        let mut redundant = serde_json::to_value(&request).unwrap();
+        redundant["obligations"][0]["claim"]["expected"] = json!(0);
+        assert!(serde_json::from_value::<ProverRequest>(redundant).is_err());
 
         // Noncanonical DAGs inside table entries are rejected by the strict
         // bitvector deserializer before any obligation expansion or proof use.

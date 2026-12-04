@@ -948,7 +948,31 @@ fn replay(c: &Candidate, record: &Path, trust: Option<&TrustStore>) -> Answer<Re
     )?;
     let observed = c.program.model_input(&record.input, record.fuel)?;
     let reproduced = match (c.program.derive(record.fuel), observed) {
-        (Ok(problems), Ok(_)) => {
+        (Ok(problems), Ok(ref observed)) => {
+            if let Input::WasiStdout { .. } = record.input {
+                let outcome: wasi::WasiOutcome = serde_json::from_value(json!({
+                    "host_events": observed
+                        .get("host_events")
+                        .cloned()
+                        .ok_or("WASI model outcome lacks host events")?,
+                    "termination": observed
+                        .get("termination")
+                        .cloned()
+                        .ok_or("WASI model outcome lacks termination")?,
+                }))
+                .map_err(|error| format!("invalid WASI model outcome: {error}"))?;
+                let obligation = problems
+                    .iter()
+                    .find(|item| item.id == record.diagnostic.obligation)
+                    .ok_or("unknown counterexample obligation")?;
+                let machine::Claim::WasiErrnoCase { actual, .. } = &obligation.claim else {
+                    return Err("WASI counterexample obligation is not an errno case".into());
+                };
+                require(
+                    &outcome == actual,
+                    "WASI model outcome differs from the regenerated counterexample outcome",
+                )?;
+            }
             evidence::counterexample(&problems, &record.diagnostic.obligation, &record.input)?
         }
         (Err(derived), Err(observed)) if derived == observed => observed,
