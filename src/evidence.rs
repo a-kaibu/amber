@@ -1,5 +1,5 @@
 use crate::{
-    bits::BitByte,
+    bits::{BitByte, Bv},
     common::*,
     machine::{Byte, Claim, Diagnostic, Obligation, Region, Status, Word},
     wasi::HostEvent,
@@ -9,7 +9,7 @@ use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
 
 /// Version of the machine-checkable evidence representation. This is distinct
 /// from the outer proof-document schema, which also binds the artifact and model.
-pub const EVIDENCE_FORMAT: &str = "amber-machine-evidence-v7";
+pub const EVIDENCE_FORMAT: &str = "amber-machine-evidence-v8";
 const CALLEE_WITNESS_DOMAIN: &[u8] = b"amber-callee-contract-v1\0";
 
 /// Compact commitment to the contiguous block of callee-contract obligations
@@ -37,6 +37,10 @@ pub enum Rule {
     SameBitByte {
         width: u8,
         bits: BitByte,
+    },
+    SameBvByte {
+        width: u8,
+        bitvector: Bv,
     },
     CheckedDispatch {
         blocks: usize,
@@ -92,6 +96,13 @@ pub enum Input {
         source: Vec<u8>,
         prior_output: Vec<u8>,
     },
+    #[serde(rename = "avg")]
+    Avg {
+        len: usize,
+        source: Vec<u8>,
+        previous: Vec<u8>,
+        prior_output: Vec<u8>,
+    },
     #[serde(rename = "crc32")]
     Crc32 {
         len: usize,
@@ -116,6 +127,7 @@ impl Input {
             Self::Copy { len, .. } => (Role::Copy, Some(len)),
             Self::Sub { len, .. } => (Role::SubSpan, Some(len)),
             Self::Sub4 { len, .. } => (Role::Sub4Span, Some(len)),
+            Self::Avg { len, .. } => (Role::AvgSpan, Some(len)),
             Self::Crc32 { len, .. } => (Role::Crc32Span, Some(len)),
             Self::Up { len, commit, .. } => (
                 if commit { Role::UpCommit } else { Role::UpSpan },
@@ -290,6 +302,78 @@ fn validate_dependencies(steps: &[Step]) -> Answer<()> {
     Ok(())
 }
 
+fn bv_differs(actual: &Bv, expected: &Bv, banks: &[Vec<u8>; 3]) -> bool {
+    let [source, previous, prior_output] = banks;
+    actual.eval(source, previous, prior_output) != expected.eval(source, previous, prior_output)
+}
+
+/// Deterministically search a small input space for a replayable nonlinear
+/// bitvector counterexample. This search is only refutation evidence: the
+/// verifier never uses success or failure of the search as an equality rule.
+fn bv_counterexample(actual: &Bv, expected: &Bv, len: usize) -> Answer<Input> {
+    let atoms: BTreeSet<_> = actual.atoms().chain(expected.atoms()).collect();
+    let zero = || -> [Vec<u8>; 3] { std::array::from_fn(|_| vec![0; CAP]) };
+    let inputs = zero();
+    if bv_differs(actual, expected, &inputs) {
+        let [source, previous, prior_output] = inputs;
+        return Ok(Input::Avg {
+            len,
+            source,
+            previous,
+            prior_output,
+        });
+    }
+    for atom in atoms.iter().copied() {
+        for byte in [1u8, 2, 128, 255] {
+            let mut trial = zero();
+            let bank = match atom.region {
+                Region::Input => 0,
+                Region::Output => 2,
+                Region::Previous => 1,
+            };
+            trial[bank][atom.index] = byte;
+            if bv_differs(actual, expected, &trial) {
+                let [source, previous, prior_output] = trial;
+                return Ok(Input::Avg {
+                    len,
+                    source,
+                    previous,
+                    prior_output,
+                });
+            }
+        }
+    }
+    // Bounded deterministic pseudorandom search catches carry-dependent
+    // differences that one-hot byte tests can miss. It is deliberately small
+    // and incomplete; failure is a generator error/fail-closed outcome.
+    let atoms: Vec<_> = atoms.iter().copied().collect();
+    let mut state = 0x9e37_79b9_7f4a_7c15u64;
+    for _ in 0..64 {
+        let mut trial = zero();
+        for atom in &atoms {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            let bank = match atom.region {
+                Region::Input => 0,
+                Region::Output => 2,
+                Region::Previous => 1,
+            };
+            trial[bank][atom.index] = state as u8;
+        }
+        if bv_differs(actual, expected, &trial) {
+            let [source, previous, prior_output] = trial;
+            return Ok(Input::Avg {
+                len,
+                source,
+                previous,
+                prior_output,
+            });
+        }
+    }
+    Err("could not construct nonlinear bitvector counterexample".into())
+}
+
 pub fn produce(obligations: &[Obligation]) -> Answer<Decision> {
     let mut steps = Vec::new();
     for (index, obligation) in obligations.iter().enumerate() {
@@ -459,6 +543,22 @@ pub fn produce(obligations: &[Obligation]) -> Answer<Decision> {
                     bits: actual.clone(),
                 }
             }
+            Claim::BvByte { actual, expected } => {
+                if actual != expected {
+                    let len = obligation.length.ok_or("buffer length missing")?;
+                    if obligation.entry != Role::AvgSpan {
+                        return Err("unexpected nonlinear bitvector contract".into());
+                    }
+                    return Ok(Decision::Counterexample {
+                        obligation: obligation.id.clone(),
+                        input: bv_counterexample(actual, expected, len)?,
+                    });
+                }
+                Rule::SameBvByte {
+                    width: 8,
+                    bitvector: actual.clone(),
+                }
+            }
             Claim::HostEvent { actual, expected } => {
                 if actual != expected {
                     return Ok(Decision::Counterexample {
@@ -531,6 +631,9 @@ pub fn check(obligations: &[Obligation], steps: &[Step]) -> Answer<()> {
             }
             (Claim::BitByte { actual, expected }, Rule::SameBitByte { width, bits }) => {
                 *width == 8 && actual == bits && expected == bits
+            }
+            (Claim::BvByte { actual, expected }, Rule::SameBvByte { width, bitvector }) => {
+                *width == 8 && actual == bitvector && expected == bitvector
             }
             (Claim::HostEvent { actual, expected }, Rule::CheckedHostEvent { request }) => {
                 actual == request && expected == request
@@ -636,6 +739,18 @@ pub fn counterexample(obligations: &[Obligation], id: &str, input: &Input) -> An
             byte_values(actual, expected, source, &[], prior_output)?
         }
         (
+            Role::AvgSpan,
+            Claim::BvByte { actual, expected },
+            Input::Avg {
+                len,
+                source,
+                previous,
+                prior_output,
+            },
+        ) if Some(*len) == condition.length => {
+            bv_byte_values(actual, expected, source, previous, prior_output)?
+        }
+        (
             Role::Crc32Span,
             Claim::BitByte { actual, expected },
             Input::Crc32 {
@@ -685,6 +800,20 @@ fn byte_values(
     let evaluate = |term: &Byte| {
         term.eval(source, previous, output)
             .map(u64::from)
+            .ok_or_else(|| "counterexample input has a missing byte".to_string())
+    };
+    Ok((evaluate(actual)?, evaluate(expected)?))
+}
+
+fn bv_byte_values(
+    actual: &Bv,
+    expected: &Bv,
+    source: &[u8],
+    previous: &[u8],
+    output: &[u8],
+) -> Answer<(u64, u64)> {
+    let evaluate = |term: &Bv| {
+        term.eval(source, previous, output)
             .ok_or_else(|| "counterexample input has a missing byte".to_string())
     };
     Ok((evaluate(actual)?, evaluate(expected)?))
@@ -882,7 +1011,7 @@ mod tests {
         let Decision::Evidence { format, steps } = produce(&equal).unwrap() else {
             panic!("equal GF(2) bytes produce evidence");
         };
-        assert_eq!(format, "amber-machine-evidence-v7");
+        assert_eq!(format, "amber-machine-evidence-v8");
         check(&equal, &steps).unwrap();
         let Rule::SameBitByte { width, bits } = &steps[0].rule else {
             panic!("bit equality uses same_bit_byte");

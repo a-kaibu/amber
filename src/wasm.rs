@@ -63,9 +63,9 @@ fn profile(stage: Stage) -> ModuleProfile {
             b"\x05\x03add\x00\x00\x04copy\x00\x01\x06memory\x02\x00\x07up_span\x00\x02\x09up_commit\x00\x03",
         ),
         Stage::P3Sub => core(
-            TYPES,
-            b"\x05\x00\x01\x01\x01\x01",
-            b"\x06\x03add\x00\x00\x04copy\x00\x01\x06memory\x02\x00\x08sub_span\x00\x02\x09sub4_span\x00\x03\x0acrc32_span\x00\x04",
+            b"\x03\x60\x02\x7e\x7e\x01\x7e\x60\x03\x7f\x7f\x7f\x00\x60\x04\x7f\x7f\x7f\x7f\x00",
+            b"\x06\x00\x01\x01\x01\x02\x01",
+            b"\x07\x03add\x00\x00\x04copy\x00\x01\x06memory\x02\x00\x08sub_span\x00\x02\x09sub4_span\x00\x03\x08avg_span\x00\x04\x0acrc32_span\x00\x05",
         ),
         Stage::P1Stream | Stage::P2Stream => core(
             b"\x07\
@@ -306,7 +306,7 @@ fn encode_line(
         "i32.eqz" => &[0x45],
         "i32.and" if role == Role::Crc32Span => &[0x71],
         "i32.xor" if role == Role::Crc32Span => &[0x73],
-        "i32.shr_u" if role == Role::Crc32Span => &[0x76],
+        "i32.shr_u" if matches!(role, Role::Crc32Span | Role::AvgSpan) => &[0x76],
         "i64.add" => &[0x7c],
         "i64.sub" => &[0x7d],
         "drop" if role == Role::WasiStart => &[0x1a],
@@ -516,7 +516,7 @@ fn signature(role: Role) -> (&'static [Type], &'static [Type]) {
     match role {
         Role::Add => (&[Type::I64; 2], &[Type::I64]),
         Role::Copy | Role::SubSpan | Role::Sub4Span | Role::Crc32Span => (&[Type::I32; 3], &[]),
-        Role::UpSpan | Role::UpCommit => (&[Type::I32; 4], &[]),
+        Role::AvgSpan | Role::UpSpan | Role::UpCommit => (&[Type::I32; 4], &[]),
         Role::Start | Role::WasiStart => (&[], &[]),
         Role::UpRequirements => (&[], &[I32]),
         Role::UpInit => (&[I32, I32, I64], &[I32]),
@@ -613,15 +613,21 @@ fn body(
                 stack.push(Type::I32);
                 Op::I32Eqz
             }
-            0x71 | 0x73 | 0x76 if role == Role::Crc32Span => {
+            0x71 | 0x73 if role == Role::Crc32Span => {
                 pop(&mut stack, Type::I32)?;
                 pop(&mut stack, Type::I32)?;
                 stack.push(Type::I32);
-                match opcode {
-                    0x71 => Op::I32And,
-                    0x73 => Op::I32Xor,
-                    _ => Op::I32ShrU,
+                if opcode == 0x71 {
+                    Op::I32And
+                } else {
+                    Op::I32Xor
                 }
+            }
+            0x76 if matches!(role, Role::Crc32Span | Role::AvgSpan) => {
+                pop(&mut stack, Type::I32)?;
+                pop(&mut stack, Type::I32)?;
+                stack.push(Type::I32);
+                Op::I32ShrU
             }
             0x29 | 0x37 if role.is_stream() => {
                 require(
@@ -955,8 +961,8 @@ mod tests {
             ),
             (
                 include_str!("../examples/p3-sub.amber"),
-                715,
-                "95dd9144a4db13f3d21b05a88a374e85093b2dd517cbab8a9c505b2a7a8caf57",
+                850,
+                "42d90ef6fd5bfdc08a86a80001133af83c71ca244f38081e35011197b81f281c",
             ),
             (
                 include_str!("../examples/up-stream.amber"),

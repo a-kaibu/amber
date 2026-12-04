@@ -1,5 +1,13 @@
-use crate::{common::CAP, machine::Region};
+use crate::{
+    common::CAP,
+    machine::{Atom, Region},
+};
 use serde::{Deserialize, Serialize, ser::SerializeTuple};
+use std::{
+    cmp::Ordering,
+    collections::{HashMap, HashSet},
+    sync::OnceLock,
+};
 
 /// Number of independently addressable bits in each 64-byte memory region.
 const REGION_BITS: usize = CAP * 8;
@@ -380,6 +388,548 @@ impl BitWord {
     }
 }
 
+/// Maximum number of nodes in one admitted nonlinear bitvector DAG. The
+/// deepest PNG Average byte at the fixed cap needs nine nodes per additional
+/// row byte in the shared recurrence (574 nodes at byte 63); the bound leaves
+/// only limited mutation room while keeping untrusted evidence finite.
+pub const BV_MAX_NODES: usize = 640;
+
+/// Node of the deliberately small nonlinear bitvector fragment used for PNG
+/// Average. Numeric opcodes in the wire representation are:
+/// 0=const8, 1=const32, 2=atom8, 3=zero-extend 8→32, 4=wrapping add32,
+/// 5=logical shift-right by one in width 32, and 6=truncate 32→8.
+/// Operand indexes always point backwards, so the node vector is a topological
+/// DAG whose final node is the root. This is not a general bitvector solver:
+/// equality of these expressions is exactly structural equality after the
+/// limited, semantics-preserving canonicalizations implemented below.
+#[derive(Debug, Clone, Copy, Eq, PartialEq, Hash)]
+enum BvNode {
+    Const8(u8),
+    Const32(u32),
+    Atom8(Atom),
+    Zext32(usize),
+    Add32(usize, usize),
+    Shr32One(usize),
+    Trunc8(usize),
+}
+
+impl BvNode {
+    fn width(self) -> u8 {
+        match self {
+            Self::Const8(_) | Self::Atom8(_) | Self::Trunc8(_) => 8,
+            Self::Const32(_) | Self::Zext32(_) | Self::Add32(..) | Self::Shr32One(_) => 32,
+        }
+    }
+
+    fn operands(self) -> Vec<usize> {
+        match self {
+            Self::Const8(_) | Self::Const32(_) | Self::Atom8(_) => Vec::new(),
+            Self::Zext32(operand) | Self::Shr32One(operand) | Self::Trunc8(operand) => {
+                vec![operand]
+            }
+            Self::Add32(left, right) => vec![left, right],
+        }
+    }
+
+    fn remapped(self, map: &[usize]) -> Self {
+        match self {
+            Self::Zext32(operand) => Self::Zext32(map[operand]),
+            Self::Add32(left, right) => Self::Add32(map[left], map[right]),
+            Self::Shr32One(operand) => Self::Shr32One(map[operand]),
+            Self::Trunc8(operand) => Self::Trunc8(map[operand]),
+            leaf => leaf,
+        }
+    }
+
+    fn rank(self) -> u8 {
+        match self {
+            Self::Const8(_) => 0,
+            Self::Const32(_) => 1,
+            Self::Atom8(_) => 2,
+            Self::Zext32(_) => 3,
+            Self::Add32(..) => 4,
+            Self::Shr32One(_) => 5,
+            Self::Trunc8(_) => 6,
+        }
+    }
+
+    fn wire(self) -> Vec<u64> {
+        match self {
+            Self::Const8(value) => vec![0, u64::from(value)],
+            Self::Const32(value) => vec![1, u64::from(value)],
+            Self::Atom8(atom) => vec![
+                2,
+                match atom.region {
+                    Region::Input => 0,
+                    Region::Previous => 1,
+                    Region::Output => 2,
+                },
+                atom.index as u64,
+            ],
+            Self::Zext32(operand) => vec![3, operand as u64],
+            Self::Add32(left, right) => vec![4, left as u64, right as u64],
+            Self::Shr32One(operand) => vec![5, operand as u64],
+            Self::Trunc8(operand) => vec![6, operand as u64],
+        }
+    }
+
+    fn from_wire(wire: &[u64]) -> Result<Self, String> {
+        let index = |at: usize| -> Result<usize, String> {
+            usize::try_from(wire[at]).map_err(|_| "bitvector operand index overflow".to_owned())
+        };
+        match wire {
+            [0, value] => Ok(Self::Const8(
+                u8::try_from(*value).map_err(|_| "const8 value exceeds width".to_owned())?,
+            )),
+            [1, value] => Ok(Self::Const32(
+                u32::try_from(*value).map_err(|_| "const32 value exceeds width".to_owned())?,
+            )),
+            [2, region, index] => {
+                let region = match region {
+                    0 => Region::Input,
+                    1 => Region::Previous,
+                    2 => Region::Output,
+                    _ => return Err("bitvector atom has an unknown region".into()),
+                };
+                let index = usize::try_from(*index)
+                    .map_err(|_| "bitvector atom index overflow".to_owned())?;
+                require_atom_index(index)?;
+                Ok(Self::Atom8(Atom { region, index }))
+            }
+            [3, _] => Ok(Self::Zext32(index(1)?)),
+            [4, _, _] => Ok(Self::Add32(index(1)?, index(2)?)),
+            [5, _] => Ok(Self::Shr32One(index(1)?)),
+            [6, _] => Ok(Self::Trunc8(index(1)?)),
+            _ => Err("unknown or malformed nonlinear bitvector node".into()),
+        }
+    }
+}
+
+fn require_atom_index(index: usize) -> Result<(), String> {
+    if index < CAP {
+        Ok(())
+    } else {
+        Err("bitvector memory atom outside the 64-byte model".into())
+    }
+}
+
+fn cmp_subtree(
+    left_nodes: &[BvNode],
+    left: usize,
+    right_nodes: &[BvNode],
+    right: usize,
+) -> Ordering {
+    if std::ptr::eq(left_nodes, right_nodes) && left == right {
+        return Ordering::Equal;
+    }
+    let a = left_nodes[left];
+    let b = right_nodes[right];
+    a.rank().cmp(&b.rank()).then_with(|| match (a, b) {
+        (BvNode::Const8(x), BvNode::Const8(y)) => x.cmp(&y),
+        (BvNode::Const32(x), BvNode::Const32(y)) => x.cmp(&y),
+        (BvNode::Atom8(x), BvNode::Atom8(y)) => x.cmp(&y),
+        (BvNode::Zext32(x), BvNode::Zext32(y))
+        | (BvNode::Shr32One(x), BvNode::Shr32One(y))
+        | (BvNode::Trunc8(x), BvNode::Trunc8(y)) => cmp_subtree(left_nodes, x, right_nodes, y),
+        (BvNode::Add32(al, ar), BvNode::Add32(bl, br)) => {
+            cmp_subtree(left_nodes, al, right_nodes, bl)
+                .then_with(|| cmp_subtree(left_nodes, ar, right_nodes, br))
+        }
+        _ => unreachable!("equal node ranks have equal node kinds"),
+    })
+}
+
+/// Width-tagged nonlinear bitvector DAG. The fragment is intentionally small:
+/// 8-bit memory atoms/constants, 32-bit constants, zero extension 8→32,
+/// wrapping addition in width 32, logical right shift by one in width 32, and
+/// truncation 32→8. Constructors constant-fold, remove addition of zero,
+/// canonicalize the operand order of each addition, share structurally equal
+/// nodes, and cancel `trunc8(zext32(x))`. Associativity, carry reasoning,
+/// distributivity, bit blasting and other nonlinear equalities are outside the
+/// fragment. Consequently equality checking is sound but incomplete; a
+/// structural difference is never accepted as a proof merely because a
+/// counterexample was not found.
+#[derive(Debug, Clone, Eq, PartialEq)]
+pub struct Bv {
+    nodes: Vec<BvNode>,
+}
+
+#[derive(Serialize)]
+struct BvWire<'a> {
+    width: u8,
+    nodes: &'a [Vec<u64>],
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct OwnedBvWire {
+    width: u8,
+    nodes: Vec<Vec<u64>>,
+}
+
+impl Serialize for Bv {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let nodes: Vec<_> = self.nodes.iter().map(|node| node.wire()).collect();
+        BvWire {
+            width: self.width(),
+            nodes: &nodes,
+        }
+        .serialize(serializer)
+    }
+}
+
+impl<'de> Deserialize<'de> for Bv {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let wire = OwnedBvWire::deserialize(deserializer)?;
+        Self::from_wire(wire.width, wire.nodes).map_err(serde::de::Error::custom)
+    }
+}
+
+impl Bv {
+    fn from_wire(width: u8, encoded: Vec<Vec<u64>>) -> Result<Self, String> {
+        if encoded.is_empty() || encoded.len() > BV_MAX_NODES {
+            return Err("nonlinear bitvector node count outside the admitted bound".into());
+        }
+        let mut nodes = Vec::with_capacity(encoded.len());
+        for wire in &encoded {
+            nodes.push(BvNode::from_wire(wire)?);
+        }
+        let result = Self { nodes };
+        result.validate(width)?;
+        Ok(result)
+    }
+
+    fn validate(&self, width: u8) -> Result<(), String> {
+        if self.nodes.len() > BV_MAX_NODES || self.width() != width {
+            return Err("nonlinear bitvector width or node count mismatch".into());
+        }
+        let mut unique = HashSet::new();
+        for (at, node) in self.nodes.iter().copied().enumerate() {
+            if !unique.insert(node) {
+                return Err("noncanonical duplicate bitvector node".into());
+            }
+            for operand in node.operands() {
+                if operand >= at {
+                    return Err("bitvector DAG operand is not topologically ordered".into());
+                }
+            }
+            match node {
+                BvNode::Atom8(atom) => require_atom_index(atom.index)?,
+                BvNode::Zext32(operand) => {
+                    if self.nodes[operand].width() != 8 {
+                        return Err("zero extension operand is not width 8".into());
+                    }
+                    if matches!(self.nodes[operand], BvNode::Const8(_)) {
+                        return Err("noncanonical zero extension of a constant".into());
+                    }
+                }
+                BvNode::Add32(left, right) => {
+                    if self.nodes[left].width() != 32 || self.nodes[right].width() != 32 {
+                        return Err("add32 operand width mismatch".into());
+                    }
+                    let constant = |index| match self.nodes[index] {
+                        BvNode::Const32(value) => Some(value),
+                        _ => None,
+                    };
+                    if constant(left).is_some() && constant(right).is_some()
+                        || constant(left) == Some(0)
+                        || constant(right) == Some(0)
+                    {
+                        return Err("noncanonical constant add32".into());
+                    }
+                    if cmp_subtree(&self.nodes, left, &self.nodes, right) == Ordering::Greater {
+                        return Err("noncanonical add32 operand order".into());
+                    }
+                }
+                BvNode::Shr32One(operand) => {
+                    if self.nodes[operand].width() != 32 {
+                        return Err("shift operand is not width 32".into());
+                    }
+                    if matches!(self.nodes[operand], BvNode::Const32(_)) {
+                        return Err("noncanonical constant shift".into());
+                    }
+                }
+                BvNode::Trunc8(operand) => {
+                    if self.nodes[operand].width() != 32 {
+                        return Err("truncation operand is not width 32".into());
+                    }
+                    if matches!(self.nodes[operand], BvNode::Const32(_) | BvNode::Zext32(_)) {
+                        return Err("noncanonical truncation".into());
+                    }
+                }
+                BvNode::Const8(_) | BvNode::Const32(_) => {}
+            }
+        }
+        let mut reachable = vec![false; self.nodes.len()];
+        let mut stack = vec![self.nodes.len() - 1];
+        while let Some(at) = stack.pop() {
+            if reachable[at] {
+                continue;
+            }
+            reachable[at] = true;
+            stack.extend(self.nodes[at].operands());
+        }
+        if !reachable.into_iter().all(|seen| seen) {
+            return Err("bitvector DAG contains an unreachable node".into());
+        }
+        Ok(())
+    }
+
+    fn root(&self) -> BvNode {
+        *self
+            .nodes
+            .last()
+            .expect("validated bitvector DAG is nonempty")
+    }
+
+    pub fn width(&self) -> u8 {
+        self.root().width()
+    }
+
+    pub fn node_count(&self) -> usize {
+        self.nodes.len()
+    }
+
+    pub fn const8(value: u8) -> Self {
+        Self {
+            nodes: vec![BvNode::Const8(value)],
+        }
+    }
+
+    pub fn const32(value: u32) -> Self {
+        Self {
+            nodes: vec![BvNode::Const32(value)],
+        }
+    }
+
+    pub fn atom8(region: Region, index: usize) -> Self {
+        assert!(index < CAP, "bitvector atom outside the memory model");
+        Self {
+            nodes: vec![BvNode::Atom8(Atom { region, index })],
+        }
+    }
+
+    pub fn constant_value(&self) -> Option<u64> {
+        match self.root() {
+            BvNode::Const8(value) => Some(u64::from(value)),
+            BvNode::Const32(value) => Some(u64::from(value)),
+            _ => None,
+        }
+    }
+
+    pub fn atoms(&self) -> impl Iterator<Item = Atom> + '_ {
+        self.nodes.iter().filter_map(|node| match node {
+            BvNode::Atom8(atom) => Some(*atom),
+            _ => None,
+        })
+    }
+
+    fn intern(
+        nodes: &mut Vec<BvNode>,
+        interned: &mut HashMap<BvNode, usize>,
+        node: BvNode,
+    ) -> usize {
+        if let Some(index) = interned.get(&node) {
+            return *index;
+        }
+        let index = nodes.len();
+        nodes.push(node);
+        interned.insert(node, index);
+        index
+    }
+
+    fn import(
+        expression: &Self,
+        nodes: &mut Vec<BvNode>,
+        interned: &mut HashMap<BvNode, usize>,
+    ) -> usize {
+        let mut map = Vec::with_capacity(expression.nodes.len());
+        for node in &expression.nodes {
+            let remapped = node.remapped(&map);
+            map.push(Self::intern(nodes, interned, remapped));
+        }
+        *map.last().expect("validated bitvector DAG is nonempty")
+    }
+
+    fn appended(&self, make: impl FnOnce(usize) -> BvNode) -> Self {
+        let mut nodes = self.nodes.clone();
+        let root = nodes.len() - 1;
+        nodes.push(make(root));
+        Self { nodes }
+    }
+
+    fn subexpression(&self, root: usize) -> Self {
+        let mut needed = vec![false; self.nodes.len()];
+        let mut stack = vec![root];
+        while let Some(at) = stack.pop() {
+            if needed[at] {
+                continue;
+            }
+            needed[at] = true;
+            stack.extend(self.nodes[at].operands());
+        }
+        let mut map = vec![0; self.nodes.len()];
+        let mut nodes = Vec::new();
+        for (at, node) in self.nodes.iter().copied().enumerate().take(root + 1) {
+            if needed[at] {
+                map[at] = nodes.len();
+                nodes.push(node.remapped(&map));
+            }
+        }
+        Self { nodes }
+    }
+
+    /// Zero-extend a width-8 expression to width 32. Constant folding is exact.
+    pub fn zext32(&self) -> Result<Self, &'static str> {
+        if self.width() != 8 {
+            return Err("zero extension requires a width-8 bitvector");
+        }
+        if let BvNode::Const8(value) = self.root() {
+            return Ok(Self::const32(u32::from(value)));
+        }
+        Ok(self.appended(BvNode::Zext32))
+    }
+
+    /// Wrapping addition modulo 2^32. Zero elimination and operand sorting are
+    /// exact finite-width equalities. Addition is deliberately a distinct node
+    /// from every GF(2)/XOR node used by the CRC representation.
+    pub fn add32(left: &Self, right: &Self) -> Result<Self, &'static str> {
+        if left.width() != 32 || right.width() != 32 {
+            return Err("add32 requires width-32 bitvectors");
+        }
+        if let (Some(a), Some(b)) = (left.constant_value(), right.constant_value()) {
+            return Ok(Self::const32((a as u32).wrapping_add(b as u32)));
+        }
+        if left.constant_value() == Some(0) {
+            return Ok(right.clone());
+        }
+        if right.constant_value() == Some(0) {
+            return Ok(left.clone());
+        }
+        let (left, right) = if cmp_subtree(
+            &left.nodes,
+            left.nodes.len() - 1,
+            &right.nodes,
+            right.nodes.len() - 1,
+        ) == Ordering::Greater
+        {
+            (right, left)
+        } else {
+            (left, right)
+        };
+        let mut nodes = Vec::new();
+        let mut interned = HashMap::new();
+        let a = Self::import(left, &mut nodes, &mut interned);
+        let b = Self::import(right, &mut nodes, &mut interned);
+        Self::intern(&mut nodes, &mut interned, BvNode::Add32(a, b));
+        Ok(Self { nodes })
+    }
+
+    /// One logical right shift in width 32. Multi-bit constant shifts are
+    /// unfolded into this exact node so the admitted nonlinear primitive stays
+    /// narrow.
+    pub fn shr32_one(&self) -> Result<Self, &'static str> {
+        if self.width() != 32 {
+            return Err("logical right shift requires a width-32 bitvector");
+        }
+        if let BvNode::Const32(value) = self.root() {
+            return Ok(Self::const32(value >> 1));
+        }
+        Ok(self.appended(BvNode::Shr32One))
+    }
+
+    pub fn shr32(&self, count: u32) -> Result<Self, &'static str> {
+        let mut result = self.clone();
+        for _ in 0..(count % 32) {
+            result = result.shr32_one()?;
+        }
+        Ok(result)
+    }
+
+    /// Truncate width 32 to the low 8 bits. Cancellation of a preceding
+    /// zero-extension is exact because the operand of zext is already width 8.
+    pub fn trunc8(&self) -> Result<Self, &'static str> {
+        if self.width() != 32 {
+            return Err("byte truncation requires a width-32 bitvector");
+        }
+        match self.root() {
+            BvNode::Const32(value) => Ok(Self::const8(value as u8)),
+            BvNode::Zext32(operand) => Ok(self.subexpression(operand)),
+            _ => Ok(self.appended(BvNode::Trunc8)),
+        }
+    }
+
+    /// Concrete evaluation of the finite-width expression. Missing memory
+    /// atoms yield `None`; addition remains modulo 2^32 until the explicit
+    /// truncation node.
+    pub fn eval(&self, input: &[u8], previous: &[u8], output: &[u8]) -> Option<u64> {
+        let mut values = Vec::with_capacity(self.nodes.len());
+        for node in self.nodes.iter().copied() {
+            let value = match node {
+                BvNode::Const8(value) => u64::from(value),
+                BvNode::Const32(value) => u64::from(value),
+                BvNode::Atom8(atom) => {
+                    let bank = match atom.region {
+                        Region::Input => input,
+                        Region::Previous => previous,
+                        Region::Output => output,
+                    };
+                    u64::from(*bank.get(atom.index)?)
+                }
+                BvNode::Zext32(operand) => values[operand],
+                BvNode::Add32(left, right) => {
+                    u64::from((values[left] as u32).wrapping_add(values[right] as u32))
+                }
+                BvNode::Shr32One(operand) => u64::from((values[operand] as u32) >> 1),
+                BvNode::Trunc8(operand) => values[operand] & 0xff,
+            };
+            values.push(value);
+        }
+        values.pop()
+    }
+}
+
+/// Canonical nonlinear expression for byte `index` of PNG Average bpp=1
+/// reconstruction with the actual previous row. Algebraically it is the
+/// nested recurrence
+/// `x_i = trunc8(zext(input[i]) + lshr1(zext(x_{i-1}) + zext(previous[i])))`
+/// with `x_{-1}=0`. Both byte additions are width 32 before the shift and the
+/// final addition, so the carry into bit 8 is not lost; the final truncation
+/// is the only modulo-256 step.
+pub fn png_average_output(index: usize) -> Bv {
+    assert!(index < CAP, "PNG Average index outside the 64-byte model");
+    fn build(index: usize) -> Bv {
+        let mut left = Bv::const8(0);
+        for at in 0..=index {
+            let previous = Bv::atom8(Region::Previous, at)
+                .zext32()
+                .expect("previous-row atom has width 8");
+            let left32 = if at == 0 {
+                Bv::const32(0)
+            } else {
+                left.zext32().expect("prior Average output has width 8")
+            };
+            let half = Bv::add32(&left32, &previous)
+                .expect("left and previous operands have width 32")
+                .shr32_one()
+                .expect("left plus previous has width 32");
+            let input = Bv::atom8(Region::Input, at)
+                .zext32()
+                .expect("input atom has width 8");
+            left = Bv::add32(&input, &half)
+                .expect("both Average operands have width 32")
+                .trunc8()
+                .expect("Average sum has width 32");
+        }
+        left
+    }
+    // Every length shares the same per-index mathematical obligations. Cache
+    // those canonical DAGs rather than rebuilding the same nonlinear recurrences
+    // for all 65 lengths in each verification, audit, and counterexample replay.
+    static OUTPUTS: OnceLock<Vec<Bv>> = OnceLock::new();
+    OUTPUTS.get_or_init(|| (0..CAP).map(build).collect())[index].clone()
+}
+
 /// Structural GF(2) obligation for the PNG/IEEE reflected CRC32 of the first
 /// `len` input bytes. The polynomial is 0xEDB88320, the initial state is
 /// 0xffffffff, the final state is XORed with 0xffffffff, and the result lanes
@@ -417,6 +967,59 @@ pub fn crc32_output(len: usize) -> [BitByte; 4] {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn png_average_bitvectors_roundtrip_evaluate_and_fail_closed() {
+        for index in [0, 1, 2, 8, 63] {
+            let expression = png_average_output(index);
+            let encoded = serde_json::to_vec(&expression).unwrap();
+            let decoded: Bv = serde_json::from_slice(&encoded).unwrap();
+            assert_eq!(decoded, expression);
+        }
+        assert_eq!(png_average_output(0).node_count(), 7);
+        assert_eq!(png_average_output(1).node_count(), 16);
+        assert_eq!(png_average_output(63).node_count(), 574);
+
+        let input: Vec<u8> = (0..CAP).map(|at| (at * 37 + 11) as u8).collect();
+        let previous: Vec<u8> = (0..CAP).map(|at| (at * 19 + 101) as u8).collect();
+        let empty = vec![0; CAP];
+        for index in [0, 1, 2, 8, 63] {
+            let mut left = 0u8;
+            for (at, byte) in input[..=index].iter().enumerate() {
+                let half = ((u16::from(left) + u16::from(previous[at])) / 2) as u8;
+                left = byte.wrapping_add(half);
+            }
+            assert_eq!(
+                png_average_output(index).eval(&input, &previous, &empty),
+                Some(u64::from(left))
+            );
+        }
+        // The previous-row atoms are real inputs rather than documentation:
+        // changing only previous[0] changes even the first reconstructed byte.
+        let mut other_previous = previous.clone();
+        other_previous[0] = other_previous[0].wrapping_add(2);
+        assert_ne!(
+            png_average_output(0).eval(&input, &previous, &empty),
+            png_average_output(0).eval(&input, &other_previous, &empty)
+        );
+
+        // A malformed/noncanonical DAG is rejected at deserialization rather
+        // than being normalized into a proof witness. The first mutation has a
+        // forward operand; the second truncates a zero-extension, a form the
+        // canonical constructor would have canceled.
+        assert!(serde_json::from_value::<Bv>(json!({"width":8,"nodes":[[6,1],[2,0,0]]})).is_err());
+        assert!(
+            serde_json::from_value::<Bv>(json!({"width":8,"nodes":[[2,0,0],[3,0],[6,1]]})).is_err()
+        );
+        assert!(serde_json::from_value::<Bv>(json!({"width":8,"nodes":[[2,0,64]]})).is_err());
+
+        // trunc8(zext32(x)) is canonically x, while addition remains a
+        // distinct nonlinear arithmetic node rather than XOR/affine evidence.
+        let atom = Bv::atom8(Region::Input, 0);
+        assert_eq!(atom.zext32().unwrap().trunc8().unwrap(), atom);
+        let sum = Bv::add32(&atom.zext32().unwrap(), &Bv::const32(1)).unwrap();
+        assert_ne!(sum, atom.zext32().unwrap());
+    }
 
     #[test]
     fn bit_terms_are_canonical_and_deterministic() {

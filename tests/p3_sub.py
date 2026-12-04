@@ -25,12 +25,15 @@ def cases():
     lengths = sorted(set(corpus["lengths"] + [3, 63]))
     sub4_lengths = sorted(set(corpus["sub4_lengths"]))
     crc32_lengths = sorted(set(corpus["crc32_lengths"]))
+    avg_lengths = sorted(set(corpus["avg_lengths"]))
 
     def buffers():
         return {
             "src": 101,
             "dst": 203,
+            "prev": 307,
             "source": list(rng.randbytes(CAP)),
+            "previous": list(rng.randbytes(CAP)),
             "prior_output": list(rng.randbytes(CAP)),
         }
 
@@ -53,6 +56,19 @@ def cases():
         yield {"input": "crc32", "len": n, **buffers()}
     for _ in range(corpus["crc32_random_cases"]):
         yield {"input": "crc32", "len": rng.randrange(CAP + 1), **buffers()}
+    assert avg_lengths == [0, 1, 2, 3, 16, 64]
+    for n in avg_lengths:
+        yield {"input": "avg", "len": n, **buffers()}
+    for _ in range(corpus["avg_random_cases"]):
+        yield {"input": "avg", "len": rng.randrange(CAP + 1), **buffers()}
+    # Fixed nonzero previous-row cases make the new input visible even if a
+    # random stream is changed or accidentally becomes zero.
+    assert corpus["avg_fixed_previous_cases"] == 2
+    for n, seed in [(3, 0x91), (CAP, 0x37)]:
+        row = buffers()
+        row["source"] = [0] * CAP
+        row["previous"] = [((index * 29 + seed) % 251) + 1 for index in range(CAP)]
+        yield {"input": "avg", "len": n, **row}
 
 
 def oracle(row):
@@ -63,6 +79,13 @@ def oracle(row):
         return {"output": list(crc.to_bytes(4, "little")) + row["prior_output"][4:]}
     if row["input"] == "copy":
         return {"output": row["source"][: row["len"]] + row["prior_output"][row["len"]:]}
+    if row["input"] == "avg":
+        left = 0
+        prefix = []
+        for index, byte in enumerate(row["source"][: row["len"]]):
+            left = (byte + (left + row["previous"][index]) // 2) % 256
+            prefix.append(left)
+        return {"output": prefix + row["prior_output"][row["len"]:]}
     if row["input"] == "sub4":
         lanes = [0, 0, 0, 0]
         prefix = []
@@ -80,7 +103,10 @@ def oracle(row):
 
 
 def public_input(row):
-    return {key: value for key, value in row.items() if key not in ("src", "dst")}
+    data = {key: value for key, value in row.items() if key not in ("src", "dst", "prev")}
+    if data["input"] not in ("avg", "up"):
+        data.pop("previous", None)
+    return data
 
 
 def write_compact(file, value):
@@ -105,8 +131,8 @@ def change_occurrence(source, destination, before, after, index):
 
 def check_closed_form_evidence(proof):
     evidence = json.loads(proof.read_bytes())
-    assert evidence["schema"] == "amber-machine-proof-v7"
-    assert evidence["evidence_format"] == "amber-machine-evidence-v7"
+    assert evidence["schema"] == "amber-machine-proof-v8"
+    assert evidence["evidence_format"] == "amber-machine-evidence-v8"
     steps = {step["obligation"]: step for step in evidence["obligations"]}
 
     two = steps["sub_span.length-2.byte-1"]["rule"]["atom"]
@@ -161,6 +187,26 @@ def check_closed_form_evidence(proof):
     crc_suffix = steps["crc32_span.length-0.byte-4"]["rule"]["atom"]
     assert crc_suffix["terms"] == [[{"region": "output", "index": 4}, 1]]
 
+    avg_first = steps["avg_span.length-1.bv-byte-0"]["rule"]
+    assert avg_first["rule"] == "same_bv_byte" and avg_first["width"] == 8
+    assert avg_first["bitvector"] == {
+        "width": 8,
+        "nodes": [[2, 0, 0], [3, 0], [2, 1, 0], [3, 2], [5, 3], [4, 1, 4], [6, 5]],
+    }
+    avg_second = steps["avg_span.length-2.bv-byte-1"]["rule"]["bitvector"]
+    assert avg_second["nodes"] == [
+        [2, 0, 1], [3, 0], [2, 1, 1], [3, 2],
+        [2, 0, 0], [3, 4], [2, 1, 0], [3, 6],
+        [5, 7], [4, 5, 8], [6, 9], [3, 10],
+        [4, 3, 11], [5, 12], [4, 1, 13], [6, 14],
+    ]
+    assert any(node[0] == 2 and node[1] == 1 for node in avg_second["nodes"])
+    avg_late = steps["avg_span.length-64.bv-byte-63"]["rule"]["bitvector"]
+    assert avg_late["width"] == 8 and len(avg_late["nodes"]) == 574
+    assert len({tuple(node) for node in avg_late["nodes"]}) == len(avg_late["nodes"])
+    avg_suffix = steps["avg_span.length-0.bv-byte-0"]["rule"]["bitvector"]
+    assert avg_suffix["nodes"] == [[2, 2, 0]]
+
 
 def positive(tool, prover, node, work):
     artifacts = work / "artifacts"
@@ -198,16 +244,17 @@ def positive(tool, prover, node, work):
             "copy": "copy.bytes64.v1",
             "sub_span": "sub.span.v1",
             "sub4_span": "sub4.span.v1",
+            "avg_span": "avg.span.v1",
             "crc32_span": "crc32.span.v1",
         }
         assert binding["profile"]["machine"] == (
-            "amd64-p3-sub-v3" if target == "x86-64-linux" else "wasm-core-p3-sub-v3"
+            "amd64-p3-sub-v5" if target == "x86-64-linux" else "wasm-core-p3-sub-v5"
         )
         check_closed_form_evidence(proof)
 
         audit = cli(auditor, "audit", artifact, layout, LOCK, proof)
         assert audit["proof"] == "verified"
-        assert audit["detail"]["obligations"] == (11490 if target == "x86-64-linux" else 11489)
+        assert audit["detail"]["obligations"] == (15650 if target == "x86-64-linux" else 15649)
 
         for row, answer in zip(rows, expected, strict=True):
             case = work / "model-input.json"
@@ -345,11 +392,12 @@ def negatives(tool, prover, node, work, artifacts, linux):
     # Moving the previous-output pointer after the output increment makes the
     # first loop iteration read the not-yet-written current output byte.
     native_uninitialized = work / "sub-uninitialized-output.elf"
-    change(
+    change_occurrence(
         elf,
         native_uninitialized,
         bytes.fromhex("4889fa48ffc648ffc7"),
         bytes.fromhex("48ffc648ffc74889fa"),
+        0,
     )
     failure, _ = verify(native_uninitialized, elf, "refuted")
     assert failure["diagnostic"]["obligation"] == "initialization"
@@ -418,7 +466,7 @@ def negatives(tool, prover, node, work, artifacts, linux):
     # unsupported diagnostics, never silent proofs. The one-hot input-bit
     # counterexample is replayed through the same concrete model input shape.
     wasm_crc_shift = work / "crc32-wasm-shift.wasm"
-    change_occurrence(wasm, wasm_crc_shift, bytes.fromhex("410176"), bytes.fromhex("410276"), 0)
+    change_occurrence(wasm, wasm_crc_shift, bytes.fromhex("410176"), bytes.fromhex("410276"), 2)
     failure, _ = verify(wasm_crc_shift, wasm, "refuted")
     assert failure["diagnostic"]["obligation"].startswith("crc32_span.length-")
     assert failure["diagnostic"]["entry"] == "crc32_span"
@@ -465,6 +513,111 @@ def negatives(tool, prover, node, work, artifacts, linux):
     assert failure["diagnostic"]["entry"] == "crc32_span"
     assert "nonlinear" in failure["diagnostic"]["message"]
     results["N06-wasm-crc32-nonlinear-and"] = failure["diagnostic"]
+
+    # PNG Average arithmetic, recurrence and shift mutations. Removing the
+    # loop input addition leaves only the averaged half; replacing the
+    # constant-shift sequence with NOPs adds the unshifted left+previous sum.
+    # Both remain executable instruction shapes and must produce replayable
+    # counterexamples.
+    native_avg_add = work / "avg-native-no-add.elf"
+    change_occurrence(elf, native_avg_add, bytes.fromhex("4401c0"), bytes.fromhex("909090"), 2)
+    failure, _ = verify(native_avg_add, elf, "refuted")
+    assert failure["diagnostic"]["obligation"] == "avg_span.length-2.bv-byte-1"
+    assert failure["diagnostic"]["entry"] == "avg_span"
+    replay = cli(tool, "replay", native_avg_add, sidecar(elf, ".layout.json"), LOCK, Path(failure["detail"]["replay"]))
+    assert replay["detail"]["model_replayed"] and replay["detail"]["input"]["input"] == "avg"
+    results["N01-native-avg-add"] = failure["diagnostic"]
+
+    wasm_avg_shift = work / "avg-wasm-no-shift.wasm"
+    change_occurrence(wasm, wasm_avg_shift, bytes.fromhex("410176"), bytes.fromhex("010101"), 1)
+    failure, _ = verify(wasm_avg_shift, wasm, "refuted")
+    assert failure["diagnostic"]["obligation"] == "avg_span.length-2.bv-byte-1"
+    replay = cli(tool, "replay", wasm_avg_shift, sidecar(wasm, ".layout.json"), LOCK, Path(failure["detail"]["replay"]))
+    assert replay["detail"]["model_replayed"] and replay["detail"]["input"]["input"] == "avg"
+    results["N01-wasm-avg-shift"] = failure["diagnostic"]
+
+    # A different constant shift count is still inside the narrow constant-shift
+    # semantics and is refuted rather than rejected as a mere encoding error.
+    wasm_avg_count = work / "avg-wasm-shift-count.wasm"
+    change_occurrence(wasm, wasm_avg_count, bytes.fromhex("410176"), bytes.fromhex("410276"), 1)
+    failure, _ = verify(wasm_avg_count, wasm, "refuted")
+    assert failure["diagnostic"]["obligation"].startswith("avg_span.length-")
+    replay = cli(tool, "replay", wasm_avg_count, sidecar(wasm, ".layout.json"), LOCK, Path(failure["detail"]["replay"]))
+    assert replay["detail"]["model_replayed"]
+    results["N01-wasm-avg-shift-count"] = failure["diagnostic"]
+
+    # Replacing the previous-row load by the constant zero keeps the same
+    # five-byte, type-correct instruction shape but changes the contract only
+    # through previous[i]. Input bytes cancel exactly, so the replayed
+    # counterexample must contain a nonzero previous-row byte. Occurrence 0 is
+    # the byte-0 peel; occurrence 1 is the recurrence loop.
+    for occurrence, suffix in [(0, "peel"), (1, "loop")]:
+        wasm_avg_no_previous = work / f"avg-wasm-no-previous-{suffix}.wasm"
+        change_occurrence(
+            wasm,
+            wasm_avg_no_previous,
+            bytes.fromhex("20022d0000"),
+            bytes.fromhex("4100010101"),
+            occurrence,
+        )
+        failure, _ = verify(wasm_avg_no_previous, wasm, "refuted")
+        assert failure["diagnostic"]["obligation"].startswith("avg_span.length-")
+        assert failure["diagnostic"]["entry"] == "avg_span"
+        replay = cli(
+            tool,
+            "replay",
+            wasm_avg_no_previous,
+            sidecar(wasm, ".layout.json"),
+            LOCK,
+            Path(failure["detail"]["replay"]),
+        )
+        assert replay["detail"]["model_replayed"]
+        witness = replay["detail"]["input"]
+        assert witness["input"] == "avg"
+        assert any(byte != 0 for byte in witness["previous"])
+        results[f"N01-wasm-avg-previous-row-{suffix}"] = failure["diagnostic"]
+
+    # Shift direction and signed/non-zero-extended loads are outside the exact
+    # admitted fragment. They fail closed during decoding and never verify.
+    wasm_avg_direction = work / "avg-wasm-shift-direction.wasm"
+    change_occurrence(wasm, wasm_avg_direction, bytes.fromhex("410176"), bytes.fromhex("410174"), 1)
+    failure, _ = verify(wasm_avg_direction, wasm, "unsupported")
+    results["N06-wasm-avg-shift-direction"] = failure["diagnostic"]
+
+    native_avg_zext = work / "avg-native-signed-load.elf"
+    change_occurrence(elf, native_avg_zext, bytes.fromhex("0fb602"), bytes.fromhex("0fbe02"), 0)
+    failure, _ = verify(native_avg_zext, elf, "unsupported")
+    results["N06-native-avg-zero-extension"] = failure["diagnostic"]
+
+    # The loop keeps output[i-1] in local 0. Changing the left-byte load
+    # offset from 0 to 1 makes it read not-yet-written output[i], which trips
+    # the explicit initialization recurrence check.
+    wasm_avg_uninitialized = work / "avg-wasm-uninitialized.wasm"
+    change(
+        wasm,
+        wasm_avg_uninitialized,
+        bytes.fromhex("20002d0000"),
+        bytes.fromhex("20002d0001"),
+    )
+    failure, _ = verify(wasm_avg_uninitialized, wasm, "refuted")
+    assert failure["diagnostic"]["obligation"] == "initialization"
+    assert failure["diagnostic"]["entry"] == "avg_span"
+    assert "read before initialization" in failure["diagnostic"]["message"]
+    results["N02-wasm-avg-initialization"] = failure["diagnostic"]
+
+    # Dropping the post-peel counter decrement makes the implementation try an
+    # extra output byte. The physical-suffix/region discipline refutes the
+    # attempt before any suffix equality can be forged.
+    native_avg_suffix = work / "avg-native-suffix.elf"
+    change(
+        elf,
+        native_avg_suffix,
+        bytes.fromhex("48ffc974240fb602"),
+        bytes.fromhex("90909074240fb602"),
+    )
+    failure, _ = verify(native_avg_suffix, elf, "unsupported")
+    assert failure["diagnostic"]["entry"] == "avg_span"
+    results["N02-native-avg-output-suffix"] = failure["diagnostic"]
 
     # Inverting the length-zero branch enters the span loop with an empty approved prefix.
     native_boundary = work / "sub-boundary.elf"
@@ -556,6 +709,41 @@ def negatives(tool, prover, node, work, artifacts, linux):
     assert "invalid proof step" in outcome["diagnostic"]["message"]
     results["N03-sub4-proof-tampering"] = outcome["diagnostic"]
 
+    # A forged atom in the nonlinear Average DAG is rejected by structural
+    # evidence checking. Index 2 keeps the DAG itself well formed, so the
+    # rejection is the proof-step mismatch rather than a parse failure.
+    tampered_avg = work / "avg-tampered-bitvector.proof.json"
+    evidence = json.loads(sidecar(elf, ".proof.json").read_bytes())
+    step = next(s for s in evidence["obligations"] if s["obligation"] == "avg_span.length-2.bv-byte-1")
+    assert step["rule"]["rule"] == "same_bv_byte"
+    assert step["rule"]["bitvector"]["nodes"][0] == [2, 0, 1]
+    step["rule"]["bitvector"]["nodes"][0] = [2, 0, 2]
+    write_compact(tampered_avg, evidence)
+    outcome = cli(tool, "audit", elf, sidecar(elf, ".layout.json"), LOCK, tampered_avg, code=1)
+    assert "invalid proof step" in outcome["diagnostic"]["message"]
+    results["N03-avg-bitvector-proof-tampering"] = outcome["diagnostic"]
+
+    # A stale v3/wrong machine-profile policy is not accepted for the v4
+    # target-independent artifact shape.
+    wrong_profile_lock = work / "wrong-profile-contract-set.json"
+    policy = json.loads(LOCK.read_bytes())
+    policy["targets"]["x86-64-linux"]["machine"] = "amd64-p3-sub-v3"
+    write_compact(wrong_profile_lock, policy)
+    wrong_profile = work / "wrong-profile.proof.json"
+    outcome = cli(
+        tool,
+        "verify",
+        elf,
+        sidecar(elf, ".layout.json"),
+        wrong_profile_lock,
+        prover,
+        wrong_profile,
+        code=1,
+    )
+    assert outcome["proof"] == "unsupported"
+    assert "model, ABI, loader" in outcome["diagnostic"]["message"]
+    results["N07-wrong-machine-profile"] = outcome["diagnostic"]
+
     # Neither a proof for a mutated artifact nor a proof for the other target is reusable.
     stale = cli(
         tool,
@@ -592,7 +780,7 @@ def main():
     work.mkdir(parents=True, exist_ok=True)
     artifacts, linux = positive(tool, prover, node, work)
     negatives(tool, prover, node, work, artifacts, linux)
-    print("P3 Sub ELF and Wasm proofs, independent audits, model tests, Wasm engine and mutations passed")
+    print("P3 Sub/Average ELF and Wasm proofs, independent audits, model tests, Wasm engine and mutations passed")
     print("Linux ELF execution " + ("passed" if linux else "not_run"))
 
 

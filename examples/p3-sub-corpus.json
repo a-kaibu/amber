@@ -23,5 +23,15 @@
     16,
     64
   ],
-  "crc32_random_cases": 8
+  "crc32_random_cases": 8,
+  "avg_lengths": [
+    0,
+    1,
+    2,
+    3,
+    16,
+    64
+  ],
+  "avg_random_cases": 8,
+  "avg_fixed_previous_cases": 2
 }

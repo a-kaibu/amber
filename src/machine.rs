@@ -1,12 +1,12 @@
 use crate::{
-    bits::{BitByte, BitWord},
+    bits::{BitByte, BitWord, Bv},
     common::*,
     evidence::Input,
     native::{self, Reg},
     wasi::{HostEvent, HostImport},
     wasm,
 };
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Serialize, ser::SerializeStruct};
 use serde_json::{Value as Json, json};
 use std::collections::BTreeMap;
 
@@ -151,7 +151,7 @@ impl Word {
     }
 }
 
-#[derive(Debug, Clone, Copy, Eq, PartialEq, Ord, PartialOrd, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, Eq, PartialEq, Ord, PartialOrd, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Region {
     Input,
@@ -159,7 +159,7 @@ pub enum Region {
     Output,
 }
 
-#[derive(Debug, Clone, Copy, Eq, PartialEq, Ord, PartialOrd, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, Eq, PartialEq, Ord, PartialOrd, Hash, Serialize, Deserialize)]
 pub struct Atom {
     pub region: Region,
     pub index: usize,
@@ -296,6 +296,7 @@ impl Byte {
 enum StoredByte {
     Affine(Byte),
     Bits(Box<BitByte>),
+    BitVec(Box<Bv>),
 }
 
 fn bits_from_affine(byte: &Byte) -> Result<BitByte, &'static str> {
@@ -310,11 +311,25 @@ fn bits_from_affine(byte: &Byte) -> Result<BitByte, &'static str> {
     Err("general affine byte arithmetic is nonlinear at bit level and unsupported")
 }
 
+fn bv_from_affine(byte: &Byte) -> Result<Bv, &'static str> {
+    if byte.terms.is_empty() {
+        return Ok(Bv::const8(byte.constant));
+    }
+    if byte.constant == 0
+        && let [(atom, 1)] = byte.terms.as_slice()
+    {
+        return Ok(Bv::atom8(atom.region, atom.index));
+    }
+    Err("general affine byte arithmetic is outside the nonlinear bitvector fragment")
+}
+
 impl StoredByte {
     fn affine(&self) -> Result<Byte, &'static str> {
         match self {
             Self::Affine(byte) => Ok(byte.clone()),
-            Self::Bits(_) => Err("affine byte contract observes a GF(2) bitvector"),
+            Self::Bits(_) | Self::BitVec(_) => {
+                Err("affine byte contract observes a non-affine bitvector")
+            }
         }
     }
 
@@ -322,6 +337,15 @@ impl StoredByte {
         match self {
             Self::Affine(byte) => bits_from_affine(byte),
             Self::Bits(bits) => Ok((**bits).clone()),
+            Self::BitVec(_) => Err("GF(2) contract observes a nonlinear arithmetic bitvector"),
+        }
+    }
+
+    fn bitvector(&self) -> Result<Bv, &'static str> {
+        match self {
+            Self::Affine(byte) => bv_from_affine(byte),
+            Self::Bits(_) => Err("nonlinear arithmetic contract observes a GF(2) bitvector"),
+            Self::BitVec(expression) => Ok((**expression).clone()),
         }
     }
 
@@ -329,6 +353,9 @@ impl StoredByte {
         match self {
             Self::Affine(byte) => byte.eval(input, previous, output),
             Self::Bits(bits) => bits.eval(input, previous, output),
+            Self::BitVec(expression) => expression
+                .eval(input, previous, output)
+                .map(|value| value as u8),
         }
     }
 
@@ -336,6 +363,7 @@ impl StoredByte {
         match self {
             Self::Affine(byte) => byte.terms.is_empty().then_some(byte.constant),
             Self::Bits(bits) => bits.constant_value(),
+            Self::BitVec(expression) => expression.constant_value().map(|value| value as u8),
         }
     }
 }
@@ -347,6 +375,7 @@ enum Value {
     WideByte(Byte),
     BitByte(Box<BitByte>),
     Bits32(Box<BitWord>),
+    BitVector(Box<Bv>),
     Pointer(Region, usize),
     Unspecified,
 }
@@ -371,6 +400,7 @@ impl Value {
                 .constant_value()
                 .map(|n| Word::literal(n.into()))
                 .ok_or(INVALID_VALUE),
+            Self::BitVector(x) => x.constant_value().map(Word::literal).ok_or(INVALID_VALUE),
             _ => Err(INVALID_VALUE),
         }
     }
@@ -391,6 +421,10 @@ impl Value {
                 .constant_value()
                 .map(|n| Byte::literal(n as u8))
                 .ok_or(INVALID_VALUE),
+            Self::BitVector(x) => x
+                .constant_value()
+                .map(|n| Byte::literal(n as u8))
+                .ok_or(INVALID_VALUE),
             _ => Err(INVALID_VALUE),
         }
     }
@@ -399,6 +433,16 @@ impl Value {
         match self {
             Self::BitByte(bits) => Ok(StoredByte::Bits(bits.clone())),
             Self::Bits32(word) => Ok(StoredByte::Bits(Box::new(word.low_byte()))),
+            Self::BitVector(expression) => {
+                let byte = if expression.width() == 8 {
+                    (**expression).clone()
+                } else {
+                    expression
+                        .trunc8()
+                        .map_err(|_| "machine value is not a truncatable width-32 bitvector")?
+                };
+                Ok(StoredByte::BitVec(Box::new(byte)))
+            }
             _ => Ok(StoredByte::Affine(self.byte()?)),
         }
     }
@@ -416,6 +460,62 @@ impl Value {
                 .ok_or(INVALID_VALUE),
             _ => Err(INVALID_VALUE),
         }
+    }
+
+    /// Zero-extend an observed memory byte into the width-32 nonlinear
+    /// arithmetic fragment. Only constants and single memory atoms convert;
+    /// general affine sums remain outside this fragment rather than being
+    /// confused with bitwise or arithmetic DAGs they do not denote.
+    fn zero_extend_byte(&self) -> Result<Self, &'static str> {
+        let byte = match self {
+            Self::Byte(byte) | Self::WideByte(byte) => bv_from_affine(byte)?,
+            Self::BitVector(expression) if expression.width() == 8 => (**expression).clone(),
+            Self::BitVector(expression) => {
+                return Err(if expression.width() == 32 {
+                    "machine value is already a width-32 bitvector"
+                } else {
+                    INVALID_VALUE
+                });
+            }
+            Self::BitByte(bits) => {
+                bv_from_affine(&Byte::literal(bits.constant_value().ok_or(INVALID_VALUE)?))?
+            }
+            _ => return Err(INVALID_VALUE),
+        };
+        Ok(Self::BitVector(Box::new(byte.zext32()?)))
+    }
+
+    fn bitvector32(&self) -> Result<Bv, &'static str> {
+        match self {
+            Self::BitVector(expression) if expression.width() == 32 => Ok((**expression).clone()),
+            Self::Word(word) => {
+                let value = word.constant().ok_or(INVALID_VALUE)?;
+                let value = u32::try_from(value)
+                    .map_err(|_| "width-64 value cannot be a width-32 bitvector constant")?;
+                Ok(Bv::const32(value))
+            }
+            Self::Byte(byte) | Self::WideByte(byte) if byte.terms.is_empty() => {
+                Ok(Bv::const32(u32::from(byte.constant)))
+            }
+            Self::BitByte(byte) => byte
+                .constant_value()
+                .map(|value| Bv::const32(u32::from(value)))
+                .ok_or(INVALID_VALUE),
+            Self::Bits32(word) => word.constant_value().map(Bv::const32).ok_or(INVALID_VALUE),
+            _ => Err(INVALID_VALUE),
+        }
+    }
+
+    fn bitvector_add32(&self, rhs: &Self) -> Result<Self, &'static str> {
+        let lhs = self.bitvector32()?;
+        let rhs = rhs.bitvector32()?;
+        Ok(Self::BitVector(Box::new(Bv::add32(&lhs, &rhs)?)))
+    }
+
+    fn bitvector_shift_right(&self, count: &Self) -> Result<Self, &'static str> {
+        let shift = count.constant()? as u32;
+        let value = self.bitvector32()?;
+        Ok(Self::BitVector(Box::new(value.shr32(shift)?)))
     }
 
     fn bitwise_xor(&self, rhs: &Self) -> Result<Self, &'static str> {
@@ -561,6 +661,7 @@ impl Diagnostic {
                 Role::Copy
                     | Role::SubSpan
                     | Role::Sub4Span
+                    | Role::AvgSpan
                     | Role::Crc32Span
                     | Role::UpSpan
                     | Role::UpCommit
@@ -634,17 +735,31 @@ impl Memory {
         if let Value::Pointer(region, offset) = *addr {
             let allowed = match (role, write, region) {
                 (
-                    Role::Copy | Role::SubSpan | Role::Sub4Span | Role::Crc32Span | Role::UpSpan,
+                    Role::Copy
+                    | Role::SubSpan
+                    | Role::Sub4Span
+                    | Role::AvgSpan
+                    | Role::Crc32Span
+                    | Role::UpSpan,
                     true,
                     Region::Output,
                 ) => true,
                 (
-                    Role::Copy | Role::SubSpan | Role::Sub4Span | Role::Crc32Span | Role::UpSpan,
+                    Role::Copy
+                    | Role::SubSpan
+                    | Role::Sub4Span
+                    | Role::AvgSpan
+                    | Role::Crc32Span
+                    | Role::UpSpan,
                     false,
                     Region::Input,
                 ) => true,
-                (Role::SubSpan | Role::Sub4Span | Role::Crc32Span, false, Region::Output) => true,
-                (Role::UpSpan, false, Region::Previous) => true,
+                (
+                    Role::SubSpan | Role::Sub4Span | Role::AvgSpan | Role::Crc32Span,
+                    false,
+                    Region::Output,
+                ) => true,
+                (Role::AvgSpan | Role::UpSpan, false, Region::Previous) => true,
                 _ => false,
             };
             // CRC32 has a fixed four-byte little-endian output independent of
@@ -706,6 +821,7 @@ impl Memory {
             Region::Output => match self.output[index].clone() {
                 StoredByte::Affine(byte) => Value::Byte(byte),
                 StoredByte::Bits(bits) => Value::BitByte(bits),
+                StoredByte::BitVec(expression) => Value::BitVector(expression),
             },
         };
         Ok(value)
@@ -807,6 +923,7 @@ impl Memory {
             Role::Copy
                 | Role::SubSpan
                 | Role::Sub4Span
+                | Role::AvgSpan
                 | Role::Crc32Span
                 | Role::UpSpan
                 | Role::UpCommit
@@ -834,7 +951,7 @@ fn arguments(role: Role, len: usize) -> Vec<Value> {
             Pointer(Input, 0),
             Value::number(len as u64),
         ],
-        Role::UpSpan | Role::UpCommit => vec![
+        Role::AvgSpan | Role::UpSpan | Role::UpCommit => vec![
             Pointer(Output, 0),
             Pointer(Input, 0),
             Pointer(Previous, 0),
@@ -849,8 +966,7 @@ pub enum Program {
     Wasm(BTreeMap<Role, wasm::Code>),
 }
 
-#[derive(Debug, Clone, Eq, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case", tag = "relation")]
+#[derive(Debug, Clone, Eq, PartialEq)]
 pub enum Claim {
     Word {
         actual: Word,
@@ -863,6 +979,10 @@ pub enum Claim {
     BitByte {
         actual: BitByte,
         expected: BitByte,
+    },
+    BvByte {
+        actual: Bv,
+        expected: Bv,
     },
     HostEvent {
         actual: HostEvent,
@@ -878,6 +998,114 @@ pub enum Claim {
         lemma: crate::stream_proof::Lemma,
         case: u16,
     },
+}
+
+impl Serialize for Claim {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        macro_rules! equality {
+            ($relation:literal, $actual:expr, $expected:expr) => {{
+                let equal = $actual == $expected;
+                let mut state = serializer.serialize_struct("Claim", if equal { 3 } else { 4 })?;
+                state.serialize_field("relation", $relation)?;
+                state.serialize_field("actual", $actual)?;
+                if !equal {
+                    state.serialize_field("expected", $expected)?;
+                }
+                return state.end();
+            }};
+        }
+        match self {
+            Self::Word { actual, expected } => equality!("word", actual, expected),
+            Self::Byte { actual, expected } => equality!("byte", actual, expected),
+            Self::BitByte { actual, expected } => equality!("bit_byte", actual, expected),
+            Self::BvByte { actual, expected } => equality!("bv_byte", actual, expected),
+            Self::HostEvent { actual, expected } => equality!("host_event", actual, expected),
+            Self::VectorDispatch { blocks } => {
+                let mut state = serializer.serialize_struct("Claim", 2)?;
+                state.serialize_field("relation", "vector_dispatch")?;
+                state.serialize_field("blocks", blocks)?;
+                state.end()
+            }
+            Self::Callee { role } => {
+                let mut state = serializer.serialize_struct("Claim", 2)?;
+                state.serialize_field("relation", "callee")?;
+                state.serialize_field("role", role)?;
+                state.end()
+            }
+            Self::Transition { lemma, case } => {
+                let mut state = serializer.serialize_struct("Claim", 3)?;
+                state.serialize_field("relation", "transition")?;
+                state.serialize_field("lemma", lemma)?;
+                state.serialize_field("case", case)?;
+                state.end()
+            }
+        }
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "snake_case", tag = "relation", deny_unknown_fields)]
+enum ClaimWire {
+    Word {
+        actual: Word,
+        expected: Option<Word>,
+    },
+    Byte {
+        actual: Byte,
+        expected: Option<Byte>,
+    },
+    BitByte {
+        actual: BitByte,
+        expected: Option<BitByte>,
+    },
+    BvByte {
+        actual: Bv,
+        expected: Option<Bv>,
+    },
+    HostEvent {
+        actual: HostEvent,
+        expected: Option<HostEvent>,
+    },
+    VectorDispatch {
+        blocks: usize,
+    },
+    Callee {
+        role: Role,
+    },
+    Transition {
+        lemma: crate::stream_proof::Lemma,
+        case: u16,
+    },
+}
+
+impl<'de> Deserialize<'de> for Claim {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        Ok(match ClaimWire::deserialize(deserializer)? {
+            ClaimWire::Word { actual, expected } => Self::Word {
+                expected: expected.unwrap_or_else(|| actual.clone()),
+                actual,
+            },
+            ClaimWire::Byte { actual, expected } => Self::Byte {
+                expected: expected.unwrap_or_else(|| actual.clone()),
+                actual,
+            },
+            ClaimWire::BitByte { actual, expected } => Self::BitByte {
+                expected: expected.unwrap_or_else(|| actual.clone()),
+                actual,
+            },
+            ClaimWire::BvByte { actual, expected } => Self::BvByte {
+                expected: expected.unwrap_or_else(|| actual.clone()),
+                actual,
+            },
+            ClaimWire::HostEvent { actual, expected } => Self::HostEvent {
+                expected: expected.unwrap_or_else(|| actual.clone()),
+                actual,
+            },
+            ClaimWire::VectorDispatch { blocks } => Self::VectorDispatch { blocks },
+            ClaimWire::Callee { role } => Self::Callee { role },
+            ClaimWire::Transition { lemma, case } => Self::Transition { lemma, case },
+        })
+    }
 }
 
 #[derive(Debug, Clone, Eq, PartialEq, Serialize, Deserialize)]
@@ -906,7 +1134,7 @@ fn native_run(
     let mut memory = memory;
     let mut role = root;
     let mut pc = *code[&role].first_key_value().expect("validated entry").0;
-    let mut regs: [Value; 5] = std::array::from_fn(|_| Value::Unspecified);
+    let mut regs: [Value; 6] = std::array::from_fn(|_| Value::Unspecified);
     for (reg, input) in [Reg::D, Reg::S, Reg::N, Reg::C].into_iter().zip(arguments) {
         regs[reg as usize] = input;
     }
@@ -917,7 +1145,7 @@ fn native_run(
     // The SysV UpCommit entry has its caller's return address at rsp and an
     // exclusive stack frame below it. Only admitted push, pop and call use it.
     let mut continuation = None;
-    let mut call_result = [false; 5];
+    let mut call_result = [false; 6];
     let mut called_add = false;
     let mut saved = Vec::new();
     let (a, d, s, n) = (
@@ -949,6 +1177,7 @@ fn native_run(
                 | Inc(_)
                 | Dec(_)
                 | AddByte
+                | Add32(..)
                 | Call(_)
                 | VectorAdvance(_)
                 | And32Imm(..)
@@ -995,8 +1224,39 @@ fn native_run(
                 zero = regs[at].constant().ok().map(|value| value == 0);
             }
             Load => {
-                regs[a] = memory.load(&regs[s], 0, role, pc)?;
+                let value = memory.load(&regs[s], 0, role, pc)?;
+                regs[a] = if role == Role::AvgSpan {
+                    value.zero_extend_byte().map_err(unsupported)?
+                } else {
+                    value
+                };
                 call_result[a] = false;
+            }
+            LoadPreviousA => {
+                if role != Role::AvgSpan {
+                    return Err(unsupported(
+                        "previous-row zero-extension load outside avg_span",
+                    ));
+                }
+                let value = memory.load(&regs[n], 0, role, pc)?;
+                regs[a] = value.zero_extend_byte().map_err(unsupported)?;
+                call_result[a] = false;
+            }
+            LoadInputR8 => {
+                if role != Role::AvgSpan {
+                    return Err(unsupported("input zero-extension load outside avg_span"));
+                }
+                let value = memory.load(&regs[s], 0, role, pc)?;
+                regs[Reg::R8 as usize] = value.zero_extend_byte().map_err(unsupported)?;
+                call_result[Reg::R8 as usize] = false;
+            }
+            LoadOutputR8 => {
+                if role != Role::AvgSpan {
+                    return Err(unsupported("output zero-extension load outside avg_span"));
+                }
+                let value = memory.load(&regs[d], 0, role, pc)?;
+                regs[Reg::R8 as usize] = value.zero_extend_byte().map_err(unsupported)?;
+                call_result[Reg::R8 as usize] = false;
             }
             Store => memory.store(&regs[d], &regs[a], 0, role, pc)?,
             StoreDisp(displacement) => {
@@ -1023,13 +1283,19 @@ fn native_run(
                 zero = None;
             }
             Shr32(reg, shift) => {
-                if role != Role::Crc32Span {
-                    return Err(unsupported("bitwise shift outside crc32_span"));
+                if !matches!(role, Role::Crc32Span | Role::AvgSpan) {
+                    return Err(unsupported("bitwise shift outside crc32_span or avg_span"));
                 }
                 let index = reg as usize;
-                regs[index] = regs[index]
-                    .bitwise_shift_right(&Value::number(shift.into()))
-                    .map_err(unsupported)?;
+                regs[index] = if role == Role::AvgSpan {
+                    regs[index]
+                        .bitvector_shift_right(&Value::number(shift.into()))
+                        .map_err(unsupported)?
+                } else {
+                    regs[index]
+                        .bitwise_shift_right(&Value::number(shift.into()))
+                        .map_err(unsupported)?
+                };
                 call_result[index] = false;
                 zero = None;
             }
@@ -1049,6 +1315,15 @@ fn native_run(
                 let index = reg as usize;
                 regs[index] = regs[index].bitwise_not().map_err(unsupported)?;
                 call_result[index] = false;
+                zero = None;
+            }
+            Add32(to, from) => {
+                if role != Role::AvgSpan {
+                    return Err(unsupported("nonlinear 32-bit addition outside avg_span"));
+                }
+                let (to, from) = (to as usize, from as usize);
+                regs[to] = regs[to].bitvector_add32(&regs[from]).map_err(unsupported)?;
+                call_result[to] = false;
                 zero = None;
             }
             AddByte => {
@@ -1346,6 +1621,11 @@ fn wasm_run(
                     .flatten();
                 let v = if let Some(value) = replicated {
                     value
+                } else if root == Role::AvgSpan
+                    && matches!(insn.op, I32Add)
+                    && (matches!(lhs, Value::BitVector(_)) || matches!(rhs, Value::BitVector(_)))
+                {
+                    lhs.bitvector_add32(&rhs).map_err(unsupported)?
                 } else {
                     lhs.arithmetic(&rhs, matches!(insn.op, I32Sub | I64Sub), mask, len)
                         .map_err(unsupported)?
@@ -1353,18 +1633,27 @@ fn wasm_run(
                 stack.push(v);
             }
             I32And | I32Xor | I32ShrU => {
-                if root != Role::Crc32Span {
-                    return Err(unsupported("bitwise i32 operation outside crc32_span"));
+                if root == Role::AvgSpan && matches!(insn.op, I32ShrU) {
+                    let rhs = pop(&mut stack)?;
+                    let lhs = pop(&mut stack)?;
+                    let value = lhs.bitvector_shift_right(&rhs).map_err(unsupported)?;
+                    stack.push(value);
+                } else {
+                    if root != Role::Crc32Span {
+                        return Err(unsupported(
+                            "bitwise i32 operation outside crc32_span or avg_span",
+                        ));
+                    }
+                    let rhs = pop(&mut stack)?;
+                    let lhs = pop(&mut stack)?;
+                    let value = match insn.op {
+                        I32And => lhs.bitwise_and(&rhs),
+                        I32Xor => lhs.bitwise_xor(&rhs),
+                        _ => lhs.bitwise_shift_right(&rhs),
+                    }
+                    .map_err(unsupported)?;
+                    stack.push(value);
                 }
-                let rhs = pop(&mut stack)?;
-                let lhs = pop(&mut stack)?;
-                let value = match insn.op {
-                    I32And => lhs.bitwise_and(&rhs),
-                    I32Xor => lhs.bitwise_xor(&rhs),
-                    _ => lhs.bitwise_shift_right(&rhs),
-                }
-                .map_err(unsupported)?;
-                stack.push(value);
             }
             I32Eqz => {
                 let value = pop(&mut stack)?.constant().map_err(unsupported)?;
@@ -1372,7 +1661,12 @@ fn wasm_run(
             }
             Load8(disp) => {
                 let addr = pop(&mut stack)?;
-                stack.push(memory.load(&addr, disp, root, at)?);
+                let value = memory.load(&addr, disp, root, at)?;
+                stack.push(if root == Role::AvgSpan {
+                    value.zero_extend_byte().map_err(unsupported)?
+                } else {
+                    value
+                });
             }
             Store8(disp) => {
                 let value = pop(&mut stack)?;
@@ -1561,12 +1855,14 @@ impl Program {
                 code.contains_key(&Role::UpCommit)
                     || code.contains_key(&Role::SubSpan)
                     || code.contains_key(&Role::Sub4Span)
+                    || code.contains_key(&Role::AvgSpan)
                     || code.contains_key(&Role::Crc32Span)
             }
             Self::Wasm(code) => {
                 code.contains_key(&Role::UpCommit)
                     || code.contains_key(&Role::SubSpan)
                     || code.contains_key(&Role::Sub4Span)
+                    || code.contains_key(&Role::AvgSpan)
                     || code.contains_key(&Role::Crc32Span)
             }
         };
@@ -1631,6 +1927,36 @@ impl Program {
                     offset: value.offset,
                     length: Some(len),
                     claim,
+                });
+            }
+            return Ok((value, result));
+        }
+        if role == Role::AvgSpan {
+            // PNG Average bpp=1 is a physical 64-byte model like Sub. Prefix
+            // bytes use the nonlinear width-32-before-truncation recurrence;
+            // the suffix remains the initial physical output byte.
+            for at in 0..CAP {
+                let expected = if at < len {
+                    crate::bits::png_average_output(at)
+                } else {
+                    Bv::atom8(Region::Output, at)
+                };
+                let actual = value.memory.output[at].bitvector().map_err(|error| {
+                    Diagnostic::machine(
+                        Status::Unsupported,
+                        "bitvector-value",
+                        role,
+                        value.offset,
+                        len,
+                        error,
+                    )
+                })?;
+                result.push(Obligation {
+                    id: format!("{}.length-{len}.bv-byte-{at}", role.name()),
+                    entry: role,
+                    offset: value.offset,
+                    length: Some(len),
+                    claim: Claim::BvByte { actual, expected },
                 });
             }
             return Ok((value, result));
@@ -1802,6 +2128,7 @@ impl Program {
             Role::UpSpan,
             Role::SubSpan,
             Role::Sub4Span,
+            Role::AvgSpan,
             Role::Crc32Span,
             Role::UpCommit,
         ] {
@@ -1920,6 +2247,17 @@ impl Program {
                 require(*len % SUB4_BPP == 0, "sub4 length must be a multiple of 4")?;
                 shape(*len, &[source, prior_output])?;
                 concrete(Role::Sub4Span, *len, source, &[], prior_output)
+                    .map(|value| json!({"output":stored_bytes(&value.memory.output[..cap])}))
+            }
+            Input::Avg {
+                len,
+                source,
+                previous,
+                prior_output,
+            } => {
+                require(cap == CAP, "Average model requires the 64-byte profile")?;
+                shape(*len, &[source, previous, prior_output])?;
+                concrete(Role::AvgSpan, *len, source, previous, prior_output)
                     .map(|value| json!({"output":stored_bytes(&value.memory.output[..cap])}))
             }
             Input::Crc32 {

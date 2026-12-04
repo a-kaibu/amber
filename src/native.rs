@@ -17,6 +17,7 @@ pub enum Reg {
     S,
     N,
     C,
+    R8,
 }
 
 #[derive(Debug, Copy, Clone, Eq, PartialEq)]
@@ -58,9 +59,13 @@ pub enum Op {
     Inc(Reg),
     Dec(Reg),
     Load,
+    LoadPreviousA,
+    LoadInputR8,
+    LoadOutputR8,
     Store,
     StoreDisp(u8),
     AddByte,
+    Add32(Reg, Reg),
     And32Imm(Reg, u32),
     Neg32(Reg),
     Shr32(Reg, u8),
@@ -161,13 +166,18 @@ fn decode(bytes: &[u8], start: usize, end: usize, role: Role, sse2: bool) -> Ans
             [0x48, 0xff, 0xca, ..] => (Op::Dec(Reg::N), 3),
             [0x48, 0xff, 0xc9, ..] => (Op::Dec(Reg::C), 3),
             [0x0f, 0xb6, 0x06, ..] => (Op::Load, 3),
+            [0x0f, 0xb6, 0x02, ..] if role == Role::AvgSpan => (Op::LoadPreviousA, 3),
+            [0x44, 0x0f, 0xb6, 0x06, ..] if role == Role::AvgSpan => (Op::LoadInputR8, 4),
+            [0x44, 0x0f, 0xb6, 0x07, ..] if role == Role::AvgSpan => (Op::LoadOutputR8, 4),
             [0x88, 0x07, ..] => (Op::Store, 2),
             [0x88, 0x47, displacement, ..]
-                if role == Role::Crc32Span && (1..=3).contains(displacement) =>
+                if (role == Role::Crc32Span && (1..=3).contains(displacement))
+                    || (role == Role::AvgSpan && *displacement == 1) =>
             {
                 (Op::StoreDisp(*displacement), 3)
             }
             [0x02, 0x02, ..] => (Op::AddByte, 2),
+            [0x44, 0x01, 0xc0, ..] if role == Role::AvgSpan => (Op::Add32(Reg::A, Reg::R8), 3),
             [0x83, 0xe1, mask, ..] if role == Role::Crc32Span => {
                 (Op::And32Imm(Reg::C, u32::from(*mask)), 3)
             }
@@ -176,7 +186,9 @@ fn decode(bytes: &[u8], start: usize, end: usize, role: Role, sse2: bool) -> Ans
                 6,
             ),
             [0xf7, 0xd9, ..] if role == Role::Crc32Span => (Op::Neg32(Reg::C), 2),
-            [0xd1, 0xe8, ..] if role == Role::Crc32Span => (Op::Shr32(Reg::A, 1), 2),
+            [0xd1, 0xe8, ..] if matches!(role, Role::Crc32Span | Role::AvgSpan) => {
+                (Op::Shr32(Reg::A, 1), 2)
+            }
             [0xc1, 0xe8, shift, ..] if role == Role::Crc32Span => (Op::Shr32(Reg::A, *shift), 3),
             [0x31, 0xc8, ..] if role == Role::Crc32Span => (Op::Xor32(Reg::A, Reg::C), 2),
             [0xf7, 0xd0, ..] if role == Role::Crc32Span => (Op::Not32(Reg::A), 2),
@@ -347,14 +359,20 @@ fn instruction(text: &str, role: Role, sse2: bool) -> Answer<Encoded<'_>> {
         "dec rdx" => &[0x48, 0xff, 0xca],
         "dec rcx" => &[0x48, 0xff, 0xc9],
         "movzx eax, byte [rsi]" => &[0x0f, 0xb6, 0x06],
+        "movzx eax, byte [rdx]" if role == Role::AvgSpan => &[0x0f, 0xb6, 0x02],
+        "movzx r8d, byte [rsi]" if role == Role::AvgSpan => &[0x44, 0x0f, 0xb6, 0x06],
+        "movzx r8d, byte [rdi]" if role == Role::AvgSpan => &[0x44, 0x0f, 0xb6, 0x07],
         "mov byte [rdi], al" => &[0x88, 0x07],
         "add al, byte [rdx]" => &[0x02, 0x02],
+        "add eax, r8d" if role == Role::AvgSpan => &[0x44, 0x01, 0xc0],
         "and ecx, 1" if role == Role::Crc32Span => &[0x83, 0xe1, 0x01],
         "neg ecx" if role == Role::Crc32Span => &[0xf7, 0xd9],
-        "shr eax, 1" if role == Role::Crc32Span => &[0xd1, 0xe8],
+        "shr eax, 1" if matches!(role, Role::Crc32Span | Role::AvgSpan) => &[0xd1, 0xe8],
         "xor eax, ecx" if role == Role::Crc32Span => &[0x31, 0xc8],
         "not eax" if role == Role::Crc32Span => &[0xf7, 0xd0],
-        "mov byte [rdi+1], al" if role == Role::Crc32Span => &[0x88, 0x47, 0x01],
+        "mov byte [rdi+1], al" if matches!(role, Role::Crc32Span | Role::AvgSpan) => {
+            &[0x88, 0x47, 0x01]
+        }
         "mov byte [rdi+2], al" if role == Role::Crc32Span => &[0x88, 0x47, 0x02],
         "mov byte [rdi+3], al" if role == Role::Crc32Span => &[0x88, 0x47, 0x03],
         "push rcx" => &[0x51],

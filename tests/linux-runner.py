@@ -31,6 +31,11 @@ sub4 = (
     if "sub4_span" in layout
     else None
 )
+avg = (
+    C.CFUNCTYPE(None, C.c_void_p, C.c_void_p, C.c_void_p, C.c_uint64)(address + layout["avg_span"][0])
+    if "avg_span" in layout
+    else None
+)
 crc32 = (
     C.CFUNCTYPE(None, C.c_void_p, C.c_void_p, C.c_uint64)(address + layout["crc32_span"][0])
     if "crc32_span" in layout
@@ -65,6 +70,7 @@ def run_buffer(case):
     is_up = case["input"] == "up"
     is_sub4 = case["input"] == "sub4"
     is_crc32 = case["input"] == "crc32"
+    is_avg = case["input"] == "avg"
     is_sub = case["input"] == "sub" or is_sub4
     source = case["filtered"] if is_up else case["source"]
     output = case["prior_output"]
@@ -88,11 +94,18 @@ def run_buffer(case):
             if n == 0:
                 fn(None, None, None, n)
             result = {"previous": restored(prev, prev_width, previous)}
-        elif is_sub:
-            fn = sub4 if is_sub4 else sub
-            fn(dst, src, n)
-            if n == 0:
-                fn(None, None, n)
+        elif is_sub or is_avg:
+            if is_avg:
+                previous = case["previous"]
+                prev, _ = reserve("prev", previous, False)
+                avg(dst, src, prev, n)
+                if n == 0:
+                    avg(None, None, None, n)
+            else:
+                fn = sub4 if is_sub4 else sub
+                fn(dst, src, n)
+                if n == 0:
+                    fn(None, None, n)
             result = {}
         elif is_crc32:
             crc32(dst, src, n)

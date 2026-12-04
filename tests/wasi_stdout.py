@@ -133,8 +133,8 @@ def positive(tool, prover, node, work):
     assert guarantees["max_buffer"] == 0 and guarantees["representation"] is None
 
     record = json.loads(proof.read_bytes())
-    assert record["schema"] == "amber-machine-proof-v7"
-    assert record["evidence_format"] == "amber-machine-evidence-v7"
+    assert record["schema"] == "amber-machine-proof-v8"
+    assert record["evidence_format"] == "amber-machine-evidence-v8"
     assert len(record["obligations"]) == 1
     step = record["obligations"][0]
     assert step["obligation"] == "wasi_start.stdout-fixed-request"
@@ -209,7 +209,7 @@ def negatives(tool, prover, node, work, artifact, layout, proof):
         assert diagnostic["obligation"] == "wasi_start.stdout-fixed-request"
         replay_path = Path(outcome["detail"]["replay"])
         replay_record = json.loads(replay_path.read_bytes())
-        assert replay_record["schema"] == "amber-machine-replay-v4"
+        assert replay_record["schema"] == "amber-machine-replay-v5"
         assert replay_record["input"] == {"input": "wasi_stdout"}
         replay = cli(tool, "replay", mutant, layout, LOCK, replay_path)
         assert replay["proof"] == "refuted" and replay["detail"] == {

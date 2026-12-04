@@ -7,7 +7,7 @@
 - 即値の `mov edi`、`mov esi`、`mov eax` はそれぞれ `bf`、`be`、`b8` にリトルエンディアンの imm32 が続く。32ビット書込みは上位32ビットをゼロにする。
 - `jz`、`jnz` は `74`、`75` と符号付き rel8。SSE2 行処理には `jb` の `72` と `jmp` の `eb` が加わる。CRC32 エントリーでは `jz near` と `jnz near` の `0f 84/0f 85` rel32 だけを証明意味に使う。Up ストリームの near 分岐は `0f 84`、`0f 85`、`0f 87`、`0f 82`、`e9` とリトルエンディアンの rel32。`call` は `e8 rel32`。すべての変位の基準は直後の命令。
 - P2 ストリームの正準 relocatable fragment では、役割間 `call` を未解決の `e8 00 00 00 00` で置く。`.rela.amber.up` の各 `R_X86_64_PC32` は opcode ではなく imm32 フィールドを指し、addend は -4 固定、合成式は `S + A - P`。object の `@` 注記はこのゼロ imm32 を含む5バイトに一致しなければならない。最終 monolithic 符号化では従来どおり解決済み変位に適用する。
-- `movzx` はバイトをゼロ拡張し、`al` のモデルは他のビットが既知の経路を要求する。比較・分岐には ZF と符号なし大小の条件を使う。フラグが未定義の経路は拒否する。
+- `movzx` はバイトをゼロ拡張し、`al` のモデルは他のビットが既知の経路を要求する。PNG Average の狭い入口では、32ビットのゼロ拡張値に対して加算・論理右シフトを行い、バイトstoreで初めて下位8ビットへ切り詰める。比較・分岐には ZF と符号なし大小の条件を使う。フラグが未定義の経路は拒否する。
 - `movdqu` の16バイト領域にはアラインメントを要求しない。`paddb` と `psubb` は各レーンを独立した mod 256 で計算する。スタック、入力、出力、状態の各領域は契約で分離する。
 
 | 命令の表記 | バイト列 |
@@ -28,6 +28,12 @@
 | `movzx eax, byte [rsi]` | `0f b6 06` |
 | `mov byte [rdi], al` | `88 07` |
 | `add al, byte [rdx]` | `02 02` |
+| `movzx eax, byte [rdx]` (`avg_span` のみ) | `0f b6 02` |
+| `movzx r8d, byte [rsi]` (`avg_span` のみ) | `44 0f b6 06` |
+| `movzx r8d, byte [rdi]` (`avg_span` のみ) | `44 0f b6 07` |
+| `shr eax, 1` (`avg_span` / `crc32_span`) | `d1 e8` |
+| `add eax, r8d` (`avg_span` のみ) | `44 01 c0` |
+| `mov byte [rdi+1], al` (`avg_span` / `crc32_span`) | `88 47 01` |
 | `push rcx` | `51` |
 | `push rdx` | `52` |
 | `push rsi` | `56` |
@@ -122,6 +128,10 @@
 | `add eax, 16` | `83 c0 10` |
 | `add ebx, 16` | `83 c3 10` |
 
+### PNG Average bpp=1 の狭い32ビット符号化
+
+`avg_span(output, input, previous, len)` は SysV の `rdi,rsi,rdx,rcx` に Up と同じ4引数を取る。r8 は引数を壊さない一時レジスタとしてだけ使い、`movzx eax, byte [rdx]` が前行バイト、`movzx r8d, byte [rdi]` が初期化済みの左出力バイト、`movzx r8d, byte [rsi]` が現在行入力バイトを32ビットへゼロ拡張する。`add eax, r8d` と `shr eax, 1` は `(left+previous)/2` を width-32 で計算し、入力加算後も `mov byte [rdi+1], al` だけが低8ビットへ切り詰める。ループ中の `rdi` は左出力バイトを指し、store displacement 1 が現在出力である。u8 で先に加算してからシフトする形、符号拡張 load、shift-left、非定数シフトは対象外である。証拠v8の非線形 bitvector DAG は、ゼロ拡張、add32、1ビット論理右シフト、trunc8、定数と8ビット memory atom だけを持つ。構造一致は健全だが incomplete であり、結合律や carry 分解の同値変形は証明しない。
+
 ### CRC32 の狭い32ビット符号化
 
 これらは `crc32_span` だけで検査する。32ビット書込みが上位32ビットをゼロにするx86-64の通常意味を使い、xor、定数マスク、論理シフト、ゼロ/1マスクのnegによる複製だけをGF(2)線形としてモデルする。変数依存どうしのANDや一般のnegは対応外である。
@@ -161,7 +171,7 @@
 | locals | `20` get、`21` set、`22` tee と u32 LEB |
 | 定数 | `41` i32、`42` i64 と正規符号付き LEB |
 | 比較 | `45` i32.eqz、`46` i32.eq、`4b` i32.gt_u、`51` i64.eq、`56` i64.gt_u |
-| 算術・ビット | `6a/6b/6c` i32 add/sub/mul、`72` i32.or、`7c/7d/7e/80` i64 add/sub/mul/div_u、`ad` i64.extend_i32_u。`crc32_span` では `71` i32.and、`73` i32.xor、`76` i32.shr_u を追加し、ANDは定数マスク側が必要、subによる複製はゼロ/1入力に限定する |
+| 算術・ビット | `6a/6b/6c` i32 add/sub/mul、`72` i32.or、`7c/7d/7e/80` i64 add/sub/mul/div_u、`ad` i64.extend_i32_u。`avg_span` では `76` i32.shr_u を定数カウントに限ってモデルし、1ビットシフトの繰返しとして表す。`crc32_span` では `71` i32.and、`73` i32.xor、`76` i32.shr_u を追加し、ANDは定数マスク側が必要、subによる複製はゼロ/1入力に限定する |
 | メモリ | `2d` load8_u、`3a` store8、`29` i64.load、`37` i64.store。align 0 と u32 LEB offset |
 | 制御 | `03 40` loop、`04 40` if、`0d` br_if と u32 LEB depth、`0b` end、`0f` return、`01` nop |
 | 呼出し | `10` と u32 LEB 関数インデックス |

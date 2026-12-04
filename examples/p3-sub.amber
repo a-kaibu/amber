@@ -3,6 +3,7 @@ contract add.u64.v1 = wrapping-add-u64
 contract copy.bytes64.v1 = copy-disjoint-0-to-64
 contract sub.span.v1 = sub-reconstruct-0-to-64
 contract sub4.span.v1 = sub4-reconstruct-0-to-64-multiple-4
+contract avg.span.v1 = avg-reconstruct-bpp1-previous-row-0-to-64
 contract crc32.span.v1 = crc32-ieee-reflected-le4-preserve-suffix-0-to-64
 require_target x86-64-linux
 require_target wasm32-core
@@ -99,6 +100,36 @@ done:
   ret
 }
 
+
+
+implementation x86-64-linux avg_span implements avg.span.v1 {
+  test rcx, rcx
+  jz done
+  movzx eax, byte [rdx] @ 0fb602
+  shr eax, 1 @ d1e8
+  movzx r8d, byte [rsi] @ 440fb606
+  add eax, r8d @ 4401c0
+  mov byte [rdi], al
+  inc rsi
+  inc rdx
+  dec rcx
+  jz done
+again:
+  movzx eax, byte [rdx] @ 0fb602
+  movzx r8d, byte [rdi] @ 440fb607
+  add eax, r8d @ 4401c0
+  shr eax, 1 @ d1e8
+  movzx r8d, byte [rsi] @ 440fb606
+  add eax, r8d @ 4401c0
+  mov byte [rdi+1], al @ 884701
+  inc rsi
+  inc rdx
+  inc rdi
+  dec rcx
+  jnz again
+done:
+  ret
+}
 
 implementation x86-64-linux crc32_span implements crc32.span.v1 {
   mov eax, 4294967295
@@ -343,6 +374,74 @@ implementation wasm32-core sub4_span implements sub4.span.v1 {
     i32.const 1
     i32.sub
     local.tee 2
+    br_if 0
+  end
+  end
+}
+
+
+implementation wasm32-core avg_span implements avg.span.v1 {
+  local.get 3
+  i32.eqz
+  if
+    return
+  end
+  local.get 0
+  local.get 2
+  i32.load8_u 0
+  i32.const 1
+  i32.shr_u
+  local.get 1
+  i32.load8_u 0
+  i32.add
+  i32.store8 0
+  local.get 1
+  i32.const 1
+  i32.add
+  local.set 1
+  local.get 2
+  i32.const 1
+  i32.add
+  local.set 2
+  local.get 3
+  i32.const 1
+  i32.sub
+  local.tee 3
+  i32.eqz
+  if
+    return
+  end
+  loop
+    local.get 0
+    i32.const 1
+    i32.add
+    local.get 2
+    i32.load8_u 0
+    local.get 0
+    i32.load8_u 0
+    i32.add
+    i32.const 1
+    i32.shr_u
+    local.get 1
+    i32.load8_u 0
+    i32.add
+    i32.store8 0
+    local.get 0
+    i32.const 1
+    i32.add
+    local.set 0
+    local.get 1
+    i32.const 1
+    i32.add
+    local.set 1
+    local.get 2
+    i32.const 1
+    i32.add
+    local.set 2
+    local.get 3
+    i32.const 1
+    i32.sub
+    local.tee 3
     br_if 0
   end
   end

@@ -24,8 +24,8 @@ use std::{
 };
 
 const LAYOUT_SCHEMA: &str = "amber-machine-layout-v1";
-const PROOF_SCHEMA: &str = "amber-machine-proof-v7";
-const REPLAY_SCHEMA: &str = "amber-machine-replay-v4";
+const PROOF_SCHEMA: &str = "amber-machine-proof-v8";
+const REPLAY_SCHEMA: &str = "amber-machine-replay-v5";
 
 #[derive(Debug, Clone, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -72,6 +72,8 @@ struct Expect {
     sub_span: Option<String>,
     #[serde(default)]
     sub4_span: Option<String>,
+    #[serde(default)]
+    avg_span: Option<String>,
     #[serde(default)]
     crc32_span: Option<String>,
     #[serde(default)]
@@ -220,6 +222,7 @@ fn expect(bytes: &[u8]) -> Answer<Expect> {
             && lock.up_commit.as_deref() == has_up.then_some(COMMIT)
             && lock.sub_span.as_deref() == (lock.stage == Stage::P3Sub).then_some(SUB_SPAN)
             && lock.sub4_span.as_deref() == (lock.stage == Stage::P3Sub).then_some(SUB4_SPAN)
+            && lock.avg_span.as_deref() == (lock.stage == Stage::P3Sub).then_some(AVG_SPAN)
             && lock.crc32_span.as_deref() == (lock.stage == Stage::P3Sub).then_some(CRC32_SPAN)
             && lock.sub4_len_multiple == (lock.stage == Stage::P3Sub).then_some(SUB4_BPP)
             && stream_valid
@@ -728,6 +731,12 @@ fn verify(
                     Some(Role::Sub4Span) => d.length.map(|len| Input::Sub4 {
                         len,
                         source: vec![0; CAP],
+                        prior_output: vec![0; CAP],
+                    }),
+                    Some(Role::AvgSpan) => d.length.map(|len| Input::Avg {
+                        len,
+                        source: vec![0; CAP],
+                        previous: vec![0; CAP],
                         prior_output: vec![0; CAP],
                     }),
                     Some(Role::Crc32Span) => d.length.map(|len| Input::Crc32 {

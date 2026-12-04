@@ -3,7 +3,7 @@ import { readFileSync } from "node:fs";
 const [file, corpus] = process.argv.slice(2);
 const { cases } = JSON.parse(readFileSync(corpus, "utf8"));
 const instance = await WebAssembly.instantiate(readFileSync(file), {});
-const { add, copy, memory, sub_span, sub4_span, crc32_span, up_span, up_commit } = instance.instance.exports;
+const { add, copy, memory, sub_span, sub4_span, avg_span, crc32_span, up_span, up_commit } = instance.instance.exports;
 const result = [];
 for (const c of cases) {
   if (c.input === "add") {
@@ -15,6 +15,7 @@ for (const c of cases) {
   const isUp = c.input === "up";
   const isSub4 = c.input === "sub4";
   const isCrc32 = c.input === "crc32";
+  const isAvg = c.input === "avg";
   const isSub = c.input === "sub" || isSub4;
   const source = isUp ? c.filtered : c.source;
   function initialize(address, values) {
@@ -26,7 +27,7 @@ for (const c of cases) {
   }
   initialize(c.src, source);
   initialize(c.dst, c.prior_output);
-  if (isUp) initialize(c.prev, c.previous);
+  if (isUp || isAvg) initialize(c.prev, c.previous);
   const expectedMemory = mem.slice();
   let prefix;
   if (isUp) {
@@ -43,6 +44,12 @@ for (const c of cases) {
     prefix = source.slice(0, c.len).map((byte) => {
       total = (total + byte) & 255;
       return total;
+    });
+  } else if (isAvg) {
+    let left = 0;
+    prefix = source.slice(0, c.len).map((byte, index) => {
+      left = (byte + Math.floor((left + c.previous[index]) / 2)) & 255;
+      return left;
     });
   } else if (isCrc32) {
     let crc = 0xffffffff;
@@ -63,10 +70,15 @@ for (const c of cases) {
     const fn = c.commit ? up_commit : up_span;
     fn(c.dst, c.src, c.prev, c.len);
     if (c.len === 0) fn(-1, -1, -1, 0);
-  } else if (isSub) {
-    const fn = isSub4 ? sub4_span : sub_span;
-    fn(c.dst, c.src, c.len);
-    if (c.len === 0) fn(-1, -1, 0);
+  } else if (isSub || isAvg) {
+    const fn = isSub4 ? sub4_span : (isAvg ? avg_span : sub_span);
+    if (isAvg) {
+      fn(c.dst, c.src, c.prev, c.len);
+      if (c.len === 0) fn(-1, -1, -1, 0);
+    } else {
+      fn(c.dst, c.src, c.len);
+      if (c.len === 0) fn(-1, -1, 0);
+    }
   } else if (isCrc32) {
     crc32_span(c.dst, c.src, c.len);
   } else {

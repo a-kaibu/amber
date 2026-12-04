@@ -9,6 +9,7 @@ pub const COPY64: &str = "copy.bytes64.v1";
 pub const SPAN: &str = "up.span.v1";
 pub const SUB_SPAN: &str = "sub.span.v1";
 pub const SUB4_SPAN: &str = "sub4.span.v1";
+pub const AVG_SPAN: &str = "avg.span.v1";
 pub const CRC32_SPAN: &str = "crc32.span.v1";
 pub const CRC32_OUTPUT_BYTES: usize = 4;
 pub const SUB4_BPP: usize = 4;
@@ -119,7 +120,12 @@ impl Stage {
             roles.extend([Role::UpSpan, Role::UpCommit]);
         }
         if self == Self::P3Sub {
-            roles.extend([Role::SubSpan, Role::Sub4Span, Role::Crc32Span]);
+            roles.extend([
+                Role::SubSpan,
+                Role::Sub4Span,
+                Role::AvgSpan,
+                Role::Crc32Span,
+            ]);
         }
         if self.has_stream() {
             roles.extend([
@@ -166,6 +172,7 @@ pub enum Role {
     Copy,
     SubSpan,
     Sub4Span,
+    AvgSpan,
     Crc32Span,
     UpSpan,
     UpCommit,
@@ -184,6 +191,7 @@ impl Role {
             "copy" => Ok(Self::Copy),
             "sub_span" => Ok(Self::SubSpan),
             "sub4_span" => Ok(Self::Sub4Span),
+            "avg_span" => Ok(Self::AvgSpan),
             "crc32_span" => Ok(Self::Crc32Span),
             "up_span" => Ok(Self::UpSpan),
             "up_requirements" => Ok(Self::UpRequirements),
@@ -202,6 +210,7 @@ impl Role {
             Self::Copy => Some(stage.copy_contract()),
             Self::SubSpan => Some(SUB_SPAN),
             Self::Sub4Span => Some(SUB4_SPAN),
+            Self::AvgSpan => Some(AVG_SPAN),
             Self::Crc32Span => Some(CRC32_SPAN),
             Self::UpSpan => Some(SPAN),
             Self::UpRequirements => Some(UP_REQUIREMENTS),
@@ -225,6 +234,7 @@ impl Role {
             Self::Copy => "copy",
             Self::SubSpan => "sub_span",
             Self::Sub4Span => "sub4_span",
+            Self::AvgSpan => "avg_span",
             Self::Crc32Span => "crc32_span",
             Self::UpSpan => "up_span",
             Self::UpRequirements => "up_requirements",
@@ -312,15 +322,15 @@ pub fn machine_profiles(stage: Stage) -> Vec<(Target, &'static str, &'static str
         Stage::P3Sub => vec![
             (
                 Target::Native,
-                "amd64-p3-sub-v3",
+                "amd64-p3-sub-v5",
                 "sysv-amd64-linux-entry-v1",
                 "elf64-fixed-rx-v1",
             ),
             (
                 Target::Wasm,
-                "wasm-core-p3-sub-v3",
-                "wasm32-p3-sub-signatures-v3",
-                "wasm-module-p3-sub-v3",
+                "wasm-core-p3-sub-v5",
+                "wasm32-p3-sub-signatures-v5",
+                "wasm-module-p3-sub-v5",
             ),
         ],
         Stage::WasiStdout => vec![(
