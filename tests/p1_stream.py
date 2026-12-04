@@ -300,6 +300,18 @@ def negatives(tool, prover, work, source, p1_release, policy_path, simd):
     assert "invalid proof step" in result["diagnostic"]["message"]
     results["N06-transition-substituted"] = result["diagnostic"]
 
+    native_file = work / "up-stream.elf"
+    native_layout = sidecar(native_file, ".layout.json")
+    native_proof = sidecar(native_file, ".proof.json")
+    bad_native_proof = work / "N06-native-transition.proof.json"
+    document = json.loads(native_proof.read_bytes())
+    step = next(v for v in document["obligations"] if v["rule"]["rule"] == "checked_native_transition")
+    step["rule"]["case"] = 100
+    frozen(bad_native_proof, document)
+    result = cli(tool, "audit", native_file, native_layout, policy_path, bad_native_proof, code=1)
+    assert "invalid proof step" in result["diagnostic"]["message"]
+    results["N06-native-transition-substituted"] = result["diagnostic"]
+
     if p1_release:
         trace_path = sidecar(file, ".engine.trace.json")
         original = trace_path.read_bytes()
