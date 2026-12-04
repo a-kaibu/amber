@@ -820,15 +820,21 @@ fn verify(
                         commit: role == Role::UpCommit,
                     }),
                     Some(Role::Start) => Some(Input::ProcessEntry),
-                    Some(Role::WasiStart) => Some(Input::WasiStdout {
-                        errno: wasi::Errno::ZERO,
-                    }),
+                    Some(Role::WasiStart) => None,
                     _ => None,
                 };
-                if let Some(input) = input
-                    && matches!(c.program.model_input(&input, fuel), Ok(Err(ref actual)) if *actual == d)
-                {
-                    return record(c, output, d, input, fuel, signer);
+                let inputs: Vec<Input> = if d.entry == Some(Role::WasiStart) {
+                    wasi::Errno::all()
+                        .map(|errno| Input::WasiStdout { errno })
+                        .collect()
+                } else {
+                    input.into_iter().collect()
+                };
+                for input in inputs {
+                    if matches!(c.program.model_input(&input, fuel), Ok(Err(ref actual)) if *actual == d)
+                    {
+                        return record(c, output, d, input, fuel, signer);
+                    }
                 }
             }
             return Ok(Report::failure(d));

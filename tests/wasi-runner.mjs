@@ -160,6 +160,9 @@ async function run() {
     trapMessage = error.message;
   }
   const after = new Uint8Array(memory.buffer);
+  if (before.byteLength !== after.byteLength) {
+    fail("linear memory size changed during the fixed WASI stdout profile");
+  }
   if (events.length !== 1) fail(`expected exactly one fd_write event, saw ${events.length}`);
 
   const expectedTermination = errno === 0 ? "return" : "trap";
