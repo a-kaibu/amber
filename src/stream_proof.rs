@@ -18,6 +18,126 @@ pub enum Lemma {
     StepRank,
 }
 
+fn loop_exit_mask(mask: u16) -> bool {
+    mask & ((1u16 << 0) | (1u16 << 3) | (1u16 << 4)) != 0
+}
+
+fn structural_lemma(role: Role, loop_body: bool, mask: u16) -> Lemma {
+    match role {
+        Role::UpRequirements => Lemma::Requirements,
+        Role::UpInit => Lemma::InitCases,
+        Role::UpReset => Lemma::ResetEstablishes,
+        Role::UpStep if !loop_body => Lemma::StepEntry,
+        Role::UpStep if loop_exit_mask(mask) => Lemma::StepExit,
+        Role::UpStep => Lemma::StepBackedge,
+        _ => unreachable!("stream role"),
+    }
+}
+
+#[derive(Debug, Copy, Clone, Eq, PartialEq)]
+enum GoalShape {
+    Transition { loop_body: bool, vector: bool },
+    Rank,
+}
+
+/// Structural identity of one stream proof obligation. The role, lemma and
+/// case bits are determined by the stream contract and by static artifact
+/// shape before any symbolic execution or proof search starts.
+#[derive(Debug, Copy, Clone, Eq, PartialEq)]
+pub struct StreamGoal {
+    role: Role,
+    lemma: Lemma,
+    case: u16,
+    shape: GoalShape,
+}
+
+impl StreamGoal {
+    fn transition(role: Role, loop_body: bool, vector: bool, case: u16) -> Self {
+        Self {
+            role,
+            lemma: structural_lemma(role, loop_body, case),
+            case,
+            shape: GoalShape::Transition { loop_body, vector },
+        }
+    }
+
+    fn rank() -> Self {
+        Self {
+            role: Role::UpStep,
+            lemma: Lemma::StepRank,
+            case: 0,
+            shape: GoalShape::Rank,
+        }
+    }
+
+    fn execution_case(self) -> Option<Case> {
+        let GoalShape::Transition { loop_body, vector } = self.shape else {
+            return None;
+        };
+        Some(Case {
+            mask: self.case,
+            role: self.role,
+            loop_body,
+            vector,
+        })
+    }
+
+    pub fn role(&self) -> Role {
+        self.role
+    }
+
+    pub fn lemma(&self) -> Lemma {
+        self.lemma
+    }
+
+    pub fn case(&self) -> u16 {
+        self.case
+    }
+
+    pub fn obligation_id(&self) -> String {
+        format!("{}.{:?}.{}", self.role.name(), self.lemma, self.case)
+    }
+
+    /// Length of the up_commit contract required by a structural backedge.
+    /// This length follows from the case bits; only the call-site offset is a
+    /// path fact observed while checking the transition.
+    pub fn callee_length(&self) -> Option<usize> {
+        let case = self.execution_case()?;
+        (self.lemma == Lemma::StepBackedge).then(|| case.span() as usize)
+    }
+}
+
+/// Static control-flow shape needed to interpret the structural goals. For
+/// Wasm `header_pc` is an instruction index; for native code it is a byte
+/// offset. It is never represented as an evidence offset directly.
+#[derive(Debug, Copy, Clone)]
+struct StreamEntry {
+    header_pc: Option<usize>,
+    entry_offset: usize,
+}
+
+/// Complete structural stream-goal inventory for one decoded artifact.
+/// Construction scans decoded control flow but does not run a machine path,
+/// evaluate a recurrence, or search for a proof.
+#[derive(Debug, Clone)]
+pub struct StreamGoalEnumeration {
+    entries: BTreeMap<Role, StreamEntry>,
+    goals: Vec<StreamGoal>,
+}
+
+impl StreamGoalEnumeration {
+    fn empty() -> Self {
+        Self {
+            entries: BTreeMap::new(),
+            goals: Vec::new(),
+        }
+    }
+
+    pub fn goals(&self) -> &[StreamGoal] {
+        &self.goals
+    }
+}
+
 #[derive(Debug, Copy, Clone, Eq, PartialEq)]
 enum Var {
     Width,
@@ -102,6 +222,10 @@ struct Case {
 impl Case {
     fn bit(self, index: usize) -> bool {
         self.mask & (1 << index) != 0
+    }
+
+    fn lemma(self) -> Lemma {
+        structural_lemma(self.role, self.loop_body, self.mask)
     }
 
     fn span(self) -> i8 {
@@ -189,7 +313,7 @@ impl Case {
 #[derive(Debug, Clone, Eq, PartialEq)]
 struct Effect {
     writes: BTreeMap<(usize, usize), Term>,
-    call: Option<(usize, usize)>,
+    call: Option<usize>,
 }
 impl Effect {
     fn empty() -> Self {
@@ -250,7 +374,7 @@ impl Effect {
         // The independently proved callee writes exactly output[k] and previous[col],
         // initializing output[k] with their shared restored byte. No stream field
         // overlaps the row array. The checker compares the event at each loop edge.
-        self.call = Some((pc, case.span() as usize));
+        self.call = Some(pc);
         Ok(())
     }
 }
@@ -297,6 +421,9 @@ fn fixed_result(case: Case) -> Option<(Term, BTreeMap<(usize, usize), Term>)> {
     use up::{Error::*, Phase::Failed, Status::*};
     let mut effect = BTreeMap::new();
     let reply = if case.loop_body {
+        if !loop_exit_mask(case.mask) {
+            return None;
+        }
         let (code, phase) = if case.bit(0) {
             if !case.bit(1) {
                 (status(NeedInput), None)
@@ -310,6 +437,9 @@ fn fixed_result(case: Case) -> Option<(Term, BTreeMap<(usize, usize), Term>)> {
         } else if case.bit(4) {
             (status(NeedOutput), None)
         } else {
+            // The structural guard above has already classified this as a
+            // backedge. Keep the fallback fail-closed rather than panicking if
+            // the bit coding is ever edited inconsistently.
             return None;
         };
         if let Some(phase) = phase {
@@ -957,15 +1087,21 @@ fn execute_native(
     Ok(())
 }
 
-pub struct Fact {
-    pub role: Role,
-    pub lemma: Lemma,
-    pub case: u16,
-    pub offset: usize,
-    pub callee: Option<(usize, usize)>,
+/// Facts obtained while validating one structural goal. For transitions these
+/// are execution-derived path facts; the rank check has no machine path and
+/// uses the statically scanned entry offset. These witness details fill the
+/// legacy obligation location fields and remain separate from `StreamGoal`.
+#[derive(Debug, Copy, Clone, Eq, PartialEq)]
+pub struct PathFact {
+    pub terminal_offset: usize,
+    pub callee_offset: Option<usize>,
 }
 
-fn check_path(case: Case, path: &Path) -> Answer<Lemma> {
+fn check_path(expected: Lemma, case: Case, path: &Path) -> Answer<()> {
+    require(
+        expected == case.lemma(),
+        "structural stream goal does not match its case bits",
+    )?;
     if let Some((result, writes)) = fixed_result(case) {
         require(
             path.stop == Stop::Returned(result)
@@ -975,15 +1111,7 @@ fn check_path(case: Case, path: &Path) -> Answer<Lemma> {
                 "return, workspace bytes or buffer effects differ from the contract in case {}",
                 case.mask
             ),
-        )?;
-        Ok(match case.role {
-            Role::UpRequirements => Lemma::Requirements,
-            Role::UpInit => Lemma::InitCases,
-            Role::UpReset => Lemma::ResetEstablishes,
-            Role::UpStep if case.loop_body => Lemma::StepExit,
-            Role::UpStep => Lemma::StepEntry,
-            _ => unreachable!("stream role"),
-        })
+        )
     } else if case.loop_body {
         let column = case.next_column();
         require(
@@ -998,14 +1126,12 @@ fn check_path(case: Case, path: &Path) -> Answer<Lemma> {
                 "span backedge does not preserve the stream recurrence in case {}",
                 case.mask
             ),
-        )?;
-        Ok(Lemma::StepBackedge)
+        )
     } else {
         require(
             path.stop == Stop::Header && path.effect == Effect::empty(),
             "entry did not establish the initial loop state",
-        )?;
-        Ok(Lemma::StepEntry)
+        )
     }
 }
 
@@ -1071,7 +1197,7 @@ fn loop_entry(program: &Program, role: Role) -> Result<(Option<usize>, usize), D
                 .collect();
             (
                 (*targets.first().unwrap_or(&0), targets.len()),
-                *code.first_key_value().unwrap().0,
+                *code.first_key_value().ok_or_else(missing)?.0,
             )
         }
         Program::Wasm(entries) => {
@@ -1085,7 +1211,7 @@ fn loop_entry(program: &Program, role: Role) -> Result<(Option<usize>, usize), D
                 .collect();
             (
                 (*targets.first().unwrap_or(&0), targets.len()),
-                code[0].offset,
+                code.first().ok_or_else(missing)?.offset,
             )
         }
     };
@@ -1123,89 +1249,132 @@ fn vector_stream(program: &Program) -> bool {
         .is_some_and(|code| code.values().any(|(op, _)| *op == native::Op::VectorStore)))
 }
 
-pub fn derive(program: &Program, fuel: usize) -> Result<Vec<Fact>, Diagnostic> {
+/// Enumerate every structural stream goal before any proof search. Apart from
+/// the static loop/vector scan in `loop_entry` and `vector_stream`, this uses
+/// only the closed case coding above; in particular it never calls `run_case`,
+/// `run_wasm`, `run_native`, `check_path`, or `rank`.
+pub fn enumerate_goals(program: &Program) -> Result<StreamGoalEnumeration, Diagnostic> {
     let has_stream = match program {
         Program::Native(entries) => entries.contains_key(&Role::UpRequirements),
         Program::Wasm(entries) => entries.contains_key(&Role::UpRequirements),
     };
     if !has_stream {
-        return Ok(vec![]);
+        return Ok(StreamGoalEnumeration::empty());
     }
     let vector = vector_stream(program);
-    let mut facts = Vec::new();
+    let mut entries = BTreeMap::new();
+    let mut goals = Vec::new();
     for role in [
         Role::UpRequirements,
         Role::UpInit,
         Role::UpReset,
         Role::UpStep,
     ] {
-        let (header, at) = loop_entry(program, role)?;
+        let (header_pc, entry_offset) = loop_entry(program, role)?;
+        entries.insert(
+            role,
+            StreamEntry {
+                header_pc,
+                entry_offset,
+            },
+        );
         let masks = match role {
             Role::UpInit => 4,
             Role::UpStep => 8,
             _ => 1,
         };
-        let cases = (0..masks)
-            .map(|mask| Case {
-                mask,
-                role,
-                loop_body: false,
-                vector,
-            })
-            .chain(
-                (0..if header.is_some() {
-                    if vector { 1024 } else { 64 }
-                } else {
-                    0
-                })
-                    .map(|mask| Case {
-                        mask,
-                        role,
-                        loop_body: true,
-                        vector,
-                    }),
-            );
-        for case in cases {
-            let path = run_case(program, header, case, fuel)?;
-            let lemma = check_path(case, &path).map_err(|reason| {
-                diagnostic(
-                    role,
-                    Fault {
-                        at: path.at,
-                        reason,
-                        exhausted: false,
-                    },
-                )
-            })?;
-            facts.push(Fact {
-                role,
-                lemma,
-                case: case.mask,
-                offset: path.at,
-                callee: path.effect.call,
-            });
+        for mask in 0..masks {
+            goals.push(StreamGoal::transition(role, false, vector, mask));
         }
         if role == Role::UpStep {
-            rank().map_err(|reason| {
-                diagnostic(
-                    role,
-                    Fault {
-                        at,
-                        reason,
-                        exhausted: false,
-                    },
-                )
-            })?;
-            facts.push(Fact {
-                role,
-                lemma: Lemma::StepRank,
-                case: 0,
-                offset: at,
-                callee: None,
-            });
+            let loop_masks = if vector { 1024 } else { 64 };
+            for mask in 0..loop_masks {
+                goals.push(StreamGoal::transition(role, true, vector, mask));
+            }
+            goals.push(StreamGoal::rank());
         }
     }
-    Ok(facts)
+    Ok(StreamGoalEnumeration { entries, goals })
+}
+
+/// Check the structurally enumerated goals. Machine execution can confirm or
+/// refute a goal and can produce path facts, but it cannot create, reorder, or
+/// delete the goal identities supplied by `enumerate_goals`.
+pub fn prove_goals(
+    program: &Program,
+    enumeration: &StreamGoalEnumeration,
+    fuel: usize,
+) -> Result<Vec<PathFact>, Diagnostic> {
+    let mut paths = Vec::with_capacity(enumeration.goals().len());
+    for &goal in enumeration.goals() {
+        match goal.shape {
+            GoalShape::Transition { loop_body, vector } => {
+                let case = Case {
+                    mask: goal.case,
+                    role: goal.role,
+                    loop_body,
+                    vector,
+                };
+                let entry = enumeration.entries.get(&goal.role).ok_or_else(|| {
+                    Diagnostic::error(
+                        Status::Error,
+                        "stream-proof",
+                        "structural stream goal lacks its entry shape",
+                    )
+                })?;
+                let path = run_case(program, entry.header_pc, case, fuel)?;
+                check_path(goal.lemma, case, &path).map_err(|reason| {
+                    diagnostic(
+                        goal.role,
+                        Fault {
+                            at: path.at,
+                            reason,
+                            exhausted: false,
+                        },
+                    )
+                })?;
+                if goal.callee_length().is_some() != path.effect.call.is_some() {
+                    return Err(diagnostic(
+                        goal.role,
+                        Fault {
+                            at: path.at,
+                            reason: "structural callee obligation disagrees with the checked path"
+                                .into(),
+                            exhausted: false,
+                        },
+                    ));
+                }
+                paths.push(PathFact {
+                    terminal_offset: path.at,
+                    callee_offset: path.effect.call,
+                });
+            }
+            GoalShape::Rank => {
+                let entry = enumeration.entries.get(&Role::UpStep).ok_or_else(|| {
+                    Diagnostic::error(
+                        Status::Error,
+                        "stream-proof",
+                        "rank goal lacks the up_step entry shape",
+                    )
+                })?;
+                rank().map_err(|reason| {
+                    diagnostic(
+                        Role::UpStep,
+                        Fault {
+                            at: entry.entry_offset,
+                            reason,
+                            exhausted: false,
+                        },
+                    )
+                })?;
+                paths.push(PathFact {
+                    terminal_offset: entry.entry_offset,
+                    callee_offset: None,
+                });
+            }
+        }
+    }
+    Ok(paths)
 }
 
 struct View<'a> {
@@ -1248,7 +1417,7 @@ fn workspace_word(bytes: &[u8; up::WORKSPACE_SIZE], offset: usize) -> u64 {
 fn model_path(program: &Program, header: Option<usize>, case: Case) -> Answer<Path> {
     let path = run_case(program, header, case, crate::common::FUEL)
         .map_err(|fault| format!("{}: {}", case.role.name(), fault.message))?;
-    check_path(case, &path)?;
+    check_path(case.lemma(), case, &path)?;
     Ok(path)
 }
 
@@ -1463,4 +1632,212 @@ fn model_step(
         *workspace = next;
     }
     Err("proved stream model exceeded its decreasing rank".into())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::BTreeSet;
+
+    fn wasm_scalar_program() -> Program {
+        let entry = |offset| {
+            vec![wasm::Instruction {
+                offset,
+                op: wasm::Op::Return,
+            }]
+        };
+        Program::Wasm(BTreeMap::from([
+            (Role::UpRequirements, entry(100)),
+            (Role::UpInit, entry(200)),
+            (Role::UpReset, entry(300)),
+            (
+                Role::UpStep,
+                vec![
+                    wasm::Instruction {
+                        offset: 400,
+                        op: wasm::Op::Loop,
+                    },
+                    wasm::Instruction {
+                        offset: 401,
+                        op: wasm::Op::BrIf(0),
+                    },
+                ],
+            ),
+        ]))
+    }
+
+    fn native_stream_program(vector: bool) -> Program {
+        let entry = |offset: usize| native::Code::from([(offset, (native::Op::Ret, offset + 1))]);
+        let mut entries = BTreeMap::from([
+            (Role::UpRequirements, entry(100)),
+            (Role::UpInit, entry(200)),
+            (Role::UpReset, entry(300)),
+            (
+                Role::UpStep,
+                native::Code::from([
+                    (400, (native::Op::Nop, 410)),
+                    (410, (native::Op::Jump(true, 400), 420)),
+                ]),
+            ),
+        ]);
+        if vector {
+            entries.insert(
+                Role::UpSpan,
+                native::Code::from([(500, (native::Op::VectorStore, 501))]),
+            );
+        }
+        Program::Native(entries)
+    }
+
+    fn lemma_cases(enumeration: &StreamGoalEnumeration, lemma: Lemma) -> Vec<u16> {
+        enumeration
+            .goals()
+            .iter()
+            .filter(|goal| goal.lemma() == lemma)
+            .map(|goal| goal.case())
+            .collect()
+    }
+
+    fn loop_cases(enumeration: &StreamGoalEnumeration) -> Vec<u16> {
+        enumeration
+            .goals()
+            .iter()
+            .filter(|goal| {
+                matches!(
+                    goal.shape,
+                    GoalShape::Transition {
+                        loop_body: true,
+                        ..
+                    }
+                )
+            })
+            .map(|goal| goal.case())
+            .collect()
+    }
+
+    fn expected_vector_backedges() -> BTreeSet<u16> {
+        // A vector backedge has the three exit bits 0, 3 and 4 clear. Bits
+        // 1, 2 and 5 retain their scalar meaning and bits 6 through 9 are the
+        // four independent wide-span comparisons. This enumeration writes each
+        // free bit position explicitly rather than reusing the implementation's
+        // predicate.
+        let free_bits = [1usize, 2, 5, 6, 7, 8, 9];
+        (0u16..128)
+            .map(|bits| {
+                free_bits
+                    .iter()
+                    .enumerate()
+                    .fold(0u16, |mask, (free, case)| {
+                        mask | (((bits >> free) & 1) << case)
+                    })
+            })
+            .collect()
+    }
+
+    fn assert_structural_cases(
+        enumeration: &StreamGoalEnumeration,
+        loop_case_count: u16,
+        backedges: BTreeSet<u16>,
+    ) {
+        let non_loop_and_rank = 1 + 4 + 1 + 8 + 1;
+        assert_eq!(
+            enumeration.goals().len(),
+            non_loop_and_rank + loop_case_count as usize
+        );
+        assert_eq!(lemma_cases(enumeration, Lemma::Requirements), [0]);
+        assert_eq!(lemma_cases(enumeration, Lemma::InitCases), [0, 1, 2, 3]);
+        assert_eq!(lemma_cases(enumeration, Lemma::ResetEstablishes), [0]);
+        assert_eq!(
+            lemma_cases(enumeration, Lemma::StepEntry),
+            (0..8).collect::<Vec<_>>()
+        );
+        assert_eq!(
+            loop_cases(enumeration),
+            (0..loop_case_count).collect::<Vec<_>>()
+        );
+        assert_eq!(lemma_cases(enumeration, Lemma::StepRank), [0]);
+
+        let actual_backedges: BTreeSet<_> = lemma_cases(enumeration, Lemma::StepBackedge)
+            .into_iter()
+            .collect();
+        assert_eq!(actual_backedges, backedges);
+        let all_loop_cases: BTreeSet<_> = (0..loop_case_count).collect();
+        let exits: Vec<_> = all_loop_cases
+            .difference(&actual_backedges)
+            .copied()
+            .collect();
+        assert_eq!(lemma_cases(enumeration, Lemma::StepExit), exits);
+
+        let callee_backedges = enumeration
+            .goals()
+            .iter()
+            .filter(|goal| goal.callee_length().is_some())
+            .count();
+        assert_eq!(callee_backedges, actual_backedges.len());
+        for goal in enumeration.goals() {
+            assert_eq!(
+                goal.callee_length().is_some(),
+                goal.lemma() == Lemma::StepBackedge
+            );
+        }
+    }
+
+    #[test]
+    fn structural_goal_enumeration_survives_failed_proof_search() {
+        let program = wasm_scalar_program();
+        let enumeration = enumerate_goals(&program).unwrap();
+        assert_eq!(enumeration.goals().len(), 79);
+        assert!(prove_goals(&program, &enumeration, 16).is_err());
+        assert_eq!(enumeration.goals().len(), 79);
+    }
+
+    #[test]
+    fn scalar_stream_goals_are_structural_and_pin_exact_case_bits() {
+        // This fixture is deliberately not a proved step body. Enumeration
+        // succeeding for it demonstrates that goal construction is a static
+        // control-flow/case enumeration rather than a successful proof search.
+        for program in [wasm_scalar_program(), native_stream_program(false)] {
+            let enumeration = enumerate_goals(&program).unwrap();
+            assert_eq!(enumeration.goals().len(), 79);
+            assert_structural_cases(
+                &enumeration,
+                64,
+                BTreeSet::from([0, 2, 4, 6, 32, 34, 36, 38]),
+            );
+            assert_eq!(
+                enumeration
+                    .goals()
+                    .iter()
+                    .filter_map(|goal| goal.callee_length())
+                    .collect::<Vec<_>>(),
+                vec![1; 8]
+            );
+            assert!(enumeration.goals().iter().all(|goal| matches!(
+                goal.shape,
+                GoalShape::Rank | GoalShape::Transition { vector: false, .. }
+            )));
+        }
+    }
+
+    #[test]
+    fn vector_stream_goals_are_structural_and_pin_exact_case_bits() {
+        // As above, the one backward branch is enough for static shape but is
+        // not a valid stream proof path. The vector marker in up_span selects
+        // the 10-bit loop-case domain without executing either entry.
+        let enumeration = enumerate_goals(&native_stream_program(true)).unwrap();
+        assert_eq!(enumeration.goals().len(), 1039);
+        assert_structural_cases(&enumeration, 1024, expected_vector_backedges());
+        let lengths: Vec<_> = enumeration
+            .goals()
+            .iter()
+            .filter_map(|goal| goal.callee_length())
+            .collect();
+        assert_eq!(lengths.len(), 128);
+        assert_eq!(lengths.iter().filter(|&&length| length == 1).count(), 120);
+        assert_eq!(lengths.iter().filter(|&&length| length == 16).count(), 8);
+        assert!(enumeration.goals().iter().all(|goal| matches!(
+            goal.shape,
+            GoalShape::Rank | GoalShape::Transition { vector: true, .. }
+        )));
+    }
 }

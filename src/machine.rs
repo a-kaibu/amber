@@ -2597,12 +2597,28 @@ impl Program {
                 result.extend(self.buffer_claims(role, n, fuel)?.1);
             }
         }
-        for fact in crate::stream_proof::derive(self, fuel)? {
-            let id = format!("{}.{:?}.{}", fact.role.name(), fact.lemma, fact.case);
-            if let Some((offset, length)) = fact.callee {
+        let stream_goals = crate::stream_proof::enumerate_goals(self)?;
+        let stream_paths = crate::stream_proof::prove_goals(self, &stream_goals, fuel)?;
+        if stream_paths.len() != stream_goals.goals().len() {
+            return Err(Diagnostic::error(
+                Status::Error,
+                "stream-proof",
+                "proof path count differs from the structural stream goal count",
+            ));
+        }
+        for (goal, path) in stream_goals.goals().iter().zip(&stream_paths) {
+            let id = goal.obligation_id();
+            if let Some(length) = goal.callee_length() {
+                let offset = path.callee_offset.ok_or_else(|| {
+                    Diagnostic::error(
+                        Status::Error,
+                        "stream-proof",
+                        "structural backedge lacks its checked callee path fact",
+                    )
+                })?;
                 result.push(Obligation {
                     id: format!("{id}.callee"),
-                    entry: fact.role,
+                    entry: goal.role(),
                     offset,
                     length: Some(length),
                     claim: Claim::Callee {
@@ -2612,12 +2628,12 @@ impl Program {
             }
             result.push(Obligation {
                 id,
-                entry: fact.role,
-                offset: fact.offset,
+                entry: goal.role(),
+                offset: path.terminal_offset,
                 length: None,
                 claim: Claim::Transition {
-                    lemma: fact.lemma,
-                    case: fact.case,
+                    lemma: goal.lemma(),
+                    case: goal.case(),
                 },
             });
         }
