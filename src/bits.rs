@@ -549,7 +549,7 @@ fn cmp_subtree(
 /// fragment. Consequently equality checking is sound but incomplete; a
 /// structural difference is never accepted as a proof merely because a
 /// counterexample was not found.
-#[derive(Debug, Clone, Eq, PartialEq)]
+#[derive(Debug, Clone, Eq, PartialEq, Hash)]
 pub struct Bv {
     nodes: Vec<BvNode>,
 }

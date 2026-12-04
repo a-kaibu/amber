@@ -130,7 +130,7 @@
 
 ### PNG Average bpp=1 の狭い32ビット符号化
 
-`avg_span(output, input, previous, len)` は SysV の `rdi,rsi,rdx,rcx` に Up と同じ4引数を取る。r8 は引数を壊さない一時レジスタとしてだけ使い、`movzx eax, byte [rdx]` が前行バイト、`movzx r8d, byte [rdi]` が初期化済みの左出力バイト、`movzx r8d, byte [rsi]` が現在行入力バイトを32ビットへゼロ拡張する。`add eax, r8d` と `shr eax, 1` は `(left+previous)/2` を width-32 で計算し、入力加算後も `mov byte [rdi+1], al` だけが低8ビットへ切り詰める。ループ中の `rdi` は左出力バイトを指し、store displacement 1 が現在出力である。u8 で先に加算してからシフトする形、符号拡張 load、shift-left、非定数シフトは対象外である。証拠v8の非線形 bitvector DAG は、ゼロ拡張、add32、1ビット論理右シフト、trunc8、定数と8ビット memory atom だけを持つ。構造一致は健全だが incomplete であり、結合律や carry 分解の同値変形は証明しない。
+`avg_span(output, input, previous, len)` は SysV の `rdi,rsi,rdx,rcx` に Up と同じ4引数を取る。r8 は引数を壊さない一時レジスタとしてだけ使い、`movzx eax, byte [rdx]` が前行バイト、`movzx r8d, byte [rdi]` が初期化済みの左出力バイト、`movzx r8d, byte [rsi]` が現在行入力バイトを32ビットへゼロ拡張する。`add eax, r8d` と `shr eax, 1` は `(left+previous)/2` を width-32 で計算し、入力加算後も `mov byte [rdi+1], al` だけが低8ビットへ切り詰める。ループ中の `rdi` は左出力バイトを指し、store displacement 1 が現在出力である。u8 で先に加算してからシフトする形、符号拡張 load、shift-left、非定数シフトは対象外である。証拠v9の非線形 bitvector DAG は、ゼロ拡張、add32、1ビット論理右シフト、trunc8、定数と8ビット memory atom だけを持つ。proof/request 共有表の各 entry はトポロジー順・重複なし・到達可能な正準DAGで、等式stepとrequestは数値参照だけを持つ。構造一致は健全だが incomplete であり、結合律や carry 分解の同値変形は証明しない。
 
 ### CRC32 の狭い32ビット符号化
 

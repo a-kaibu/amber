@@ -2,6 +2,7 @@ use amber_machine_poc::{
     attestation::{
         self, Attestation, AttestationRole, SecretKeyFile, TrustStore, VerificationKeyFile,
     },
+    bits::Bv,
     common::*,
     elf_component::{self, Format},
     elf_object,
@@ -24,7 +25,7 @@ use std::{
 };
 
 const LAYOUT_SCHEMA: &str = "amber-machine-layout-v1";
-const PROOF_SCHEMA: &str = "amber-machine-proof-v8";
+const PROOF_SCHEMA: &str = "amber-machine-proof-v9";
 const REPLAY_SCHEMA: &str = "amber-machine-replay-v5";
 
 #[derive(Debug, Clone, Eq, PartialEq, Serialize, Deserialize)]
@@ -485,6 +486,7 @@ struct Evidence {
     evidence_format: String,
     binding: Binding,
     generator: String,
+    bitvectors: Vec<Bv>,
     obligations: Vec<Step>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     attestation: Option<Attestation>,
@@ -572,7 +574,8 @@ fn external_proof(
         ));
     }
     let failure = |error| Diagnostic::error(Status::Error, "external-generator", error);
-    let input = serde_json::to_vec(problems).map_err(|e| failure(e.to_string()))?;
+    let input = serde_json::to_vec(&evidence::ProverRequest::encode(problems))
+        .map_err(|e| failure(e.to_string()))?;
     if input.len() > MAX_WIRE {
         return Err(failure("proof request exceeds bound".into()));
     }
@@ -775,21 +778,26 @@ fn verify(
     };
     let proof_exchange = proving.finish();
     match response.decision {
-        Decision::Evidence { format, steps } => {
+        Decision::Evidence {
+            format,
+            bitvectors,
+            steps,
+        } => {
             evidence::check_format(&format)?;
             let checking = Span::start();
-            evidence::check(&problems, &steps)?;
+            evidence::check(&problems, &bitvectors, &steps)?;
             let proof_check = checking.finish();
-            // v6 bitwise evidence can contain hundreds of thousands of
-            // canonical GF(2) atoms. Keep proof files compact so the fixed
-            // audit wire bound measures semantic content rather than pretty
-            // printing whitespace; attestation canonicalization is whitespace
-            // independent.
+            // Bitwise and shared nonlinear evidence can contain hundreds of
+            // thousands of canonical atoms or DAG nodes. Keep proof files
+            // compact so the fixed audit wire bound measures semantic content
+            // rather than pretty-printing whitespace; attestation
+            // canonicalization is whitespace independent.
             let evidence = Evidence {
                 schema: PROOF_SCHEMA.into(),
                 evidence_format: format,
                 binding: c.binding.clone(),
                 generator: generator_hash,
+                bitvectors,
                 obligations: steps,
                 attestation: None,
             };
@@ -837,7 +845,7 @@ fn audit(c: &Candidate, proof: &Path, trust: Option<&TrustStore>) -> Answer<usiz
         "invalid generator provenance",
     )?;
     let obligations = c.program.derive(FUEL).map_err(|d| d.message)?;
-    evidence::check(&obligations, &proof.obligations)?;
+    evidence::check(&obligations, &proof.bitvectors, &proof.obligations)?;
     Ok(obligations.len())
 }
 

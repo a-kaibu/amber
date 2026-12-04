@@ -131,8 +131,20 @@ def change_occurrence(source, destination, before, after, index):
 
 def check_closed_form_evidence(proof):
     evidence = json.loads(proof.read_bytes())
-    assert evidence["schema"] == "amber-machine-proof-v8"
-    assert evidence["evidence_format"] == "amber-machine-evidence-v8"
+    assert evidence["schema"] == "amber-machine-proof-v9"
+    assert evidence["evidence_format"] == "amber-machine-evidence-v9"
+    table = evidence["bitvectors"]
+    assert len(table) == 128
+    # Each shared table entry is itself a canonical DAG, no root DAG occurs
+    # twice, and references introduce entries in first-use order 0,1,2,....
+    encoded_entries = [json.dumps(entry, separators=(",", ":")) for entry in table]
+    assert len(set(encoded_entries)) == len(table)
+    first_use = []
+    for step in evidence["obligations"]:
+        rule = step["rule"]
+        if rule["rule"] == "same_bv_byte" and rule["bitvector"] not in first_use:
+            first_use.append(rule["bitvector"])
+    assert first_use == list(range(len(table)))
     steps = {step["obligation"]: step for step in evidence["obligations"]}
 
     two = steps["sub_span.length-2.byte-1"]["rule"]["atom"]
@@ -189,11 +201,14 @@ def check_closed_form_evidence(proof):
 
     avg_first = steps["avg_span.length-1.bv-byte-0"]["rule"]
     assert avg_first["rule"] == "same_bv_byte" and avg_first["width"] == 8
-    assert avg_first["bitvector"] == {
+    assert avg_first["bitvector"] == 64
+    assert table[avg_first["bitvector"]] == {
         "width": 8,
         "nodes": [[2, 0, 0], [3, 0], [2, 1, 0], [3, 2], [5, 3], [4, 1, 4], [6, 5]],
     }
-    avg_second = steps["avg_span.length-2.bv-byte-1"]["rule"]["bitvector"]
+    avg_second_ref = steps["avg_span.length-2.bv-byte-1"]["rule"]["bitvector"]
+    avg_second = table[avg_second_ref]
+    assert avg_second_ref == 65
     assert avg_second["nodes"] == [
         [2, 0, 1], [3, 0], [2, 1, 1], [3, 2],
         [2, 0, 0], [3, 4], [2, 1, 0], [3, 6],
@@ -201,11 +216,14 @@ def check_closed_form_evidence(proof):
         [4, 3, 11], [5, 12], [4, 1, 13], [6, 14],
     ]
     assert any(node[0] == 2 and node[1] == 1 for node in avg_second["nodes"])
-    avg_late = steps["avg_span.length-64.bv-byte-63"]["rule"]["bitvector"]
+    avg_late_ref = steps["avg_span.length-64.bv-byte-63"]["rule"]["bitvector"]
+    avg_late = table[avg_late_ref]
+    assert avg_late_ref == 127
     assert avg_late["width"] == 8 and len(avg_late["nodes"]) == 574
     assert len({tuple(node) for node in avg_late["nodes"]}) == len(avg_late["nodes"])
-    avg_suffix = steps["avg_span.length-0.bv-byte-0"]["rule"]["bitvector"]
-    assert avg_suffix["nodes"] == [[2, 2, 0]]
+    avg_suffix_ref = steps["avg_span.length-0.bv-byte-0"]["rule"]["bitvector"]
+    assert avg_suffix_ref == 0
+    assert table[avg_suffix_ref]["nodes"] == [[2, 2, 0]]
 
 
 def positive(tool, prover, node, work):
@@ -251,6 +269,10 @@ def positive(tool, prover, node, work):
             "amd64-p3-sub-v5" if target == "x86-64-linux" else "wasm-core-p3-sub-v5"
         )
         check_closed_form_evidence(proof)
+        # Shared nonlinear-DAG evidence keeps the complete proof comfortably
+        # below the 16 MiB audit wire cap and leaves headroom for additional
+        # nonlinear PNG filters. The v9 baseline is about 8.6 MiB.
+        assert proof.stat().st_size < 10 * 1024 * 1024
 
         audit = cli(auditor, "audit", artifact, layout, LOCK, proof)
         assert audit["proof"] == "verified"
@@ -709,19 +731,46 @@ def negatives(tool, prover, node, work, artifacts, linux):
     assert "invalid proof step" in outcome["diagnostic"]["message"]
     results["N03-sub4-proof-tampering"] = outcome["diagnostic"]
 
-    # A forged atom in the nonlinear Average DAG is rejected by structural
-    # evidence checking. Index 2 keeps the DAG itself well formed, so the
-    # rejection is the proof-step mismatch rather than a parse failure.
-    tampered_avg = work / "avg-tampered-bitvector.proof.json"
+    # A forged atom in a shared nonlinear Average table entry is rejected by
+    # structural evidence checking. Index 2 keeps the DAG itself well formed,
+    # so the rejection is the proof-step mismatch rather than a parse failure.
+    tampered_avg = work / "avg-tampered-bitvector-table.proof.json"
     evidence = json.loads(sidecar(elf, ".proof.json").read_bytes())
     step = next(s for s in evidence["obligations"] if s["obligation"] == "avg_span.length-2.bv-byte-1")
     assert step["rule"]["rule"] == "same_bv_byte"
-    assert step["rule"]["bitvector"]["nodes"][0] == [2, 0, 1]
-    step["rule"]["bitvector"]["nodes"][0] = [2, 0, 2]
+    reference = step["rule"]["bitvector"]
+    assert reference == 65
+    assert evidence["bitvectors"][reference]["nodes"][0] == [2, 0, 1]
+    evidence["bitvectors"][reference]["nodes"][0] = [2, 0, 2]
     write_compact(tampered_avg, evidence)
     outcome = cli(tool, "audit", elf, sidecar(elf, ".layout.json"), LOCK, tampered_avg, code=1)
     assert "invalid proof step" in outcome["diagnostic"]["message"]
-    results["N03-avg-bitvector-proof-tampering"] = outcome["diagnostic"]
+    results["N03-avg-bitvector-table-tampering"] = outcome["diagnostic"]
+
+    # Retargeting the compact reference at another well-formed table entry is
+    # likewise rejected: a reference is resolved to exactly one DAG and never
+    # aliases the independently regenerated expected expression.
+    tampered_ref = work / "avg-tampered-bitvector-reference.proof.json"
+    evidence = json.loads(sidecar(elf, ".proof.json").read_bytes())
+    step = next(s for s in evidence["obligations"] if s["obligation"] == "avg_span.length-2.bv-byte-1")
+    assert step["rule"]["bitvector"] == 65
+    step["rule"]["bitvector"] = 64
+    write_compact(tampered_ref, evidence)
+    outcome = cli(tool, "audit", elf, sidecar(elf, ".layout.json"), LOCK, tampered_ref, code=1)
+    assert "invalid proof step" in outcome["diagnostic"]["message"]
+    results["N03-avg-bitvector-reference-tampering"] = outcome["diagnostic"]
+
+    # A noncanonical DAG inside the shared table is rejected while decoding
+    # the proof, before it can participate in any equality rule. This shape is
+    # trunc8(zext32(x)), which the canonical constructor always cancels.
+    noncanonical_avg = work / "avg-noncanonical-bitvector-table.proof.json"
+    evidence = json.loads(sidecar(elf, ".proof.json").read_bytes())
+    evidence["bitvectors"][0] = {"width": 8, "nodes": [[2, 2, 0], [3, 0], [6, 1]]}
+    write_compact(noncanonical_avg, evidence)
+    outcome = cli(tool, "audit", elf, sidecar(elf, ".layout.json"), LOCK, noncanonical_avg, code=1)
+    assert outcome["proof"] in ("error", "unsupported", "unknown")
+    assert "truncation" in outcome["diagnostic"]["message"] or "noncanonical" in outcome["diagnostic"]["message"]
+    results["N03-avg-bitvector-noncanonical-table"] = outcome["diagnostic"]
 
     # A stale v3/wrong machine-profile policy is not accepted for the v4
     # target-independent artifact shape.

@@ -4,12 +4,16 @@ use crate::{
     machine::{Byte, Claim, Diagnostic, Obligation, Region, Status, Word},
     wasi::HostEvent,
 };
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Serialize, ser::SerializeStruct};
 use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
 
 /// Version of the machine-checkable evidence representation. This is distinct
 /// from the outer proof-document schema, which also binds the artifact and model.
-pub const EVIDENCE_FORMAT: &str = "amber-machine-evidence-v8";
+pub const EVIDENCE_FORMAT: &str = "amber-machine-evidence-v9";
+/// Versioned external-prover request shape. Requests were unversioned inline
+/// obligation arrays before evidence v9; the compact table encoding starts at
+/// request schema v1 even though it is introduced together with evidence v9.
+pub const PROVER_REQUEST_SCHEMA: &str = "amber-machine-prover-request-v1";
 const CALLEE_WITNESS_DOMAIN: &[u8] = b"amber-callee-contract-v1\0";
 
 /// Compact commitment to the contiguous block of callee-contract obligations
@@ -40,7 +44,8 @@ pub enum Rule {
     },
     SameBvByte {
         width: u8,
-        bitvector: Bv,
+        /// Index into the evidence-level shared nonlinear bitvector table.
+        bitvector: usize,
     },
     CheckedDispatch {
         blocks: usize,
@@ -71,6 +76,175 @@ pub struct Step {
     /// of repeating every byte-obligation ID here.
     pub depends_on: Vec<String>,
     pub rule: Rule,
+}
+
+/// Obligation claim shape used only on the external-prover request wire. It
+/// is the same strict relation encoding as `machine::Claim`, except that the
+/// two sides of a nonlinear bitvector equality are indexes into the
+/// request-level shared table rather than repeated inline DAGs. As in the
+/// inline encoding, `expected` is omitted when it is identical to `actual`.
+#[derive(Debug, Clone, Eq, PartialEq)]
+pub enum CompactClaim {
+    Word {
+        actual: Word,
+        expected: Word,
+    },
+    Byte {
+        actual: Byte,
+        expected: Byte,
+    },
+    BitByte {
+        actual: BitByte,
+        expected: BitByte,
+    },
+    BvByte {
+        actual: usize,
+        expected: usize,
+    },
+    HostEvent {
+        actual: HostEvent,
+        expected: HostEvent,
+    },
+    VectorDispatch {
+        blocks: usize,
+    },
+    Callee {
+        role: Role,
+    },
+    Transition {
+        lemma: crate::stream_proof::Lemma,
+        case: u16,
+    },
+}
+
+impl Serialize for CompactClaim {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        macro_rules! equality {
+            ($relation:literal, $actual:expr, $expected:expr) => {{
+                let equal = $actual == $expected;
+                let mut state = serializer.serialize_struct("Claim", if equal { 3 } else { 4 })?;
+                state.serialize_field("relation", $relation)?;
+                state.serialize_field("actual", $actual)?;
+                if !equal {
+                    state.serialize_field("expected", $expected)?;
+                }
+                return state.end();
+            }};
+        }
+        match self {
+            Self::Word { actual, expected } => equality!("word", actual, expected),
+            Self::Byte { actual, expected } => equality!("byte", actual, expected),
+            Self::BitByte { actual, expected } => equality!("bit_byte", actual, expected),
+            Self::BvByte { actual, expected } => equality!("bv_byte", actual, expected),
+            Self::HostEvent { actual, expected } => equality!("host_event", actual, expected),
+            Self::VectorDispatch { blocks } => {
+                let mut state = serializer.serialize_struct("Claim", 2)?;
+                state.serialize_field("relation", "vector_dispatch")?;
+                state.serialize_field("blocks", blocks)?;
+                state.end()
+            }
+            Self::Callee { role } => {
+                let mut state = serializer.serialize_struct("Claim", 2)?;
+                state.serialize_field("relation", "callee")?;
+                state.serialize_field("role", role)?;
+                state.end()
+            }
+            Self::Transition { lemma, case } => {
+                let mut state = serializer.serialize_struct("Claim", 3)?;
+                state.serialize_field("relation", "transition")?;
+                state.serialize_field("lemma", lemma)?;
+                state.serialize_field("case", case)?;
+                state.end()
+            }
+        }
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "snake_case", tag = "relation", deny_unknown_fields)]
+enum CompactClaimWire {
+    Word {
+        actual: Word,
+        expected: Option<Word>,
+    },
+    Byte {
+        actual: Byte,
+        expected: Option<Byte>,
+    },
+    BitByte {
+        actual: BitByte,
+        expected: Option<BitByte>,
+    },
+    BvByte {
+        actual: usize,
+        expected: Option<usize>,
+    },
+    HostEvent {
+        actual: HostEvent,
+        expected: Option<HostEvent>,
+    },
+    VectorDispatch {
+        blocks: usize,
+    },
+    Callee {
+        role: Role,
+    },
+    Transition {
+        lemma: crate::stream_proof::Lemma,
+        case: u16,
+    },
+}
+
+impl<'de> Deserialize<'de> for CompactClaim {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        Ok(match CompactClaimWire::deserialize(deserializer)? {
+            CompactClaimWire::Word { actual, expected } => Self::Word {
+                expected: expected.unwrap_or_else(|| actual.clone()),
+                actual,
+            },
+            CompactClaimWire::Byte { actual, expected } => Self::Byte {
+                expected: expected.unwrap_or_else(|| actual.clone()),
+                actual,
+            },
+            CompactClaimWire::BitByte { actual, expected } => Self::BitByte {
+                expected: expected.unwrap_or_else(|| actual.clone()),
+                actual,
+            },
+            CompactClaimWire::BvByte { actual, expected } => Self::BvByte {
+                expected: expected.unwrap_or(actual),
+                actual,
+            },
+            CompactClaimWire::HostEvent { actual, expected } => Self::HostEvent {
+                expected: expected.unwrap_or_else(|| actual.clone()),
+                actual,
+            },
+            CompactClaimWire::VectorDispatch { blocks } => Self::VectorDispatch { blocks },
+            CompactClaimWire::Callee { role } => Self::Callee { role },
+            CompactClaimWire::Transition { lemma, case } => Self::Transition { lemma, case },
+        })
+    }
+}
+
+#[derive(Debug, Clone, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CompactObligation {
+    pub id: String,
+    pub entry: Role,
+    pub offset: usize,
+    pub length: Option<usize>,
+    pub claim: CompactClaim,
+}
+
+/// Compact, versioned input to the external proof generator. The verifier
+/// remains responsible for regenerating full obligations from the artifact;
+/// this wire shape only avoids sending the same canonical nonlinear DAG
+/// thousands of times.
+#[derive(Debug, Clone, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ProverRequest {
+    pub schema: String,
+    pub bitvectors: Vec<Bv>,
+    pub obligations: Vec<CompactObligation>,
 }
 
 #[derive(Debug, Clone, Eq, PartialEq, Serialize, Deserialize)]
@@ -142,8 +316,15 @@ impl Input {
 #[derive(Debug, Clone, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case", tag = "decision")]
 pub enum Decision {
-    Evidence { format: String, steps: Vec<Step> },
-    Counterexample { obligation: String, input: Input },
+    Evidence {
+        format: String,
+        bitvectors: Vec<Bv>,
+        steps: Vec<Step>,
+    },
+    Counterexample {
+        obligation: String,
+        input: Input,
+    },
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -159,6 +340,199 @@ pub fn check_format(format: &str) -> Answer<()> {
         format == EVIDENCE_FORMAT,
         format!("unsupported evidence format {format}"),
     )
+}
+
+#[derive(Default)]
+struct BvInterner {
+    table: Vec<Bv>,
+    indexes: HashMap<Bv, usize>,
+}
+
+impl BvInterner {
+    fn intern(&mut self, expression: &Bv) -> usize {
+        if let Some(index) = self.indexes.get(expression) {
+            return *index;
+        }
+        let index = self.table.len();
+        self.table.push(expression.clone());
+        self.indexes.insert(expression.clone(), index);
+        index
+    }
+
+    fn finish(self) -> Vec<Bv> {
+        self.table
+    }
+}
+
+fn bv_table_entry(table: &[Bv], index: usize) -> Answer<&Bv> {
+    table
+        .get(index)
+        .ok_or_else(|| format!("nonlinear bitvector table reference {index} is outside the table"))
+}
+
+/// Validate the canonical proof/request table discipline independently of any
+/// particular claim. Entries are structural DAGs (already validated by `Bv`
+/// deserialization), are unique, are all used, and occur in first-use order.
+/// The last two rules make table permutation or reference renumbering a
+/// different, rejected encoding rather than an equivalent alternative.
+fn validate_bv_table(bitvectors: &[Bv], references: impl Iterator<Item = usize>) -> Answer<()> {
+    let mut unique = HashSet::new();
+    for expression in bitvectors {
+        require(
+            unique.insert(expression),
+            "duplicate nonlinear bitvector table entry",
+        )?;
+    }
+
+    let mut seen = HashSet::new();
+    let mut first_use = Vec::new();
+    for reference in references {
+        require(
+            reference < bitvectors.len(),
+            format!("nonlinear bitvector table reference {reference} is outside the table"),
+        )?;
+        if seen.insert(reference) {
+            first_use.push(reference);
+        }
+    }
+    require(
+        first_use.len() == bitvectors.len(),
+        "nonlinear bitvector table contains an unused entry",
+    )?;
+    require(
+        first_use.iter().copied().eq(0..bitvectors.len()),
+        "noncanonical nonlinear bitvector table ordering",
+    )
+}
+
+fn step_bv_references(steps: &[Step]) -> impl Iterator<Item = usize> + '_ {
+    steps.iter().filter_map(|step| match step.rule {
+        Rule::SameBvByte { bitvector, .. } => Some(bitvector),
+        _ => None,
+    })
+}
+
+fn compact_bv_references(obligations: &[CompactObligation]) -> impl Iterator<Item = usize> + '_ {
+    obligations
+        .iter()
+        .flat_map(|obligation| match &obligation.claim {
+            CompactClaim::BvByte { actual, expected } => vec![*actual, *expected],
+            _ => Vec::new(),
+        })
+}
+
+fn compact_claim(claim: &Claim, interner: &mut BvInterner) -> CompactClaim {
+    match claim {
+        Claim::Word { actual, expected } => CompactClaim::Word {
+            actual: actual.clone(),
+            expected: expected.clone(),
+        },
+        Claim::Byte { actual, expected } => CompactClaim::Byte {
+            actual: actual.clone(),
+            expected: expected.clone(),
+        },
+        Claim::BitByte { actual, expected } => CompactClaim::BitByte {
+            actual: actual.clone(),
+            expected: expected.clone(),
+        },
+        Claim::BvByte { actual, expected } => CompactClaim::BvByte {
+            actual: interner.intern(actual),
+            expected: interner.intern(expected),
+        },
+        Claim::HostEvent { actual, expected } => CompactClaim::HostEvent {
+            actual: actual.clone(),
+            expected: expected.clone(),
+        },
+        Claim::VectorDispatch { blocks } => CompactClaim::VectorDispatch { blocks: *blocks },
+        Claim::Callee { role } => CompactClaim::Callee { role: *role },
+        Claim::Transition { lemma, case } => CompactClaim::Transition {
+            lemma: *lemma,
+            case: *case,
+        },
+    }
+}
+
+fn expand_claim(claim: &CompactClaim, bitvectors: &[Bv]) -> Answer<Claim> {
+    Ok(match claim {
+        CompactClaim::Word { actual, expected } => Claim::Word {
+            actual: actual.clone(),
+            expected: expected.clone(),
+        },
+        CompactClaim::Byte { actual, expected } => Claim::Byte {
+            actual: actual.clone(),
+            expected: expected.clone(),
+        },
+        CompactClaim::BitByte { actual, expected } => Claim::BitByte {
+            actual: actual.clone(),
+            expected: expected.clone(),
+        },
+        CompactClaim::BvByte { actual, expected } => {
+            let actual = bv_table_entry(bitvectors, *actual)?.clone();
+            let expected = bv_table_entry(bitvectors, *expected)?.clone();
+            require(
+                actual.width() == 8 && expected.width() == 8,
+                "bv_byte table reference does not resolve to a width-8 bitvector",
+            )?;
+            Claim::BvByte { actual, expected }
+        }
+        CompactClaim::HostEvent { actual, expected } => Claim::HostEvent {
+            actual: actual.clone(),
+            expected: expected.clone(),
+        },
+        CompactClaim::VectorDispatch { blocks } => Claim::VectorDispatch { blocks: *blocks },
+        CompactClaim::Callee { role } => Claim::Callee { role: *role },
+        CompactClaim::Transition { lemma, case } => Claim::Transition {
+            lemma: *lemma,
+            case: *case,
+        },
+    })
+}
+
+impl ProverRequest {
+    /// Canonical compact encoding of regenerated obligations. Table indexes
+    /// are assigned in first-use order while scanning obligations in their
+    /// deterministic proof order, with `actual` before `expected` in a claim.
+    pub fn encode(obligations: &[Obligation]) -> Self {
+        let mut interner = BvInterner::default();
+        let obligations = obligations
+            .iter()
+            .map(|obligation| CompactObligation {
+                id: obligation.id.clone(),
+                entry: obligation.entry,
+                offset: obligation.offset,
+                length: obligation.length,
+                claim: compact_claim(&obligation.claim, &mut interner),
+            })
+            .collect();
+        Self {
+            schema: PROVER_REQUEST_SCHEMA.into(),
+            bitvectors: interner.finish(),
+            obligations,
+        }
+    }
+
+    /// Decode a compact request after validating its schema and canonical
+    /// table. Expansion is deliberately structural: indexes never participate
+    /// in equality themselves and are always resolved to exactly one table DAG.
+    pub fn decode(&self) -> Answer<Vec<Obligation>> {
+        require(
+            self.schema == PROVER_REQUEST_SCHEMA,
+            format!("unsupported proof request schema {}", self.schema),
+        )?;
+        validate_bv_table(&self.bitvectors, compact_bv_references(&self.obligations))?;
+        self.obligations
+            .iter()
+            .map(|obligation| {
+                Ok(Obligation {
+                    id: obligation.id.clone(),
+                    entry: obligation.entry,
+                    offset: obligation.offset,
+                    length: obligation.length,
+                    claim: expand_claim(&obligation.claim, &self.bitvectors)?,
+                })
+            })
+            .collect()
+    }
 }
 
 fn dependency_digest(ids: &[&str]) -> String {
@@ -376,6 +750,7 @@ fn bv_counterexample(actual: &Bv, expected: &Bv, len: usize) -> Answer<Input> {
 
 pub fn produce(obligations: &[Obligation]) -> Answer<Decision> {
     let mut steps = Vec::new();
+    let mut bitvectors = BvInterner::default();
     for (index, obligation) in obligations.iter().enumerate() {
         let rule = match &obligation.claim {
             Claim::Word { actual, expected } => {
@@ -556,7 +931,7 @@ pub fn produce(obligations: &[Obligation]) -> Answer<Decision> {
                 }
                 Rule::SameBvByte {
                     width: 8,
-                    bitvector: actual.clone(),
+                    bitvector: bitvectors.intern(actual),
                 }
             }
             Claim::HostEvent { actual, expected } => {
@@ -608,15 +983,17 @@ pub fn produce(obligations: &[Obligation]) -> Answer<Decision> {
     }
     Ok(Decision::Evidence {
         format: EVIDENCE_FORMAT.into(),
+        bitvectors: bitvectors.finish(),
         steps,
     })
 }
 
-pub fn check(obligations: &[Obligation], steps: &[Step]) -> Answer<()> {
+pub fn check(obligations: &[Obligation], bitvectors: &[Bv], steps: &[Step]) -> Answer<()> {
     require(
         obligations.len() == steps.len(),
         "proof step count differs from regenerated obligations",
     )?;
+    validate_bv_table(bitvectors, step_bv_references(steps))?;
     validate_dependencies(steps)?;
     for (index, (obligation, step)) in obligations.iter().zip(steps).enumerate() {
         let matches = match (&obligation.claim, &step.rule) {
@@ -633,7 +1010,16 @@ pub fn check(obligations: &[Obligation], steps: &[Step]) -> Answer<()> {
                 *width == 8 && actual == bits && expected == bits
             }
             (Claim::BvByte { actual, expected }, Rule::SameBvByte { width, bitvector }) => {
-                *width == 8 && actual == bitvector && expected == bitvector
+                // The numeric wire reference is never itself an equality
+                // witness. Resolve it to exactly one validated canonical DAG,
+                // then compare that DAG with both expressions independently
+                // regenerated from the decoded machine artifact.
+                match bitvectors.get(*bitvector) {
+                    Some(expression) => {
+                        *width == 8 && actual == expression && expected == expression
+                    }
+                    None => false,
+                }
             }
             (Claim::HostEvent { actual, expected }, Rule::CheckedHostEvent { request }) => {
                 actual == request && expected == request
@@ -874,7 +1260,7 @@ mod tests {
         let Decision::Evidence { steps, .. } = produce(&obligations).unwrap() else {
             panic!("equal multi-atom bytes produce evidence");
         };
-        check(&obligations, &steps).unwrap();
+        check(&obligations, &[], &steps).unwrap();
         let Rule::SameByte { atom } = &steps[0].rule else {
             panic!("byte equality uses same_byte");
         };
@@ -940,7 +1326,7 @@ mod tests {
             depends_on: Vec::new(),
             rule: Rule::SameByte { atom: actual },
         }];
-        let error = check(&obligations, &forged).unwrap_err();
+        let error = check(&obligations, &[], &forged).unwrap_err();
         assert!(error.contains("invalid proof step"), "{error}");
         let forged = vec![Step {
             obligation: obligations[0].id.clone(),
@@ -950,7 +1336,7 @@ mod tests {
             depends_on: Vec::new(),
             rule: Rule::SameByte { atom: expected },
         }];
-        assert!(check(&obligations, &forged).is_err());
+        assert!(check(&obligations, &[], &forged).is_err());
     }
 
     #[test]
@@ -1008,11 +1394,11 @@ mod tests {
     fn gf2_bit_evidence_is_structural_and_counterexamples_are_one_hot_bits() {
         let actual = BitByte::atom_byte(Region::Input, 0);
         let equal = vec![bit_obligation(actual.clone(), actual.clone())];
-        let Decision::Evidence { format, steps } = produce(&equal).unwrap() else {
+        let Decision::Evidence { format, steps, .. } = produce(&equal).unwrap() else {
             panic!("equal GF(2) bytes produce evidence");
         };
-        assert_eq!(format, "amber-machine-evidence-v8");
-        check(&equal, &steps).unwrap();
+        assert_eq!(format, EVIDENCE_FORMAT);
+        check(&equal, &[], &steps).unwrap();
         let Rule::SameBitByte { width, bits } = &steps[0].rule else {
             panic!("bit equality uses same_bit_byte");
         };
@@ -1062,7 +1448,7 @@ mod tests {
                 depends_on: Vec::new(),
                 rule,
             }];
-            assert!(check(&obligations, &forged).is_err());
+            assert!(check(&obligations, &[], &forged).is_err());
         }
     }
 
@@ -1100,7 +1486,7 @@ mod tests {
                 2,
             ),
         ];
-        let Decision::Evidence { format, steps } = produce(&obligations).unwrap() else {
+        let Decision::Evidence { format, steps, .. } = produce(&obligations).unwrap() else {
             panic!("byte obligations are constructed to be valid");
         };
         assert_eq!(format, EVIDENCE_FORMAT);
@@ -1140,11 +1526,11 @@ mod tests {
                 },
             },
         ];
-        let Decision::Evidence { format, steps } = produce(&obligations).unwrap() else {
+        let Decision::Evidence { format, steps, .. } = produce(&obligations).unwrap() else {
             panic!("synthetic contract obligations are valid");
         };
         assert_eq!(format, EVIDENCE_FORMAT);
-        check(&obligations, &steps).unwrap();
+        check(&obligations, &[], &steps).unwrap();
 
         let nested = steps
             .iter()
@@ -1196,36 +1582,36 @@ mod tests {
     fn dependency_validation_rejects_bad_edges() {
         let (obligations, mut steps) = word_steps();
         steps[1].depends_on = vec!["a".into(), "a".into()];
-        let error = check(&obligations, &steps).unwrap_err();
+        let error = check(&obligations, &[], &steps).unwrap_err();
         assert!(error.contains("duplicate dependency"), "{error}");
 
         let (_, mut steps) = word_steps();
         steps[1].depends_on = vec!["missing".into()];
-        let error = check(&obligations, &steps).unwrap_err();
+        let error = check(&obligations, &[], &steps).unwrap_err();
         assert!(error.contains("unknown dependency"), "{error}");
 
         let (_, mut steps) = word_steps();
         steps[0].depends_on = vec!["a".into()];
-        let error = check(&obligations, &steps).unwrap_err();
+        let error = check(&obligations, &[], &steps).unwrap_err();
         assert!(error.contains("depends on itself"), "{error}");
 
         let (_, mut steps) = word_steps();
         steps[0].depends_on = vec!["b".into()];
         steps[1].depends_on = vec!["a".into()];
-        let error = check(&obligations, &steps).unwrap_err();
+        let error = check(&obligations, &[], &steps).unwrap_err();
         assert!(error.contains("cycle"), "{error}");
 
         let (_, mut steps) = word_steps();
         steps[1].depends_on = vec!["a".into()];
         steps.swap(0, 1);
-        let error = check(&obligations, &steps).unwrap_err();
+        let error = check(&obligations, &[], &steps).unwrap_err();
         assert!(error.contains("does not precede"), "{error}");
     }
 
     #[test]
     fn callee_witness_tampering_is_rejected() {
         let (obligations, steps) = contract_and_caller();
-        check(&obligations, &steps).unwrap();
+        check(&obligations, &[], &steps).unwrap();
 
         for mutate in [
             (|witness: &mut CalleeWitness| witness.count += 1) as fn(&mut CalleeWitness),
@@ -1237,7 +1623,7 @@ mod tests {
                 panic!("caller fact uses verified_callee");
             };
             mutate(witness);
-            let error = check(&obligations, &steps).unwrap_err();
+            let error = check(&obligations, &[], &steps).unwrap_err();
             assert!(error.contains("callee-contract witness"), "{error}");
         }
     }
@@ -1260,7 +1646,7 @@ mod tests {
         let Decision::Evidence { steps, .. } = produce(&obligations).unwrap() else {
             panic!("the exact host event produces evidence");
         };
-        check(&obligations, &steps).unwrap();
+        check(&obligations, &[], &steps).unwrap();
         assert_eq!(
             serde_json::to_value(&steps[0].rule).unwrap(),
             json!({
@@ -1293,7 +1679,270 @@ mod tests {
 
         let mut forged = steps;
         forged[0].entry = Role::WasiStart;
-        let error = check(&obligations, &forged).unwrap_err();
+        let error = check(&obligations, &[], &forged).unwrap_err();
+        assert!(error.contains("invalid proof step"), "{error}");
+    }
+
+    fn bv_obligation(id: &str, actual: Bv, expected: Bv) -> Obligation {
+        Obligation {
+            id: id.into(),
+            entry: Role::AvgSpan,
+            offset: 0,
+            length: Some(2),
+            claim: Claim::BvByte { actual, expected },
+        }
+    }
+
+    fn compact_bv_case() -> (Vec<Obligation>, Vec<Bv>, Vec<Step>) {
+        let suffix = Bv::atom8(Region::Output, 0);
+        let average = crate::bits::png_average_output(0);
+        let obligations = vec![
+            bv_obligation(
+                "avg_span.length-1.bv-byte-0",
+                suffix.clone(),
+                suffix.clone(),
+            ),
+            bv_obligation("avg_span.length-1.bv-byte-1", suffix.clone(), suffix),
+            bv_obligation("avg_span.length-1.bv-byte-2", average.clone(), average),
+        ];
+        let Decision::Evidence {
+            format,
+            bitvectors,
+            steps,
+        } = produce(&obligations).unwrap()
+        else {
+            panic!("equal nonlinear bitvectors produce evidence");
+        };
+        assert_eq!(format, EVIDENCE_FORMAT);
+        (obligations, bitvectors, steps)
+    }
+
+    #[test]
+    fn compact_bv_evidence_shares_canonical_dags_and_resolves_exactly() {
+        let (obligations, bitvectors, steps) = compact_bv_case();
+        assert_eq!(bitvectors.len(), 2);
+        assert_eq!(bitvectors[0], Bv::atom8(Region::Output, 0));
+        assert_eq!(bitvectors[1], crate::bits::png_average_output(0));
+        let references: Vec<usize> = steps
+            .iter()
+            .map(|step| match step.rule {
+                Rule::SameBvByte { bitvector, .. } => bitvector,
+                _ => panic!("synthetic obligations use same_bv_byte"),
+            })
+            .collect();
+        assert_eq!(references, [0, 0, 1]);
+        check(&obligations, &bitvectors, &steps).unwrap();
+        assert_eq!(
+            serde_json::to_value(&steps[0].rule).unwrap(),
+            json!({"rule":"same_bv_byte","width":8,"bitvector":0})
+        );
+    }
+
+    #[test]
+    fn shared_bv_table_entry_reference_order_duplicate_and_unused_tampering_is_rejected() {
+        let (obligations, bitvectors, steps) = compact_bv_case();
+        check(&obligations, &bitvectors, &steps).unwrap();
+
+        // Changing the DAG behind a reference changes the resolved witness and
+        // cannot prove the independently regenerated obligation expression.
+        let mut changed_table = bitvectors.clone();
+        changed_table[0] = Bv::atom8(Region::Output, 1);
+        let error = check(&obligations, &changed_table, &steps).unwrap_err();
+        assert!(error.contains("invalid proof step"), "{error}");
+
+        // Retargeting a reference at another well-formed entry is not an alias
+        // for the obligated expression.
+        let mut changed_steps = steps.clone();
+        let Rule::SameBvByte { bitvector, .. } = &mut changed_steps[1].rule else {
+            panic!("same_bv_byte");
+        };
+        *bitvector = 1;
+        let error = check(&obligations, &bitvectors, &changed_steps).unwrap_err();
+        assert!(error.contains("invalid proof step"), "{error}");
+
+        // Duplicate entries would let two different indexes denote the same
+        // canonical expression and are rejected before proof-rule checking.
+        let mut duplicate = bitvectors.clone();
+        duplicate[1] = duplicate[0].clone();
+        let error = check(&obligations, &duplicate, &steps).unwrap_err();
+        assert!(
+            error.contains("duplicate nonlinear bitvector table entry"),
+            "{error}"
+        );
+
+        // A logically equivalent renumbering is still noncanonical: the table
+        // must be in first-use order. Swap the entries and compensate every
+        // reference; validation must reject the reordered encoding anyway.
+        let mut reordered = bitvectors.clone();
+        reordered.swap(0, 1);
+        let mut renumbered = steps.clone();
+        for step in &mut renumbered {
+            let Rule::SameBvByte { bitvector, .. } = &mut step.rule else {
+                panic!("same_bv_byte");
+            };
+            *bitvector = 1 - *bitvector;
+        }
+        let error = check(&obligations, &reordered, &renumbered).unwrap_err();
+        assert!(
+            error.contains("noncanonical nonlinear bitvector table ordering"),
+            "{error}"
+        );
+
+        let mut unused = bitvectors.clone();
+        unused.push(Bv::atom8(Region::Output, 2));
+        let error = check(&obligations, &unused, &steps).unwrap_err();
+        assert!(error.contains("unused entry"), "{error}");
+
+        let mut outside = steps.clone();
+        let Rule::SameBvByte { bitvector, .. } = &mut outside[0].rule else {
+            panic!("same_bv_byte");
+        };
+        *bitvector = bitvectors.len();
+        let error = check(&obligations, &bitvectors, &outside).unwrap_err();
+        assert!(error.contains("outside the table"), "{error}");
+    }
+
+    #[test]
+    fn compact_prover_request_roundtrips_and_rejects_noncanonical_tables() {
+        let first = crate::bits::png_average_output(0);
+        let second = crate::bits::png_average_output(1);
+        let suffix = Bv::atom8(Region::Output, 0);
+        let obligations = vec![
+            bv_obligation("avg.length-1.byte-0", first.clone(), first.clone()),
+            bv_obligation("avg.length-2.byte-1", first.clone(), second.clone()),
+            bv_obligation("avg.length-2.byte-2", suffix.clone(), suffix.clone()),
+        ];
+        let request = ProverRequest::encode(&obligations);
+        assert_eq!(request.schema, PROVER_REQUEST_SCHEMA);
+        assert_eq!(
+            request.bitvectors,
+            [first.clone(), second.clone(), suffix.clone()]
+        );
+        assert_eq!(request.decode().unwrap(), obligations);
+
+        let wire = serde_json::to_value(&request).unwrap();
+        assert_eq!(
+            wire["obligations"][0]["claim"],
+            json!({"relation":"bv_byte","actual":0})
+        );
+        assert_eq!(
+            wire["obligations"][1]["claim"],
+            json!({"relation":"bv_byte","actual":0,"expected":1})
+        );
+        assert_eq!(
+            wire["obligations"][2]["claim"],
+            json!({"relation":"bv_byte","actual":2})
+        );
+        let encoded = serde_json::to_vec(&request).unwrap();
+        let reparsed: ProverRequest = serde_json::from_slice(&encoded).unwrap();
+        assert_eq!(reparsed, request);
+        assert_eq!(reparsed.decode().unwrap(), obligations);
+
+        let mut wrong_schema = request.clone();
+        wrong_schema.schema = "amber-machine-prover-request-v0".into();
+        assert!(wrong_schema.decode().is_err());
+
+        let mut duplicate = request.clone();
+        duplicate.bitvectors[1] = duplicate.bitvectors[0].clone();
+        let error = duplicate.decode().unwrap_err();
+        assert!(
+            error.contains("duplicate nonlinear bitvector table entry"),
+            "{error}"
+        );
+
+        let mut outside = request.clone();
+        let CompactClaim::BvByte { actual, .. } = &mut outside.obligations[0].claim else {
+            panic!("compact bv claim");
+        };
+        *actual = request.bitvectors.len();
+        let error = outside.decode().unwrap_err();
+        assert!(error.contains("outside the table"), "{error}");
+
+        let mut wide = request.clone();
+        wide.bitvectors[0] = Bv::const32(0);
+        let error = wide.decode().unwrap_err();
+        assert!(error.contains("width-8 bitvector"), "{error}");
+
+        let mut unused = request.clone();
+        unused.bitvectors.push(Bv::atom8(Region::Output, 3));
+        let error = unused.decode().unwrap_err();
+        assert!(error.contains("unused entry"), "{error}");
+
+        // Renumber references to match a permuted table. The encoding is still
+        // noncanonical because first use must introduce entries as 0,1,2,....
+        let mut reordered = request.clone();
+        reordered.bitvectors.swap(0, 1);
+        for obligation in &mut reordered.obligations {
+            let CompactClaim::BvByte { actual, expected } = &mut obligation.claim else {
+                panic!("compact bv claim");
+            };
+            *actual = match *actual {
+                0 => 1,
+                1 => 0,
+                other => other,
+            };
+            *expected = match *expected {
+                0 => 1,
+                1 => 0,
+                other => other,
+            };
+        }
+        let error = reordered.decode().unwrap_err();
+        assert!(
+            error.contains("noncanonical nonlinear bitvector table ordering"),
+            "{error}"
+        );
+
+        // Noncanonical DAGs inside table entries are rejected by the strict
+        // bitvector deserializer before any obligation expansion or proof use.
+        let mut malformed = serde_json::to_value(&request).unwrap();
+        malformed["bitvectors"][0] = json!({"width":8,"nodes":[[2,0,0],[3,0],[6,1]]});
+        assert!(serde_json::from_value::<ProverRequest>(malformed).is_err());
+    }
+
+    #[test]
+    fn nonlinear_structural_equality_remains_one_way_without_a_semantic_oracle() {
+        let zext = |index| {
+            Bv::atom8(Region::Input, index)
+                .zext32()
+                .expect("atom has width 8")
+        };
+        let (x, y, z) = (zext(0), zext(1), zext(2));
+        let xy = Bv::add32(&x, &y).unwrap();
+        let yz = Bv::add32(&y, &z).unwrap();
+        // Wrapping addition is associative, so these are semantically equal.
+        // The admitted equality rule is deliberately only structural and does
+        // not use that algebraic fact.
+        let left = Bv::add32(&xy, &z).unwrap().trunc8().unwrap();
+        let right = Bv::add32(&x, &yz).unwrap().trunc8().unwrap();
+        assert_ne!(left, right);
+        let input = [255u8; CAP];
+        let empty = [0u8; CAP];
+        assert_eq!(
+            left.eval(&input, &empty, &empty),
+            right.eval(&input, &empty, &empty)
+        );
+
+        let obligations = vec![bv_obligation("avg.length-2.byte-1", left.clone(), right)];
+        // The deterministic counterexample search is only a refutation aid.
+        // It neither proves nor disproves semantic equality, so this fail-closed
+        // incomplete case is a generator error rather than evidence.
+        assert!(produce(&obligations).is_err());
+
+        // A forged step for the left DAG cannot claim the structurally
+        // different right-hand expected DAG, even though no counterexample exists.
+        let steps = vec![Step {
+            obligation: obligations[0].id.clone(),
+            entry: Role::AvgSpan,
+            offset: 0,
+            length: Some(2),
+            depends_on: Vec::new(),
+            rule: Rule::SameBvByte {
+                width: 8,
+                bitvector: 0,
+            },
+        }];
+        let error = check(&obligations, &[left], &steps).unwrap_err();
         assert!(error.contains("invalid proof step"), "{error}");
     }
 
