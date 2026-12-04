@@ -318,7 +318,16 @@ def negatives(tool, prover, node, work, artifact, layout, proof):
         assert outcome["proof"] == "refuted", outcome
         diagnostic = outcome["diagnostic"]
         assert diagnostic["obligation"] == obligation_id(errno), diagnostic
-        check_replay(tool, mutant, mutant_layout, Path(outcome["detail"]["replay"]), errno)
+        replay_path = Path(outcome["detail"]["replay"])
+        check_replay(tool, mutant, mutant_layout, replay_path, errno)
+        if name == "drop-style-implementation":
+            record = json.loads(replay_path.read_bytes())
+            record["input"] = input_case(0 if errno else 1)
+            tampered_replay = work / "tampered-errno.replay.json"
+            write(tampered_replay, record)
+            rejected = cli(tool, "replay", mutant, mutant_layout, LOCK, tampered_replay, code=1)
+            assert rejected["proof"] == "error" and "counterexample" in rejected["diagnostic"]["message"]
+            results["tampered-replay-errno"] = rejected["diagnostic"]
         results[name] = diagnostic
         return outcome
 
