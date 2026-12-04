@@ -690,6 +690,7 @@ impl Diagnostic {
                     | Role::Paeth4Span
                     | Role::Png2Span
                     | Role::Crc32Span
+                    | Role::Crc32ChunkSpan
                     | Role::UpSpan
                     | Role::UpCommit
             )
@@ -780,6 +781,7 @@ impl Memory {
                     | Role::Avg4Span
                     | Role::Paeth4Span
                     | Role::Crc32Span
+                    | Role::Crc32ChunkSpan
                     | Role::UpSpan,
                     true,
                     Region::Output,
@@ -793,6 +795,7 @@ impl Memory {
                     | Role::Avg4Span
                     | Role::Paeth4Span
                     | Role::Crc32Span
+                    | Role::Crc32ChunkSpan
                     | Role::UpSpan,
                     false,
                     Region::Input,
@@ -804,7 +807,8 @@ impl Memory {
                     | Role::PaethSpan
                     | Role::Avg4Span
                     | Role::Paeth4Span
-                    | Role::Crc32Span,
+                    | Role::Crc32Span
+                    | Role::Crc32ChunkSpan,
                     false,
                     Region::Output,
                 ) => true,
@@ -822,7 +826,7 @@ impl Memory {
             // CRC32 has a fixed four-byte little-endian output independent of
             // the variable-length input span. All other span contracts use
             // `len` as their physical prefix extent.
-            let extent = if role == Role::Crc32Span && region == Region::Output {
+            let extent = if role.is_crc32() && region == Region::Output {
                 CRC32_OUTPUT_BYTES
             } else {
                 self.len
@@ -1081,7 +1085,7 @@ impl Memory {
                 "both verified callees must run before return",
             ));
         }
-        let output_prefix = if role == Role::Crc32Span {
+        let output_prefix = if role.is_crc32() {
             CRC32_OUTPUT_BYTES
         } else if role == Role::Png2Span {
             PNG2_OUTPUT_BYTES
@@ -1099,6 +1103,7 @@ impl Memory {
                 | Role::Paeth4Span
                 | Role::Png2Span
                 | Role::Crc32Span
+                | Role::Crc32ChunkSpan
                 | Role::UpSpan
                 | Role::UpCommit
         ) && !self.initialized[..output_prefix].iter().all(|value| *value)
@@ -1120,7 +1125,12 @@ fn arguments(role: Role, len: usize) -> Vec<Value> {
     match role {
         Role::Start | Role::WasiStart => Vec::new(),
         Role::Add => vec![W(Word::a()), W(Word::b())],
-        Role::Copy | Role::SubSpan | Role::Sub4Span | Role::Png2Span | Role::Crc32Span => vec![
+        Role::Copy
+        | Role::SubSpan
+        | Role::Sub4Span
+        | Role::Png2Span
+        | Role::Crc32Span
+        | Role::Crc32ChunkSpan => vec![
             Pointer(Output, 0),
             Pointer(Input, 0),
             Value::number(len as u64),
@@ -1469,7 +1479,7 @@ fn native_run(
                 memory.store(&regs[d], &regs[a], displacement.into(), role, pc)?
             }
             And32Imm(reg, mask) => {
-                if role != Role::Crc32Span {
+                if !role.is_crc32() {
                     return Err(unsupported("bitwise AND outside crc32_span"));
                 }
                 let index = reg as usize;
@@ -1481,7 +1491,7 @@ fn native_run(
             }
             Neg32(reg) => {
                 let index = reg as usize;
-                regs[index] = if role == Role::Crc32Span {
+                regs[index] = if role.is_crc32() {
                     regs[index].bitwise_negate().map_err(unsupported)?
                 } else if role.is_png_paeth() {
                     regs[index].bitvector_neg32().map_err(unsupported)?
@@ -1492,7 +1502,7 @@ fn native_run(
                 zero = None;
             }
             Shr32(reg, shift) => {
-                if !(role == Role::Crc32Span || role.is_png_average()) {
+                if !(role.is_crc32() || role.is_png_average()) {
                     return Err(unsupported("bitwise shift outside crc32_span or avg_span"));
                 }
                 let index = reg as usize;
@@ -1509,7 +1519,7 @@ fn native_run(
                 zero = None;
             }
             Xor32(to, from) => {
-                if role != Role::Crc32Span {
+                if !role.is_crc32() {
                     return Err(unsupported("bitwise XOR outside crc32_span"));
                 }
                 let (to, from) = (to as usize, from as usize);
@@ -1518,7 +1528,7 @@ fn native_run(
                 zero = None;
             }
             Not32(reg) => {
-                if role != Role::Crc32Span {
+                if !role.is_crc32() {
                     return Err(unsupported("bitwise NOT outside crc32_span"));
                 }
                 let index = reg as usize;
@@ -1806,7 +1816,7 @@ fn native_run(
                 call_result[i] = false;
             }
             NearJump(branch, to) => {
-                if !(role == Role::Crc32Span || role.is_png_nonlinear())
+                if !(role.is_crc32() || role.is_png_nonlinear())
                     || !matches!(branch, native::Branch::Zero | native::Branch::Nonzero)
                 {
                     return Err(unsupported("no proof semantics for this near branch"));
@@ -1844,7 +1854,7 @@ fn wasm_run(
     let mut stack: Vec<Value> = Vec::new();
     let mut pc = 0;
     let len = memory.len;
-    if root == Role::Crc32Span {
+    if root.is_crc32() {
         // WebAssembly value locals are zero initialized. The two CRC work
         // locals follow the three i32 parameters.
         locals.resize(5, Value::number(0));
@@ -1910,7 +1920,7 @@ fn wasm_run(
                     let value = lhs.bitvector_shift_right(&rhs).map_err(unsupported)?;
                     stack.push(value);
                 } else {
-                    if root != Role::Crc32Span {
+                    if !root.is_crc32() {
                         return Err(unsupported(
                             "bitwise i32 operation outside crc32_span or avg_span",
                         ));
@@ -2160,6 +2170,7 @@ impl Program {
                     || code.contains_key(&Role::Paeth4Span)
                     || code.contains_key(&Role::Png2Span)
                     || code.contains_key(&Role::Crc32Span)
+                    || code.contains_key(&Role::Crc32ChunkSpan)
             }
             Self::Wasm(code) => {
                 code.contains_key(&Role::UpCommit)
@@ -2171,6 +2182,7 @@ impl Program {
                     || code.contains_key(&Role::Paeth4Span)
                     || code.contains_key(&Role::Png2Span)
                     || code.contains_key(&Role::Crc32Span)
+                    || code.contains_key(&Role::Crc32ChunkSpan)
             }
         };
         if composite { CAP } else { Stage::P0.capacity() }
@@ -2185,7 +2197,7 @@ impl Program {
         let value = self.run(role, len, fuel)?;
         let capacity = self.capacity();
         let mut result = Vec::new();
-        if role == Role::Crc32Span {
+        if role.is_crc32() {
             // The CRC contract uses a physical 64-byte output buffer but a
             // fixed four-byte little-endian result. Bytes 4..64 must retain
             // their prior physical contents for every input length 0..=64.
@@ -2491,6 +2503,7 @@ impl Program {
             Role::Paeth4Span,
             Role::Png2Span,
             Role::Crc32Span,
+            Role::Crc32ChunkSpan,
             Role::UpCommit,
         ] {
             if has_role(role) {
@@ -2505,6 +2518,9 @@ impl Program {
                 // are whole groups of four bytes. Other lengths have no proof
                 // obligations rather than vacuously verified claims.
                 if role == Role::Png2Span && n != PNG2_ROW_WIDTH {
+                    continue;
+                }
+                if role == Role::Crc32ChunkSpan && n < CRC32_CHUNK_TYPE_BYTES {
                     continue;
                 }
                 if (role == Role::Sub4Span || role.is_png_bpp4()) && n % SUB4_BPP != 0 {
@@ -2684,6 +2700,20 @@ impl Program {
                 require(cap == CAP, "CRC32 model requires the 64-byte profile")?;
                 shape(*len, &[source, prior_output])?;
                 concrete(Role::Crc32Span, *len, source, &[], prior_output)
+                    .map(|value| json!({"output":stored_bytes(&value.memory.output[..cap])}))
+            }
+            Input::Crc32Chunk {
+                len,
+                source,
+                prior_output,
+            } => {
+                require(cap == CAP, "CRC32 chunk model requires the 64-byte profile")?;
+                require(
+                    (CRC32_CHUNK_TYPE_BYTES..=CAP).contains(len),
+                    "crc32 chunk total length must be in 4..=64",
+                )?;
+                shape(*len, &[source, prior_output])?;
+                concrete(Role::Crc32ChunkSpan, *len, source, &[], prior_output)
                     .map(|value| json!({"output":stored_bytes(&value.memory.output[..cap])}))
             }
             Input::Up {

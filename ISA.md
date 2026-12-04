@@ -32,9 +32,9 @@
 | `movzx eax, byte [rdx]` (PNG Average/Paeth entry) | `0f b6 02` |
 | `movzx r8d, byte [rsi]` (`avg_span`/`avg4_span` のみ) | `44 0f b6 06` |
 | `movzx r8d, byte [rdi]` (`avg_span`/`avg4_span` のみ) | `44 0f b6 07` |
-| `shr eax, 1` (`avg_span`/`avg4_span` / `crc32_span`) | `d1 e8` |
+| `shr eax, 1` (`avg_span`/`avg4_span` / `crc32_span`/`crc32_chunk_span`) | `d1 e8` |
 | `add eax, r8d` (`avg_span`/`avg4_span` のみ) | `44 01 c0` |
-| `mov byte [rdi+1], al` (`avg_span` / `paeth_span` / `crc32_span`) | `88 47 01` |
+| `mov byte [rdi+1], al` (`avg_span` / `paeth_span` / `crc32_span`/`crc32_chunk_span`) | `88 47 01` |
 | `push rcx` | `51` |
 | `push rdx` | `52` |
 | `push rsi` | `56` |
@@ -141,7 +141,7 @@
 
 ### CRC32 の狭い32ビット符号化
 
-これらは `crc32_span` だけで検査する。32ビット書込みが上位32ビットをゼロにするx86-64の通常意味を使い、xor、定数マスク、論理シフト、ゼロ/1マスクのnegによる複製だけをGF(2)線形としてモデルする。変数依存どうしのANDや一般のnegは対応外である。
+これらは `crc32_span` と `crc32_chunk_span` だけで検査する。`crc32_chunk_span` でも符号化集合は同じで、固定4バイトtypeを unroll し、各typeバイト後に総長を decrement してから残りのdata loopへ進む。32ビット書込みが上位32ビットをゼロにするx86-64の通常意味を使い、xor、定数マスク、論理シフト、ゼロ/1マスクのnegによる複製だけをGF(2)線形としてモデルする。変数依存どうしのANDや一般のnegは対応外である。
 
 | 命令の表記 | バイト列 |
 | --- | --- |
@@ -178,7 +178,7 @@
 | locals | `20` get、`21` set、`22` tee と u32 LEB |
 | 定数 | `41` i32、`42` i64 と正規符号付き LEB |
 | 比較 | `45` i32.eqz、`46` i32.eq、`4b` i32.gt_u、`51` i64.eq、`56` i64.gt_u |
-| 算術・ビット | `6a/6b/6c` i32 add/sub/mul、`72` i32.or、`7c/7d/7e/80` i64 add/sub/mul/div_u、`ad` i64.extend_i32_u。`avg_span`/`avg4_span` では `76` i32.shr_u を定数カウントに限ってモデルし、`paeth_span`/`paeth4_span` では `4d` i32.le_u と `1b` select を追加し、`png2_span` では direct call による部品合成だけを行い、1ビットシフトの繰返しとして表す。`crc32_span` では `71` i32.and、`73` i32.xor、`76` i32.shr_u を追加し、ANDは定数マスク側が必要、subによる複製はゼロ/1入力に限定する |
+| 算術・ビット | `6a/6b/6c` i32 add/sub/mul、`72` i32.or、`7c/7d/7e/80` i64 add/sub/mul/div_u、`ad` i64.extend_i32_u。`avg_span`/`avg4_span` では `76` i32.shr_u を定数カウントに限ってモデルし、`paeth_span`/`paeth4_span` では `4d` i32.le_u と `1b` select を追加し、`png2_span` では direct call による部品合成だけを行う。`crc32_span`/`crc32_chunk_span` では `71` i32.and、`73` i32.xor、`76` i32.shr_u を追加し、ANDは定数マスク側が必要、subによる複製はゼロ/1入力に限定する |
 | メモリ | `2d` load8_u、`3a` store8、`29` i64.load、`37` i64.store。align 0 と u32 LEB offset |
 | 制御 | `03 40` loop、`04 40` if、`0d` br_if と u32 LEB depth、`0b` end、`0f` return、`01` nop |
 | 呼出し | `10` と u32 LEB 関数インデックス |
@@ -194,7 +194,7 @@ LEB は正規符号化を要求する。結果なしブロック、固定した�
 
 ## 対応外の範囲
 
-間接呼出し、再帰、任意の既存オブジェクトの取込み、一般的な命令や再配置、実行時の命令変更、Wasm SIMD、AVX 系の自動検出、x86-64 Linux と core Wasm 以外の実行モデルはこの PoC の対応外。WASI は前節の固定 stdout 要求だけに限定し、`proc_exit`、args/environ、poll、他の fd、可変 iovec、部分書込み完了、errno 解釈、その他の Preview1 関数と Component Model は対応外である。動的 ELF は内部参照が位置独立で、外部依存と再配置表を持たない構成に限定する。
+間接呼出し、再帰、任意の既存オブジェクトの取込み、一般的な命令や再配置、実行時の命令変更、Wasm SIMD、AVX 系の自動検出、x86-64 Linux と core Wasm 以外の実行モデルはこの PoC の対応外。CRC chunk 契約は固定4バイトtype接頭辞つき単一片だけを扱い、type文字の合法性、chunk長フィールド、複数chunk走査、streaming、完全なPNG構文は対応外。WASI は前節の固定 stdout 要求だけに限定し、`proc_exit`、args/environ、poll、他の fd、可変 iovec、部分書込み完了、errno 解釈、その他の Preview1 関数と Component Model は対応外である。動的 ELF は内部参照が位置独立で、外部依存と再配置表を持たない構成に限定する。
 
 - [Intel の命令リファレンス](https://www.intel.com/content/www/us/en/developer/articles/technical/intel-sdm.html)
 - [WebAssembly の命令符号化](https://webassembly.github.io/spec/core/binary/instructions.html)

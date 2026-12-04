@@ -15,7 +15,9 @@ pub const AVG4_SPAN: &str = "avg4.span.v1";
 pub const PAETH4_SPAN: &str = "paeth4.span.v1";
 pub const PNG2_SPAN: &str = "png2.sub-paeth-width16.v1";
 pub const CRC32_SPAN: &str = "crc32.span.v1";
+pub const CRC32_CHUNK_SPAN: &str = "crc32.chunk4.span.v1";
 pub const CRC32_OUTPUT_BYTES: usize = 4;
+pub const CRC32_CHUNK_TYPE_BYTES: usize = 4;
 pub const SUB4_BPP: usize = 4;
 pub const PNG2_ROW_WIDTH: usize = 16;
 pub const PNG2_OUTPUT_BYTES: usize = 2 * PNG2_ROW_WIDTH;
@@ -26,7 +28,7 @@ pub const UP_RESET: &str = "up.reset.v1";
 pub const COMMIT: &str = "up.commit.v1";
 pub const WASI_STDOUT: &str = "wasi.stdout-fixed-request.v1";
 pub const CAP: usize = 64;
-pub const MAX_WIRE: usize = 16 * 1024 * 1024;
+pub const MAX_WIRE: usize = 32 * 1024 * 1024;
 pub const FUEL: usize = 8192;
 
 #[derive(Debug, Default, Copy, Clone, Eq, PartialEq, Serialize, Deserialize)]
@@ -135,6 +137,7 @@ impl Stage {
                 Role::Avg4Span,
                 Role::Paeth4Span,
                 Role::Png2Span,
+                Role::Crc32ChunkSpan,
             ]);
         }
         if self.has_stream() {
@@ -188,6 +191,7 @@ pub enum Role {
     Avg4Span,
     Paeth4Span,
     Png2Span,
+    Crc32ChunkSpan,
     UpSpan,
     UpCommit,
     UpRequirements,
@@ -211,6 +215,7 @@ impl Role {
             "paeth4_span" => Ok(Self::Paeth4Span),
             "png2_span" => Ok(Self::Png2Span),
             "crc32_span" => Ok(Self::Crc32Span),
+            "crc32_chunk_span" => Ok(Self::Crc32ChunkSpan),
             "up_span" => Ok(Self::UpSpan),
             "up_requirements" => Ok(Self::UpRequirements),
             "up_init" => Ok(Self::UpInit),
@@ -234,6 +239,7 @@ impl Role {
             Self::Paeth4Span => Some(PAETH4_SPAN),
             Self::Png2Span => Some(PNG2_SPAN),
             Self::Crc32Span => Some(CRC32_SPAN),
+            Self::Crc32ChunkSpan => Some(CRC32_CHUNK_SPAN),
             Self::UpSpan => Some(SPAN),
             Self::UpRequirements => Some(UP_REQUIREMENTS),
             Self::UpInit => Some(UP_INIT),
@@ -265,6 +271,10 @@ impl Role {
     pub fn is_png_bpp4(self) -> bool {
         matches!(self, Self::Avg4Span | Self::Paeth4Span)
     }
+
+    pub fn is_crc32(self) -> bool {
+        matches!(self, Self::Crc32Span | Self::Crc32ChunkSpan)
+    }
     pub fn name(self) -> &'static str {
         match self {
             Self::Start => "start",
@@ -278,6 +288,7 @@ impl Role {
             Self::Paeth4Span => "paeth4_span",
             Self::Png2Span => "png2_span",
             Self::Crc32Span => "crc32_span",
+            Self::Crc32ChunkSpan => "crc32_chunk_span",
             Self::UpSpan => "up_span",
             Self::UpRequirements => "up_requirements",
             Self::UpInit => "up_init",
@@ -364,15 +375,15 @@ pub fn machine_profiles(stage: Stage) -> Vec<(Target, &'static str, &'static str
         Stage::P3Sub => vec![
             (
                 Target::Native,
-                "amd64-p3-sub-v8",
+                "amd64-p3-sub-v9",
                 "sysv-amd64-linux-entry-v1",
                 "elf64-fixed-rx-v1",
             ),
             (
                 Target::Wasm,
-                "wasm-core-p3-sub-v8",
-                "wasm32-p3-sub-signatures-v8",
-                "wasm-module-p3-sub-v8",
+                "wasm-core-p3-sub-v9",
+                "wasm32-p3-sub-signatures-v9",
+                "wasm-module-p3-sub-v9",
             ),
         ],
         Stage::WasiStdout => vec![(

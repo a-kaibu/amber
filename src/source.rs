@@ -153,6 +153,10 @@ pub(crate) fn contract_definition(id: &str, definition: &str) -> bool {
                 CRC32_SPAN,
                 "crc32-ieee-reflected-le4-preserve-suffix-0-to-64"
             )
+            | (
+                CRC32_CHUNK_SPAN,
+                "crc32-chunk4-ieee-reflected-le4-preserve-suffix-total-4-to-64"
+            )
             | (COMMIT, "up-add-and-save-0-to-64")
             | (UP_REQUIREMENTS, "up-workspace-requirements")
             | (UP_INIT, "up-initialize")

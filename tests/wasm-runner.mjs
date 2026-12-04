@@ -3,7 +3,7 @@ import { readFileSync } from "node:fs";
 const [file, corpus] = process.argv.slice(2);
 const { cases } = JSON.parse(readFileSync(corpus, "utf8"));
 const instance = await WebAssembly.instantiate(readFileSync(file), {});
-const { add, copy, memory, sub_span, sub4_span, avg_span, paeth_span, avg4_span, paeth4_span, png2_span, crc32_span, up_span, up_commit } = instance.instance.exports;
+const { add, copy, memory, sub_span, sub4_span, avg_span, paeth_span, avg4_span, paeth4_span, png2_span, crc32_span, crc32_chunk_span, up_span, up_commit } = instance.instance.exports;
 const result = [];
 for (const c of cases) {
   if (c.input === "add") {
@@ -15,6 +15,7 @@ for (const c of cases) {
   const isUp = c.input === "up";
   const isSub4 = c.input === "sub4";
   const isCrc32 = c.input === "crc32";
+  const isCrc32Chunk = c.input === "crc32_chunk";
   const isAvg = c.input === "avg";
   const isPaeth = c.input === "paeth";
   const isAvg4 = c.input === "avg4";
@@ -112,7 +113,7 @@ for (const c of cases) {
       lanes[lane] = (byte + predictor) & 255;
       return lanes[lane];
     });
-  } else if (isCrc32) {
+  } else if (isCrc32 || isCrc32Chunk) {
     let crc = 0xffffffff;
     for (const byte of source.slice(0, c.len)) {
       crc ^= byte;
@@ -144,6 +145,8 @@ for (const c of cases) {
     png2_span(c.dst, c.src, c.len);
   } else if (isCrc32) {
     crc32_span(c.dst, c.src, c.len);
+  } else if (isCrc32Chunk) {
+    crc32_chunk_span(c.dst, c.src, c.len);
   } else {
     copy(c.dst, c.src, c.len);
   }

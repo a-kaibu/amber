@@ -5,17 +5,17 @@
   "copy": "copy.bytes64.v1",
   "copy_max": 64,
   "startup_status": 1,
-  "test_corpus": "59e91523a1c4b1deda72701fd9b66f304b41742cea74cda1cf9731c40e231b99",
+  "test_corpus": "5fa6e2029821785595cfd4cc95db91adaa0d0a5d8be73c3d3e23b422654f3788",
   "targets": {
     "x86-64-linux": {
-      "machine": "amd64-p3-sub-v8",
+      "machine": "amd64-p3-sub-v9",
       "abi": "sysv-amd64-linux-entry-v1",
       "loader": "elf64-fixed-rx-v1"
     },
     "wasm32-core": {
-      "machine": "wasm-core-p3-sub-v8",
-      "abi": "wasm32-p3-sub-signatures-v8",
-      "loader": "wasm-module-p3-sub-v8"
+      "machine": "wasm-core-p3-sub-v9",
+      "abi": "wasm32-p3-sub-signatures-v9",
+      "loader": "wasm-module-p3-sub-v9"
     }
   },
   "stage": "p3_sub",
@@ -30,5 +30,7 @@
   "paeth4_span": "paeth4.span.v1",
   "paeth4_len_multiple": 4,
   "png2_span": "png2.sub-paeth-width16.v1",
-  "png2_len": 16
+  "png2_len": 16,
+  "crc32_chunk_span": "crc32.chunk4.span.v1",
+  "crc32_chunk4_type_bytes": 4
 }

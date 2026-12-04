@@ -64,8 +64,8 @@ fn profile(stage: Stage) -> ModuleProfile {
         ),
         Stage::P3Sub => core(
             b"\x03\x60\x02\x7e\x7e\x01\x7e\x60\x03\x7f\x7f\x7f\x00\x60\x04\x7f\x7f\x7f\x7f\x00",
-            b"\x0a\x00\x01\x01\x01\x02\x02\x01\x02\x02\x01",
-            b"\x0b\x03\x61\x64\x64\x00\x00\x04\x63\x6f\x70\x79\x00\x01\x06\x6d\x65\x6d\x6f\x72\x79\x02\x00\x08\x73\x75\x62\x5f\x73\x70\x61\x6e\x00\x02\x09\x73\x75\x62\x34\x5f\x73\x70\x61\x6e\x00\x03\x08\x61\x76\x67\x5f\x73\x70\x61\x6e\x00\x04\x0a\x70\x61\x65\x74\x68\x5f\x73\x70\x61\x6e\x00\x05\x0a\x63\x72\x63\x33\x32\x5f\x73\x70\x61\x6e\x00\x06\x09\x61\x76\x67\x34\x5f\x73\x70\x61\x6e\x00\x07\x0b\x70\x61\x65\x74\x68\x34\x5f\x73\x70\x61\x6e\x00\x08\x09\x70\x6e\x67\x32\x5f\x73\x70\x61\x6e\x00\x09",
+            b"\x0b\x00\x01\x01\x01\x02\x02\x01\x02\x02\x01\x01",
+            b"\x0c\x03\x61\x64\x64\x00\x00\x04\x63\x6f\x70\x79\x00\x01\x06\x6d\x65\x6d\x6f\x72\x79\x02\x00\x08\x73\x75\x62\x5f\x73\x70\x61\x6e\x00\x02\x09\x73\x75\x62\x34\x5f\x73\x70\x61\x6e\x00\x03\x08\x61\x76\x67\x5f\x73\x70\x61\x6e\x00\x04\x0a\x70\x61\x65\x74\x68\x5f\x73\x70\x61\x6e\x00\x05\x0a\x63\x72\x63\x33\x32\x5f\x73\x70\x61\x6e\x00\x06\x09\x61\x76\x67\x34\x5f\x73\x70\x61\x6e\x00\x07\x0b\x70\x61\x65\x74\x68\x34\x5f\x73\x70\x61\x6e\x00\x08\x09\x70\x6e\x67\x32\x5f\x73\x70\x61\x6e\x00\x09\x10\x63\x72\x63\x33\x32\x5f\x63\x68\x75\x6e\x6b\x5f\x73\x70\x61\x6e\x00\x0a",
         ),
         Stage::P1Stream | Stage::P2Stream => core(
             b"\x07\
@@ -306,9 +306,9 @@ fn encode_line(
         "i32.add" => &[0x6a],
         "i32.sub" => &[0x6b],
         "i32.eqz" => &[0x45],
-        "i32.and" if role == Role::Crc32Span => &[0x71],
-        "i32.xor" if role == Role::Crc32Span => &[0x73],
-        "i32.shr_u" if role == Role::Crc32Span || role.is_png_average() => &[0x76],
+        "i32.and" if role.is_crc32() => &[0x71],
+        "i32.xor" if role.is_crc32() => &[0x73],
+        "i32.shr_u" if role.is_crc32() || role.is_png_average() => &[0x76],
         "i32.le_u" if role.is_png_paeth() => &[0x4d],
         "select" if role.is_png_paeth() => &[0x1b],
         "i64.add" => &[0x7c],
@@ -504,7 +504,7 @@ fn local_declarations(role: Role) -> &'static [u8] {
     match role {
         Role::UpStep => b"\x02\x03\x7f\x02\x7e",
         // crc and mask locals, both i32.
-        Role::Crc32Span => b"\x01\x02\x7f",
+        Role::Crc32Span | Role::Crc32ChunkSpan => b"\x01\x02\x7f",
         // pa, temporary, pb, pc, b_or_c, cond2, and choose_a locals.
         Role::PaethSpan | Role::Paeth4Span => b"\x01\x07\x7f",
         _ => b"\x00",
@@ -521,9 +521,12 @@ struct Frame {
 fn signature(role: Role) -> (&'static [Type], &'static [Type]) {
     match role {
         Role::Add => (&[Type::I64; 2], &[Type::I64]),
-        Role::Copy | Role::SubSpan | Role::Sub4Span | Role::Png2Span | Role::Crc32Span => {
-            (&[Type::I32; 3], &[])
-        }
+        Role::Copy
+        | Role::SubSpan
+        | Role::Sub4Span
+        | Role::Png2Span
+        | Role::Crc32Span
+        | Role::Crc32ChunkSpan => (&[Type::I32; 3], &[]),
         Role::AvgSpan
         | Role::PaethSpan
         | Role::Avg4Span
@@ -554,7 +557,7 @@ fn body(
     if role == Role::UpStep {
         locals.extend([I32, I32, I32, I64, I64]);
     }
-    if role == Role::Crc32Span {
+    if role.is_crc32() {
         locals.extend([I32, I32]);
     }
     if role.is_png_paeth() {
@@ -629,7 +632,7 @@ fn body(
                 stack.push(Type::I32);
                 Op::I32Eqz
             }
-            0x71 | 0x73 if role == Role::Crc32Span => {
+            0x71 | 0x73 if role.is_crc32() => {
                 pop(&mut stack, Type::I32)?;
                 pop(&mut stack, Type::I32)?;
                 stack.push(Type::I32);
@@ -639,7 +642,7 @@ fn body(
                     Op::I32Xor
                 }
             }
-            0x76 if role == Role::Crc32Span || role.is_png_average() => {
+            0x76 if role.is_crc32() || role.is_png_average() => {
                 pop(&mut stack, Type::I32)?;
                 pop(&mut stack, Type::I32)?;
                 stack.push(Type::I32);
@@ -991,8 +994,8 @@ mod tests {
             ),
             (
                 include_str!("../examples/p3-sub.amber"),
-                1671,
-                "a46ec9f2d2fa7bcf2c4a27af7fda1c198976024942639e33e32360911568da76",
+                2956,
+                "4b5efd86f2b16fdaaae1599092571ae6c5a7842f268566d6d40fda3f355fd0db",
             ),
             (
                 include_str!("../examples/up-stream.amber"),

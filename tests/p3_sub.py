@@ -25,6 +25,7 @@ def cases():
     lengths = sorted(set(corpus["lengths"] + [3, 63]))
     sub4_lengths = sorted(set(corpus["sub4_lengths"]))
     crc32_lengths = sorted(set(corpus["crc32_lengths"]))
+    crc32_chunk_lengths = sorted(set(corpus["crc32_chunk_lengths"]))
     avg_lengths = sorted(set(corpus["avg_lengths"]))
     paeth_lengths = sorted(set(corpus["paeth_lengths"]))
     avg4_lengths = sorted(set(corpus["avg4_lengths"]))
@@ -59,6 +60,16 @@ def cases():
         yield {"input": "crc32", "len": n, **buffers()}
     for _ in range(corpus["crc32_random_cases"]):
         yield {"input": "crc32", "len": rng.randrange(CAP + 1), **buffers()}
+    assert crc32_chunk_lengths == [4, 5, 6, 8, 20, 64]
+    png_types = [b"IHDR", b"IDAT", b"IEND", b"acTL", b"fcTL", b"fdAT"]
+    for n, chunk_type in zip(crc32_chunk_lengths, png_types, strict=True):
+        row = buffers()
+        row["source"][:4] = chunk_type
+        yield {"input": "crc32_chunk", "len": n, **row}
+    for _ in range(corpus["crc32_chunk_random_cases"]):
+        row = buffers()
+        row["source"][:4] = [rng.randrange(ord("A"), ord("Z") + 1) for _ in range(4)]
+        yield {"input": "crc32_chunk", "len": 4 + rng.randrange(CAP - 3), **row}
     assert avg_lengths == [0, 1, 2, 3, 16, 64]
     for n in avg_lengths:
         yield {"input": "avg", "len": n, **buffers()}
@@ -123,7 +134,7 @@ def cases():
 def oracle(row):
     if row["input"] == "add":
         return {"value": str((int(row["a"]) + int(row["b"])) % (1 << 64))}
-    if row["input"] == "crc32":
+    if row["input"] in ("crc32", "crc32_chunk"):
         crc = zlib.crc32(bytes(row["source"][: row["len"]])) & 0xffffffff
         return {"output": list(crc.to_bytes(4, "little")) + row["prior_output"][4:]}
     if row["input"] == "copy":
@@ -233,6 +244,24 @@ def change_occurrence(source, destination, before, after, index):
     destination.write_bytes(data[:at] + after + data[at + len(before):])
 
 
+def change_in_entry(source, destination, layout_file, role, before, after, index=0):
+    data = source.read_bytes()
+    start, end = json.loads(layout_file.read_bytes())["entries"][role]
+    segment = data[start:end]
+    positions = []
+    at = 0
+    while True:
+        try:
+            positions.append(segment.index(before, at))
+            at = positions[-1] + 1
+        except ValueError:
+            break
+    assert len(positions) > index, (role, before, positions, index)
+    at = start + positions[index]
+    assert len(before) == len(after)
+    destination.write_bytes(data[:at] + after + data[at + len(before):])
+
+
 def check_closed_form_evidence(proof):
     evidence = json.loads(proof.read_bytes())
     assert evidence["schema"] == "amber-machine-proof-v10"
@@ -302,6 +331,21 @@ def check_closed_form_evidence(proof):
 
     crc_suffix = steps["crc32_span.length-0.byte-4"]["rule"]["atom"]
     assert crc_suffix["terms"] == [[{"region": "output", "index": 4}, 1]]
+
+    chunk_lengths = sorted({
+        step["length"] for step in evidence["obligations"] if step["entry"] == "crc32_chunk_span"
+    })
+    assert chunk_lengths == list(range(4, CAP + 1))
+    assert len([x for x in evidence["obligations"] if x["entry"] == "crc32_chunk_span"]) == 61 * CAP
+    assert not any(
+        step["entry"] == "crc32_chunk_span" and step["length"] < 4
+        for step in evidence["obligations"]
+    )
+    chunk_late = steps["crc32_chunk_span.length-64.bit-byte-3"]["rule"]["bits"]
+    assert sum(len(lane["xor"]) for lane in chunk_late["lanes"]) == 2015
+    for length in (4, 64):
+        chunk_suffix = steps[f"crc32_chunk_span.length-{length}.byte-4"]["rule"]["atom"]
+        assert chunk_suffix["terms"] == [[{"region": "output", "index": 4}, 1]]
 
     avg_first = steps["avg_span.length-1.bv-byte-0"]["rule"]
     assert avg_first["rule"] == "same_bv_byte" and avg_first["width"] == 8
@@ -377,6 +421,7 @@ def positive(tool, prover, node, work):
     policy = json.loads(LOCK.read_bytes())
     assert checksum(CORPUS) == policy["test_corpus"]
     assert policy["sub4_len_multiple"] == 4
+    assert policy["crc32_chunk4_type_bytes"] == 4
     cli(tool, "check", SOURCE)
     rows = list(cases())
     expected = [oracle(row) for row in rows]
@@ -408,19 +453,25 @@ def positive(tool, prover, node, work):
             "paeth4_span": "paeth4.span.v1",
             "png2_span": "png2.sub-paeth-width16.v1",
             "crc32_span": "crc32.span.v1",
+            "crc32_chunk_span": "crc32.chunk4.span.v1",
         }
         assert binding["profile"]["machine"] == (
-            "amd64-p3-sub-v8" if target == "x86-64-linux" else "wasm-core-p3-sub-v8"
+            "amd64-p3-sub-v9" if target == "x86-64-linux" else "wasm-core-p3-sub-v9"
         )
         check_closed_form_evidence(proof)
-        # Shared nonlinear-DAG evidence keeps the complete proof comfortably
-        # below the 16 MiB audit wire cap and leaves headroom for additional
-        # nonlinear PNG filters. The v9 baseline is about 8.6 MiB.
-        assert proof.stat().st_size < 11 * 1024 * 1024
+        # The duplicated fixed-boundary GF(2) evidence is large but must leave
+        # measurable headroom under the 32 MiB audit/prover wire cap in both
+        # directions. The v9 chunk boundary profile is about 15.3 MB.
+        max_wire = 32 * 1024 * 1024
+        proof_size = proof.stat().st_size
+        assert proof_size < max_wire and max_wire - proof_size > 1024 * 1024
+        for key in ("proof_request_bytes", "proof_response_bytes"):
+            wire_size = verify["detail"][key]
+            assert wire_size < max_wire and max_wire - wire_size > 1024 * 1024
 
         audit = cli(auditor, "audit", artifact, layout, LOCK, proof, timeout=90)
         assert audit["proof"] == "verified"
-        assert audit["detail"]["obligations"] == (22052 if target == "x86-64-linux" else 22051)
+        assert audit["detail"]["obligations"] == (25956 if target == "x86-64-linux" else 25955)
 
         for row, answer in zip(rows, expected, strict=True):
             case = work / "model-input.json"
@@ -435,6 +486,12 @@ def positive(tool, prover, node, work):
         bad_png2["len"] = 15
         write(case, bad_png2)
         assert cli(tool, "model", artifact, layout, LOCK, case, code=1)["proof"] != "verified"
+
+        bad_chunk = next(dict(public_input(row)) for row in rows if row["input"] == "crc32_chunk")
+        bad_chunk["len"] = 3
+        write(case, bad_chunk)
+        invalid_chunk = cli(tool, "model", artifact, layout, LOCK, case, code=1)
+        assert "4..=64" in invalid_chunk["diagnostic"]["message"]
 
         engine = "not_run"
         if target == "wasm32-core":
@@ -691,6 +748,115 @@ def negatives(tool, prover, node, work, artifacts, linux):
     assert failure["diagnostic"]["entry"] == "crc32_span"
     assert "nonlinear" in failure["diagnostic"]["message"]
     results["N06-wasm-crc32-nonlinear-and"] = failure["diagnostic"]
+
+    # The fixed type/data boundary is live state, not a separate header hash.
+    # Removing the first total-length decrement after a type byte makes even
+    # len=4 enter the data loop and read past the approved input prefix.
+    native_chunk_decrement = work / "crc32-chunk-native-missing-decrement.elf"
+    change_in_entry(
+        elf,
+        native_chunk_decrement,
+        sidecar(elf, ".layout.json"),
+        "crc32_chunk_span",
+        bytes.fromhex("48ffca"),
+        bytes.fromhex("909090"),
+        0,
+    )
+    failure, _ = verify(native_chunk_decrement, elf, "refuted")
+    assert failure["diagnostic"]["entry"] == "crc32_chunk_span"
+    assert failure["diagnostic"]["obligation"] == "region-access"
+    replay = cli(
+        tool,
+        "replay",
+        native_chunk_decrement,
+        sidecar(elf, ".layout.json"),
+        LOCK,
+        Path(failure["detail"]["replay"]),
+        timeout=90,
+    )
+    assert replay["detail"]["model_replayed"]
+    witness = replay["detail"]["input"]
+    assert witness["input"] == "crc32_chunk" and witness["len"] == 4
+    assert len(witness["source"]) == CAP and len(witness["prior_output"]) == CAP
+    results["N02-native-crc32-chunk-missing-decrement"] = failure["diagnostic"]
+
+    # The chunk body is the final CRC implementation in both artifacts, so the
+    # last polynomial mask/shift occurrences are inside its data-loop byte body.
+    # These are non-vacuous semantic mutations first exposed at total length 5.
+    native_chunk_mask = work / "crc32-chunk-native-mask.elf"
+    change_occurrence(
+        elf,
+        native_chunk_mask,
+        bytes.fromhex("81e12083b8ed"),
+        bytes.fromhex("81e12183b8ed"),
+        -1,
+    )
+    failure, _ = verify(native_chunk_mask, elf, "refuted")
+    assert failure["diagnostic"]["entry"] == "crc32_chunk_span"
+    assert failure["diagnostic"]["obligation"].startswith("crc32_chunk_span.length-")
+    replay = cli(
+        tool,
+        "replay",
+        native_chunk_mask,
+        sidecar(elf, ".layout.json"),
+        LOCK,
+        Path(failure["detail"]["replay"]),
+        timeout=90,
+    )
+    assert replay["detail"]["model_replayed"]
+    witness = replay["detail"]["input"]
+    assert witness["input"] == "crc32_chunk" and 4 <= witness["len"] <= CAP
+    results["N01-native-crc32-chunk-mask"] = failure["diagnostic"]
+
+    wasm_chunk_shift = work / "crc32-chunk-wasm-shift.wasm"
+    change_occurrence(wasm, wasm_chunk_shift, bytes.fromhex("410176"), bytes.fromhex("410276"), -1)
+    failure, _ = verify(wasm_chunk_shift, wasm, "refuted")
+    assert failure["diagnostic"]["entry"] == "crc32_chunk_span"
+    replay = cli(
+        tool,
+        "replay",
+        wasm_chunk_shift,
+        sidecar(wasm, ".layout.json"),
+        LOCK,
+        Path(failure["detail"]["replay"]),
+        timeout=90,
+    )
+    assert replay["detail"]["model_replayed"]
+    witness = replay["detail"]["input"]
+    assert witness["input"] == "crc32_chunk" and 4 <= witness["len"] <= CAP
+    results["N01-wasm-crc32-chunk-shift"] = failure["diagnostic"]
+
+    # A crc32 replay input is a different shape and cannot masquerade as the
+    # fixed-boundary crc32_chunk witness, even at the same total length.
+    wrong_shape = work / "crc32-chunk-wrong-shape.replay.json"
+    replay_document = json.loads(Path(failure["detail"]["replay"]).read_bytes())
+    replay_document["input"]["input"] = "crc32"
+    write(wrong_shape, replay_document)
+    wrong_replay = cli(
+        tool,
+        "replay",
+        wasm_chunk_shift,
+        sidecar(wasm, ".layout.json"),
+        LOCK,
+        wrong_shape,
+        code=1,
+    )
+    assert "does not match" in wrong_replay["diagnostic"]["message"]
+    results["N05-crc32-chunk-replay-shape"] = wrong_replay["diagnostic"]
+
+    invalid_chunk3 = work / "crc32-chunk-invalid-length3.model.json"
+    write(
+        invalid_chunk3,
+        {
+            "input": "crc32_chunk",
+            "len": 3,
+            "source": [0] * CAP,
+            "prior_output": [0] * CAP,
+        },
+    )
+    outcome = cli(tool, "model", wasm, sidecar(wasm, ".layout.json"), LOCK, invalid_chunk3, code=1)
+    assert "4..=64" in outcome["diagnostic"]["message"]
+    results["N05-invalid-length-crc32-chunk"] = outcome["diagnostic"]
 
     # PNG Average arithmetic, recurrence and shift mutations. Removing the
     # loop input addition leaves only the averaged half; replacing the
@@ -1104,10 +1270,10 @@ def negatives(tool, prover, node, work, artifacts, linux):
     results["N03-avg-bitvector-noncanonical-table"] = outcome["diagnostic"]
 
     # The immediately stale v7 machine-profile policy is not accepted for the
-    # current v8 target-independent artifact shape.
+    # current v9 target-independent artifact shape.
     wrong_profile_lock = work / "wrong-profile-contract-set.json"
     policy = json.loads(LOCK.read_bytes())
-    policy["targets"]["x86-64-linux"]["machine"] = "amd64-p3-sub-v7"
+    policy["targets"]["x86-64-linux"]["machine"] = "amd64-p3-sub-v8"
     write_compact(wrong_profile_lock, policy)
     wrong_profile = work / "wrong-profile.proof.json"
     outcome = cli(

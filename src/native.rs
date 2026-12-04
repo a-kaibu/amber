@@ -379,29 +379,29 @@ fn decode(bytes: &[u8], start: usize, end: usize, role: Role, sse2: bool) -> Ans
             [0x44, 0x0f, 0xb6, 0x07, ..] if role.is_png_average() => (Op::LoadOutputR8, 4),
             [0x88, 0x07, ..] => (Op::Store, 2),
             [0x88, 0x47, displacement, ..]
-                if (role == Role::Crc32Span && (1..=3).contains(displacement))
+                if (role.is_crc32() && (1..=3).contains(displacement))
                     || (matches!(role, Role::AvgSpan | Role::PaethSpan) && *displacement == 1) =>
             {
                 (Op::StoreDisp(*displacement), 3)
             }
             [0x02, 0x02, ..] => (Op::AddByte, 2),
             [0x44, 0x01, 0xc0, ..] if role.is_png_average() => (Op::Add32(Reg::A, Reg::R8), 3),
-            [0x83, 0xe1, mask, ..] if role == Role::Crc32Span => {
+            [0x83, 0xe1, mask, ..] if role.is_crc32() => {
                 (Op::And32Imm(Reg::C, u32::from(*mask)), 3)
             }
-            [0x81, 0xe1, a, b, c, d, ..] if role == Role::Crc32Span => (
+            [0x81, 0xe1, a, b, c, d, ..] if role.is_crc32() => (
                 Op::And32Imm(Reg::C, u32::from_le_bytes([*a, *b, *c, *d])),
                 6,
             ),
-            [0xf7, 0xd9, ..] if role == Role::Crc32Span => (Op::Neg32(Reg::C), 2),
-            [0xd1, 0xe8, ..] if role == Role::Crc32Span || role.is_png_average() => {
+            [0xf7, 0xd9, ..] if role.is_crc32() => (Op::Neg32(Reg::C), 2),
+            [0xd1, 0xe8, ..] if role.is_crc32() || role.is_png_average() => {
                 (Op::Shr32(Reg::A, 1), 2)
             }
-            [0xc1, 0xe8, shift, ..] if role == Role::Crc32Span => (Op::Shr32(Reg::A, *shift), 3),
-            [0x31, 0xc8, ..] if role == Role::Crc32Span => (Op::Xor32(Reg::A, Reg::C), 2),
-            [0xf7, 0xd0, ..] if role == Role::Crc32Span => (Op::Not32(Reg::A), 2),
+            [0xc1, 0xe8, shift, ..] if role.is_crc32() => (Op::Shr32(Reg::A, *shift), 3),
+            [0x31, 0xc8, ..] if role.is_crc32() => (Op::Xor32(Reg::A, Reg::C), 2),
+            [0xf7, 0xd0, ..] if role.is_crc32() => (Op::Not32(Reg::A), 2),
             [0x0f, opcode @ (0x84 | 0x85), a, b, c, d, ..]
-                if role == Role::Crc32Span || role.is_png_nonlinear() =>
+                if role.is_crc32() || role.is_png_nonlinear() =>
             {
                 (
                     Op::NearJump(
@@ -547,7 +547,7 @@ fn instruction(text: &str, role: Role, sse2: bool) -> Answer<Encoded<'_>> {
             return Ok(Encoded::Jump(0xeb, label));
         }
     }
-    if role == Role::Crc32Span || role.is_png_nonlinear() {
+    if role.is_crc32() || role.is_png_nonlinear() {
         if let Some(label) = text.strip_prefix("jz near ") {
             return Ok(Encoded::NearJump(Branch::Zero, label));
         }
@@ -588,18 +588,21 @@ fn instruction(text: &str, role: Role, sse2: bool) -> Answer<Encoded<'_>> {
         "mov byte [rdi], al" => &[0x88, 0x07],
         "add al, byte [rdx]" => &[0x02, 0x02],
         "add eax, r8d" if role.is_png_average() => &[0x44, 0x01, 0xc0],
-        "and ecx, 1" if role == Role::Crc32Span => &[0x83, 0xe1, 0x01],
-        "neg ecx" if role == Role::Crc32Span => &[0xf7, 0xd9],
-        "shr eax, 1" if role == Role::Crc32Span || role.is_png_average() => &[0xd1, 0xe8],
-        "xor eax, ecx" if role == Role::Crc32Span => &[0x31, 0xc8],
-        "not eax" if role == Role::Crc32Span => &[0xf7, 0xd0],
+        "and ecx, 1" if role.is_crc32() => &[0x83, 0xe1, 0x01],
+        "neg ecx" if role.is_crc32() => &[0xf7, 0xd9],
+        "shr eax, 1" if role.is_crc32() || role.is_png_average() => &[0xd1, 0xe8],
+        "xor eax, ecx" if role.is_crc32() => &[0x31, 0xc8],
+        "not eax" if role.is_crc32() => &[0xf7, 0xd0],
         "mov byte [rdi+1], al"
-            if matches!(role, Role::Crc32Span | Role::AvgSpan | Role::PaethSpan) =>
+            if matches!(
+                role,
+                Role::Crc32Span | Role::Crc32ChunkSpan | Role::AvgSpan | Role::PaethSpan
+            ) =>
         {
             &[0x88, 0x47, 0x01]
         }
-        "mov byte [rdi+2], al" if role == Role::Crc32Span => &[0x88, 0x47, 0x02],
-        "mov byte [rdi+3], al" if role == Role::Crc32Span => &[0x88, 0x47, 0x03],
+        "mov byte [rdi+2], al" if role.is_crc32() => &[0x88, 0x47, 0x02],
+        "mov byte [rdi+3], al" if role.is_crc32() => &[0x88, 0x47, 0x03],
         "push rcx" => &[0x51],
         "push rdx" => &[0x52],
         "push rsi" => &[0x56],
@@ -621,7 +624,7 @@ fn instruction(text: &str, role: Role, sse2: bool) -> Answer<Encoded<'_>> {
             if let Some(role) = text.strip_prefix("call ") {
                 return Ok(Encoded::Call(Role::parse(role)?));
             }
-            if role == Role::Crc32Span {
+            if role.is_crc32() {
                 if let Some(value) = text.strip_prefix("and ecx, ") {
                     let value = value
                         .parse::<u32>()

@@ -61,6 +61,11 @@ crc32 = (
     if "crc32_span" in layout
     else None
 )
+crc32_chunk = (
+    C.CFUNCTYPE(None, C.c_void_p, C.c_void_p, C.c_uint64)(address + layout["crc32_chunk_span"][0])
+    if "crc32_chunk_span" in layout
+    else None
+)
 
 
 def guarded(n, content, end):
@@ -90,6 +95,7 @@ def run_buffer(case):
     is_up = case["input"] == "up"
     is_sub4 = case["input"] == "sub4"
     is_crc32 = case["input"] == "crc32"
+    is_crc32_chunk = case["input"] == "crc32_chunk"
     is_avg = case["input"] == "avg"
     is_paeth = case["input"] == "paeth"
     is_avg4 = case["input"] == "avg4"
@@ -137,6 +143,9 @@ def run_buffer(case):
             result = {}
         elif is_crc32:
             crc32(dst, src, n)
+            result = {}
+        elif is_crc32_chunk:
+            crc32_chunk(dst, src, n)
             result = {}
         else:
             copy(dst, src, n)

@@ -310,6 +310,12 @@ pub enum Input {
         source: Vec<u8>,
         prior_output: Vec<u8>,
     },
+    #[serde(rename = "crc32_chunk")]
+    Crc32Chunk {
+        len: usize,
+        source: Vec<u8>,
+        prior_output: Vec<u8>,
+    },
     Up {
         len: usize,
         filtered: Vec<u8>,
@@ -334,6 +340,7 @@ impl Input {
             Self::Paeth4 { len, .. } => (Role::Paeth4Span, Some(len)),
             Self::Png2 { len, .. } => (Role::Png2Span, Some(len)),
             Self::Crc32 { len, .. } => (Role::Crc32Span, Some(len)),
+            Self::Crc32Chunk { len, .. } => (Role::Crc32ChunkSpan, Some(len)),
             Self::Up { len, commit, .. } => (
                 if commit { Role::UpCommit } else { Role::UpSpan },
                 Some(len),
@@ -948,15 +955,23 @@ pub fn produce(obligations: &[Obligation]) -> Answer<Decision> {
                     let len = obligation.length.ok_or("buffer length missing")?;
                     let [source, previous, prior_output] = inputs;
                     let input = match obligation.entry {
-                        Role::Crc32Span
-                            if atoms.iter().all(|atom| atom.region == Region::Input)
-                                && previous.iter().all(|byte| *byte == 0)
-                                && prior_output.iter().all(|byte| *byte == 0) =>
+                        role if role.is_crc32()
+                            && atoms.iter().all(|atom| atom.region == Region::Input)
+                            && previous.iter().all(|byte| *byte == 0)
+                            && prior_output.iter().all(|byte| *byte == 0) =>
                         {
-                            Input::Crc32 {
-                                len,
-                                source,
-                                prior_output,
+                            if role == Role::Crc32Span {
+                                Input::Crc32 {
+                                    len,
+                                    source,
+                                    prior_output,
+                                }
+                            } else {
+                                Input::Crc32Chunk {
+                                    len,
+                                    source,
+                                    prior_output,
+                                }
                             }
                         }
                         _ => {
@@ -1251,6 +1266,17 @@ pub fn counterexample(obligations: &[Obligation], id: &str, input: &Input) -> An
                     prior_output,
                 },
             ) if Some(*len) == condition.length => {
+                bit_byte_values(actual, expected, source, prior_output)?
+            }
+            (
+                Role::Crc32ChunkSpan,
+                Claim::BitByte { actual, expected },
+                Input::Crc32Chunk {
+                    len,
+                    source,
+                    prior_output,
+                },
+            ) if Some(*len) == condition.length && *len >= CRC32_CHUNK_TYPE_BYTES => {
                 bit_byte_values(actual, expected, source, prior_output)?
             }
             (

@@ -86,6 +86,10 @@ struct Expect {
     #[serde(default)]
     crc32_span: Option<String>,
     #[serde(default)]
+    crc32_chunk_span: Option<String>,
+    #[serde(default)]
+    crc32_chunk4_type_bytes: Option<usize>,
+    #[serde(default)]
     sub4_len_multiple: Option<usize>,
     #[serde(default)]
     avg4_len_multiple: Option<usize>,
@@ -243,6 +247,10 @@ fn expect(bytes: &[u8]) -> Answer<Expect> {
             && lock.paeth4_span.as_deref() == (lock.stage == Stage::P3Sub).then_some(PAETH4_SPAN)
             && lock.png2_span.as_deref() == (lock.stage == Stage::P3Sub).then_some(PNG2_SPAN)
             && lock.crc32_span.as_deref() == (lock.stage == Stage::P3Sub).then_some(CRC32_SPAN)
+            && lock.crc32_chunk_span.as_deref()
+                == (lock.stage == Stage::P3Sub).then_some(CRC32_CHUNK_SPAN)
+            && lock.crc32_chunk4_type_bytes
+                == (lock.stage == Stage::P3Sub).then_some(CRC32_CHUNK_TYPE_BYTES)
             && lock.sub4_len_multiple == (lock.stage == Stage::P3Sub).then_some(SUB4_BPP)
             && lock.avg4_len_multiple == (lock.stage == Stage::P3Sub).then_some(SUB4_BPP)
             && lock.paeth4_len_multiple == (lock.stage == Stage::P3Sub).then_some(SUB4_BPP)
@@ -444,6 +452,8 @@ fn candidate(artifact: &Path, layout_path: &Path, expected: &Path) -> Answer<Can
             premises.push("sysv-amd64-aligned-entry-and-136-writable-stack-bytes".into());
         } else if entries.contains_key(&Role::UpCommit) {
             premises.push("sysv-amd64-aligned-entry-and-72-writable-stack-bytes".into());
+        } else if entries.contains_key(&Role::Png2Span) {
+            premises.push("sysv-amd64-aligned-entry-and-32-writable-stack-bytes".into());
         }
     } else if !wasi_command {
         premises.push("linear-memory-offsets-and-disjoint-regions".into());
@@ -451,6 +461,7 @@ fn candidate(artifact: &Path, layout_path: &Path, expected: &Path) -> Answer<Can
     if lock.stage == Stage::P3Sub {
         premises.push("bpp4-length-multiple-of-4".into());
         premises.push("png2-length-exactly-16".into());
+        premises.push("crc32-chunk4-fixed-type-prefix-total-length-4-to-64".into());
     }
     if layout.format == Some(Format::LinkedStatic) {
         premises.push("host-honors-calling-contract-and-component-mappings".into());
@@ -587,7 +598,7 @@ fn external_proof(
     generator: &Path,
     problems: &[Obligation],
     limit: Duration,
-) -> Result<evidence::ProverResponse, Diagnostic> {
+) -> Result<(evidence::ProverResponse, usize, usize), Diagnostic> {
     if limit.is_zero() {
         return Err(Diagnostic::error(
             Status::Unknown,
@@ -608,6 +619,7 @@ fn external_proof(
         .spawn()
         .map_err(|e| failure(format!("cannot start generator: {e}")))?;
     let start = Instant::now();
+    let request_bytes = input.len();
     let mut writer = child.stdin.take().expect("piped stdin");
     let reader = child.stdout.take().expect("piped stdout");
     let (send, receive) = mpsc::sync_channel(1);
@@ -656,7 +668,10 @@ fn external_proof(
     if bytes.len() > MAX_WIRE {
         return Err(failure("proof output exceeds bound".into()));
     }
-    parse_json(&bytes).map_err(failure)
+    let response_bytes = bytes.len();
+    parse_json(&bytes)
+        .map(|response| (response, request_bytes, response_bytes))
+        .map_err(failure)
 }
 
 fn suffix(path: &Path, extension: &str) -> PathBuf {
@@ -792,6 +807,11 @@ fn verify(
                         source: vec![0; CAP],
                         prior_output: vec![0; CAP],
                     }),
+                    Some(Role::Crc32ChunkSpan) => d.length.map(|len| Input::Crc32Chunk {
+                        len,
+                        source: vec![0; CAP],
+                        prior_output: vec![0; CAP],
+                    }),
                     Some(role @ (Role::UpSpan | Role::UpCommit)) => d.length.map(|len| Input::Up {
                         len,
                         filtered: vec![0; CAP],
@@ -817,10 +837,11 @@ fn verify(
         fs::canonicalize(generator).map_err(|e| format!("invalid proof generator: {e}"))?;
     let generator_hash = digest(&fs::read(&generator).map_err(|e| e.to_string())?);
     let proving = Span::start();
-    let response = match external_proof(&generator, &problems, timeout) {
-        Ok(decision) => decision,
-        Err(diagnostic) => return Ok(Report::failure(diagnostic)),
-    };
+    let (response, proof_request_bytes, proof_response_bytes) =
+        match external_proof(&generator, &problems, timeout) {
+            Ok(exchange) => exchange,
+            Err(diagnostic) => return Ok(Report::failure(diagnostic)),
+        };
     let proof_exchange = proving.finish();
     match response.decision {
         Decision::Evidence {
@@ -854,7 +875,8 @@ fn verify(
                 Status::Verified,
                 "not_run",
                 json!({"obligations":problems.len(),"binding":c.binding,"vc_ms":vc.milliseconds,
-                "proof_ms":proof_exchange.milliseconds, "cache_hit":false, "phases":{
+                "proof_ms":proof_exchange.milliseconds, "proof_request_bytes":proof_request_bytes,
+                "proof_response_bytes":proof_response_bytes, "cache_hit":false, "phases":{
                     "decode":decode, "vc":vc, "proof_exchange":proof_exchange,
                     "proof_generator":response.generator, "proof_check":proof_check
                 }}),
