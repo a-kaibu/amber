@@ -831,29 +831,39 @@ pub(crate) fn link_text(
     ))
 }
 
-pub(crate) fn encode_fragment(package: &Package, roles: &[Role]) -> Answer<Fragment> {
+pub(crate) fn encode_fragment(
+    package: &Package,
+    roles: &[Role],
+    allow_start: bool,
+) -> Answer<Fragment> {
     require(!roles.is_empty(), "fragment requires at least one role")?;
-    let mut bodies = BTreeMap::new();
+    // Preserve the caller's canonical profile order rather than re-sorting by
+    // the unrelated `Role` enum declaration order. For both current profiles
+    // those orders agree, but object layout is a profile contract.
+    let mut bodies: Vec<(Role, Body)> = Vec::new();
     for &role in roles {
         require(
-            role != Role::Start,
-            "relocatable fragments cannot contain start",
+            allow_start || role != Role::Start,
+            "relocatable fragments cannot contain start in this profile",
         )?;
-        require(!bodies.contains_key(&role), "duplicate fragment role")?;
+        require(
+            !bodies.iter().any(|(existing, _)| *existing == role),
+            "duplicate fragment role",
+        )?;
         let lines = package
             .entries
             .get(&(Target::Native, role))
             .ok_or_else(|| format!("missing native implementation for {}", role.name()))?;
-        bodies.insert(role, Body::parse(lines, role, package.stage.has_sse2())?);
+        bodies.push((role, Body::parse(lines, role, package.stage.has_sse2())?));
     }
     let mut text = Vec::new();
     let mut spans = BTreeMap::new();
     let mut relocations = Vec::new();
-    for (&role, body) in &bodies {
+    for (role, body) in &bodies {
         let base = text.len();
         let (bytes, mut calls) = body.link_unresolved()?;
         text.extend(bytes);
-        spans.insert(role, (base, text.len()));
+        spans.insert(*role, (base, text.len()));
         for call in &mut calls {
             call.offset += base;
         }
@@ -892,9 +902,10 @@ pub(crate) fn unresolved_call_fields(
     Ok(result)
 }
 
-pub fn link(package: &Package) -> Answer<(Vec<u8>, BTreeMap<Role, (usize, usize)>, BuildTiming)> {
-    let (text, symbols, mut timing) = link_text(package, TEXT, true)?;
-    let measuring = Span::start();
+/// Wrap already linked text in the ordinary fixed-RX x86-64 Linux executable
+/// carrier. Keeping this construction shared makes object composition produce
+/// exactly the same final bytes as a monolithic `build`.
+pub(crate) fn fixed_rx_executable(text: &[u8]) -> Vec<u8> {
     let end = TEXT + text.len();
     let mut file = Vec::with_capacity(end);
     file.extend(b"\x7fELF\x02\x01\x01\0\0\0\0\0\0\0\0\0");
@@ -914,6 +925,13 @@ pub fn link(package: &Package) -> Answer<(Vec<u8>, BTreeMap<Role, (usize, usize)
         file.extend(word.to_le_bytes());
     }
     file.extend(text);
+    file
+}
+
+pub fn link(package: &Package) -> Answer<(Vec<u8>, BTreeMap<Role, (usize, usize)>, BuildTiming)> {
+    let (text, symbols, mut timing) = link_text(package, TEXT, true)?;
+    let measuring = Span::start();
+    let file = fixed_rx_executable(&text);
     timing.link = timing.link.then(measuring.finish());
     Ok((file, symbols, timing))
 }

@@ -1670,14 +1670,15 @@ fn run(args: &[String]) -> Answer<Report> {
                 input.package.targets().any(|target| target == Target::Native),
                 "object build requires a declared native target",
             )?;
-            let roles = elf_object::parse_role_list(role_list)?;
+            let profile = elf_object::ObjectProfile::for_stage(input.package.stage)?;
+            let roles = elf_object::parse_role_list_for_profile(role_list, profile)?;
             let parse = parsing.finish();
             let encoding = Span::start();
             let bytes = elf_object::encode(&input.package, &roles)?;
             let encode = encoding.finish();
             fs::write(&path(output), &bytes).map_err(|e| e.to_string())?;
             Ok(Report::success(Status::Unknown, "not_run", json!({
-                "artifact": digest(&bytes), "size": bytes.len(), "format": elf_object::OBJECT_LOADER,
+                "artifact": digest(&bytes), "size": bytes.len(), "format": profile.loader(),
                 "roles": roles, "workspace": input.seal,
                 "phases":{"parse":parse,"encode":encode}
             })))
@@ -1688,12 +1689,18 @@ fn run(args: &[String]) -> Answer<Report> {
             let compose = composing.finish();
             let output = path(output);
             fs::write(&output, &composed.bytes).map_err(|e| e.to_string())?;
+            #[cfg(unix)]
+            if composed.format.is_none() {
+                use std::os::unix::fs::PermissionsExt;
+                fs::set_permissions(&output, fs::Permissions::from_mode(0o755)).map_err(|e| e.to_string())?;
+            }
             write_json(&suffix(&output, ".layout.json"), &Layout {
-                schema: LAYOUT_SCHEMA.into(), target: Target::Native, stage: Stage::P2Stream,
-                entries: composed.spans, format: Some(Format::Static), workspace: composed.workspace.clone(),
+                schema: LAYOUT_SCHEMA.into(), target: Target::Native, stage: composed.stage,
+                entries: composed.spans, format: composed.format, workspace: composed.workspace.clone(),
             })?;
             Ok(Report::success(Status::Unknown, "not_run", json!({
-                "artifact": digest(&composed.bytes), "size": composed.bytes.len(), "format": Format::Static,
+                "artifact": digest(&composed.bytes), "size": composed.bytes.len(), "format": composed.output_format,
+                "stage": composed.stage, "object_loader": composed.object_loader,
                 "objects": composed.objects, "workspace": composed.workspace,
                 "phases":{"compose":compose}
             })))
@@ -1829,7 +1836,7 @@ fn run(args: &[String]) -> Answer<Report> {
             let trust = trust_path.as_deref().map(load_trust).transpose()?;
             gate(&path(directory), &path(lock), &path(corpus), trust.as_ref())
         }
-        _ => Err("usage: keygen SECRET_KEY PUBLIC_KEY [--roles ROLES] | sign INPUT SECRET_KEY OUTPUT | trust OUTPUT PUBLIC_KEY... | lock WORKSPACE | test-plan WORKSPACE | test WORKSPACE ARTIFACT_DIR LOCK [--trust TRUST] [--sign-key SECRET_KEY] | oracle-up OPERATIONS | check SOURCE | build SOURCE TARGET OUTPUT | build-object SOURCE ROLE[,ROLE...] OUTPUT.o | compose-objects PLAN OUTPUT.a | build-lib SOURCE shared|static OUTPUT | attach-static HOST ARCHIVE ARCHIVE_LAYOUT LOCK OUTPUT_LAYOUT | verify ARTIFACT LAYOUT LOCK GENERATOR PROOF [--fuel N] [--timeout-ms N] [--reuse true|false] [--trust TRUST] [--sign-key SECRET_KEY] | audit ARTIFACT LAYOUT LOCK PROOF [--trust TRUST] | model ARTIFACT LAYOUT LOCK INPUT | model-up ARTIFACT LAYOUT LOCK OPERATIONS | replay ARTIFACT LAYOUT LOCK RECORD [--trust TRUST] | gate ARTIFACT_DIR LOCK CORPUS [--trust TRUST]".into()),
+        _ => Err("usage: keygen SECRET_KEY PUBLIC_KEY [--roles ROLES] | sign INPUT SECRET_KEY OUTPUT | trust OUTPUT PUBLIC_KEY... | lock WORKSPACE | test-plan WORKSPACE | test WORKSPACE ARTIFACT_DIR LOCK [--trust TRUST] [--sign-key SECRET_KEY] | oracle-up OPERATIONS | check SOURCE | build SOURCE TARGET OUTPUT | build-object SOURCE ROLE[,ROLE...] OUTPUT.o | compose-objects PLAN OUTPUT | build-lib SOURCE shared|static OUTPUT | attach-static HOST ARCHIVE ARCHIVE_LAYOUT LOCK OUTPUT_LAYOUT | verify ARTIFACT LAYOUT LOCK GENERATOR PROOF [--fuel N] [--timeout-ms N] [--reuse true|false] [--trust TRUST] [--sign-key SECRET_KEY] | audit ARTIFACT LAYOUT LOCK PROOF [--trust TRUST] | model ARTIFACT LAYOUT LOCK INPUT | model-up ARTIFACT LAYOUT LOCK OPERATIONS | replay ARTIFACT LAYOUT LOCK RECORD [--trust TRUST] | gate ARTIFACT_DIR LOCK CORPUS [--trust TRUST]".into()),
     }
 }
 

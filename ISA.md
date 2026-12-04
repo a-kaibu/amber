@@ -6,7 +6,7 @@
 
 - 即値の `mov edi`、`mov esi`、`mov eax` はそれぞれ `bf`、`be`、`b8` にリトルエンディアンの imm32 が続く。32ビット書込みは上位32ビットをゼロにする。
 - `jz`、`jnz` は `74`、`75` と符号付き rel8。SSE2 行処理には `jb` の `72` と `jmp` の `eb` が加わる。CRC32 と PNG Average/Paeth のエントリーでは `jz near` と `jnz near` の `0f 84/0f 85` rel32 だけを証明意味に使う。Up ストリームの near 分岐は `0f 84`、`0f 85`、`0f 87`、`0f 82`、`e9` とリトルエンディアンの rel32。`call` は `e8 rel32`。`png2_span` ではSysV alignmentを保つpush/popと、既存のinc/mov/callだけで `sub_span`→`paeth_span` の順序・引数を構成する。すべての変位の基準は直後の命令。
-- P2 ストリームの正準 relocatable fragment では、役割間 `call` を未解決の `e8 00 00 00 00` で置く。`.rela.amber.up` の各 `R_X86_64_PC32` は opcode ではなく imm32 フィールドを指し、addend は -4 固定、合成式は `S + A - P`。object の `@` 注記はこのゼロ imm32 を含む5バイトに一致しなければならない。最終 monolithic 符号化では従来どおり解決済み変位に適用する。
+- P2 ストリーム静的アーカイブ profile と P3 Sub 実行ファイル profile の正準 relocatable fragment では、役割間 `call` を未解決の `e8 00 00 00 00` で置く。`.rela.amber.up` の各 `R_X86_64_PC32` は opcode ではなく imm32 フィールドを指し、addend は -4 固定、合成式は `S + A - P`。object の `@` 注記はこのゼロ imm32 を含む5バイトに一致しなければならない。最終 monolithic 符号化では従来どおり解決済み変位に適用する。P2 fragment に `start` は含められない。P3 の `amber_role_start` はこの閉じた executable profile だけの内部役割シンボルであり、システム linker へ公開する入口規約ではない。
 - `movzx` はバイトをゼロ拡張し、`al` のモデルは他のビットが既知の経路を要求する。PNG Average の狭い入口では、32ビットのゼロ拡張値に対して加算・論理右シフトを行い、バイトstoreで初めて下位8ビットへ切り詰める。比較・分岐には ZF と符号なし大小の条件を使う。フラグが未定義の経路は拒否する。
 - `movdqu` の16バイト領域にはアラインメントを要求しない。`paddb` と `psubb` は各レーンを独立した mod 256 で計算する。スタック、入力、出力、状態の各領域は契約で分離する。
 

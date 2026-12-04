@@ -11,12 +11,14 @@ use std::{
 };
 
 pub const OBJECT_LOADER: &str = "elf64-amber-p2stream-relobj-pc32-v1";
+pub const P3_OBJECT_LOADER: &str = "elf64-amber-p3sub-relobj-pc32-v1";
 pub(crate) const COMPOSITION_SCHEMA: &str = "amber-object-composition-v1";
+pub(crate) const COMPOSITION_SCHEMA_V2: &str = "amber-object-composition-v2";
 
 /// Canonical role order for the closed P2 stream static-library world. This
 /// is also the order of role bodies in the existing monolithic archive: the
-/// three P3-only roles ordered between `copy` and `up_span` in `Role` are not
-/// part of this profile.
+/// P3-only roles ordered between `copy` and `up_span` in `Role` are not part
+/// of this profile.
 pub(crate) const LIBRARY_ROLES: [Role; 8] = [
     Role::Add,
     Role::Copy,
@@ -27,6 +29,110 @@ pub(crate) const LIBRARY_ROLES: [Role; 8] = [
     Role::UpStep,
     Role::UpReset,
 ];
+
+/// Canonical role order for the closed P3 fixed-RX executable world. This is
+/// exactly `Stage::P3Sub.roles(Target::Native)`; a unit test pins that
+/// correspondence because the object bytes themselves do not name a profile.
+pub(crate) const EXECUTABLE_ROLES: [Role; 12] = [
+    Role::Start,
+    Role::Add,
+    Role::Copy,
+    Role::SubSpan,
+    Role::Sub4Span,
+    Role::AvgSpan,
+    Role::PaethSpan,
+    Role::Crc32Span,
+    Role::Avg4Span,
+    Role::Paeth4Span,
+    Role::Png2Span,
+    Role::Crc32ChunkSpan,
+];
+
+/// The explicitly selected closed-world object profile. Object bytes are
+/// canonical but not self-describing: callers must choose this profile from
+/// the source package stage or from a strict composition-plan combination.
+#[derive(Debug, Clone, Copy, Eq, PartialEq)]
+pub enum ObjectProfile {
+    P2StreamStatic,
+    P3SubExecutable,
+}
+
+impl ObjectProfile {
+    pub fn for_stage(stage: Stage) -> Answer<Self> {
+        match stage {
+            Stage::P2Stream => Ok(Self::P2StreamStatic),
+            Stage::P3Sub => Ok(Self::P3SubExecutable),
+            _ => Err("relocatable objects require the P2 stream or P3 sub profile".into()),
+        }
+    }
+
+    pub fn loader(self) -> &'static str {
+        match self {
+            Self::P2StreamStatic => OBJECT_LOADER,
+            Self::P3SubExecutable => P3_OBJECT_LOADER,
+        }
+    }
+
+    pub(crate) fn schema(self) -> &'static str {
+        match self {
+            Self::P2StreamStatic => COMPOSITION_SCHEMA,
+            Self::P3SubExecutable => COMPOSITION_SCHEMA_V2,
+        }
+    }
+
+    pub(crate) fn stage(self) -> Stage {
+        match self {
+            Self::P2StreamStatic => Stage::P2Stream,
+            Self::P3SubExecutable => Stage::P3Sub,
+        }
+    }
+
+    pub(crate) fn roles(self) -> &'static [Role] {
+        match self {
+            Self::P2StreamStatic => &LIBRARY_ROLES,
+            Self::P3SubExecutable => &EXECUTABLE_ROLES,
+        }
+    }
+
+    pub(crate) fn output_format(self) -> &'static str {
+        match self {
+            Self::P2StreamStatic => "static",
+            Self::P3SubExecutable => "executable",
+        }
+    }
+
+    pub(crate) fn output_component_format(self) -> Option<elf_component::Format> {
+        match self {
+            Self::P2StreamStatic => Some(elf_component::Format::Static),
+            Self::P3SubExecutable => None,
+        }
+    }
+
+    pub(crate) fn allows_start(self) -> bool {
+        self == Self::P3SubExecutable
+    }
+
+    fn partition_name(self) -> &'static str {
+        match self {
+            Self::P2StreamStatic => "P2 stream object library",
+            Self::P3SubExecutable => "P3 sub executable",
+        }
+    }
+
+    fn role_count_name(self) -> &'static str {
+        match self {
+            Self::P2StreamStatic => "eight",
+            Self::P3SubExecutable => "twelve",
+        }
+    }
+
+    fn coverage_name(self) -> &'static str {
+        match self {
+            Self::P2StreamStatic => "P2 stream library",
+            Self::P3SubExecutable => "P3 sub executable",
+        }
+    }
+}
 
 const ELF_HEADER: usize = 64;
 const SECTION_HEADER: usize = 64;
@@ -59,6 +165,10 @@ pub(crate) struct Relocation {
 
 #[derive(Debug, Clone, Eq, PartialEq)]
 pub(crate) struct Object {
+    /// Explicitly selected profile used to interpret the canonical bytes. The
+    /// profile is caller-supplied metadata and is deliberately not represented
+    /// in the object file grammar.
+    pub profile: ObjectProfile,
     /// Canonical `.amber.up` bytes. All call displacements are zero.
     pub text: Vec<u8>,
     /// Defined contiguous role spans, relative to the start of `.amber.up`.
@@ -67,8 +177,9 @@ pub(crate) struct Object {
     pub relocations: Vec<Relocation>,
 }
 
-fn library_index(role: Role) -> Option<usize> {
-    LIBRARY_ROLES
+fn profile_index(profile: ObjectProfile, role: Role) -> Option<usize> {
+    profile
+        .roles()
         .iter()
         .position(|candidate| *candidate == role)
 }
@@ -84,15 +195,16 @@ fn require_contiguous(indices: &[usize], what: &str) -> Answer<()> {
     Ok(())
 }
 
-fn canonical_order(mut roles: Vec<Role>) -> Answer<Vec<Role>> {
-    roles.sort_by_key(|role| library_index(*role).unwrap_or(usize::MAX));
+fn canonical_order(profile: ObjectProfile, mut roles: Vec<Role>) -> Answer<Vec<Role>> {
+    roles.sort_by_key(|role| profile_index(profile, *role).unwrap_or(usize::MAX));
     let indices: Answer<Vec<_>> = roles
         .iter()
         .map(|role| {
-            library_index(*role).ok_or_else(|| {
+            profile_index(profile, *role).ok_or_else(|| {
                 format!(
-                    "role {} is outside the P2 stream object library partition",
-                    role.name()
+                    "role {} is outside the {} partition",
+                    role.name(),
+                    profile.partition_name()
                 )
             })
         })
@@ -110,11 +222,11 @@ fn canonical_order(mut roles: Vec<Role>) -> Answer<Vec<Role>> {
     Ok(roles)
 }
 
-pub(crate) fn canonical_subset(roles: &[Role]) -> Answer<Vec<Role>> {
-    canonical_order(roles.to_vec())
+pub(crate) fn canonical_subset(profile: ObjectProfile, roles: &[Role]) -> Answer<Vec<Role>> {
+    canonical_order(profile, roles.to_vec())
 }
 
-pub fn parse_role_list(text: &str) -> Answer<Vec<Role>> {
+pub fn parse_role_list_for_profile(text: &str, profile: ObjectProfile) -> Answer<Vec<Role>> {
     let roles: Answer<Vec<_>> = text
         .split(',')
         .map(|name| {
@@ -122,7 +234,13 @@ pub fn parse_role_list(text: &str) -> Answer<Vec<Role>> {
             Role::parse(name)
         })
         .collect();
-    canonical_subset(&roles?)
+    canonical_subset(profile, &roles?)
+}
+
+/// Parse a role list for the original P2 stream static-library object
+/// profile. Profile-aware callers should use `parse_role_list_for_profile`.
+pub fn parse_role_list(text: &str) -> Answer<Vec<Role>> {
+    parse_role_list_for_profile(text, ObjectProfile::P2StreamStatic)
 }
 
 fn u16out(out: &mut Vec<u8>, value: u16) {
@@ -204,28 +322,31 @@ fn emit_section(
 }
 
 fn needed_roles(object: &Object) -> Vec<Role> {
-    let mut needed = [false; LIBRARY_ROLES.len()];
+    let profile = object.profile;
+    let mut needed = vec![false; profile.roles().len()];
     for role in object.spans.keys().chain(
         object
             .relocations
             .iter()
             .map(|relocation| &relocation.target),
     ) {
-        if let Some(index) = library_index(*role) {
+        if let Some(index) = profile_index(profile, *role) {
             needed[index] = true;
         }
     }
-    LIBRARY_ROLES
-        .into_iter()
+    profile
+        .roles()
+        .iter()
+        .copied()
         .enumerate()
         .filter_map(|(index, role)| needed[index].then_some(role))
         .collect()
 }
 
 /// Emit the canonical byte representation. The format deliberately has one
-/// representation for each accepted fragment: fixed section order, fixed
-/// strings, zero padding bytes, no trailing bytes, and role symbols ordered by
-/// the canonical P2 stream library role order.
+/// representation for each accepted fragment in its explicitly selected
+/// profile: fixed section order, fixed strings, zero padding bytes, no
+/// trailing bytes, and role symbols ordered by the canonical profile order.
 pub(crate) fn emit(object: &Object) -> Vec<u8> {
     let roles = needed_roles(object);
     let mut strings = vec![0];
@@ -500,15 +621,18 @@ fn c_string<'a>(table: &'a [u8], at: usize) -> Answer<&'a [u8]> {
     Ok(&data[..end])
 }
 
-fn parse_role_symbol(name: &[u8]) -> Answer<Role> {
+fn parse_role_symbol(name: &[u8], profile: ObjectProfile) -> Answer<Role> {
     let name = std::str::from_utf8(name).map_err(|_| "non-UTF8 object symbol name")?;
     let local = name
         .strip_prefix("amber_role_")
         .ok_or("object symbol is not an internal amber_role_* function")?;
     let role = Role::parse(local)?;
     require(
-        library_index(role).is_some(),
-        "object symbol names a role outside the P2 stream library partition",
+        profile_index(profile, role).is_some(),
+        format!(
+            "object symbol names a role outside the {} partition",
+            profile.partition_name()
+        ),
     )?;
     require(
         name == format!("amber_role_{}", role.name()),
@@ -517,10 +641,11 @@ fn parse_role_symbol(name: &[u8]) -> Answer<Role> {
     Ok(role)
 }
 
-/// Strictly parse and validate one canonical relocatable fragment. Successful
-/// parsing includes byte-for-byte canonical regeneration, so malformed padding,
-/// section ordering, symbol ordering, or trailing data cannot be accepted.
-pub(crate) fn parse(bytes: &[u8]) -> Answer<Object> {
+/// Strictly parse and validate one canonical relocatable fragment under the
+/// explicitly selected profile. Successful parsing includes byte-for-byte
+/// canonical regeneration, so malformed padding, section ordering, symbol
+/// ordering, or trailing data cannot be accepted.
+pub(crate) fn parse(bytes: &[u8], profile: ObjectProfile) -> Answer<Object> {
     require(bytes.len() >= ELF_HEADER, "truncated ELF object")?;
     require(
         &bytes[..16] == b"\x7fELF\x02\x01\x01\0\0\0\0\0\0\0\0\0"
@@ -568,8 +693,8 @@ pub(crate) fn parse(bytes: &[u8]) -> Answer<Object> {
     for index in 1..count {
         let at = index * SYMBOL_SIZE;
         let name = c_string(strings, u32_at(symtab, at)? as usize)?;
-        let role = parse_role_symbol(name)?;
-        let role_index = library_index(role).unwrap();
+        let role = parse_role_symbol(name, profile)?;
+        let role_index = profile_index(profile, role).unwrap();
         if let Some(previous) = previous_index {
             require(
                 role_index > previous,
@@ -606,7 +731,7 @@ pub(crate) fn parse(bytes: &[u8]) -> Answer<Object> {
 
     let defined_indices: Vec<_> = defined_roles
         .iter()
-        .filter_map(|role| library_index(*role))
+        .filter_map(|role| profile_index(profile, *role))
         .collect();
     require_contiguous(&defined_indices, "defined object roles")?;
     let mut cursor = 0;
@@ -662,6 +787,7 @@ pub(crate) fn parse(bytes: &[u8]) -> Answer<Object> {
     }
 
     let object = Object {
+        profile,
         text,
         spans,
         relocations,
@@ -678,7 +804,7 @@ pub(crate) fn parse(bytes: &[u8]) -> Answer<Object> {
             )?;
         }
     }
-    let calls = native::unresolved_call_fields(&object.text, &object.spans, Stage::P2Stream)?;
+    let calls = native::unresolved_call_fields(&object.text, &object.spans, profile.stage())?;
     let relocation_offsets: Vec<_> = object
         .relocations
         .iter()
@@ -695,25 +821,24 @@ pub(crate) fn parse(bytes: &[u8]) -> Answer<Object> {
     Ok(object)
 }
 
-/// Encode selected contiguous library roles as one canonical open fragment.
+/// Encode selected contiguous profile roles as one canonical open fragment.
 /// The fragment carries no proof scope and is not a verifiable final artifact.
 pub fn encode(package: &Package, roles: &[Role]) -> Answer<Vec<u8>> {
-    require(
-        package.stage == Stage::P2Stream,
-        "relocatable objects require the P2 stream profile",
-    )?;
-    let roles = canonical_subset(roles)?;
-    let fragment = native::encode_fragment(package, &roles)?;
+    let profile = ObjectProfile::for_stage(package.stage)?;
+    let roles = canonical_subset(profile, roles)?;
+    let fragment = native::encode_fragment(package, &roles, profile.allows_start())?;
     for relocation in &fragment.relocations {
         require(
-            library_index(relocation.target).is_some(),
+            profile_index(profile, relocation.target).is_some(),
             format!(
-                "fragment call target {} is outside the P2 stream library partition",
-                relocation.target.name()
+                "fragment call target {} is outside the {} partition",
+                relocation.target.name(),
+                profile.partition_name()
             ),
         )?;
     }
     let object = Object {
+        profile,
         text: fragment.text,
         spans: fragment.spans,
         relocations: fragment
@@ -726,7 +851,7 @@ pub fn encode(package: &Package, roles: &[Role]) -> Answer<Vec<u8>> {
             .collect(),
     };
     let bytes = emit(&object);
-    parse(&bytes)?;
+    parse(&bytes, profile)?;
     Ok(bytes)
 }
 
@@ -757,6 +882,10 @@ pub struct Composition {
     pub spans: Spans,
     pub workspace: Option<String>,
     pub objects: usize,
+    pub stage: Stage,
+    pub format: Option<elf_component::Format>,
+    pub object_loader: &'static str,
+    pub output_format: &'static str,
 }
 
 fn valid_digest(text: &str) -> bool {
@@ -786,21 +915,36 @@ fn actual_roles(object: &Object) -> Vec<Role> {
     object.spans.keys().copied().collect()
 }
 
-/// Compose canonical fragments into the existing closed static-archive format.
-/// The composition inputs are open and unproven. This function therefore runs
-/// the same strict final-artifact inspection as a sanity check before callers
-/// are allowed to write the resulting archive.
+fn composition_profile(plan: &CompositionPlan) -> Answer<ObjectProfile> {
+    let p2_profile = ObjectProfile::P2StreamStatic;
+    let p3_profile = ObjectProfile::P3SubExecutable;
+    let p2 = plan.schema == p2_profile.schema()
+        && plan.stage == p2_profile.stage()
+        && plan.target == Target::Native
+        && plan.object_loader == p2_profile.loader()
+        && plan.output_format == p2_profile.output_format();
+    let p3 = plan.schema == p3_profile.schema()
+        && plan.stage == p3_profile.stage()
+        && plan.target == Target::Native
+        && plan.object_loader == p3_profile.loader()
+        && plan.output_format == p3_profile.output_format();
+    match (p2, p3) {
+        (true, false) => Ok(ObjectProfile::P2StreamStatic),
+        (false, true) => Ok(ObjectProfile::P3SubExecutable),
+        _ => Err(
+            "unsupported object composition schema, stage, target, loader or output format".into(),
+        ),
+    }
+}
+
+/// Compose canonical fragments into the closed final-artifact format selected
+/// by the strict plan profile. The composition inputs are open and unproven.
+/// This function therefore runs the same strict final-artifact inspection as a
+/// sanity check before callers are allowed to write the resulting artifact.
 pub fn compose(plan_path: &Path) -> Answer<Composition> {
     let plan_bytes = read(plan_path)?;
     let plan: CompositionPlan = parse_json(&plan_bytes)?;
-    require(
-        plan.schema == COMPOSITION_SCHEMA
-            && plan.stage == Stage::P2Stream
-            && plan.target == Target::Native
-            && plan.object_loader == OBJECT_LOADER
-            && plan.output_format == "static",
-        "unsupported object composition schema, stage, target, loader or output format",
-    )?;
+    let profile = composition_profile(&plan)?;
     if let Some(workspace) = &plan.workspace {
         require(
             valid_digest(workspace),
@@ -808,8 +952,11 @@ pub fn compose(plan_path: &Path) -> Answer<Composition> {
         )?;
     }
     require(
-        !plan.objects.is_empty() && plan.objects.len() <= LIBRARY_ROLES.len(),
-        "composition requires one to eight disjoint role objects",
+        !plan.objects.is_empty() && plan.objects.len() <= profile.roles().len(),
+        format!(
+            "composition requires one to {} disjoint role objects",
+            profile.role_count_name()
+        ),
     )?;
     let base = plan_path.parent().unwrap_or_else(|| Path::new("."));
     let mut inputs = Vec::new();
@@ -818,15 +965,15 @@ pub fn compose(plan_path: &Path) -> Answer<Composition> {
             valid_digest(&spec.digest),
             "object digest must be lowercase sha256",
         )?;
-        let declared =
-            canonical_subset(&spec.roles).map_err(|error| format!("{}: {error}", spec.path))?;
+        let declared = canonical_subset(profile, &spec.roles)
+            .map_err(|error| format!("{}: {error}", spec.path))?;
         let path = object_path(base, &spec.path)?;
         let bytes = read(&path)?;
         require(
             digest(&bytes) == spec.digest,
             format!("object digest mismatch: {}", spec.path),
         )?;
-        let object = parse(&bytes).map_err(|error| format!("{}: {error}", spec.path))?;
+        let object = parse(&bytes, profile).map_err(|error| format!("{}: {error}", spec.path))?;
         require(
             actual_roles(&object) == declared,
             format!(
@@ -837,10 +984,10 @@ pub fn compose(plan_path: &Path) -> Answer<Composition> {
         inputs.push(object);
     }
 
-    let mut owner = [usize::MAX; LIBRARY_ROLES.len()];
+    let mut owner = vec![usize::MAX; profile.roles().len()];
     for (input_index, object) in inputs.iter().enumerate() {
         for role in object.spans.keys() {
-            let index = library_index(*role).unwrap();
+            let index = profile_index(profile, *role).unwrap();
             require(
                 owner[index] == usize::MAX,
                 format!("duplicate composed role {}", role.name()),
@@ -850,13 +997,17 @@ pub fn compose(plan_path: &Path) -> Answer<Composition> {
     }
     require(
         owner.iter().all(|input| *input != usize::MAX),
-        "composed objects do not cover all eight P2 stream library roles",
+        format!(
+            "composed objects do not cover all {} {} roles",
+            profile.role_count_name(),
+            profile.coverage_name()
+        ),
     )?;
 
     let mut text = Vec::new();
     let mut relative = BTreeMap::new();
     let mut object_bases = vec![None; inputs.len()];
-    for (role_index, role) in LIBRARY_ROLES.iter().enumerate() {
+    for (role_index, role) in profile.roles().iter().enumerate() {
         let input_index = owner[role_index];
         let object = &inputs[input_index];
         let (start, end) = object.spans[role];
@@ -902,23 +1053,40 @@ pub fn compose(plan_path: &Path) -> Answer<Composition> {
         }
     }
 
-    let origin = elf_component::static_text_origin();
+    let origin = match profile {
+        ObjectProfile::P2StreamStatic => elf_component::static_text_origin(),
+        ObjectProfile::P3SubExecutable => native::TEXT,
+    };
     let spans: Spans = relative
         .into_iter()
         .map(|(role, (start, end))| (role, (origin + start, origin + end)))
         .collect();
-    let bytes = elf_component::static_archive(&text, &spans);
-    elf_component::inspect(
-        &bytes,
-        &spans,
-        Stage::P2Stream,
-        elf_component::Format::Static,
-    )?;
+    let bytes = match profile {
+        ObjectProfile::P2StreamStatic => {
+            let bytes = elf_component::static_archive(&text, &spans);
+            elf_component::inspect(
+                &bytes,
+                &spans,
+                Stage::P2Stream,
+                elf_component::Format::Static,
+            )?;
+            bytes
+        }
+        ObjectProfile::P3SubExecutable => {
+            let bytes = native::fixed_rx_executable(&text);
+            native::inspect(&bytes, &spans, Stage::P3Sub)?;
+            bytes
+        }
+    };
     Ok(Composition {
         bytes,
         spans,
         workspace: plan.workspace,
         objects: inputs.len(),
+        stage: profile.stage(),
+        format: profile.output_component_format(),
+        object_loader: profile.loader(),
+        output_format: profile.output_format(),
     })
 }
 
@@ -931,6 +1099,10 @@ mod tests {
 
     fn package() -> Package {
         source::parse(include_str!("../examples/up-stream-sse2.amber")).unwrap()
+    }
+
+    fn p3_package() -> Package {
+        source::parse(include_str!("../examples/p3-sub.amber")).unwrap()
     }
 
     fn test_dir(name: &str) -> PathBuf {
@@ -980,7 +1152,7 @@ mod tests {
     fn object_roundtrip_is_canonical_and_uses_hidden_internal_role_symbols() {
         let package = package();
         let bytes = encode(&package, &[Role::UpStep, Role::UpReset]).unwrap();
-        let object = parse(&bytes).unwrap();
+        let object = parse(&bytes, ObjectProfile::P2StreamStatic).unwrap();
         assert_eq!(emit(&object), bytes);
         assert_eq!(actual_roles(&object), vec![Role::UpStep, Role::UpReset]);
         assert_eq!(object.relocations.len(), 2);
@@ -1019,6 +1191,59 @@ mod tests {
         assert!(parse_role_list("copy,add").unwrap() == vec![Role::Add, Role::Copy]);
         assert!(parse_role_list("up_step").unwrap() == vec![Role::UpStep]);
         assert!(parse_role_list("up_requirements,up_step").is_err());
+    }
+
+    #[test]
+    fn executable_profile_order_matches_stage_and_selection_is_contiguous() {
+        assert_eq!(
+            EXECUTABLE_ROLES.as_slice(),
+            Stage::P3Sub.roles(Target::Native).as_slice()
+        );
+        let profile = ObjectProfile::P3SubExecutable;
+        assert_eq!(
+            parse_role_list_for_profile("add,start", profile).unwrap(),
+            vec![Role::Start, Role::Add]
+        );
+        assert_eq!(
+            parse_role_list_for_profile("png2_span", profile).unwrap(),
+            vec![Role::Png2Span]
+        );
+        assert!(parse_role_list_for_profile("start,copy", profile).is_err());
+        assert!(parse_role_list_for_profile("up_step", profile).is_err());
+        assert!(canonical_subset(profile, &[]).is_err());
+        assert!(parse_role_list("start").is_err());
+        assert!(canonical_subset(ObjectProfile::P2StreamStatic, &[]).is_err());
+    }
+
+    #[test]
+    fn p3_objects_carry_start_and_png2_relocations_and_reject_wrong_profile() {
+        let p3 = p3_package();
+        let start_bytes = encode(&p3, &[Role::Start]).unwrap();
+        let start = parse(&start_bytes, ObjectProfile::P3SubExecutable).unwrap();
+        assert_eq!(start.profile, ObjectProfile::P3SubExecutable);
+        assert_eq!(actual_roles(&start), vec![Role::Start]);
+        assert_eq!(start.relocations.len(), 1);
+        assert_eq!(start.relocations[0].target, Role::Add);
+        assert!(find(&start_bytes, b"amber_role_start") > 0);
+        assert!(find(&start_bytes, b"amber_role_add") > 0);
+        assert!(parse(&start_bytes, ObjectProfile::P2StreamStatic).is_err());
+
+        let png2_bytes = encode(&p3, &[Role::Png2Span]).unwrap();
+        let png2 = parse(&png2_bytes, ObjectProfile::P3SubExecutable).unwrap();
+        assert_eq!(actual_roles(&png2), vec![Role::Png2Span]);
+        let targets: Vec<_> = png2
+            .relocations
+            .iter()
+            .map(|relocation| relocation.target)
+            .collect();
+        assert_eq!(targets, vec![Role::SubSpan, Role::PaethSpan]);
+        assert!(parse(&png2_bytes, ObjectProfile::P2StreamStatic).is_err());
+
+        let p2_bytes = encode(&package(), &[Role::UpStep, Role::UpReset]).unwrap();
+        assert!(parse(&p2_bytes, ObjectProfile::P3SubExecutable).is_err());
+        assert!(encode(&p3, &[Role::UpStep]).is_err());
+        assert!(encode(&p3, &[Role::Start, Role::Copy]).is_err());
+        assert!(encode(&package(), &[Role::Start]).is_err());
     }
 
     #[test]
@@ -1091,6 +1316,24 @@ mod tests {
                 let mut bad = simple.clone();
                 let (symtab, _) = section_range(&bad, 2);
                 bad[symtab + SYMBOL_SIZE + 4] = 0x02;
+                bad
+            }),
+            ("default-visibility role symbol".into(), {
+                let mut bad = simple.clone();
+                let (symtab, _) = section_range(&bad, 2);
+                bad[symtab + SYMBOL_SIZE + 5] = 0;
+                bad
+            }),
+            ("internal-visibility role symbol".into(), {
+                let mut bad = simple.clone();
+                let (symtab, _) = section_range(&bad, 2);
+                bad[symtab + SYMBOL_SIZE + 5] = 1;
+                bad
+            }),
+            ("protected-visibility role symbol".into(), {
+                let mut bad = simple.clone();
+                let (symtab, _) = section_range(&bad, 2);
+                bad[symtab + SYMBOL_SIZE + 5] = 3;
                 bad
             }),
             ("absolute role symbol".into(), {
@@ -1188,9 +1431,12 @@ mod tests {
                 bad
             }),
         ];
-        assert_eq!(cases.len(), 23);
+        assert_eq!(cases.len(), 26);
         for (name, bytes) in cases {
-            assert!(parse(&bytes).is_err(), "{name} unexpectedly parsed");
+            assert!(
+                parse(&bytes, ObjectProfile::P2StreamStatic).is_err(),
+                "{name} unexpectedly parsed"
+            );
         }
     }
 
@@ -1223,7 +1469,12 @@ mod tests {
             .collect()
     }
 
-    fn write_plan(directory: &Path, name: &str, entries: &[PlanEntry]) -> PathBuf {
+    fn write_profile_plan(
+        directory: &Path,
+        name: &str,
+        entries: &[PlanEntry],
+        profile: ObjectProfile,
+    ) -> PathBuf {
         let objects: Vec<_> = entries
             .iter()
             .map(|entry| {
@@ -1235,13 +1486,37 @@ mod tests {
             })
             .collect();
         let plan = json!({
-            "schema": COMPOSITION_SCHEMA,
-            "stage": Stage::P2Stream,
+            "schema": profile.schema(),
+            "stage": profile.stage(),
             "target": Target::Native,
-            "object_loader": OBJECT_LOADER,
-            "output_format": "static",
+            "object_loader": profile.loader(),
+            "output_format": profile.output_format(),
             "objects": objects,
         });
+        let path = directory.join(name);
+        let mut bytes = serde_json::to_vec_pretty(&plan).unwrap();
+        bytes.push(b'\n');
+        fs::write(&path, bytes).unwrap();
+        path
+    }
+
+    fn write_plan(directory: &Path, name: &str, entries: &[PlanEntry]) -> PathBuf {
+        write_profile_plan(directory, name, entries, ObjectProfile::P2StreamStatic)
+    }
+
+    fn write_p3_plan(directory: &Path, name: &str, entries: &[PlanEntry]) -> PathBuf {
+        write_profile_plan(directory, name, entries, ObjectProfile::P3SubExecutable)
+    }
+
+    fn edit_plan(
+        source: &Path,
+        directory: &Path,
+        name: &str,
+        change: impl FnOnce(&mut serde_json::Value),
+    ) -> PathBuf {
+        let mut plan: serde_json::Value =
+            serde_json::from_slice(&fs::read(source).unwrap()).unwrap();
+        change(&mut plan);
         let path = directory.join(name);
         let mut bytes = serde_json::to_vec_pretty(&plan).unwrap();
         bytes.push(b'\n');
@@ -1257,10 +1532,57 @@ mod tests {
         (directory, entries, monolithic, spans)
     }
 
+    fn p3_fragment_entries(directory: &Path, package: &Package) -> Vec<PlanEntry> {
+        // Seven nonempty contiguous intervals whose union is the complete
+        // twelve-role closed executable partition. Keeping `start` and `png2`
+        // in separate fragments exercises cross-object start->add and
+        // png2->sub/paeth PC32 relocations.
+        let groups: [(&str, &[Role]); 7] = [
+            ("p3-start.o", &[Role::Start]),
+            ("p3-add-copy.o", &[Role::Add, Role::Copy]),
+            (
+                "p3-row-filters.o",
+                &[
+                    Role::SubSpan,
+                    Role::Sub4Span,
+                    Role::AvgSpan,
+                    Role::PaethSpan,
+                ],
+            ),
+            ("p3-crc32.o", &[Role::Crc32Span]),
+            ("p3-bpp4.o", &[Role::Avg4Span, Role::Paeth4Span]),
+            ("p3-png2.o", &[Role::Png2Span]),
+            ("p3-chunk.o", &[Role::Crc32ChunkSpan]),
+        ];
+        groups
+            .into_iter()
+            .map(|(name, roles)| {
+                let bytes = encode(package, roles).unwrap();
+                fs::write(directory.join(name), &bytes).unwrap();
+                PlanEntry {
+                    path: name.into(),
+                    digest: digest(&bytes),
+                    roles: roles.to_vec(),
+                }
+            })
+            .collect()
+    }
+
+    fn p3_composition_fixture(name: &str) -> (PathBuf, Vec<PlanEntry>, Vec<u8>, Spans) {
+        let directory = test_dir(name);
+        let package = p3_package();
+        let entries = p3_fragment_entries(&directory, &package);
+        let (monolithic, spans, _) = native::link(&package).unwrap();
+        (directory, entries, monolithic, spans)
+    }
+
     #[test]
     fn composition_matches_monolithic_archive_and_input_order_is_irrelevant() {
         let (directory, entries, monolithic, monolithic_spans) = composition_fixture("positive");
         let forward = compose(&write_plan(&directory, "forward.json", &entries)).unwrap();
+        assert_eq!(forward.stage, Stage::P2Stream);
+        assert_eq!(forward.format, Some(Format::Static));
+        assert_eq!(forward.output_format, "static");
         assert_eq!(forward.bytes, monolithic);
         assert_eq!(forward.spans, monolithic_spans);
 
@@ -1268,6 +1590,30 @@ mod tests {
         reversed_entries.reverse();
         let reversed =
             compose(&write_plan(&directory, "reversed.json", &reversed_entries)).unwrap();
+        assert_eq!(reversed.bytes, forward.bytes);
+        assert_eq!(reversed.spans, forward.spans);
+    }
+
+    #[test]
+    fn p3_composition_matches_monolithic_executable_and_input_order_is_irrelevant() {
+        let (directory, entries, monolithic, monolithic_spans) =
+            p3_composition_fixture("p3-positive");
+        let forward = compose(&write_p3_plan(&directory, "forward.json", &entries)).unwrap();
+        assert_eq!(forward.stage, Stage::P3Sub);
+        assert_eq!(forward.format, None);
+        assert_eq!(forward.output_format, "executable");
+        assert_eq!(forward.object_loader, P3_OBJECT_LOADER);
+        assert_eq!(forward.bytes, monolithic);
+        assert_eq!(forward.spans, monolithic_spans);
+
+        let mut reversed_entries = entries.clone();
+        reversed_entries.reverse();
+        let reversed = compose(&write_p3_plan(
+            &directory,
+            "reversed.json",
+            &reversed_entries,
+        ))
+        .unwrap();
         assert_eq!(reversed.bytes, forward.bytes);
         assert_eq!(reversed.spans, forward.spans);
     }
@@ -1329,6 +1675,85 @@ mod tests {
         assert!(compose(&write_plan(&directory, "unresolved.json", &unresolved)).is_err());
     }
 
+    #[test]
+    fn p3_composition_rejects_missing_duplicate_and_inconsistent_plan_entries() {
+        let (directory, entries, _, _) = p3_composition_fixture("p3-negative-plan");
+
+        let missing: Vec<_> = entries
+            .iter()
+            .filter(|entry| entry.path != "p3-png2.o")
+            .cloned()
+            .collect();
+        let error = compose(&write_p3_plan(&directory, "missing.json", &missing)).unwrap_err();
+        assert!(error.contains("cover all twelve"), "{error}");
+
+        let mut duplicate = entries.clone();
+        duplicate.push(entries[0].clone());
+        let error = compose(&write_p3_plan(&directory, "duplicate.json", &duplicate)).unwrap_err();
+        assert!(error.contains("duplicate composed role"), "{error}");
+
+        let mut wrong_roles = entries.clone();
+        wrong_roles[0].roles = vec![Role::Add];
+        let error =
+            compose(&write_p3_plan(&directory, "wrong-roles.json", &wrong_roles)).unwrap_err();
+        assert!(error.contains("defined roles differ"), "{error}");
+
+        let mut wrong_digest = entries.clone();
+        let replacement = if wrong_digest[0].digest.starts_with('0') {
+            "1"
+        } else {
+            "0"
+        };
+        wrong_digest[0].digest.replace_range(..1, replacement);
+        let error = compose(&write_p3_plan(
+            &directory,
+            "wrong-digest.json",
+            &wrong_digest,
+        ))
+        .unwrap_err();
+        assert!(error.contains("digest mismatch"), "{error}");
+    }
+
+    #[test]
+    fn composition_profiles_are_strict_disjoint_combinations() {
+        let (directory, entries, _, _) = p3_composition_fixture("strict-profiles");
+        let valid = write_p3_plan(&directory, "valid.json", &entries);
+        for (name, field, value) in [
+            ("v1-schema", "schema", COMPOSITION_SCHEMA),
+            ("p2-loader", "object_loader", OBJECT_LOADER),
+            ("static-output", "output_format", "static"),
+        ] {
+            let bad = edit_plan(&valid, &directory, name, |plan| {
+                plan[field] = json!(value);
+            });
+            let error = compose(&bad).unwrap_err();
+            assert!(
+                error.contains("unsupported object composition"),
+                "{name}: {error}"
+            );
+        }
+        let bad = edit_plan(&valid, &directory, "p2-stage.json", |plan| {
+            plan["stage"] = json!(Stage::P2Stream);
+        });
+        assert!(compose(&bad).is_err());
+        let bad = edit_plan(&valid, &directory, "wasm-target.json", |plan| {
+            plan["target"] = json!(Target::Wasm);
+        });
+        assert!(compose(&bad).is_err());
+
+        // Supplying every new-profile field except the v1 schema is still not
+        // a valid cross-profile composition: the combinations are disjoint
+        // rather than a set of independently negotiable extensions.
+        let p2_valid = write_plan(&directory, "p2-valid.json", &entries);
+        let bad = edit_plan(&p2_valid, &directory, "cross-profile.json", |plan| {
+            plan["stage"] = json!(Stage::P3Sub);
+            plan["object_loader"] = json!(P3_OBJECT_LOADER);
+            plan["output_format"] = json!("executable");
+        });
+        let error = compose(&bad).unwrap_err();
+        assert!(error.contains("unsupported object composition"), "{error}");
+    }
+
     fn rewrite_object(directory: &Path, entry: &mut PlanEntry, bytes: Vec<u8>) {
         fs::write(directory.join(&entry.path), &bytes).unwrap();
         entry.digest = digest(&bytes);
@@ -1368,6 +1793,39 @@ mod tests {
     }
 
     #[test]
+    fn p3_composition_rejects_corrupted_png2_relocations() {
+        let (directory, entries, _, _) = p3_composition_fixture("p3-negative-relocations");
+        for (name, mutate) in [("type", 0usize), ("addend", 1usize), ("offset", 2usize)] {
+            let mut changed = entries.clone();
+            let target = changed
+                .iter_mut()
+                .find(|entry| entry.path == "p3-png2.o")
+                .unwrap();
+            let mut bytes = fs::read(directory.join(&target.path)).unwrap();
+            let (rela, _) = section_range(&bytes, RELA_SECTION);
+            match mutate {
+                0 => bytes[rela + 8] = 3,
+                1 => put_u64(&mut bytes, rela + 16, (-3i64) as u64),
+                2 => {
+                    let offset = u64_at(&bytes, rela).unwrap();
+                    put_u64(&mut bytes, rela, offset + 1);
+                }
+                _ => unreachable!(),
+            }
+            rewrite_object(&directory, target, bytes);
+            assert!(
+                compose(&write_p3_plan(
+                    &directory,
+                    &format!("p3-bad-{name}.json"),
+                    &changed
+                ))
+                .is_err(),
+                "corrupted png2 relocation {name} unexpectedly composed"
+            );
+        }
+    }
+
+    #[test]
     fn composition_final_inspection_rejects_an_unapproved_relocation_target() {
         let (directory, entries, _, _) = composition_fixture("wrong-target");
         let mut changed = entries.clone();
@@ -1376,10 +1834,28 @@ mod tests {
             .find(|entry| entry.path == "step-reset.o")
             .unwrap();
         let original = fs::read(directory.join(&target.path)).unwrap();
-        let mut object = parse(&original).unwrap();
+        let mut object = parse(&original, ObjectProfile::P2StreamStatic).unwrap();
         object.relocations[0].target = Role::UpStep;
         rewrite_object(&directory, target, emit(&object));
         let error = compose(&write_plan(&directory, "wrong-target.json", &changed)).unwrap_err();
+        assert!(error.contains("unapproved call target"), "{error}");
+    }
+
+    #[test]
+    fn p3_composition_final_inspection_rejects_a_retargeted_png2_call() {
+        let (directory, entries, _, _) = p3_composition_fixture("p3-wrong-target");
+        let mut changed = entries.clone();
+        let target = changed
+            .iter_mut()
+            .find(|entry| entry.path == "p3-png2.o")
+            .unwrap();
+        let original = fs::read(directory.join(&target.path)).unwrap();
+        let mut object = parse(&original, ObjectProfile::P3SubExecutable).unwrap();
+        assert_eq!(object.relocations[0].target, Role::SubSpan);
+        object.relocations[0].target = Role::Copy;
+        rewrite_object(&directory, target, emit(&object));
+        let error =
+            compose(&write_p3_plan(&directory, "p3-wrong-target.json", &changed)).unwrap_err();
         assert!(error.contains("unapproved call target"), "{error}");
     }
 }

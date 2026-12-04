@@ -42,6 +42,8 @@ python3 tests/attestation.py --tool "$D/amber-machine" --prover "$D/amber-prover
 
 P2 のワークスペース宣言から追加で13ケースを発見し、各ターゲットで証明済みモデルと実機・エンジンの結果を照合した。共有 ELF の全4種類のランナーと静的ホストの公開トレースは797操作すべてで一致した。Linux で生成した最終成果物と証拠は PATH を空にした Windows ネイティブ環境でも P2 ゲートを通過した。[成果物と CI ログ](https://github.com/a-kaibu/amber/actions/runs/47145200519)
 
+正準 relocatable fragment の合成は、P2 静的アーカイブ profile（v1、8役割、`elf64-amber-p2stream-relobj-pc32-v1`、static archive）と P3 executable profile（v2、12役割、`elf64-amber-p3sub-relobj-pc32-v1`、固定 RX executable）の厳密に分かれた2系統だけである。P2 の再構成 archive は行40と同じ `43b4d914091dfb5a1622a6ca0fab824fdd573a72cf8c6623e2e3a881fd8f824e`、P3 の再構成 executable は行37と同じ `5852e0cfecc207dc5ef4e92b39cfb574e52177a1833b1191e0889a2c3639aeec` であり、いずれも monolithic な対応成果物およびレイアウトとバイト単位で一致する。fragment と plan は開いた未証明入力であり、composer は信頼根拠ではない。`amber_role_start` は P3 executable profile 内部の規約であってシステム linker の入口 ABI ではなく、ホスト提供シンボル、任意オブジェクト、一般再配置、P2/P3 混合、システムリンカーによる任意リンクは範囲外である。最終成果物は必ず通常の `verify`/`audit` で閉じて評価する。
+
 共通の前提は、生存中の非重複領域、排他利用、初期化済み入力。P0 のバッファー上限は 8。P1・P2 は幅 1〜64、1回の入出力上限は64バイト、予算はオーバーフローを検査した u64。Wasm は1ページのリニアメモリ。SSE2 は x86-64 の対応プロファイルで利用し、CPU と OS の自動検出は行わない。外部静的ホストで証明した範囲は `.amber.up` 成分。ホスト側の挙動は契約の前提に含む。
 
 ## 拒否試験

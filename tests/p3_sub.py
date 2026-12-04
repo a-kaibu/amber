@@ -4,6 +4,7 @@ from pathlib import Path
 import platform
 import random
 import shutil
+import struct
 import sys
 import zlib
 
@@ -226,6 +227,160 @@ def public_input(row):
 
 def write_compact(file, value):
     file.write_text(json.dumps(value, separators=(",", ":")) + chr(10), encoding="utf-8")
+
+
+P3_OBJECT_LOADER = "elf64-amber-p3sub-relobj-pc32-v1"
+
+
+def composition_plan(
+    path,
+    objects,
+    workspace,
+    schema="amber-object-composition-v2",
+    stage="p3_sub",
+    object_loader=P3_OBJECT_LOADER,
+    output_format="executable",
+):
+    plan = {
+        "schema": schema,
+        "stage": stage,
+        "target": "x86-64-linux",
+        "object_loader": object_loader,
+        "output_format": output_format,
+        "objects": objects,
+    }
+    if workspace is not None:
+        plan["workspace"] = workspace
+    write(path, plan)
+
+
+def check_object_composition(tool, prover, auditor, work, artifact, lock):
+    """Exercise the closed P3 object partition without another proof generation.
+
+    The composed bytes and layout must be exactly the monolithic native build;
+    therefore the already generated proof for that build is the correct proof
+    for the composed artifact and one independent audit is sufficient.
+    """
+    artifact_layout = sidecar(artifact, ".layout.json")
+    layout_json = json.loads(artifact_layout.read_bytes())
+    groups = [
+        ("start", ["start"]),
+        ("add-copy", ["add", "copy"]),
+        ("row-filters", ["sub_span", "sub4_span", "avg_span", "paeth_span"]),
+        ("crc32", ["crc32_span"]),
+        ("bpp4", ["avg4_span", "paeth4_span"]),
+        ("png2", ["png2_span"]),
+        ("chunk", ["crc32_chunk_span"]),
+    ]
+    objects = []
+    for tag, roles in groups:
+        fragment = work / f"p3-fragment-{tag}.o"
+        built = cli(tool, "build-object", SOURCE, ",".join(roles), fragment)
+        assert built["detail"]["format"] == P3_OBJECT_LOADER
+        assert built["detail"]["roles"] == roles
+        assert built["detail"]["artifact"] == checksum(fragment)
+        assert not sidecar(fragment, ".layout.json").exists()
+        assert not sidecar(fragment, ".proof.json").exists()
+        objects.append({"path": fragment.name, "digest": checksum(fragment), "roles": roles})
+
+    forward_plan = work / "p3-composition-forward.json"
+    composition_plan(forward_plan, objects, layout_json.get("workspace"))
+    composed = work / "p3-sub.composed.elf"
+    result = cli(tool, "compose-objects", forward_plan, composed)
+    assert result["detail"]["format"] == "executable"
+    assert result["detail"]["stage"] == "p3_sub"
+    assert result["detail"]["object_loader"] == P3_OBJECT_LOADER
+    assert result["detail"]["objects"] == len(objects)
+    assert composed.read_bytes() == artifact.read_bytes()
+    assert sidecar(composed, ".layout.json").read_bytes() == artifact_layout.read_bytes()
+    assert "format" not in json.loads(sidecar(composed, ".layout.json").read_bytes())
+
+    permuted_plan = work / "p3-composition-permuted.json"
+    composition_plan(permuted_plan, list(reversed(objects)), layout_json.get("workspace"))
+    permuted = work / "p3-sub.permuted.elf"
+    cli(tool, "compose-objects", permuted_plan, permuted)
+    assert permuted.read_bytes() == composed.read_bytes()
+    assert sidecar(permuted, ".layout.json").read_bytes() == sidecar(composed, ".layout.json").read_bytes()
+
+    # The byte and layout equality above makes the existing monolithic proof
+    # the same binding; audit it once instead of repeating expensive generation.
+    composed_proof = sidecar(composed, ".proof.json")
+    shutil.copy2(sidecar(artifact, ".proof.json"), composed_proof)
+    audit = cli(auditor, "audit", composed, sidecar(composed, ".layout.json"), lock, composed_proof, timeout=90)
+    assert audit["proof"] == "verified"
+    assert audit["detail"]["obligations"] == 25956
+    assert audit["detail"]["binding"]["artifact"] == checksum(composed)
+
+    wrong_digest = [dict(row) for row in objects]
+    wrong_digest[0]["digest"] = ("1" if wrong_digest[0]["digest"][0] == "0" else "0") + wrong_digest[0]["digest"][1:]
+    bad_plan = work / "p3-composition-wrong-digest.json"
+    composition_plan(bad_plan, wrong_digest, layout_json.get("workspace"))
+    failure = cli(tool, "compose-objects", bad_plan, work / "p3-wrong-digest.elf", code=1)
+    assert "digest mismatch" in failure["diagnostic"]["message"]
+
+    wrong_roles = [dict(row) for row in objects]
+    wrong_roles[0]["roles"] = ["add"]
+    bad_plan = work / "p3-composition-wrong-roles.json"
+    composition_plan(bad_plan, wrong_roles, layout_json.get("workspace"))
+    failure = cli(tool, "compose-objects", bad_plan, work / "p3-wrong-roles.elf", code=1)
+    assert "defined roles differ" in failure["diagnostic"]["message"]
+
+    for tag, replacement in [
+        ("wrong-schema", {"schema": "amber-object-composition-v1"}),
+        ("wrong-stage", {"stage": "p2_stream"}),
+        ("wrong-loader", {"object_loader": "elf64-amber-p2stream-relobj-pc32-v1"}),
+        ("wrong-output", {"output_format": "static"}),
+    ]:
+        bad_plan = work / f"p3-composition-{tag}.json"
+        composition_plan(bad_plan, objects, layout_json.get("workspace"), **replacement)
+        failure = cli(tool, "compose-objects", bad_plan, work / f"p3-{tag}.elf", code=1)
+        assert "unsupported object composition" in failure["diagnostic"]["message"]
+
+    # Relocation rows are construction input, not evidence. Swapping the two
+    # approved png2 callee symbol indexes keeps a canonical object and passes
+    # the coarse final-artifact call-target gate, but reverses the semantic
+    # Sub/Paeth sequence. Verification of the composed final bytes must still
+    # refute the exact call precondition.
+    png2_index = next(i for i, row in enumerate(objects) if row["roles"] == ["png2_span"])
+    png2_object = work / objects[png2_index]["path"]
+    relocated = bytearray(png2_object.read_bytes())
+    section_table = struct.unpack_from("<Q", relocated, 40)[0]
+    assert struct.unpack_from("<H", relocated, 60)[0] == 7
+    relocation_header = section_table + 4 * 64
+    relocation_offset, relocation_size = struct.unpack_from("<QQ", relocated, relocation_header + 24)
+    assert relocation_size == 48
+    first_info = struct.unpack_from("<Q", relocated, relocation_offset + 8)[0]
+    second_info = struct.unpack_from("<Q", relocated, relocation_offset + 24 + 8)[0]
+    assert (first_info >> 32, first_info & 0xFFFFFFFF) == (1, 2)
+    assert (second_info >> 32, second_info & 0xFFFFFFFF) == (2, 2)
+    struct.pack_into("<Q", relocated, relocation_offset + 8, (2 << 32) | 2)
+    struct.pack_into("<Q", relocated, relocation_offset + 24 + 8, (1 << 32) | 2)
+    swapped_object = work / "p3-fragment-png2-swapped.o"
+    swapped_object.write_bytes(relocated)
+    swapped_objects = [dict(row) for row in objects]
+    swapped_objects[png2_index].update(path=swapped_object.name, digest=checksum(swapped_object))
+    swapped_plan = work / "p3-composition-swapped-callees.json"
+    composition_plan(swapped_plan, swapped_objects, layout_json.get("workspace"))
+    swapped = work / "p3-sub.swapped-callees.elf"
+    cli(tool, "compose-objects", swapped_plan, swapped)
+    assert swapped.read_bytes() != artifact.read_bytes()
+    swapped_proof = work / "p3-sub.swapped-callees.proof.json"
+    failure = cli(
+        tool,
+        "verify",
+        swapped,
+        sidecar(swapped, ".layout.json"),
+        lock,
+        prover,
+        swapped_proof,
+        code=1,
+        timeout=90,
+    )
+    assert failure["proof"] == "refuted"
+    assert failure["diagnostic"]["obligation"] == "call-precondition"
+    assert failure["diagnostic"]["entry"] == "png2_span"
+
+    print("P3 object composition: byte-identical executable/layout, permutation stability, audit, semantic relocation negative and negative plans passed")
 
 
 def change_occurrence(source, destination, before, after, index):
@@ -517,6 +672,7 @@ def positive(tool, prover, node, work):
         })
         print(f"{target}: {audit['detail']['obligations']} obligations, {len(rows)} model cases, engine {engine}")
 
+    check_object_composition(tool, prover, auditor, work, artifacts / "p3-sub.elf", LOCK)
     write(work / "measurements-and-status.json", details)
     return artifacts, linux
 
