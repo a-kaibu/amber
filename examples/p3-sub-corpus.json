@@ -44,5 +44,22 @@
     64
   ],
   "paeth_random_cases": 8,
-  "paeth_fixed_branch_cases": 1
+  "paeth_fixed_branch_cases": 1,
+  "avg4_lengths": [
+    0,
+    4,
+    8,
+    16,
+    64
+  ],
+  "avg4_random_cases": 6,
+  "paeth4_lengths": [
+    0,
+    4,
+    8,
+    16,
+    64
+  ],
+  "paeth4_random_cases": 6,
+  "paeth4_fixed_branch_cases": 1
 }

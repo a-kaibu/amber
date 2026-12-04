@@ -371,11 +371,12 @@ fn decode(bytes: &[u8], start: usize, end: usize, role: Role, sse2: bool) -> Ans
             [0x48, 0xff, 0xc7, ..] => (Op::Inc(Reg::D), 3),
             [0x48, 0xff, 0xc2, ..] => (Op::Inc(Reg::N), 3),
             [0x48, 0xff, 0xca, ..] => (Op::Dec(Reg::N), 3),
+            [0x48, 0xff, 0xcf, ..] => (Op::Dec(Reg::D), 3),
             [0x48, 0xff, 0xc9, ..] => (Op::Dec(Reg::C), 3),
             [0x0f, 0xb6, 0x06, ..] => (Op::Load, 3),
-            [0x0f, 0xb6, 0x02, ..] if role == Role::AvgSpan => (Op::LoadPreviousA, 3),
-            [0x44, 0x0f, 0xb6, 0x06, ..] if role == Role::AvgSpan => (Op::LoadInputR8, 4),
-            [0x44, 0x0f, 0xb6, 0x07, ..] if role == Role::AvgSpan => (Op::LoadOutputR8, 4),
+            [0x0f, 0xb6, 0x02, ..] if role.is_png_average() => (Op::LoadPreviousA, 3),
+            [0x44, 0x0f, 0xb6, 0x06, ..] if role.is_png_average() => (Op::LoadInputR8, 4),
+            [0x44, 0x0f, 0xb6, 0x07, ..] if role.is_png_average() => (Op::LoadOutputR8, 4),
             [0x88, 0x07, ..] => (Op::Store, 2),
             [0x88, 0x47, displacement, ..]
                 if (role == Role::Crc32Span && (1..=3).contains(displacement))
@@ -384,7 +385,7 @@ fn decode(bytes: &[u8], start: usize, end: usize, role: Role, sse2: bool) -> Ans
                 (Op::StoreDisp(*displacement), 3)
             }
             [0x02, 0x02, ..] => (Op::AddByte, 2),
-            [0x44, 0x01, 0xc0, ..] if role == Role::AvgSpan => (Op::Add32(Reg::A, Reg::R8), 3),
+            [0x44, 0x01, 0xc0, ..] if role.is_png_average() => (Op::Add32(Reg::A, Reg::R8), 3),
             [0x83, 0xe1, mask, ..] if role == Role::Crc32Span => {
                 (Op::And32Imm(Reg::C, u32::from(*mask)), 3)
             }
@@ -393,14 +394,14 @@ fn decode(bytes: &[u8], start: usize, end: usize, role: Role, sse2: bool) -> Ans
                 6,
             ),
             [0xf7, 0xd9, ..] if role == Role::Crc32Span => (Op::Neg32(Reg::C), 2),
-            [0xd1, 0xe8, ..] if matches!(role, Role::Crc32Span | Role::AvgSpan) => {
+            [0xd1, 0xe8, ..] if role == Role::Crc32Span || role.is_png_average() => {
                 (Op::Shr32(Reg::A, 1), 2)
             }
             [0xc1, 0xe8, shift, ..] if role == Role::Crc32Span => (Op::Shr32(Reg::A, *shift), 3),
             [0x31, 0xc8, ..] if role == Role::Crc32Span => (Op::Xor32(Reg::A, Reg::C), 2),
             [0xf7, 0xd0, ..] if role == Role::Crc32Span => (Op::Not32(Reg::A), 2),
             [0x0f, opcode @ (0x84 | 0x85), a, b, c, d, ..]
-                if matches!(role, Role::Crc32Span | Role::PaethSpan) =>
+                if role == Role::Crc32Span || role.is_png_nonlinear() =>
             {
                 (
                     Op::NearJump(
@@ -456,7 +457,7 @@ fn decode(bytes: &[u8], start: usize, end: usize, role: Role, sse2: bool) -> Ans
                 },
                 2,
             ),
-            _ if role == Role::PaethSpan => PAETH_INSTRUCTIONS
+            _ if role.is_png_paeth() => PAETH_INSTRUCTIONS
                 .iter()
                 .find(|(_, prefix, _)| b.starts_with(prefix))
                 .map(|(_, prefix, op)| (op.clone(), prefix.len()))
@@ -530,7 +531,7 @@ impl Encoded<'_> {
 }
 
 fn instruction(text: &str, role: Role, sse2: bool) -> Answer<Encoded<'_>> {
-    if role == Role::PaethSpan
+    if role.is_png_paeth()
         && let Some((_, encoding, _)) = PAETH_INSTRUCTIONS.iter().find(|(name, _, _)| text == *name)
     {
         return Ok(Encoded::Bytes(encoding.to_vec()));
@@ -546,7 +547,7 @@ fn instruction(text: &str, role: Role, sse2: bool) -> Answer<Encoded<'_>> {
             return Ok(Encoded::Jump(0xeb, label));
         }
     }
-    if matches!(role, Role::Crc32Span | Role::PaethSpan) {
+    if role == Role::Crc32Span || role.is_png_nonlinear() {
         if let Some(label) = text.strip_prefix("jz near ") {
             return Ok(Encoded::NearJump(Branch::Zero, label));
         }
@@ -578,17 +579,18 @@ fn instruction(text: &str, role: Role, sse2: bool) -> Answer<Encoded<'_>> {
         "inc rdi" => &[0x48, 0xff, 0xc7],
         "inc rdx" => &[0x48, 0xff, 0xc2],
         "dec rdx" => &[0x48, 0xff, 0xca],
+        "dec rdi" => &[0x48, 0xff, 0xcf],
         "dec rcx" => &[0x48, 0xff, 0xc9],
         "movzx eax, byte [rsi]" => &[0x0f, 0xb6, 0x06],
-        "movzx eax, byte [rdx]" if role == Role::AvgSpan => &[0x0f, 0xb6, 0x02],
-        "movzx r8d, byte [rsi]" if role == Role::AvgSpan => &[0x44, 0x0f, 0xb6, 0x06],
-        "movzx r8d, byte [rdi]" if role == Role::AvgSpan => &[0x44, 0x0f, 0xb6, 0x07],
+        "movzx eax, byte [rdx]" if role.is_png_average() => &[0x0f, 0xb6, 0x02],
+        "movzx r8d, byte [rsi]" if role.is_png_average() => &[0x44, 0x0f, 0xb6, 0x06],
+        "movzx r8d, byte [rdi]" if role.is_png_average() => &[0x44, 0x0f, 0xb6, 0x07],
         "mov byte [rdi], al" => &[0x88, 0x07],
         "add al, byte [rdx]" => &[0x02, 0x02],
-        "add eax, r8d" if role == Role::AvgSpan => &[0x44, 0x01, 0xc0],
+        "add eax, r8d" if role.is_png_average() => &[0x44, 0x01, 0xc0],
         "and ecx, 1" if role == Role::Crc32Span => &[0x83, 0xe1, 0x01],
         "neg ecx" if role == Role::Crc32Span => &[0xf7, 0xd9],
-        "shr eax, 1" if matches!(role, Role::Crc32Span | Role::AvgSpan) => &[0xd1, 0xe8],
+        "shr eax, 1" if role == Role::Crc32Span || role.is_png_average() => &[0xd1, 0xe8],
         "xor eax, ecx" if role == Role::Crc32Span => &[0x31, 0xc8],
         "not eax" if role == Role::Crc32Span => &[0xf7, 0xd0],
         "mov byte [rdi+1], al"

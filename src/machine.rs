@@ -686,6 +686,8 @@ impl Diagnostic {
                     | Role::Sub4Span
                     | Role::AvgSpan
                     | Role::PaethSpan
+                    | Role::Avg4Span
+                    | Role::Paeth4Span
                     | Role::Crc32Span
                     | Role::UpSpan
                     | Role::UpCommit
@@ -764,6 +766,8 @@ impl Memory {
                     | Role::Sub4Span
                     | Role::AvgSpan
                     | Role::PaethSpan
+                    | Role::Avg4Span
+                    | Role::Paeth4Span
                     | Role::Crc32Span
                     | Role::UpSpan,
                     true,
@@ -775,6 +779,8 @@ impl Memory {
                     | Role::Sub4Span
                     | Role::AvgSpan
                     | Role::PaethSpan
+                    | Role::Avg4Span
+                    | Role::Paeth4Span
                     | Role::Crc32Span
                     | Role::UpSpan,
                     false,
@@ -785,11 +791,21 @@ impl Memory {
                     | Role::Sub4Span
                     | Role::AvgSpan
                     | Role::PaethSpan
+                    | Role::Avg4Span
+                    | Role::Paeth4Span
                     | Role::Crc32Span,
                     false,
                     Region::Output,
                 ) => true,
-                (Role::AvgSpan | Role::PaethSpan | Role::UpSpan, false, Region::Previous) => true,
+                (
+                    Role::AvgSpan
+                    | Role::PaethSpan
+                    | Role::Avg4Span
+                    | Role::Paeth4Span
+                    | Role::UpSpan,
+                    false,
+                    Region::Previous,
+                ) => true,
                 _ => false,
             };
             // CRC32 has a fixed four-byte little-endian output independent of
@@ -955,6 +971,8 @@ impl Memory {
                 | Role::Sub4Span
                 | Role::AvgSpan
                 | Role::PaethSpan
+                | Role::Avg4Span
+                | Role::Paeth4Span
                 | Role::Crc32Span
                 | Role::UpSpan
                 | Role::UpCommit
@@ -982,7 +1000,12 @@ fn arguments(role: Role, len: usize) -> Vec<Value> {
             Pointer(Input, 0),
             Value::number(len as u64),
         ],
-        Role::AvgSpan | Role::PaethSpan | Role::UpSpan | Role::UpCommit => vec![
+        Role::AvgSpan
+        | Role::PaethSpan
+        | Role::Avg4Span
+        | Role::Paeth4Span
+        | Role::UpSpan
+        | Role::UpCommit => vec![
             Pointer(Output, 0),
             Pointer(Input, 0),
             Pointer(Previous, 0),
@@ -1208,8 +1231,6 @@ fn native_run(
             op,
             Add | Sub
                 | Test(_)
-                | Inc(_)
-                | Dec(_)
                 | AddByte
                 | Add32(..)
                 | Sub32(..)
@@ -1254,6 +1275,11 @@ fn native_run(
                 // Valid regions do not wrap. For abstract bases, the zero flag
                 // is unavailable rather than guessing the pointer's bits.
                 zero = regs[index].constant().ok().map(|value| value == 0);
+                // INC writes SF/ZF but deliberately preserves CF. Consequently
+                // unsigned carry conditions such as cmovae remain valid across
+                // this instruction, while sign/zero cmov conditions do not.
+                cmov_sign = None;
+                cmov_nonzero = None;
             }
             Dec(reg) => {
                 let at = reg as usize;
@@ -1262,10 +1288,13 @@ fn native_run(
                     .map_err(unsupported)?;
                 call_result[at] = false;
                 zero = regs[at].constant().ok().map(|value| value == 0);
+                // DEC writes SF/ZF but preserves CF, exactly like INC.
+                cmov_sign = None;
+                cmov_nonzero = None;
             }
             Load => {
                 let value = memory.load(&regs[s], 0, role, pc)?;
-                regs[a] = if matches!(role, Role::AvgSpan | Role::PaethSpan) {
+                regs[a] = if role.is_png_nonlinear() {
                     value.zero_extend_byte().map_err(unsupported)?
                 } else {
                     value
@@ -1273,9 +1302,9 @@ fn native_run(
                 call_result[a] = false;
             }
             LoadPreviousA => {
-                if role != Role::AvgSpan {
+                if !role.is_png_average() {
                     return Err(unsupported(
-                        "previous-row zero-extension load outside avg_span",
+                        "previous-row zero-extension load outside avg spans",
                     ));
                 }
                 let value = memory.load(&regs[n], 0, role, pc)?;
@@ -1283,16 +1312,16 @@ fn native_run(
                 call_result[a] = false;
             }
             LoadInputR8 => {
-                if role != Role::AvgSpan {
-                    return Err(unsupported("input zero-extension load outside avg_span"));
+                if !role.is_png_average() {
+                    return Err(unsupported("input zero-extension load outside avg spans"));
                 }
                 let value = memory.load(&regs[s], 0, role, pc)?;
                 regs[Reg::R8 as usize] = value.zero_extend_byte().map_err(unsupported)?;
                 call_result[Reg::R8 as usize] = false;
             }
             LoadOutputR8 => {
-                if role != Role::AvgSpan {
-                    return Err(unsupported("output zero-extension load outside avg_span"));
+                if !role.is_png_average() {
+                    return Err(unsupported("output zero-extension load outside avg spans"));
                 }
                 let value = memory.load(&regs[d], 0, role, pc)?;
                 regs[Reg::R8 as usize] = value.zero_extend_byte().map_err(unsupported)?;
@@ -1303,8 +1332,8 @@ fn native_run(
                 base,
                 displacement,
             } => {
-                if role != Role::PaethSpan {
-                    return Err(unsupported("Paeth byte load outside paeth_span"));
+                if !role.is_png_paeth() {
+                    return Err(unsupported("Paeth byte load outside paeth spans"));
                 }
                 let value = memory.load(&regs[base as usize], displacement.into(), role, pc)?;
                 regs[to as usize] = value.zero_extend_byte().map_err(unsupported)?;
@@ -1329,7 +1358,7 @@ fn native_run(
                 let index = reg as usize;
                 regs[index] = if role == Role::Crc32Span {
                     regs[index].bitwise_negate().map_err(unsupported)?
-                } else if role == Role::PaethSpan {
+                } else if role.is_png_paeth() {
                     regs[index].bitvector_neg32().map_err(unsupported)?
                 } else {
                     return Err(unsupported("negation outside crc32_span or paeth_span"));
@@ -1338,11 +1367,11 @@ fn native_run(
                 zero = None;
             }
             Shr32(reg, shift) => {
-                if !matches!(role, Role::Crc32Span | Role::AvgSpan) {
+                if !(role == Role::Crc32Span || role.is_png_average()) {
                     return Err(unsupported("bitwise shift outside crc32_span or avg_span"));
                 }
                 let index = reg as usize;
-                regs[index] = if role == Role::AvgSpan {
+                regs[index] = if role.is_png_average() {
                     regs[index]
                         .bitvector_shift_right(&Value::number(shift.into()))
                         .map_err(unsupported)?
@@ -1373,7 +1402,7 @@ fn native_run(
                 zero = None;
             }
             Add32(to, from) => {
-                if !matches!(role, Role::AvgSpan | Role::PaethSpan) {
+                if !role.is_png_nonlinear() {
                     return Err(unsupported(
                         "nonlinear 32-bit addition outside avg_span or paeth_span",
                     ));
@@ -1636,7 +1665,7 @@ fn native_run(
                 call_result[i] = false;
             }
             NearJump(branch, to) => {
-                if !matches!(role, Role::Crc32Span | Role::PaethSpan)
+                if !(role == Role::Crc32Span || role.is_png_nonlinear())
                     || !matches!(branch, native::Branch::Zero | native::Branch::Nonzero)
                 {
                     return Err(unsupported("no proof semantics for this near branch"));
@@ -1679,7 +1708,7 @@ fn wasm_run(
         // locals follow the three i32 parameters.
         locals.resize(5, Value::number(0));
     }
-    if root == Role::PaethSpan {
+    if root.is_png_paeth() {
         locals.resize(11, Value::number(0));
     }
     for _ in 0..fuel {
@@ -1717,12 +1746,12 @@ fn wasm_run(
                     .flatten();
                 let v = if let Some(value) = replicated {
                     value
-                } else if matches!(root, Role::AvgSpan | Role::PaethSpan)
+                } else if root.is_png_nonlinear()
                     && matches!(insn.op, I32Add)
                     && (matches!(lhs, Value::BitVector(_)) || matches!(rhs, Value::BitVector(_)))
                 {
                     lhs.bitvector_add32(&rhs).map_err(unsupported)?
-                } else if root == Role::PaethSpan
+                } else if root.is_png_paeth()
                     && matches!(insn.op, I32Sub)
                     && (matches!(lhs, Value::BitVector(_)) || matches!(rhs, Value::BitVector(_)))
                 {
@@ -1734,7 +1763,7 @@ fn wasm_run(
                 stack.push(v);
             }
             I32And | I32Xor | I32ShrU => {
-                if root == Role::AvgSpan && matches!(insn.op, I32ShrU) {
+                if root.is_png_average() && matches!(insn.op, I32ShrU) {
                     let rhs = pop(&mut stack)?;
                     let lhs = pop(&mut stack)?;
                     let value = lhs.bitvector_shift_right(&rhs).map_err(unsupported)?;
@@ -1757,8 +1786,8 @@ fn wasm_run(
                 }
             }
             I32LeU => {
-                if root != Role::PaethSpan {
-                    return Err(unsupported("unsigned comparison outside paeth_span"));
+                if !root.is_png_paeth() {
+                    return Err(unsupported("unsigned comparison outside paeth spans"));
                 }
                 let rhs = pop(&mut stack)?;
                 let lhs = pop(&mut stack)?;
@@ -1769,8 +1798,8 @@ fn wasm_run(
                 )));
             }
             Select => {
-                if root != Role::PaethSpan {
-                    return Err(unsupported("dataflow select outside paeth_span"));
+                if !root.is_png_paeth() {
+                    return Err(unsupported("dataflow select outside paeth spans"));
                 }
                 let condition = pop(&mut stack)?;
                 let otherwise = pop(&mut stack)?;
@@ -1788,7 +1817,7 @@ fn wasm_run(
             Load8(disp) => {
                 let addr = pop(&mut stack)?;
                 let value = memory.load(&addr, disp, root, at)?;
-                stack.push(if matches!(root, Role::AvgSpan | Role::PaethSpan) {
+                stack.push(if root.is_png_nonlinear() {
                     value.zero_extend_byte().map_err(unsupported)?
                 } else {
                     value
@@ -1983,6 +2012,8 @@ impl Program {
                     || code.contains_key(&Role::Sub4Span)
                     || code.contains_key(&Role::AvgSpan)
                     || code.contains_key(&Role::PaethSpan)
+                    || code.contains_key(&Role::Avg4Span)
+                    || code.contains_key(&Role::Paeth4Span)
                     || code.contains_key(&Role::Crc32Span)
             }
             Self::Wasm(code) => {
@@ -1991,6 +2022,8 @@ impl Program {
                     || code.contains_key(&Role::Sub4Span)
                     || code.contains_key(&Role::AvgSpan)
                     || code.contains_key(&Role::PaethSpan)
+                    || code.contains_key(&Role::Avg4Span)
+                    || code.contains_key(&Role::Paeth4Span)
                     || code.contains_key(&Role::Crc32Span)
             }
         };
@@ -2059,16 +2092,18 @@ impl Program {
             }
             return Ok((value, result));
         }
-        if matches!(role, Role::AvgSpan | Role::PaethSpan) {
-            // PNG Average/Paeth bpp=1 is a physical 64-byte model like Sub. Prefix
+        if role.is_png_nonlinear() {
+            // PNG Average/Paeth bpp rows is a physical 64-byte model like Sub. Prefix
             // bytes use the nonlinear width-32-before-truncation recurrence;
             // the suffix remains the initial physical output byte.
             for at in 0..CAP {
                 let expected = if at < len {
-                    if role == Role::PaethSpan {
-                        crate::bits::png_paeth_output(at)
-                    } else {
-                        crate::bits::png_average_output(at)
+                    match role {
+                        Role::AvgSpan => crate::bits::png_average_output(at),
+                        Role::Avg4Span => crate::bits::png_average4_output(at),
+                        Role::PaethSpan => crate::bits::png_paeth_output(at),
+                        Role::Paeth4Span => crate::bits::png_paeth4_output(at),
+                        _ => unreachable!("filtered nonlinear PNG role"),
                     }
                 } else {
                     Bv::atom8(Region::Output, at)
@@ -2262,6 +2297,8 @@ impl Program {
             Role::Sub4Span,
             Role::AvgSpan,
             Role::PaethSpan,
+            Role::Avg4Span,
+            Role::Paeth4Span,
             Role::Crc32Span,
             Role::UpCommit,
         ] {
@@ -2276,7 +2313,7 @@ impl Program {
                 // The bpp=4 PNG row contract is defined only for lengths that
                 // are whole groups of four bytes. Other lengths have no proof
                 // obligations rather than vacuously verified claims.
-                if role == Role::Sub4Span && n % SUB4_BPP != 0 {
+                if (role == Role::Sub4Span || role.is_png_bpp4()) && n % SUB4_BPP != 0 {
                     continue;
                 }
                 result.extend(self.buffer_claims(role, n, fuel)?.1);
@@ -2402,6 +2439,36 @@ impl Program {
                 require(cap == CAP, "Paeth model requires the 64-byte profile")?;
                 shape(*len, &[source, previous, prior_output])?;
                 concrete(Role::PaethSpan, *len, source, previous, prior_output)
+                    .map(|value| json!({"output":stored_bytes(&value.memory.output[..cap])}))
+            }
+            Input::Avg4 {
+                len,
+                source,
+                previous,
+                prior_output,
+            } => {
+                require(
+                    cap == CAP,
+                    "Average bpp4 model requires the 64-byte profile",
+                )?;
+                require(*len % SUB4_BPP == 0, "avg4 length must be a multiple of 4")?;
+                shape(*len, &[source, previous, prior_output])?;
+                concrete(Role::Avg4Span, *len, source, previous, prior_output)
+                    .map(|value| json!({"output":stored_bytes(&value.memory.output[..cap])}))
+            }
+            Input::Paeth4 {
+                len,
+                source,
+                previous,
+                prior_output,
+            } => {
+                require(cap == CAP, "Paeth bpp4 model requires the 64-byte profile")?;
+                require(
+                    *len % SUB4_BPP == 0,
+                    "paeth4 length must be a multiple of 4",
+                )?;
+                shape(*len, &[source, previous, prior_output])?;
+                concrete(Role::Paeth4Span, *len, source, previous, prior_output)
                     .map(|value| json!({"output":stored_bytes(&value.memory.output[..cap])}))
             }
             Input::Crc32 {

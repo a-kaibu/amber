@@ -1140,6 +1140,43 @@ impl Bv {
     }
 }
 
+fn zext_png_atom(region: Region, index: usize) -> Bv {
+    Bv::atom8(region, index)
+        .zext32()
+        .expect("memory atom has width 8")
+}
+
+fn png_average_outputs_bpp(bpp: usize) -> Vec<Bv> {
+    assert!(
+        matches!(bpp, 1 | 4),
+        "unsupported PNG Average bytes per pixel"
+    );
+    let mut outputs = Vec::with_capacity(CAP);
+    let mut lanes = vec![Bv::const8(0); bpp];
+    for at in 0..CAP {
+        let lane = at % bpp;
+        let previous = zext_png_atom(Region::Previous, at);
+        let left32 = if at < bpp {
+            Bv::const32(0)
+        } else {
+            lanes[lane]
+                .zext32()
+                .expect("prior Average output has width 8")
+        };
+        let half = Bv::add32(&left32, &previous)
+            .expect("left and previous operands have width 32")
+            .shr32_one()
+            .expect("left plus previous has width 32");
+        let input = zext_png_atom(Region::Input, at);
+        lanes[lane] = Bv::add32(&input, &half)
+            .expect("both Average operands have width 32")
+            .trunc8()
+            .expect("Average sum has width 32");
+        outputs.push(lanes[lane].clone());
+    }
+    outputs
+}
+
 /// Canonical nonlinear expression for byte `index` of PNG Average bpp=1
 /// reconstruction with the actual previous row. Algebraically it is the
 /// nested recurrence
@@ -1149,38 +1186,69 @@ impl Bv {
 /// is the only modulo-256 step.
 pub fn png_average_output(index: usize) -> Bv {
     assert!(index < CAP, "PNG Average index outside the 64-byte model");
-    fn build_all() -> Vec<Bv> {
-        let mut outputs = Vec::with_capacity(CAP);
-        let mut left = Bv::const8(0);
-        for at in 0..CAP {
-            let previous = Bv::atom8(Region::Previous, at)
-                .zext32()
-                .expect("previous-row atom has width 8");
-            let left32 = if at == 0 {
-                Bv::const32(0)
-            } else {
-                left.zext32().expect("prior Average output has width 8")
-            };
-            let half = Bv::add32(&left32, &previous)
-                .expect("left and previous operands have width 32")
-                .shr32_one()
-                .expect("left plus previous has width 32");
-            let input = Bv::atom8(Region::Input, at)
-                .zext32()
-                .expect("input atom has width 8");
-            left = Bv::add32(&input, &half)
-                .expect("both Average operands have width 32")
-                .trunc8()
-                .expect("Average sum has width 32");
-            outputs.push(left.clone());
-        }
-        outputs
-    }
     // Every length shares the same per-index mathematical obligations. Cache
     // those canonical DAGs rather than rebuilding the same nonlinear recurrences
-    // for all 65 lengths in each verification, audit, and counterexample replay.
+    // for all lengths in each verification, audit, and counterexample replay.
     static OUTPUTS: OnceLock<Vec<Bv>> = OnceLock::new();
-    OUTPUTS.get_or_init(build_all)[index].clone()
+    OUTPUTS.get_or_init(|| png_average_outputs_bpp(1))[index].clone()
+}
+
+/// Canonical nonlinear expression for byte `index` of PNG Average bpp=4
+/// reconstruction. The four color lanes are independent: bytes 0..4 use a
+/// zero left edge, and byte `i >= 4` recurs to output `i-4` in the same lane.
+pub fn png_average4_output(index: usize) -> Bv {
+    assert!(
+        index < CAP,
+        "PNG Average bpp4 index outside the 64-byte model"
+    );
+    static OUTPUTS: OnceLock<Vec<Bv>> = OnceLock::new();
+    OUTPUTS.get_or_init(|| png_average_outputs_bpp(4))[index].clone()
+}
+
+fn png_paeth_outputs_bpp(bpp: usize) -> Vec<Bv> {
+    assert!(
+        matches!(bpp, 1 | 4),
+        "unsupported PNG Paeth bytes per pixel"
+    );
+    let mut outputs = Vec::with_capacity(CAP);
+    let mut lanes = vec![Bv::const8(0); bpp];
+    for at in 0..CAP {
+        let lane = at % bpp;
+        let input = zext_png_atom(Region::Input, at);
+        if at < bpp {
+            // At the left edge a=c=0, so the Paeth predictor is exactly b.
+            lanes[lane] = Bv::add32(&input, &zext_png_atom(Region::Previous, at))
+                .expect("edge Paeth operands have width 32")
+                .trunc8()
+                .expect("edge Paeth sum has width 32");
+            outputs.push(lanes[lane].clone());
+            continue;
+        }
+        let a = lanes[lane]
+            .zext32()
+            .expect("prior Paeth output has width 8");
+        let b = zext_png_atom(Region::Previous, at);
+        let c = zext_png_atom(Region::Previous, at - bpp);
+        let pa = Bv::absdiff32(&b, &c).expect("Paeth pa operands have width 32");
+        let pb = Bv::absdiff32(&a, &c).expect("Paeth pb operands have width 32");
+        let both = Bv::add32(&a, &b).expect("Paeth sum operands have width 32");
+        let twice_c = Bv::add32(&c, &c).expect("Paeth doubled operands have width 32");
+        let pc = Bv::absdiff32(&both, &twice_c).expect("Paeth pc operands have width 32");
+        let pa_le_pb = Bv::ule32(&pa, &pb).expect("Paeth comparisons have width 32");
+        let pa_le_pc = Bv::ule32(&pa, &pc).expect("Paeth comparisons have width 32");
+        let pb_le_pc = Bv::ule32(&pb, &pc).expect("Paeth comparisons have width 32");
+        let choose_a = Bv::select32(&pa_le_pb, &pa_le_pc, &Bv::const32(0))
+            .expect("Paeth select operands have width 32");
+        let b_or_c = Bv::select32(&pb_le_pc, &b, &c).expect("Paeth select operands have width 32");
+        let predictor =
+            Bv::select32(&choose_a, &a, &b_or_c).expect("Paeth select operands have width 32");
+        lanes[lane] = Bv::add32(&input, &predictor)
+            .expect("Paeth output operands have width 32")
+            .trunc8()
+            .expect("Paeth output sum has width 32");
+        outputs.push(lanes[lane].clone());
+    }
+    outputs
 }
 
 /// Canonical nonlinear expression for byte `index` of PNG Paeth bpp=1
@@ -1192,51 +1260,20 @@ pub fn png_average_output(index: usize) -> Bv {
 /// zero-extended byte or the sum of two zero-extended bytes, hence at most 510.
 pub fn png_paeth_output(index: usize) -> Bv {
     assert!(index < CAP, "PNG Paeth index outside the 64-byte model");
-    fn zext_atom(region: Region, index: usize) -> Bv {
-        Bv::atom8(region, index)
-            .zext32()
-            .expect("memory atom has width 8")
-    }
-    fn build_all() -> Vec<Bv> {
-        let mut outputs = Vec::with_capacity(CAP);
-        let mut left = Bv::const8(0);
-        for at in 0..CAP {
-            let input = zext_atom(Region::Input, at);
-            if at == 0 {
-                left = Bv::add32(&input, &zext_atom(Region::Previous, 0))
-                    .expect("edge Paeth operands have width 32")
-                    .trunc8()
-                    .expect("edge Paeth sum has width 32");
-                outputs.push(left.clone());
-                continue;
-            }
-            let a = left.zext32().expect("prior Paeth output has width 8");
-            let b = zext_atom(Region::Previous, at);
-            let c = zext_atom(Region::Previous, at - 1);
-            let pa = Bv::absdiff32(&b, &c).expect("Paeth pa operands have width 32");
-            let pb = Bv::absdiff32(&a, &c).expect("Paeth pb operands have width 32");
-            let both = Bv::add32(&a, &b).expect("Paeth sum operands have width 32");
-            let twice_c = Bv::add32(&c, &c).expect("Paeth doubled operands have width 32");
-            let pc = Bv::absdiff32(&both, &twice_c).expect("Paeth pc operands have width 32");
-            let pa_le_pb = Bv::ule32(&pa, &pb).expect("Paeth comparisons have width 32");
-            let pa_le_pc = Bv::ule32(&pa, &pc).expect("Paeth comparisons have width 32");
-            let pb_le_pc = Bv::ule32(&pb, &pc).expect("Paeth comparisons have width 32");
-            let choose_a = Bv::select32(&pa_le_pb, &pa_le_pc, &Bv::const32(0))
-                .expect("Paeth select operands have width 32");
-            let b_or_c =
-                Bv::select32(&pb_le_pc, &b, &c).expect("Paeth select operands have width 32");
-            let predictor =
-                Bv::select32(&choose_a, &a, &b_or_c).expect("Paeth select operands have width 32");
-            left = Bv::add32(&input, &predictor)
-                .expect("Paeth output operands have width 32")
-                .trunc8()
-                .expect("Paeth output sum has width 32");
-            outputs.push(left.clone());
-        }
-        outputs
-    }
     static OUTPUTS: OnceLock<Vec<Bv>> = OnceLock::new();
-    OUTPUTS.get_or_init(build_all)[index].clone()
+    OUTPUTS.get_or_init(|| png_paeth_outputs_bpp(1))[index].clone()
+}
+
+/// Canonical nonlinear expression for byte `index` of PNG Paeth bpp=4
+/// reconstruction. Bytes 0..4 are the left-edge case; byte `i >= 4` uses
+/// left output `i-4` and upper-left previous `i-4` in the same color lane.
+pub fn png_paeth4_output(index: usize) -> Bv {
+    assert!(
+        index < CAP,
+        "PNG Paeth bpp4 index outside the 64-byte model"
+    );
+    static OUTPUTS: OnceLock<Vec<Bv>> = OnceLock::new();
+    OUTPUTS.get_or_init(|| png_paeth_outputs_bpp(4))[index].clone()
 }
 
 /// Structural GF(2) obligation for the PNG/IEEE reflected CRC32 of the first
@@ -1408,6 +1445,95 @@ mod tests {
                 .eval(&padded, &empty, &empty)
                 .expect("input atoms are in range")
         })
+    }
+
+    #[test]
+    fn png_bpp4_bitvectors_evaluate_independent_lanes_and_ties() {
+        for index in [0, 3, 4, 5, 8, 32, 63] {
+            for expression in [png_average4_output(index), png_paeth4_output(index)] {
+                let encoded = serde_json::to_vec(&expression).unwrap();
+                let decoded: Bv = serde_json::from_slice(&encoded).unwrap();
+                assert_eq!(decoded, expression);
+            }
+        }
+        assert_eq!(png_average4_output(3).node_count(), 7);
+        assert_eq!(png_average4_output(4).node_count(), 16);
+        assert_eq!(png_average4_output(63).node_count(), 142);
+        assert_eq!(png_paeth4_output(3).node_count(), 6);
+        assert_eq!(png_paeth4_output(4).node_count(), 35);
+        assert_eq!(png_paeth4_output(63).node_count(), 413);
+
+        let input: Vec<u8> = (0..CAP).map(|at| (at * 73 + 19) as u8).collect();
+        let previous: Vec<u8> = (0..CAP).map(|at| (at * 41 + 237) as u8).collect();
+        let empty = [0u8; CAP];
+        for index in [0, 3, 4, 5, 8, 32, 63] {
+            let mut lanes = [0u8; 4];
+            let mut expected_paeth = 0;
+            for at in 0..=index {
+                let lane = at % 4;
+                let left = if at < 4 { 0 } else { lanes[lane] };
+                let a = left;
+                let b = previous[at];
+                let c = if at < 4 { 0 } else { previous[at - 4] };
+                let pa = u16::from(b.abs_diff(c));
+                let pb = u16::from(a.abs_diff(c));
+                let pc = (u16::from(a) + u16::from(b)).abs_diff(2 * u16::from(c));
+                let predictor = if pa <= pb && pa <= pc {
+                    a
+                } else if pb <= pc {
+                    b
+                } else {
+                    c
+                };
+                expected_paeth = input[at].wrapping_add(predictor);
+                lanes[lane] = expected_paeth;
+            }
+            // Average and Paeth have different lane states, so evaluate Average
+            // with its own independent recurrence as well.
+            let mut avg_lanes = [0u8; 4];
+            for at in 0..=index {
+                let lane = at % 4;
+                let left = if at < 4 { 0 } else { avg_lanes[lane] };
+                avg_lanes[lane] = input[at].wrapping_add(
+                    u8::try_from((u16::from(left) + u16::from(previous[at])) / 2).unwrap(),
+                );
+            }
+            assert_eq!(
+                png_average4_output(index).eval(&input, &previous, &empty),
+                Some(u64::from(avg_lanes[index % 4]))
+            );
+            assert_eq!(
+                png_paeth4_output(index).eval(&input, &previous, &empty),
+                Some(u64::from(expected_paeth))
+            );
+        }
+
+        // Bytes 4, 5, and 6 choose a, b, and c respectively. This exercises
+        // upper-left use through previous[i-4] rather than the wrong adjacent lane.
+        let mut input = [0u8; CAP];
+        let mut previous = [0u8; CAP];
+        input[0] = 100;
+        input[2] = 216;
+        input[4] = 157;
+        input[6] = 0;
+        previous[0] = 0;
+        previous[1] = 1;
+        previous[2] = 100;
+        previous[4] = 1;
+        previous[5] = 100;
+        previous[6] = 140;
+        assert_eq!(
+            png_paeth4_output(4).eval(&input, &previous, &empty),
+            Some(1)
+        );
+        assert_eq!(
+            png_paeth4_output(5).eval(&input, &previous, &empty),
+            Some(100)
+        );
+        assert_eq!(
+            png_paeth4_output(6).eval(&input, &previous, &empty),
+            Some(100)
+        );
     }
 
     #[test]

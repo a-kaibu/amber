@@ -11,6 +11,8 @@ pub const SUB_SPAN: &str = "sub.span.v1";
 pub const SUB4_SPAN: &str = "sub4.span.v1";
 pub const AVG_SPAN: &str = "avg.span.v1";
 pub const PAETH_SPAN: &str = "paeth.span.v1";
+pub const AVG4_SPAN: &str = "avg4.span.v1";
+pub const PAETH4_SPAN: &str = "paeth4.span.v1";
 pub const CRC32_SPAN: &str = "crc32.span.v1";
 pub const CRC32_OUTPUT_BYTES: usize = 4;
 pub const SUB4_BPP: usize = 4;
@@ -127,6 +129,8 @@ impl Stage {
                 Role::AvgSpan,
                 Role::PaethSpan,
                 Role::Crc32Span,
+                Role::Avg4Span,
+                Role::Paeth4Span,
             ]);
         }
         if self.has_stream() {
@@ -177,6 +181,8 @@ pub enum Role {
     AvgSpan,
     PaethSpan,
     Crc32Span,
+    Avg4Span,
+    Paeth4Span,
     UpSpan,
     UpCommit,
     UpRequirements,
@@ -196,6 +202,8 @@ impl Role {
             "sub4_span" => Ok(Self::Sub4Span),
             "avg_span" => Ok(Self::AvgSpan),
             "paeth_span" => Ok(Self::PaethSpan),
+            "avg4_span" => Ok(Self::Avg4Span),
+            "paeth4_span" => Ok(Self::Paeth4Span),
             "crc32_span" => Ok(Self::Crc32Span),
             "up_span" => Ok(Self::UpSpan),
             "up_requirements" => Ok(Self::UpRequirements),
@@ -216,6 +224,8 @@ impl Role {
             Self::Sub4Span => Some(SUB4_SPAN),
             Self::AvgSpan => Some(AVG_SPAN),
             Self::PaethSpan => Some(PAETH_SPAN),
+            Self::Avg4Span => Some(AVG4_SPAN),
+            Self::Paeth4Span => Some(PAETH4_SPAN),
             Self::Crc32Span => Some(CRC32_SPAN),
             Self::UpSpan => Some(SPAN),
             Self::UpRequirements => Some(UP_REQUIREMENTS),
@@ -232,6 +242,22 @@ impl Role {
             Self::UpRequirements | Self::UpInit | Self::UpStep | Self::UpReset
         )
     }
+
+    pub fn is_png_average(self) -> bool {
+        matches!(self, Self::AvgSpan | Self::Avg4Span)
+    }
+
+    pub fn is_png_paeth(self) -> bool {
+        matches!(self, Self::PaethSpan | Self::Paeth4Span)
+    }
+
+    pub fn is_png_nonlinear(self) -> bool {
+        self.is_png_average() || self.is_png_paeth()
+    }
+
+    pub fn is_png_bpp4(self) -> bool {
+        matches!(self, Self::Avg4Span | Self::Paeth4Span)
+    }
     pub fn name(self) -> &'static str {
         match self {
             Self::Start => "start",
@@ -241,6 +267,8 @@ impl Role {
             Self::Sub4Span => "sub4_span",
             Self::AvgSpan => "avg_span",
             Self::PaethSpan => "paeth_span",
+            Self::Avg4Span => "avg4_span",
+            Self::Paeth4Span => "paeth4_span",
             Self::Crc32Span => "crc32_span",
             Self::UpSpan => "up_span",
             Self::UpRequirements => "up_requirements",
@@ -328,15 +356,15 @@ pub fn machine_profiles(stage: Stage) -> Vec<(Target, &'static str, &'static str
         Stage::P3Sub => vec![
             (
                 Target::Native,
-                "amd64-p3-sub-v6",
+                "amd64-p3-sub-v7",
                 "sysv-amd64-linux-entry-v1",
                 "elf64-fixed-rx-v1",
             ),
             (
                 Target::Wasm,
-                "wasm-core-p3-sub-v6",
-                "wasm32-p3-sub-signatures-v6",
-                "wasm-module-p3-sub-v6",
+                "wasm-core-p3-sub-v7",
+                "wasm32-p3-sub-signatures-v7",
+                "wasm-module-p3-sub-v7",
             ),
         ],
         Stage::WasiStdout => vec![(

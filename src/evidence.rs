@@ -284,6 +284,20 @@ pub enum Input {
         previous: Vec<u8>,
         prior_output: Vec<u8>,
     },
+    #[serde(rename = "avg4")]
+    Avg4 {
+        len: usize,
+        source: Vec<u8>,
+        previous: Vec<u8>,
+        prior_output: Vec<u8>,
+    },
+    #[serde(rename = "paeth4")]
+    Paeth4 {
+        len: usize,
+        source: Vec<u8>,
+        previous: Vec<u8>,
+        prior_output: Vec<u8>,
+    },
     #[serde(rename = "crc32")]
     Crc32 {
         len: usize,
@@ -310,6 +324,8 @@ impl Input {
             Self::Sub4 { len, .. } => (Role::Sub4Span, Some(len)),
             Self::Avg { len, .. } => (Role::AvgSpan, Some(len)),
             Self::Paeth { len, .. } => (Role::PaethSpan, Some(len)),
+            Self::Avg4 { len, .. } => (Role::Avg4Span, Some(len)),
+            Self::Paeth4 { len, .. } => (Role::Paeth4Span, Some(len)),
             Self::Crc32 { len, .. } => (Role::Crc32Span, Some(len)),
             Self::Up { len, commit, .. } => (
                 if commit { Role::UpCommit } else { Role::UpSpan },
@@ -712,6 +728,18 @@ fn bv_input(
             previous,
             prior_output,
         }),
+        Role::Avg4Span => Ok(Input::Avg4 {
+            len,
+            source,
+            previous,
+            prior_output,
+        }),
+        Role::Paeth4Span => Ok(Input::Paeth4 {
+            len,
+            source,
+            previous,
+            prior_output,
+        }),
         _ => Err("unexpected nonlinear bitvector contract".into()),
     }
 }
@@ -938,7 +966,7 @@ pub fn produce(obligations: &[Obligation]) -> Answer<Decision> {
             Claim::BvByte { actual, expected } => {
                 if actual != expected {
                     let len = obligation.length.ok_or("buffer length missing")?;
-                    if !matches!(obligation.entry, Role::AvgSpan | Role::PaethSpan) {
+                    if !obligation.entry.is_png_nonlinear() {
                         return Err("unexpected nonlinear bitvector contract".into());
                     }
                     return Ok(Decision::Counterexample {
@@ -1164,6 +1192,30 @@ pub fn counterexample(obligations: &[Obligation], id: &str, input: &Input) -> An
                     prior_output,
                 },
             ) if Some(*len) == condition.length => {
+                bv_byte_values(actual, expected, source, previous, prior_output)?
+            }
+            (
+                Role::Avg4Span,
+                Claim::BvByte { actual, expected },
+                Input::Avg4 {
+                    len,
+                    source,
+                    previous,
+                    prior_output,
+                },
+            ) if Some(*len) == condition.length && *len % SUB4_BPP == 0 => {
+                bv_byte_values(actual, expected, source, previous, prior_output)?
+            }
+            (
+                Role::Paeth4Span,
+                Claim::BvByte { actual, expected },
+                Input::Paeth4 {
+                    len,
+                    source,
+                    previous,
+                    prior_output,
+                },
+            ) if Some(*len) == condition.length && *len % SUB4_BPP == 0 => {
                 bv_byte_values(actual, expected, source, previous, prior_output)?
             }
             (

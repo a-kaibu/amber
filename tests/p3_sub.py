@@ -27,6 +27,8 @@ def cases():
     crc32_lengths = sorted(set(corpus["crc32_lengths"]))
     avg_lengths = sorted(set(corpus["avg_lengths"]))
     paeth_lengths = sorted(set(corpus["paeth_lengths"]))
+    avg4_lengths = sorted(set(corpus["avg4_lengths"]))
+    paeth4_lengths = sorted(set(corpus["paeth4_lengths"]))
 
     def buffers():
         return {
@@ -80,6 +82,34 @@ def cases():
     row["source"] = [100, 157, 216, 0] + row["source"][4:]
     row["previous"] = [0, 1, 100, 140] + row["previous"][4:]
     yield {"input": "paeth", "len": 4, **row}
+    assert avg4_lengths == [0, 4, 8, 16, 64]
+    for n in avg4_lengths:
+        yield {"input": "avg4", "len": n, **buffers()}
+    for _ in range(corpus["avg4_random_cases"]):
+        yield {"input": "avg4", "len": 4 * rng.randrange(CAP // 4 + 1), **buffers()}
+    assert paeth4_lengths == [0, 4, 8, 16, 64]
+    for n in paeth4_lengths:
+        yield {"input": "paeth4", "len": n, **buffers()}
+    for _ in range(corpus["paeth4_random_cases"]):
+        yield {"input": "paeth4", "len": 4 * rng.randrange(CAP // 4 + 1), **buffers()}
+    # Across the first recurrence group, lane 0 chooses left, lane 1 chooses
+    # up, and lane 2 chooses upper-left. The upper-left bytes live four positions
+    # back, so this is also a wrong-lane regression oracle.
+    assert corpus["paeth4_fixed_branch_cases"] == 1
+    row = buffers()
+    row["source"][0] = 100
+    row["source"][1] = 255
+    row["source"][2] = 216
+    row["source"][4] = 157
+    row["source"][5] = 0
+    row["source"][6] = 0
+    row["previous"][0] = 0
+    row["previous"][1] = 1
+    row["previous"][2] = 100
+    row["previous"][4] = 1
+    row["previous"][5] = 100
+    row["previous"][6] = 140
+    yield {"input": "paeth4", "len": 8, **row}
 
 
 def oracle(row):
@@ -111,6 +141,30 @@ def oracle(row):
             left = (byte + predictor) % 256
             prefix.append(left)
         return {"output": prefix + row["prior_output"][row["len"]:]}
+    if row["input"] == "avg4":
+        lanes = [0, 0, 0, 0]
+        prefix = []
+        for index, byte in enumerate(row["source"][: row["len"]]):
+            lane = index % 4
+            left = 0 if index < 4 else lanes[lane]
+            lanes[lane] = (byte + (left + row["previous"][index]) // 2) % 256
+            prefix.append(lanes[lane])
+        return {"output": prefix + row["prior_output"][row["len"]:]}
+    if row["input"] == "paeth4":
+        lanes = [0, 0, 0, 0]
+        prefix = []
+        for index, byte in enumerate(row["source"][: row["len"]]):
+            lane = index % 4
+            a = 0 if index < 4 else lanes[lane]
+            b = row["previous"][index]
+            c = 0 if index < 4 else row["previous"][index - 4]
+            pa = abs(b - c)
+            pb = abs(a - c)
+            pc = abs(a + b - 2 * c)
+            predictor = a if pa <= pb and pa <= pc else (b if pb <= pc else c)
+            lanes[lane] = (byte + predictor) % 256
+            prefix.append(lanes[lane])
+        return {"output": prefix + row["prior_output"][row["len"]:]}
     if row["input"] == "sub4":
         lanes = [0, 0, 0, 0]
         prefix = []
@@ -129,7 +183,7 @@ def oracle(row):
 
 def public_input(row):
     data = {key: value for key, value in row.items() if key not in ("src", "dst", "prev")}
-    if data["input"] not in ("avg", "paeth", "up"):
+    if data["input"] not in ("avg", "paeth", "avg4", "paeth4", "up"):
         data.pop("previous", None)
     return data
 
@@ -159,7 +213,7 @@ def check_closed_form_evidence(proof):
     assert evidence["schema"] == "amber-machine-proof-v10"
     assert evidence["evidence_format"] == "amber-machine-evidence-v10"
     table = evidence["bitvectors"]
-    assert len(table) == 192
+    assert len(table) == 318
     # Each shared table entry is itself a canonical DAG, no root DAG occurs
     # twice, and references introduce entries in first-use order 0,1,2,....
     encoded_entries = [json.dumps(entry, separators=(",", ":")) for entry in table]
@@ -261,6 +315,22 @@ def check_closed_form_evidence(proof):
     assert any(node[0] == 8 or node[0] == 9 for node in paeth_late["nodes"])
     assert any(node[0] == 10 for node in paeth_late["nodes"])
 
+    avg4_edge_ref = steps["avg4_span.length-4.bv-byte-3"]["rule"]["bitvector"]
+    assert avg4_edge_ref == 194 and len(table[avg4_edge_ref]["nodes"]) == 7
+    avg4_first_ref = steps["avg4_span.length-8.bv-byte-4"]["rule"]["bitvector"]
+    assert avg4_first_ref == 195 and len(table[avg4_first_ref]["nodes"]) == 16
+    avg4_late_ref = steps["avg4_span.length-64.bv-byte-63"]["rule"]["bitvector"]
+    assert avg4_late_ref == 254 and len(table[avg4_late_ref]["nodes"]) == 142
+    paeth4_edge_ref = steps["paeth4_span.length-4.bv-byte-3"]["rule"]["bitvector"]
+    assert paeth4_edge_ref == 257 and len(table[paeth4_edge_ref]["nodes"]) == 6
+    paeth4_first_ref = steps["paeth4_span.length-8.bv-byte-4"]["rule"]["bitvector"]
+    assert paeth4_first_ref == 258 and len(table[paeth4_first_ref]["nodes"]) == 35
+    paeth4_late_ref = steps["paeth4_span.length-64.bv-byte-63"]["rule"]["bitvector"]
+    assert paeth4_late_ref == 317 and len(table[paeth4_late_ref]["nodes"]) == 413
+    for role in ("avg4_span", "paeth4_span"):
+        assert sorted({step["length"] for step in evidence["obligations"] if step["entry"] == role}) == list(range(0, CAP + 1, 4))
+        assert not any(step["entry"] == role and step["length"] % 4 for step in evidence["obligations"])
+
 
 def positive(tool, prover, node, work):
     artifacts = work / "artifacts"
@@ -300,10 +370,12 @@ def positive(tool, prover, node, work):
             "sub4_span": "sub4.span.v1",
             "avg_span": "avg.span.v1",
             "paeth_span": "paeth.span.v1",
+            "avg4_span": "avg4.span.v1",
+            "paeth4_span": "paeth4.span.v1",
             "crc32_span": "crc32.span.v1",
         }
         assert binding["profile"]["machine"] == (
-            "amd64-p3-sub-v6" if target == "x86-64-linux" else "wasm-core-p3-sub-v6"
+            "amd64-p3-sub-v7" if target == "x86-64-linux" else "wasm-core-p3-sub-v7"
         )
         check_closed_form_evidence(proof)
         # Shared nonlinear-DAG evidence keeps the complete proof comfortably
@@ -313,7 +385,7 @@ def positive(tool, prover, node, work):
 
         audit = cli(auditor, "audit", artifact, layout, LOCK, proof, timeout=90)
         assert audit["proof"] == "verified"
-        assert audit["detail"]["obligations"] == (19810 if target == "x86-64-linux" else 19809)
+        assert audit["detail"]["obligations"] == (21986 if target == "x86-64-linux" else 21985)
 
         for row, answer in zip(rows, expected, strict=True):
             case = work / "model-input.json"
@@ -688,6 +760,123 @@ def negatives(tool, prover, node, work, artifacts, linux):
     assert failure["diagnostic"]["obligation"] == "artifact-profile"
     results["N06-wasm-paeth-comparison-direction"] = failure["diagnostic"]
 
+    # PNG bpp=4 mutations. Occurrence 1 of the absolute-value select sequence is
+    # the first Paeth4 recurrence; occurrence 0 is the bpp=1 implementation.
+    wasm_paeth4_select = work / "paeth4-wasm-abs-select-order.wasm"
+    change_occurrence(
+        wasm,
+        wasm_paeth4_select,
+        bytes.fromhex("2005200441808080807820044d1b"),
+        bytes.fromhex("2004200541808080807820044d1b"),
+        1,
+    )
+    failure, _ = verify(wasm_paeth4_select, wasm, "refuted")
+    assert failure["diagnostic"]["obligation"].startswith("paeth4_span.length-")
+    replay = cli(tool, "replay", wasm_paeth4_select, sidecar(wasm, ".layout.json"), LOCK, Path(failure["detail"]["replay"]), timeout=90)
+    assert replay["detail"]["model_replayed"] and replay["detail"]["input"]["input"] == "paeth4"
+    results["N01-wasm-paeth4-select-order"] = failure["diagnostic"]
+
+    # Replacing the first pa subtraction by addition changes abs(b-c) into a
+    # type-correct but wrong arithmetic expression.
+    wasm_paeth4_sub = work / "paeth4-wasm-sub-to-add.wasm"
+    change_occurrence(
+        wasm,
+        wasm_paeth4_sub,
+        bytes.fromhex("20022d000420022d00006b"),
+        bytes.fromhex("20022d000420022d00006a"),
+        0,
+    )
+    failure, _ = verify(wasm_paeth4_sub, wasm, "refuted")
+    assert failure["diagnostic"]["obligation"].startswith("paeth4_span.length-")
+    results["N01-wasm-paeth4-sub-to-add"] = failure["diagnostic"]
+
+    # Making c load previous[i] rather than previous[i-4] removes genuine
+    # upper-left use while preserving a type-correct dataflow implementation.
+    wasm_paeth4_upper_left = work / "paeth4-wasm-no-upper-left.wasm"
+    change_occurrence(
+        wasm,
+        wasm_paeth4_upper_left,
+        bytes.fromhex("20022d000420022d00006b"),
+        bytes.fromhex("20022d000420022d00046b"),
+        0,
+    )
+    failure, _ = verify(wasm_paeth4_upper_left, wasm, "refuted")
+    assert failure["diagnostic"]["obligation"].startswith("paeth4_span.length-")
+    replay = cli(tool, "replay", wasm_paeth4_upper_left, sidecar(wasm, ".layout.json"), LOCK, Path(failure["detail"]["replay"]), timeout=90)
+    assert replay["detail"]["model_replayed"] and replay["detail"]["input"]["input"] == "paeth4"
+    results["N01-wasm-paeth4-upper-left"] = failure["diagnostic"]
+
+    # In the Paeth4 loop local 0 is output[i-4]. Changing displacement 0 to 3
+    # reads output[i-1], exactly the lane-offset confusion this contract rejects.
+    wasm_paeth4_lane = work / "paeth4-wasm-wrong-lane.wasm"
+    change_occurrence(
+        wasm,
+        wasm_paeth4_lane,
+        bytes.fromhex("20002d000020022d00006b"),
+        bytes.fromhex("20002d000320022d00006b"),
+        1,
+    )
+    failure, _ = verify(wasm_paeth4_lane, wasm, "refuted")
+    assert failure["diagnostic"]["obligation"].startswith("paeth4_span.length-")
+    results["N01-wasm-paeth4-wrong-lane"] = failure["diagnostic"]
+
+    # The native rewind establishes output/previous[i-4]. Removing one decrements
+    # leaves a lane shifted by one byte and must be refuted rather than aligned
+    # to a different contract.
+    native_paeth4_lane = work / "paeth4-native-wrong-lane.elf"
+    change_occurrence(elf, native_paeth4_lane, bytes.fromhex("48ffcf"), bytes.fromhex("909090"), 8)
+    failure, _ = verify(native_paeth4_lane, elf, "refuted")
+    assert failure["diagnostic"]["entry"] == "paeth4_span"
+    results["N01-native-paeth4-wrong-lane"] = failure["diagnostic"]
+
+    # Writing the first boundary byte at output[1] leaves output[0]
+    # uninitialized; the first len=4 execution must fail before any recurrence
+    # or suffix obligation.
+    wasm_avg4_uninitialized = work / "avg4-wasm-uninitialized.wasm"
+    change_occurrence(
+        wasm,
+        wasm_avg4_uninitialized,
+        bytes.fromhex("200020012d000020022d00004101766a3a0000"),
+        bytes.fromhex("200020012d000020022d00004101766a3a0001"),
+        0,
+    )
+    failure, _ = verify(wasm_avg4_uninitialized, wasm, "refuted")
+    assert failure["diagnostic"]["obligation"] == "initialization"
+    assert failure["diagnostic"]["entry"] == "avg4_span"
+    results["N02-wasm-avg4-initialization"] = failure["diagnostic"]
+
+    # Occurrence 2 is the avg4 loop input/store tail. Store displacement 1 writes
+    # the next byte rather than output[i], violating prefix initialization and at
+    # the final iteration the approved suffix boundary.
+    wasm_avg4_suffix = work / "avg4-wasm-suffix-store.wasm"
+    change_occurrence(
+        wasm,
+        wasm_avg4_suffix,
+        bytes.fromhex("20012d00006a3a0000"),
+        bytes.fromhex("20012d00006a3a0001"),
+        2,
+    )
+    failure, _ = verify(wasm_avg4_suffix, wasm, "refuted")
+    assert failure["diagnostic"]["entry"] == "avg4_span"
+    results["N02-wasm-avg4-output-suffix"] = failure["diagnostic"]
+
+    # Non-multiple bpp4 lengths are rejected as model inputs for both new roles.
+    for input_name in ("avg4", "paeth4"):
+        invalid_model4 = work / f"{input_name}-invalid-length.model.json"
+        write(
+            invalid_model4,
+            {
+                "input": input_name,
+                "len": 5,
+                "source": [0] * CAP,
+                "previous": [0] * CAP,
+                "prior_output": [0] * CAP,
+            },
+        )
+        outcome = cli(tool, "model", wasm, sidecar(wasm, ".layout.json"), LOCK, invalid_model4, code=1)
+        assert "multiple of 4" in outcome["diagnostic"]["message"]
+        results[f"N05-invalid-length-{input_name}"] = outcome["diagnostic"]
+
     # Shift direction and signed/non-zero-extended loads are outside the exact
     # admitted fragment. They fail closed during decoding and never verify.
     wasm_avg_direction = work / "avg-wasm-shift-direction.wasm"
@@ -850,6 +1039,19 @@ def negatives(tool, prover, node, work, artifacts, linux):
     assert "invalid proof step" in outcome["diagnostic"]["message"]
     results["N03-avg-bitvector-reference-tampering"] = outcome["diagnostic"]
 
+    # Retargeting a Paeth4 recurrence step to the edge-case table entry is a
+    # well-formed but false compact-table reference and is rejected.
+    tampered_paeth4_ref = work / "paeth4-tampered-bitvector-reference.proof.json"
+    evidence = json.loads(sidecar(elf, ".proof.json").read_bytes())
+    step = next(s for s in evidence["obligations"] if s["obligation"] == "paeth4_span.length-8.bv-byte-4")
+    assert step["rule"]["bitvector"] == 258
+    step["rule"]["bitvector"] = 257
+    write_compact(tampered_paeth4_ref, evidence)
+    outcome = cli(tool, "audit", elf, sidecar(elf, ".layout.json"), LOCK, tampered_paeth4_ref, code=1)
+    message = outcome["diagnostic"]["message"]
+    assert "invalid proof step" in message or "noncanonical nonlinear bitvector table ordering" in message
+    results["N03-paeth4-bitvector-reference-tampering"] = outcome["diagnostic"]
+
     # A noncanonical DAG inside the shared table is rejected while decoding
     # the proof, before it can participate in any equality rule. This shape is
     # trunc8(zext32(x)), which the canonical constructor always cancels.
@@ -919,7 +1121,7 @@ def main():
     work.mkdir(parents=True, exist_ok=True)
     artifacts, linux = positive(tool, prover, node, work)
     negatives(tool, prover, node, work, artifacts, linux)
-    print("P3 Sub/Average/Paeth ELF and Wasm proofs, independent audits, model tests, Wasm engine and mutations passed")
+    print("P3 Sub/Average/Paeth bpp1+bpp4 ELF and Wasm proofs, independent audits, model tests, Wasm engine and mutations passed")
     print("Linux ELF execution " + ("passed" if linux else "not_run"))
 
 
