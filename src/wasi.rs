@@ -12,12 +12,13 @@ pub const DATA_IMAGE: [u8; 27] = [
     b'a', b'm', b'b', b'e', b'r', b'-', b'w', b'a', b's', b'i', b'\n',
 ];
 
-pub const PREMISES: [&str; 5] = [
+pub const PREMISES: [&str; 6] = [
     "wasi-preview1-fd_write-scalar-abi-i32-i32-i32-i32-to-i32",
     "wasi-preview1-fd_write-errno-result-zero-extended-valid-tag-0-to-76",
     "wasi-one-page-memory-image-data0-26-ciovec0-buf16-len11-nwritten8-zero12-15-payload16-amber-wasi-newline-zero27-65535-le",
     "no-external-memory-mutation-before-_start",
-    "host-writes-at-most-u32le-nwritten-cell-8-for-this-call",
+    "host-memory-writes-at-most-u32le-nwritten-cell-8-for-this-call",
+    "fd_write-returns-once-without-guest-reentrancy",
 ];
 
 /// A WASI Preview1 errno tag in the closed valid range. The host ABI passes it

@@ -20,7 +20,8 @@ EXPECTED_PREMISES = [
     "wasi-preview1-fd_write-errno-result-zero-extended-valid-tag-0-to-76",
     "wasi-one-page-memory-image-data0-26-ciovec0-buf16-len11-nwritten8-zero12-15-payload16-amber-wasi-newline-zero27-65535-le",
     "no-external-memory-mutation-before-_start",
-    "host-writes-at-most-u32le-nwritten-cell-8-for-this-call",
+    "host-memory-writes-at-most-u32le-nwritten-cell-8-for-this-call",
+    "fd_write-returns-once-without-guest-reentrancy",
 ]
 PROFILE = {
     "machine": "wasm-core-wasi-errno-guard-v1",
