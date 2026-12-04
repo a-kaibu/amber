@@ -17,6 +17,7 @@ pub const UP_INIT: &str = "up.init.v1";
 pub const UP_STEP: &str = "up.step.v1";
 pub const UP_RESET: &str = "up.reset.v1";
 pub const COMMIT: &str = "up.commit.v1";
+pub const WASI_STDOUT: &str = "wasi.stdout-fixed-request.v1";
 pub const CAP: usize = 64;
 pub const MAX_WIRE: usize = 16 * 1024 * 1024;
 pub const FUEL: usize = 8192;
@@ -35,6 +36,8 @@ pub enum Stage {
     P2Stream,
     #[serde(rename = "p3_sub")]
     P3Sub,
+    #[serde(rename = "wasi_stdout")]
+    WasiStdout,
 }
 
 impl Stage {
@@ -46,6 +49,7 @@ impl Stage {
             "amber-p2-parts" => Ok(Self::P2Parts),
             "amber-p2-stream" => Ok(Self::P2Stream),
             "amber-p3-sub" => Ok(Self::P3Sub),
+            "amber-wasi-stdout" => Ok(Self::WasiStdout),
             _ => Err("unsupported package profile".into()),
         }
     }
@@ -60,17 +64,30 @@ impl Stage {
             Self::P2Parts => "amber-p2-parts",
             Self::P2Stream => "amber-p2-stream",
             Self::P3Sub => "amber-p3-sub",
+            Self::WasiStdout => "amber-wasi-stdout",
+        }
+    }
+    pub fn targets(self) -> &'static [Target] {
+        match self {
+            Self::WasiStdout => &[Target::Wasm],
+            _ => &[Target::Native, Target::Wasm],
         }
     }
     pub fn copy_contract(self) -> &'static str {
         match self {
             Self::P0 => COPY,
-            Self::P1 | Self::P1Stream | Self::P2Parts | Self::P2Stream | Self::P3Sub => COPY64,
+            Self::P1
+            | Self::P1Stream
+            | Self::P2Parts
+            | Self::P2Stream
+            | Self::P3Sub
+            | Self::WasiStdout => COPY64,
         }
     }
     pub fn capacity(self) -> usize {
         match self {
             Self::P0 => 8,
+            Self::WasiStdout => 0,
             Self::P1 | Self::P1Stream | Self::P2Parts | Self::P2Stream | Self::P3Sub => CAP,
         }
     }
@@ -87,6 +104,12 @@ impl Stage {
         )
     }
     pub fn roles(self, target: Target) -> Vec<Role> {
+        if self == Self::WasiStdout {
+            return match target {
+                Target::Wasm => vec![Role::WasiStart],
+                Target::Native => Vec::new(),
+            };
+        }
         let mut roles = Vec::new();
         if target == Target::Native {
             roles.push(Role::Start);
@@ -150,6 +173,7 @@ pub enum Role {
     UpInit,
     UpStep,
     UpReset,
+    WasiStart,
 }
 
 impl Role {
@@ -167,6 +191,7 @@ impl Role {
             "up_step" => Ok(Self::UpStep),
             "up_reset" => Ok(Self::UpReset),
             "up_commit" => Ok(Self::UpCommit),
+            "wasi_start" => Ok(Self::WasiStart),
             _ => Err(format!("unknown entry role {s}")),
         }
     }
@@ -184,6 +209,7 @@ impl Role {
             Self::UpStep => Some(UP_STEP),
             Self::UpReset => Some(UP_RESET),
             Self::UpCommit => Some(COMMIT),
+            Self::WasiStart => Some(WASI_STDOUT),
         }
     }
     pub fn is_stream(self) -> bool {
@@ -206,13 +232,14 @@ impl Role {
             Self::UpStep => "up_step",
             Self::UpReset => "up_reset",
             Self::UpCommit => "up_commit",
+            Self::WasiStart => "wasi_start",
         }
     }
 }
 
-pub fn machine_profiles(stage: Stage) -> [(Target, &'static str, &'static str, &'static str); 2] {
+pub fn machine_profiles(stage: Stage) -> Vec<(Target, &'static str, &'static str, &'static str)> {
     match stage {
-        Stage::P0 => [
+        Stage::P0 => vec![
             (
                 Target::Native,
                 "amd64-p0-v1",
@@ -226,7 +253,7 @@ pub fn machine_profiles(stage: Stage) -> [(Target, &'static str, &'static str, &
                 "wasm-module-p0-v1",
             ),
         ],
-        Stage::P1 => [
+        Stage::P1 => vec![
             (
                 Target::Native,
                 "amd64-p1-parts-v1",
@@ -240,7 +267,7 @@ pub fn machine_profiles(stage: Stage) -> [(Target, &'static str, &'static str, &
                 "wasm-module-p1-parts-v1",
             ),
         ],
-        Stage::P2Parts => [
+        Stage::P2Parts => vec![
             (
                 Target::Native,
                 "amd64-sse2-p2-parts-v1",
@@ -254,7 +281,7 @@ pub fn machine_profiles(stage: Stage) -> [(Target, &'static str, &'static str, &
                 "wasm-module-p1-parts-v1",
             ),
         ],
-        Stage::P2Stream => [
+        Stage::P2Stream => vec![
             (
                 Target::Native,
                 "amd64-sse2-p2-stream-v1",
@@ -268,7 +295,7 @@ pub fn machine_profiles(stage: Stage) -> [(Target, &'static str, &'static str, &
                 "wasm-module-p1-stream-v1",
             ),
         ],
-        Stage::P1Stream => [
+        Stage::P1Stream => vec![
             (
                 Target::Native,
                 "amd64-p1-stream-v1",
@@ -282,7 +309,7 @@ pub fn machine_profiles(stage: Stage) -> [(Target, &'static str, &'static str, &
                 "wasm-module-p1-stream-v1",
             ),
         ],
-        Stage::P3Sub => [
+        Stage::P3Sub => vec![
             (
                 Target::Native,
                 "amd64-p3-sub-v3",
@@ -296,6 +323,12 @@ pub fn machine_profiles(stage: Stage) -> [(Target, &'static str, &'static str, &
                 "wasm-module-p3-sub-v3",
             ),
         ],
+        Stage::WasiStdout => vec![(
+            Target::Wasm,
+            "wasm-core-wasi-stdout-fixed-v1",
+            "wasi-preview1-fd-write-fixed-request-v1",
+            "wasm-module-wasi-stdout-fixed-v1",
+        )],
     }
 }
 

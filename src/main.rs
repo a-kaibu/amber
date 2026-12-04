@@ -8,7 +8,7 @@ use amber_machine_poc::{
     evidence::{self, Decision, Input, Step},
     machine::{self, CodeRange, Diagnostic, DirectCall, Obligation, Program, Status},
     metrics::{BuildTiming, Sample, Span},
-    native, up, wasm, workspace, workspace_test,
+    native, up, wasi, wasm, workspace, workspace_test,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -24,8 +24,8 @@ use std::{
 };
 
 const LAYOUT_SCHEMA: &str = "amber-machine-layout-v1";
-const PROOF_SCHEMA: &str = "amber-machine-proof-v6";
-const REPLAY_SCHEMA: &str = "amber-machine-replay-v3";
+const PROOF_SCHEMA: &str = "amber-machine-proof-v7";
+const REPLAY_SCHEMA: &str = "amber-machine-replay-v4";
 
 #[derive(Debug, Clone, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -56,9 +56,12 @@ struct Profile {
 struct Expect {
     schema: String,
     package: String,
-    add: String,
-    copy: String,
-    copy_max: usize,
+    #[serde(default)]
+    add: Option<String>,
+    #[serde(default)]
+    copy: Option<String>,
+    #[serde(default)]
+    copy_max: Option<usize>,
     #[serde(default)]
     stage: Stage,
     #[serde(default)]
@@ -75,7 +78,10 @@ struct Expect {
     sub4_len_multiple: Option<usize>,
     #[serde(default)]
     stream: Option<StreamPolicy>,
-    startup_status: u64,
+    #[serde(default)]
+    wasi_stdout: Option<String>,
+    #[serde(default)]
+    startup_status: Option<u64>,
     test_corpus: String,
     targets: BTreeMap<Target, Profile>,
     #[serde(default)]
@@ -110,10 +116,11 @@ struct ReleasePolicy {
     ffi_runners: BTreeMap<Format, BTreeSet<String>>,
 }
 
-fn engine_runner(target: Target) -> &'static str {
-    match target {
-        Target::Native => "linux-x86-64",
-        Target::Wasm => "node-webassembly",
+fn engine_runner(stage: Stage, target: Target) -> &'static str {
+    match (stage, target) {
+        (Stage::WasiStdout, Target::Wasm) => "node-wasi-stdout-fixed",
+        (_, Target::Native) => "linux-x86-64",
+        (_, Target::Wasm) => "node-webassembly",
     }
 }
 
@@ -131,7 +138,7 @@ impl Expect {
             engines: self
                 .targets
                 .keys()
-                .map(|&target| (target, engine_runner(target).into()))
+                .map(|&target| (target, engine_runner(self.stage, target).into()))
                 .collect(),
             ffi_runners: self
                 .component_loaders
@@ -175,15 +182,40 @@ fn expect(bytes: &[u8]) -> Answer<Expect> {
                     stream.ffi_trace.is_none()
                 }
         }
-        (None, Stage::P0 | Stage::P1 | Stage::P2Parts | Stage::P3Sub) => true,
+        (None, Stage::P0 | Stage::P1 | Stage::P2Parts | Stage::P3Sub | Stage::WasiStdout) => true,
         _ => false,
+    };
+    let is_wasi = lock.stage == Stage::WasiStdout;
+    let contract_fields_valid = if is_wasi {
+        lock.add.is_none()
+            && lock.copy.is_none()
+            && lock.copy_max.is_none()
+            && lock.startup_status.is_none()
+            && lock.wasi_stdout.as_deref() == Some(WASI_STDOUT)
+    } else {
+        lock.add.as_deref() == Some(ADD)
+            && lock.copy.as_deref() == Some(lock.stage.copy_contract())
+            && lock.copy_max == Some(lock.stage.capacity())
+            && lock.startup_status == Some(1)
+            && lock.wasi_stdout.is_none()
+    };
+    let declared_targets_valid = if lock.workspace.is_some() {
+        !lock.targets.is_empty()
+            && lock
+                .targets
+                .keys()
+                .all(|target| lock.stage.targets().contains(target))
+    } else {
+        lock.targets.len() == lock.stage.targets().len()
+            && lock
+                .targets
+                .keys()
+                .all(|target| lock.stage.targets().contains(target))
     };
     require(
         lock.schema == "amber-machine-contract-set-v1"
             && lock.package == lock.stage.package()
-            && lock.add == ADD
-            && lock.copy == lock.stage.copy_contract()
-            && lock.copy_max == lock.stage.capacity()
+            && contract_fields_valid
             && lock.up_span.as_deref() == has_up.then_some(SPAN)
             && lock.up_commit.as_deref() == has_up.then_some(COMMIT)
             && lock.sub_span.as_deref() == (lock.stage == Stage::P3Sub).then_some(SUB_SPAN)
@@ -198,14 +230,10 @@ fn expect(bytes: &[u8]) -> Answer<Expect> {
                 (None, None) => true,
                 _ => false,
             }
-            && lock.startup_status == 1
             && lock.test_corpus.len() == 64
             && lock.test_corpus.bytes().all(|b| b.is_ascii_hexdigit())
-            && if lock.workspace.is_some() {
-                !lock.targets.is_empty()
-            } else {
-                lock.targets.len() == Target::ALL.len()
-            },
+            && (!is_wasi || lock.workspace.is_none())
+            && declared_targets_valid,
         "expected contract IDs, bounds, package or target set differ from the supported policy",
     )?;
     require(
@@ -222,7 +250,7 @@ fn expect(bytes: &[u8]) -> Answer<Expect> {
             && release
                 .engines
                 .iter()
-                .all(|(&target, runner)| runner == engine_runner(target))
+                .all(|(&target, runner)| runner == engine_runner(lock.stage, target))
             && release.ffi_runners.keys().eq(lock.component_loaders.keys())
             && release.ffi_runners.iter().all(|(&format, runners)| {
                 runners
@@ -358,6 +386,7 @@ fn candidate(artifact: &Path, layout_path: &Path, expected: &Path) -> Answer<Can
             include_bytes!("native_stream.rs").as_slice(),
             include_bytes!("stream_proof.rs").as_slice(),
             include_bytes!("up.rs").as_slice(),
+            include_bytes!("wasi.rs").as_slice(),
             include_bytes!("wasm.rs").as_slice(),
             include_bytes!("evidence.rs").as_slice(),
             include_bytes!("main.rs").as_slice(),
@@ -365,9 +394,15 @@ fn candidate(artifact: &Path, layout_path: &Path, expected: &Path) -> Answer<Can
         .concat(),
     );
     let (entries, calls) = machine::region_map(&program);
+    let wasi_command = lock.stage == Stage::WasiStdout
+        && layout.target == Target::Wasm
+        && entries.contains_key(&Role::WasiStart);
     let whole =
-        lock.stage == Stage::P0 && layout.target == Target::Native && layout.format.is_none();
-    let mut premises = if lock.stage.has_stream() {
+        (lock.stage == Stage::P0 && layout.target == Target::Native && layout.format.is_none())
+            || wasi_command;
+    let mut premises = if wasi_command {
+        wasi::PREMISES.map(str::to_owned).to_vec()
+    } else if lock.stage.has_stream() {
         vec![
             "valid-exclusive-disjoint-workspace-and-buffers".into(),
             "initialized-input".into(),
@@ -385,7 +420,7 @@ fn candidate(artifact: &Path, layout_path: &Path, expected: &Path) -> Answer<Can
         } else if entries.contains_key(&Role::UpCommit) {
             premises.push("sysv-amd64-aligned-entry-and-72-writable-stack-bytes".into());
         }
-    } else {
+    } else if !wasi_command {
         premises.push("linear-memory-offsets-and-disjoint-regions".into());
     }
     if lock.stage == Stage::P3Sub {
@@ -406,6 +441,8 @@ fn candidate(artifact: &Path, layout_path: &Path, expected: &Path) -> Answer<Can
             .collect(),
         external: if entries.contains_key(&Role::Start) {
             vec!["linux.exit".into()]
+        } else if entries.contains_key(&Role::WasiStart) {
+            vec![wasi::HOST_EFFECT.into()]
         } else {
             vec![]
         },
@@ -413,7 +450,7 @@ fn candidate(artifact: &Path, layout_path: &Path, expected: &Path) -> Answer<Can
             .stream
             .as_ref()
             .map(|stream| stream.representation.clone()),
-        max_buffer: lock.copy_max,
+        max_buffer: lock.copy_max.unwrap_or(0),
         premises,
         entries,
         calls,
@@ -706,6 +743,7 @@ fn verify(
                         commit: role == Role::UpCommit,
                     }),
                     Some(Role::Start) => Some(Input::ProcessEntry),
+                    Some(Role::WasiStart) => Some(Input::WasiStdout),
                     _ => None,
                 };
                 if let Some(input) = input
@@ -903,6 +941,7 @@ fn artifact_filename(stage: Stage, target: Target) -> &'static str {
     match (stage, target) {
         (Stage::P1Stream | Stage::P2Stream, Target::Native) => "up-stream.elf",
         (Stage::P1Stream | Stage::P2Stream, Target::Wasm) => "up-stream.wasm",
+        (Stage::WasiStdout, Target::Wasm) => "wasi-stdout.wasm",
         _ => target.filename(),
     }
 }

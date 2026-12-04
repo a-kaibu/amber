@@ -60,17 +60,18 @@ amber-machine trust OUTPUT PUBLIC_KEY...
 | x86-64 Linux 静的 ELF | `start` | Linux の初期スタック条件から、相対 call で到達した `add` の戻り値を終了コードに渡して 1 を返す |
 | x86-64 Linux 静的 ELF | `add`、`copy` | SysV AMD64 ABI 下での全 u64 加算と、0〜8 バイトのコピー |
 | core Wasm | `add`、`copy` | i64 加算の全入力と、wasm32 の論理領域に対する 0〜8 バイトのコピー |
+| WASI Preview1 固定 stdout コマンド | `wasi_start` | 固定メモリイメージから、ちょうど1回の `fd_write(fd=1, iovs=0, iovs_len=1, nwritten=8)` 要求を行う |
 
 コピーは、長さ以上の有効で非重複な領域、入力の初期化、呼出し中の寿命と排他、領域内と許可した一つ先のポインター計算がラップしないことを前提にする。長さゼロのポインターは参照しない。モデルは全バイト値を記号で保ち、各長さで書込み量、書き込んだ値、未使用部分の保存を確認する。制御フローは有限の各長さを実際の命令でたどり、残った実行経路を `unknown` にする。
 
-証拠形式は有限の P0 義務向けに選んだ。加算は mod 2⁶⁴ のアフィン式、コピーは記号バイトを用いる。別プロセスが差分ゼロの係数または一致するバイトを証拠として返し、独立検査は最終バイト列から再生成した義務に対して各規則を照合する。加算を減算に置き換えた場合は新しい成果物の digest に結び付く反例を保存し、モデルと各実行環境で再生できる。一般のビットベクトルや SMT/LRAT は対象外。Up の有限長の証拠と帰納ステップは後述。
+証拠形式は有限の義務向けに選んだ。加算は mod 2⁶⁴ のアフィン式、コピーは記号バイトを用いる。別プロセスが差分ゼロの係数または一致するバイトを証拠として返し、独立検査は最終バイト列から再生成した義務に対して各規則を照合する。加算を減算に置き換えた場合は新しい成果物の digest に結び付く反例を保存し、モデルと各実行環境で再生できる。証拠 v7 はこれらに加え、固定 WASI stdout 例のホスト要求を `checked_host_event` で完全に照合する。一般のビットベクトルや SMT/LRAT は対象外。Up の有限長の証拠と帰納ステップは後述。
 
 信頼基盤にはデコーダー、Wasm 部分集合の型検査、ELF ローダーの解釈、命令モデル、義務生成、証拠規則の検査が含まれる。コーパスは承認済み契約セットが digest で固定する。証拠と実行記録は Ed25519 の発行者署名を検査できる。署名の検査に使う公開鍵集合そのものは信頼入力であり、契約セットで `require_attestation` を有効にした場合は信頼集合なしの監査とゲートを拒否する。
 
 ## P0 の命令とロードの部分集合
 
 - x86-64 は `mov rax,rdi`、`mov rdi,rax`、`mov edi/esi/eax,imm32`、`add/sub rax,rsi`、`test rdx,rdx`、`jz/jnz rel8`、`call rel32`、`ret`、`movzx eax,byte [rsi]`、`mov byte [rdi],al`、`inc rsi/rdi`、`dec rdx`、`nop`、Linux `exit` の明示的な `syscall` を扱う。許可する正確な符号化は `src/native.rs` にある。モデルが読み取るフラグは ZF。ELF は固定ベースの単一 RX `PT_LOAD` で、配置と rel8/rel32 の計算は内部リンカーが行う。
-- Wasm は `local.get/set/tee`、小さい `i32.const`、32/64 ビットの `add/sub`、`i32.eqz`、`i32.load8_u/store8`、結果なしの `if/loop`、ループ向けの `br_if`、`return/end`、`nop` を扱う。P0 のシグネチャは加算とコピーの2つ。import、追加 locals、メモリ拡張を使わない。
+- Wasm は `local.get/set/tee`、小さい `i32.const`、32/64 ビットの `add/sub`、`i32.eqz`、`i32.load8_u/store8`、結果なしの `if/loop`、ループ向けの `br_if`、`return/end`、`nop` を扱う。P0 のシグネチャは加算とコピーの2つ。P0 では import、追加 locals、メモリ拡張を使わない。固定 stdout 例だけが後述の単一 WASI import、`drop`、active data segment を使う。
 - ソースでは一行に一命令を記述する。ラベルと明示的な相対参照を解決し、`@` に続く 16 進符号化があればリンク後に一致を検査する。曖昧な命令拡張は行わない。
 
 参照資料
@@ -101,7 +102,7 @@ P1 の配布ゲートには、状態付きストリームの `requirements`、`i
 
 `examples/p3-sub.amber` は PNG Sub の行スパンを bytes-per-pixel 1 と 4、および PNG chunk で使うCRC32を検証する縦断例である。`sub_span(output, input, len)` は `len` を 0〜64 として `output[i] = input[0] + … + input[i] (mod 256)` を満たす。`sub4_span(output, input, len)` は `len` を 0〜64 の4の倍数に限定し、`output[i]` を `j ≤ i` かつ `j ≡ i (mod 4)` の `input[j]` の和 mod 256 とする。どちらも64バイトの物理モデル内で `len` 以降の出力を保存する。bpp4 側は先頭4バイトを peel し、その後は初期化済みの `output[i-4]` を使う。非倍数長はモデル入力として拒否され、証明義務も生成されない。
 
-`crc32_span(output, input, len)` は `len` を 0〜64 として、IEEE reflected CRC32（polynomial `0xedb88320`、初期値 `0xffffffff`、最終xor `0xffffffff`）の4バイトを little-endian で `output[0..4]` に書く。物理64バイトモデルでは `output[4..64]` を常に保存し、`len` 以降を保存するSub契約とは意図的に形が違う。実装はlookup tableを使わないbitwise CRCで、xor、定数マスク、定数論理シフト、ゼロ/1条件の複製だけを使う。証拠v6は region/index/bit の正準アトムを持つGF(2)線形バイト項を `same_bit_byte` で幅付きに監査する。変数依存どうしのANDや一般の非線形negはunsupportedであり、改変されたxor/shift/maskは反証またはunsupportedになる。len 64の出力byte 3の8レーンは合計2015個の入力bit参照を持つ。プロファイルは `amd64-p3-sub-v3` と `wasm-core-p3-sub-v3`、命令燃料上限は8192である。ストリーム状態、完全なchunk構文、他フィルター、外部リンクは範囲外である。
+`crc32_span(output, input, len)` は `len` を 0〜64 として、IEEE reflected CRC32（polynomial `0xedb88320`、初期値 `0xffffffff`、最終xor `0xffffffff`）の4バイトを little-endian で `output[0..4]` に書く。物理64バイトモデルでは `output[4..64]` を常に保存し、`len` 以降を保存するSub契約とは意図的に形が違う。実装はlookup tableを使わないbitwise CRCで、xor、定数マスク、定数論理シフト、ゼロ/1条件の複製だけを使う。証拠v7は region/index/bit の正準アトムを持つGF(2)線形バイト項を `same_bit_byte` で幅付きに監査する。変数依存どうしのANDや一般の非線形negはunsupportedであり、改変されたxor/shift/maskは反証またはunsupportedになる。len 64の出力byte 3の8レーンは合計2015個の入力bit参照を持つ。プロファイルは `amd64-p3-sub-v3` と `wasm-core-p3-sub-v3`、命令燃料上限は8192である。ストリーム状態、完全なchunk構文、他フィルター、外部リンクは範囲外である。
 
 ```sh
 python3 tests/p3_sub.py \
@@ -110,6 +111,24 @@ python3 tests/p3_sub.py \
   --node "$(command -v node)" --out target/p3-sub
 ```
 
+## WASI Preview1 の固定 stdout 要求
+
+`examples/wasi-stdout.amber` は、WASI を一般的に対応付けるのではなく、1つの固定コマンド形だけを検査する縦断例である。対象は wasm32-core だけで、パッケージ `amber-wasi-stdout`、入口 `wasi_start`、契約 `wasi.stdout-fixed-request.v1` を持つ。プロファイルは `wasm-core-wasi-stdout-fixed-v1`、`wasi-preview1-fd-write-fixed-request-v1`、`wasm-module-wasi-stdout-fixed-v1` に固定する。
+
+モジュール形状は正準で、型セクションは `fd_write: (i32,i32,i32,i32)->i32` と `_start: ()->()` の2つだけ、import は `wasi_snapshot_preview1.fd_write` 1つだけ、定義関数は1つ、memory は min=max=1 ページ、export は `_start`（関数インデックス1）と `memory` の2つだけ、active data segment はオフセット0に固定された1つだけである。データ画像は次の27バイトに完全に固定する。オフセット0に little-endian u32 の `ciovec.buf=16`、オフセット4に `buf_len=11`、オフセット8に `nwritten` スクラッチ、オフセット12〜15はゼロ、オフセット16〜26は ASCII の `amber-wasi\n`、残りの1ページはゼロである。
+
+証明義務は、`_start` がちょうど1回だけ `fd_write(fd=1, iovs=0, iovs_len=1, nwritten=8)` を呼ぶことである。証拠 v7 の `checked_host_event` はこの4個のスカラー要求を完全に照合し、fd、iovec ポインター、個数、nwritten ポインターのいずれかを変えた成果物は反例として再生できる。追加 import、import 欠落、export 変更、payload または data segment 変更は loader/profile 検査で拒否する。errno と nwritten は意図的に未観測値であり、成功や部分書込みの性質は主張しない。errno を drop せず残す形、errno を算術・分岐・メモリアクセスに使う形、ゲストがリニアメモリを読む形は unsupported になる。
+
+ホスト側の前提は証拠 binding に列挙する。Preview1 のスカラー ABI、固定メモリ画像、`_start` 前に外部がメモリを変更しないこと、ホスト書込みがこの呼出しの nwritten セル（オフセット8の4バイト）だけに収まることである。`tests/wasi-runner.mjs` は Node で singleton import だけを供給し、iovec テーブルと payload の境界・重なりを検査して、要求イベント、payload、errno、メモリ変更範囲を記録する。契約セットの release 実行器 ID は `node-wasi-stdout-fixed`。stdout バイトの実際の配送はこの実行器でも主張しない。
+
+```sh
+python3 tests/wasi_stdout.py \
+  --tool target/release/amber-machine \
+  --prover target/release/amber-prover \
+  --node "$(command -v node)" --out target/wasi-stdout
+```
+
+範囲外は `proc_exit`、args/environ、clock/random、poll、他の fd、複数・可変長 iovec、部分書込みの完了処理、errno の解釈、汎用リニアメモリモデル、WASI の他関数、Component Model である。ワークスペース合成にもこの段階では対応しない。
 
 ### ストリームの参照仕様
 
@@ -203,4 +222,4 @@ amber-machine test examples/workspace/p2.json DIR examples/workspace/p2.contract
 
 ワークスペースの `representation up_workspace up-le88-v1 88 8 { … }` は、フィールドの幅とオフセットをソースに記述する。選択された表現とターゲット recipe のモデル・ABI・ローダー・CPU 機能が検査器の対応範囲と一致するか確認する。ワークスペースを単一ターゲットに絞った場合、ビルドとテストも宣言されたターゲットだけを扱う。
 
-証拠の `binding.guarantees` は保証範囲、実際の入口のコード範囲、直接呼出しの位置と解決先、契約 ID、workspace 表現、上限、外部操作、前提を記録する。P0 の Linux 起動経路の範囲は `whole_program`。公開関数の試験・証明を主目的とする Wasm、Up ライブラリ、外部リンク後の Amber 成分は `component`。証拠の各項目は検査対象の入口と最終バイト列内の位置に結び付く。
+証拠の `binding.guarantees` は保証範囲、実際の入口のコード範囲、直接呼出しの位置と解決先、契約 ID、workspace 表現、上限、外部操作、前提を記録する。P0 の Linux 起動経路と固定 WASI stdout コマンドの範囲は `whole_program`。公開関数の試験・証明を主目的とする通常の Wasm、Up ライブラリ、外部リンク後の Amber 成分は `component`。証拠の各項目は検査対象の入口と最終バイト列内の位置に結び付く。

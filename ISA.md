@@ -165,12 +165,19 @@
 | メモリ | `2d` load8_u、`3a` store8、`29` i64.load、`37` i64.store。align 0 と u32 LEB offset |
 | 制御 | `03 40` loop、`04 40` if、`0d` br_if と u32 LEB depth、`0b` end、`0f` return、`01` nop |
 | 呼出し | `10` と u32 LEB 関数インデックス |
+| スタック | `1a` drop。固定 WASI stdout プロファイルの `_start` に限る |
 
 LEB は正規符号化を要求する。結果なしブロック、固定した関数型とローカル、固定1ページのリニアメモリを検査する。アドレスの有効性はページ全体と、個別の入力・出力・workspace 領域の両方に依存する。
 
+### 固定 WASI stdout の import/data 形
+
+`wasi.stdout-fixed-request.v1` だけは core Wasm のモジュール形を次のように拡張する。type 0 は `(i32,i32,i32,i32)->i32`、type 1 は `()->()`。import section は `wasi_snapshot_preview1.fd_write` の関数import1つだけで type 0 を参照し、関数インデックス0を占める。定義 `_start` は関数インデックス1として export されるため、ソース構文は `call_import wasi_snapshot_preview1.fd_write` とし、符号化は `10 00` 固定である。memory export はインデックス0、min=max=1ページ。data section は active segment1つだけで、オフセット式は `i32.const 0; end`、内容は27バイトの固定画像 `[10 00 00 00][0b 00 00 00][00×8]amber-wasi\n` である。
+
+この形で認めるホスト呼出しは `_start` 内の1回だけで、意味モデルは fd・iovs・iovs_len・nwritten の4つの i32 スカラーを記録する。fd_write の errno 戻り値は unspecified とし、`drop` で捨てることだけを認める。算術、分岐、load/store のアドレスまたは値として観測する経路は unsupported。固定 stdout プロファイルにはゲストから読める論理入力・出力領域を作らず、一般のリニアメモリ意味論は持たない。固定画像とホスト書込み範囲は証拠 binding の前提に明示する。
+
 ## 対応外の範囲
 
-間接呼出し、再帰、任意の既存オブジェクトの取込み、一般的な命令や再配置、実行時の命令変更、WASI/Component、Wasm SIMD、AVX 系の自動検出、x86-64 Linux と core Wasm 以外の実行モデルはこの PoC の対応外。動的 ELF は内部参照が位置独立で、外部依存と再配置表を持たない構成に限定する。
+間接呼出し、再帰、任意の既存オブジェクトの取込み、一般的な命令や再配置、実行時の命令変更、Wasm SIMD、AVX 系の自動検出、x86-64 Linux と core Wasm 以外の実行モデルはこの PoC の対応外。WASI は前節の固定 stdout 要求だけに限定し、`proc_exit`、args/environ、poll、他の fd、可変 iovec、部分書込み完了、errno 解釈、その他の Preview1 関数と Component Model は対応外である。動的 ELF は内部参照が位置独立で、外部依存と再配置表を持たない構成に限定する。
 
 - [Intel の命令リファレンス](https://www.intel.com/content/www/us/en/developer/articles/technical/intel-sdm.html)
 - [WebAssembly の命令符号化](https://webassembly.github.io/spec/core/binary/instructions.html)

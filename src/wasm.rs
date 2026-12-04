@@ -2,6 +2,7 @@ use crate::{
     common::*,
     metrics::{BuildTiming, Span},
     source::{self, Line, Package},
+    wasi::{self, HostImport},
 };
 use std::collections::BTreeMap;
 
@@ -11,22 +12,62 @@ const FUNCTIONS: &[u8] = b"\x02\x00\x01";
 const MEMORY: &[u8] = b"\x01\x01\x01\x01";
 const EXPORTS: &[u8] = b"\x03\x03add\x00\x00\x04copy\x00\x01\x06memory\x02\x00";
 
-fn profile(stage: Stage) -> [&'static [u8]; 4] {
+const WASI_TYPES: &[u8] = b"\x02\x60\x04\x7f\x7f\x7f\x7f\x01\x7f\x60\x00\x00";
+const WASI_IMPORTS: &[u8] = b"\x01\x16wasi_snapshot_preview1\x08fd_write\x00\x00";
+const WASI_FUNCTIONS: &[u8] = b"\x01\x01";
+const WASI_EXPORTS: &[u8] = b"\x02\x06_start\x00\x01\x06memory\x02\x00";
+
+#[derive(Debug, Copy, Clone, Eq, PartialEq)]
+struct CoreProfile {
+    types: &'static [u8],
+    functions: &'static [u8],
+    memory: &'static [u8],
+    exports: &'static [u8],
+}
+
+impl CoreProfile {
+    fn sections(self) -> [&'static [u8]; 4] {
+        [self.types, self.functions, self.memory, self.exports]
+    }
+}
+
+#[derive(Debug, Copy, Clone, Eq, PartialEq)]
+enum ModuleProfile {
+    Core(CoreProfile),
+    WasiStdout,
+}
+
+impl ModuleProfile {
+    fn imported_functions(self) -> usize {
+        match self {
+            Self::Core(_) => 0,
+            Self::WasiStdout => 1,
+        }
+    }
+}
+
+fn profile(stage: Stage) -> ModuleProfile {
+    let core = |types, functions, exports| {
+        ModuleProfile::Core(CoreProfile {
+            types,
+            functions,
+            memory: MEMORY,
+            exports,
+        })
+    };
     match stage {
-        Stage::P0 => [TYPES, FUNCTIONS, MEMORY, EXPORTS],
-        Stage::P1 | Stage::P2Parts => [
+        Stage::P0 => core(TYPES, FUNCTIONS, EXPORTS),
+        Stage::P1 | Stage::P2Parts => core(
             b"\x03\x60\x02\x7e\x7e\x01\x7e\x60\x03\x7f\x7f\x7f\x00\x60\x04\x7f\x7f\x7f\x7f\x00",
             b"\x04\x00\x01\x02\x02",
-            MEMORY,
             b"\x05\x03add\x00\x00\x04copy\x00\x01\x06memory\x02\x00\x07up_span\x00\x02\x09up_commit\x00\x03",
-        ],
-        Stage::P3Sub => [
+        ),
+        Stage::P3Sub => core(
             TYPES,
             b"\x05\x00\x01\x01\x01\x01",
-            MEMORY,
             b"\x06\x03add\x00\x00\x04copy\x00\x01\x06memory\x02\x00\x08sub_span\x00\x02\x09sub4_span\x00\x03\x0acrc32_span\x00\x04",
-        ],
-        Stage::P1Stream | Stage::P2Stream => [
+        ),
+        Stage::P1Stream | Stage::P2Stream => core(
             b"\x07\
               \x60\x02\x7e\x7e\x01\x7e\
               \x60\x03\x7f\x7f\x7f\x00\
@@ -36,12 +77,12 @@ fn profile(stage: Stage) -> [&'static [u8]; 4] {
               \x60\x06\x7f\x7f\x7f\x7f\x7f\x7f\x01\x7f\
               \x60\x01\x7f\x01\x7f",
             b"\x08\x00\x01\x02\x02\x03\x04\x05\x06",
-            MEMORY,
             b"\x09\x03add\x00\x00\x04copy\x00\x01\x06memory\x02\x00\
               \x07up_span\x00\x02\x09up_commit\x00\x03\
               \x0fup_requirements\x00\x04\x07up_init\x00\x05\
               \x07up_step\x00\x06\x08up_reset\x00\x07",
-        ],
+        ),
+        Stage::WasiStdout => ModuleProfile::WasiStdout,
     }
 }
 
@@ -68,6 +109,8 @@ pub enum Op {
     Loop,
     BrIf(usize),
     Call(Role),
+    CallImport(HostImport),
+    Drop,
     End,
     Return,
     Nop,
@@ -187,8 +230,23 @@ impl<'a> Reader<'a> {
     }
 }
 
-fn encode_line(line: &Line, roles: &[Role], role: Role) -> Answer<Vec<u8>> {
+fn encode_line(
+    line: &Line,
+    roles: &[Role],
+    role: Role,
+    imported_functions: usize,
+) -> Answer<Vec<u8>> {
     let text = line.text.as_str();
+    if let Some(symbol) = text.strip_prefix("call_import ") {
+        require(
+            role == Role::WasiStart && symbol == "wasi_snapshot_preview1.fd_write",
+            "unsupported WASI import call",
+        )?;
+        let mut bytes = vec![0x10];
+        bytes.extend(leb(0));
+        source::exact(line, &bytes)?;
+        return Ok(bytes);
+    }
     if let Some(symbol) = text.strip_prefix("call ") {
         let callee = Role::parse(symbol)?;
         let index = roles
@@ -196,7 +254,7 @@ fn encode_line(line: &Line, roles: &[Role], role: Role) -> Answer<Vec<u8>> {
             .position(|role| *role == callee)
             .ok_or("unresolved Wasm function")?;
         let mut bytes = vec![0x10];
-        bytes.extend(leb(index as u32));
+        bytes.extend(leb((imported_functions + index) as u32));
         source::exact(line, &bytes)?;
         return Ok(bytes);
     }
@@ -251,6 +309,7 @@ fn encode_line(line: &Line, roles: &[Role], role: Role) -> Answer<Vec<u8>> {
         "i32.shr_u" if role == Role::Crc32Span => &[0x76],
         "i64.add" => &[0x7c],
         "i64.sub" => &[0x7d],
+        "drop" if role == Role::WasiStart => &[0x1a],
         "return" => &[0x0f],
         "if" => &[0x04, 0x40],
         "loop" => &[0x03, 0x40],
@@ -302,14 +361,23 @@ fn sized(out: &mut Vec<u8>, data: &[u8]) {
     out.extend(data);
 }
 
+fn wasi_data_section() -> Vec<u8> {
+    let mut section = vec![1, 0, 0x41, 0, 0x0b];
+    section.extend(leb(wasi::DATA_IMAGE.len() as u32));
+    section.extend(wasi::DATA_IMAGE);
+    section
+}
+
 pub fn link(package: &Package) -> Answer<(Vec<u8>, BuildTiming)> {
     let measuring = Span::start();
     let roles = package.stage.roles(Target::Wasm);
+    let shape = profile(package.stage);
+    let imported_functions = shape.imported_functions();
     let mut functions = Vec::with_capacity(roles.len());
     for &role in &roles {
         let mut body = local_declarations(role).to_vec();
         for line in &package.entries[&(Target::Wasm, role)] {
-            body.extend(encode_line(line, &roles, role)?);
+            body.extend(encode_line(line, &roles, role, imported_functions)?);
             require(body.len() <= 4096, "Wasm entry exceeds 4096 bytes")?;
         }
         functions.push(body);
@@ -317,9 +385,25 @@ pub fn link(package: &Package) -> Answer<(Vec<u8>, BuildTiming)> {
     let encode = measuring.finish();
     let measuring = Span::start();
     let mut file = MAGIC.to_vec();
-    for (id, contents) in [1, 3, 5, 7].into_iter().zip(profile(package.stage)) {
-        file.push(id);
-        sized(&mut file, contents);
+    match shape {
+        ModuleProfile::Core(core) => {
+            for (id, contents) in [1, 3, 5, 7].into_iter().zip(core.sections()) {
+                file.push(id);
+                sized(&mut file, contents);
+            }
+        }
+        ModuleProfile::WasiStdout => {
+            for (id, contents) in [
+                (1, WASI_TYPES),
+                (2, WASI_IMPORTS),
+                (3, WASI_FUNCTIONS),
+                (5, MEMORY),
+                (7, WASI_EXPORTS),
+            ] {
+                file.push(id);
+                sized(&mut file, contents);
+            }
+        }
     }
     let mut bodies = leb(functions.len() as u32);
     for body in functions {
@@ -327,6 +411,10 @@ pub fn link(package: &Package) -> Answer<(Vec<u8>, BuildTiming)> {
     }
     file.push(10);
     sized(&mut file, &bodies);
+    if shape == ModuleProfile::WasiStdout {
+        file.push(11);
+        sized(&mut file, &wasi_data_section());
+    }
     Ok((
         file,
         BuildTiming {
@@ -429,7 +517,7 @@ fn signature(role: Role) -> (&'static [Type], &'static [Type]) {
         Role::Add => (&[Type::I64; 2], &[Type::I64]),
         Role::Copy | Role::SubSpan | Role::Sub4Span | Role::Crc32Span => (&[Type::I32; 3], &[]),
         Role::UpSpan | Role::UpCommit => (&[Type::I32; 4], &[]),
-        Role::Start => (&[], &[]),
+        Role::Start | Role::WasiStart => (&[], &[]),
         Role::UpRequirements => (&[], &[I32]),
         Role::UpInit => (&[I32, I32, I64], &[I32]),
         Role::UpStep => (&[I32; 6], &[I32]),
@@ -437,7 +525,12 @@ fn signature(role: Role) -> (&'static [Type], &'static [Type]) {
     }
 }
 
-fn body(mut reader: Reader<'_>, role: Role, roles: &[Role]) -> Answer<Code> {
+fn body(
+    mut reader: Reader<'_>,
+    role: Role,
+    roles: &[Role],
+    imported_functions: usize,
+) -> Answer<Code> {
     let declared = local_declarations(role);
     require(
         reader.data.len() <= 4096 && reader.take(declared.len())? == declared,
@@ -596,21 +689,42 @@ fn body(mut reader: Reader<'_>, role: Role, roles: &[Role]) -> Answer<Code> {
             }
             0x10 => {
                 let to = reader.number()? as usize;
-                let callee = *roles.get(to).ok_or("invalid Wasm function index")?;
-                require(
-                    matches!(
-                        (role, callee),
-                        (Role::UpCommit, Role::UpSpan | Role::Copy)
-                            | (Role::UpStep, Role::UpCommit)
-                    ),
-                    format!("unapproved Wasm call target at file byte {offset}"),
-                )?;
-                let (inputs, outputs) = signature(callee);
-                for ty in inputs.iter().rev() {
-                    pop(&mut stack, *ty)?;
+                if to < imported_functions {
+                    require(
+                        role == Role::WasiStart && to == 0,
+                        format!("unapproved WASI import call at file byte {offset}"),
+                    )?;
+                    for _ in 0..4 {
+                        pop(&mut stack, Type::I32)?;
+                    }
+                    stack.push(Type::I32);
+                    Op::CallImport(HostImport::FdWrite)
+                } else {
+                    let index = to - imported_functions;
+                    let callee = *roles.get(index).ok_or("invalid Wasm function index")?;
+                    require(
+                        matches!(
+                            (role, callee),
+                            (Role::UpCommit, Role::UpSpan | Role::Copy)
+                                | (Role::UpStep, Role::UpCommit)
+                        ),
+                        format!("unapproved Wasm call target at file byte {offset}"),
+                    )?;
+                    let (inputs, outputs) = signature(callee);
+                    for ty in inputs.iter().rev() {
+                        pop(&mut stack, *ty)?;
+                    }
+                    stack.extend_from_slice(outputs);
+                    Op::Call(callee)
                 }
-                stack.extend_from_slice(outputs);
-                Op::Call(callee)
+            }
+            0x1a if role == Role::WasiStart => {
+                require(
+                    stack.len() > floor,
+                    format!("Wasm operand type at byte {offset}"),
+                )?;
+                stack.pop();
+                Op::Drop
             }
             0x0b => {
                 if let Some(frame) = frames.pop() {
@@ -672,15 +786,109 @@ fn body(mut reader: Reader<'_>, role: Role, roles: &[Role]) -> Answer<Code> {
     Err("Wasm function has no terminating end".into())
 }
 
+fn validate_wasi_imports(reader: Reader<'_>) -> Answer<()> {
+    let mut reader = reader;
+    require(
+        reader.number()? == 1,
+        "WASI profile requires exactly one import",
+    )?;
+    require(
+        reader.vector()?.data == wasi::IMPORT_MODULE.as_bytes(),
+        "WASI import module must be wasi_snapshot_preview1",
+    )?;
+    require(
+        reader.vector()?.data == wasi::IMPORT_FIELD.as_bytes(),
+        "WASI import field must be fd_write",
+    )?;
+    require(
+        reader.byte()? == 0 && reader.number()? == 0,
+        "WASI fd_write import must be a function of type 0",
+    )?;
+    require(reader.done(), "trailing bytes in WASI import section")
+}
+
+fn validate_wasi_functions(reader: Reader<'_>) -> Answer<()> {
+    let mut reader = reader;
+    require(
+        reader.number()? == 1 && reader.number()? == 1 && reader.done(),
+        "WASI profile requires one defined function of type 1",
+    )
+}
+
+fn validate_wasi_memory(reader: Reader<'_>) -> Answer<()> {
+    let mut reader = reader;
+    require(
+        reader.number()? == 1
+            && reader.byte()? == 1
+            && reader.number()? == 1
+            && reader.number()? == 1
+            && reader.done(),
+        "WASI profile requires one memory with min=max=1 page",
+    )
+}
+
+fn validate_wasi_exports(reader: Reader<'_>) -> Answer<()> {
+    let mut reader = reader;
+    require(
+        reader.number()? == 2,
+        "WASI profile requires exactly two exports",
+    )?;
+    require(
+        reader.vector()?.data == b"_start" && reader.byte()? == 0 && reader.number()? == 1,
+        "WASI _start export must be function index 1",
+    )?;
+    require(
+        reader.vector()?.data == b"memory" && reader.byte()? == 2 && reader.number()? == 0,
+        "WASI memory export must be memory index 0",
+    )?;
+    require(reader.done(), "trailing bytes in WASI export section")
+}
+
+fn validate_wasi_data(reader: Reader<'_>) -> Answer<()> {
+    let mut reader = reader;
+    require(
+        reader.number()? == 1,
+        "WASI profile requires exactly one data segment",
+    )?;
+    require(
+        reader.number()? == 0,
+        "WASI data segment must be active; passive data is unsupported",
+    )?;
+    require(
+        reader.byte()? == 0x41 && reader.signed(32)? == 0 && reader.byte()? == 0x0b,
+        "WASI active data segment must have constant offset 0",
+    )?;
+    require(
+        reader.vector()?.data == wasi::DATA_IMAGE,
+        "WASI data image differs from the fixed ABI layout and payload",
+    )?;
+    require(reader.done(), "trailing bytes in WASI data section")
+}
+
 pub fn inspect(bytes: &[u8], stage: Stage) -> Answer<BTreeMap<Role, Code>> {
     let mut reader = Reader::new(bytes, 0);
     require(reader.take(8)? == MAGIC, "invalid Wasm magic or version")?;
-    for (id, expected) in [1, 3, 5, 7].into_iter().zip(profile(stage)) {
-        // The loader profile fixes the signatures, exports and a single one-page memory.
-        require(
-            reader.section(id)?.data == expected,
-            format!("unsupported Wasm section {id} shape"),
-        )?;
+    let shape = profile(stage);
+    match shape {
+        ModuleProfile::Core(core) => {
+            for (id, expected) in [1, 3, 5, 7].into_iter().zip(core.sections()) {
+                // The loader profile fixes the signatures, exports and a single one-page memory.
+                require(
+                    reader.section(id)?.data == expected,
+                    format!("unsupported Wasm section {id} shape"),
+                )?;
+            }
+        }
+        ModuleProfile::WasiStdout => {
+            require(
+                reader.section(1)?.data == WASI_TYPES,
+                "WASI type section must contain exactly fd_write and _start types",
+            )?;
+            validate_wasi_imports(reader.section(2)?)?;
+            validate_wasi_functions(reader.section(3)?)?;
+            validate_wasi_memory(reader.section(5)?)?;
+            validate_wasi_exports(reader.section(7)?)?;
+        }
     }
     let mut code = reader.section(10)?;
     let roles = stage.roles(Target::Wasm);
@@ -688,13 +896,128 @@ pub fn inspect(bytes: &[u8], stage: Stage) -> Answer<BTreeMap<Role, Code>> {
         code.number()? as usize == roles.len(),
         "wrong Wasm function count",
     )?;
+    let imported_functions = shape.imported_functions();
     let mut result = BTreeMap::new();
     for &role in &roles {
-        result.insert(role, body(code.vector()?, role, &roles)?);
+        result.insert(
+            role,
+            body(code.vector()?, role, &roles, imported_functions)?,
+        );
     }
-    require(
-        code.done() && reader.done(),
-        "unsupported trailing Wasm sections or function data",
-    )?;
+    require(code.done(), "unsupported trailing Wasm function data")?;
+    if shape == ModuleProfile::WasiStdout {
+        validate_wasi_data(reader.section(11)?)?;
+    }
+    require(reader.done(), "unsupported trailing Wasm sections")?;
     Ok(result)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn section_ids(bytes: &[u8]) -> Vec<u8> {
+        let mut ids = Vec::new();
+        let mut at = 8;
+        while at < bytes.len() {
+            let id = bytes[at];
+            at += 1;
+            let mut shift = 0;
+            let mut size = 0usize;
+            loop {
+                let byte = bytes[at];
+                at += 1;
+                size |= usize::from(byte & 0x7f) << shift;
+                if byte < 0x80 {
+                    break;
+                }
+                shift += 7;
+            }
+            ids.push(id);
+            at += size;
+        }
+        assert_eq!(at, bytes.len());
+        ids
+    }
+
+    #[test]
+    fn existing_core_profiles_keep_their_golden_bytes() {
+        for (source, expected_len, expected_digest) in [
+            (
+                include_str!("../examples/p0.amber"),
+                116,
+                "947d19772045b2255c397a29c53bbf92db45bb504ed9269a36269a8f374f459b",
+            ),
+            (
+                include_str!("../examples/p1-parts.amber"),
+                228,
+                "3c6a4efb00c28c6f524edca05066a8f86bca5140598eb5e9910b9bcc00c87520",
+            ),
+            (
+                include_str!("../examples/p3-sub.amber"),
+                715,
+                "95dd9144a4db13f3d21b05a88a374e85093b2dd517cbab8a9c505b2a7a8caf57",
+            ),
+            (
+                include_str!("../examples/up-stream.amber"),
+                769,
+                "b71c56b27c7cd95ef55bb6a993fc5165012cde8280869a8d3c0d7fecf93b2328",
+            ),
+        ] {
+            let package = source::parse(source).unwrap();
+            let (bytes, _) = link(&package).unwrap();
+            assert_eq!(bytes.len(), expected_len);
+            assert_eq!(digest(&bytes), expected_digest);
+            inspect(&bytes, package.stage).unwrap();
+        }
+    }
+
+    #[test]
+    fn wasi_stdout_module_roundtrip_uses_the_imported_function_index_space() {
+        let text = "package amber-wasi-stdout\n\
+                    contract wasi.stdout-fixed-request.v1 = wasi-preview1-fd-write-fixed-request\n\
+                    require_target wasm32-core\n\
+                    implementation wasm32-core wasi_start implements wasi.stdout-fixed-request.v1 {\n\
+                      i32.const 1 @ 4101\n\
+                      i32.const 0 @ 4100\n\
+                      i32.const 1 @ 4101\n\
+                      i32.const 8 @ 4108\n\
+                      call_import wasi_snapshot_preview1.fd_write @ 1000\n\
+                      drop @ 1a\n\
+                      end @ 0b\n\
+                    }\n";
+        let package = source::parse(text).unwrap();
+        let (bytes, _) = link(&package).unwrap();
+        assert_eq!(section_ids(&bytes), [1, 2, 3, 5, 7, 10, 11]);
+        let decoded = inspect(&bytes, Stage::WasiStdout).unwrap();
+        let ops: Vec<_> = decoded[&Role::WasiStart]
+            .iter()
+            .map(|instruction| instruction.op)
+            .collect();
+        assert_eq!(
+            ops,
+            [
+                Op::I32Const(1),
+                Op::I32Const(0),
+                Op::I32Const(1),
+                Op::I32Const(8),
+                Op::CallImport(HostImport::FdWrite),
+                Op::Drop,
+                Op::Return,
+            ]
+        );
+
+        let mut mutated = bytes.clone();
+        let payload = mutated
+            .windows(wasi::PAYLOAD.len())
+            .position(|window| window == wasi::PAYLOAD)
+            .unwrap();
+        mutated[payload] = b'X';
+        let error = inspect(&mutated, Stage::WasiStdout).unwrap_err();
+        assert!(error.contains("data image"), "{error}");
+
+        let trailing = [bytes.as_slice(), &[0, 1, 0]].concat();
+        let error = inspect(&trailing, Stage::WasiStdout).unwrap_err();
+        assert!(error.contains("trailing"), "{error}");
+    }
 }

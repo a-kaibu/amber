@@ -1,0 +1,8 @@
+{
+  "schema": "amber-wasi-stdout-corpus-v1",
+  "cases": [
+    {
+      "input": "wasi_stdout"
+    }
+  ]
+}

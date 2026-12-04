@@ -11,6 +11,7 @@ mod native_stream;
 pub mod source;
 mod stream_proof;
 pub mod up;
+pub mod wasi;
 pub mod wasm;
 pub mod workspace;
 pub mod workspace_test;

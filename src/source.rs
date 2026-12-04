@@ -16,8 +16,10 @@ pub struct Package {
 
 impl Package {
     pub fn targets(&self) -> impl Iterator<Item = Target> + '_ {
-        Target::ALL
-            .into_iter()
+        self.stage
+            .targets()
+            .iter()
+            .copied()
             .filter(|target| self.entries.keys().any(|(chosen, _)| chosen == target))
     }
 }
@@ -97,11 +99,13 @@ pub fn parse(source: &str) -> Answer<Package> {
     require(open.is_none(), "unterminated implementation")?;
     let stage = package.ok_or("missing package declaration")?;
     require(
-        targets == Target::ALL.into_iter().collect(),
+        targets == stage.targets().iter().copied().collect(),
         "required targets differ from the package profile",
     )?;
-    let required: BTreeSet<_> = Target::ALL
-        .into_iter()
+    let required: BTreeSet<_> = stage
+        .targets()
+        .iter()
+        .copied()
         .flat_map(|target| {
             stage
                 .roles(target)
@@ -143,6 +147,7 @@ pub(crate) fn contract_definition(id: &str, definition: &str) -> bool {
             | (UP_INIT, "up-initialize")
             | (UP_STEP, "up-step")
             | (UP_RESET, "up-reset")
+            | (WASI_STDOUT, "wasi-preview1-fd-write-fixed-request")
     )
 }
 

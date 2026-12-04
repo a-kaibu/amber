@@ -2,13 +2,14 @@ use crate::{
     bits::BitByte,
     common::*,
     machine::{Byte, Claim, Diagnostic, Obligation, Region, Status, Word},
+    wasi::HostEvent,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
 
 /// Version of the machine-checkable evidence representation. This is distinct
 /// from the outer proof-document schema, which also binds the artifact and model.
-pub const EVIDENCE_FORMAT: &str = "amber-machine-evidence-v6";
+pub const EVIDENCE_FORMAT: &str = "amber-machine-evidence-v7";
 const CALLEE_WITNESS_DOMAIN: &[u8] = b"amber-callee-contract-v1\0";
 
 /// Compact commitment to the contiguous block of callee-contract obligations
@@ -47,6 +48,9 @@ pub enum Rule {
     CheckedTransition {
         lemma: crate::stream_proof::Lemma,
         case: u16,
+    },
+    CheckedHostEvent {
+        request: HostEvent,
     },
 }
 
@@ -102,6 +106,7 @@ pub enum Input {
         commit: bool,
     },
     ProcessEntry,
+    WasiStdout,
 }
 
 impl Input {
@@ -117,6 +122,7 @@ impl Input {
                 Some(len),
             ),
             Self::ProcessEntry => (Role::Start, None),
+            Self::WasiStdout => (Role::WasiStart, None),
         }
     }
 }
@@ -453,6 +459,17 @@ pub fn produce(obligations: &[Obligation]) -> Answer<Decision> {
                     bits: actual.clone(),
                 }
             }
+            Claim::HostEvent { actual, expected } => {
+                if actual != expected {
+                    return Ok(Decision::Counterexample {
+                        obligation: obligation.id.clone(),
+                        input: Input::WasiStdout,
+                    });
+                }
+                Rule::CheckedHostEvent {
+                    request: (*actual).clone(),
+                }
+            }
             Claim::Callee { role } => {
                 let length = obligation
                     .length
@@ -515,6 +532,9 @@ pub fn check(obligations: &[Obligation], steps: &[Step]) -> Answer<()> {
             (Claim::BitByte { actual, expected }, Rule::SameBitByte { width, bits }) => {
                 *width == 8 && actual == bits && expected == bits
             }
+            (Claim::HostEvent { actual, expected }, Rule::CheckedHostEvent { request }) => {
+                actual == request && expected == request
+            }
             (
                 Claim::Callee { role },
                 Rule::VerifiedCallee {
@@ -554,6 +574,26 @@ pub fn counterexample(obligations: &[Obligation], id: &str, input: &Input) -> An
         .iter()
         .find(|item| item.id == id)
         .ok_or("unknown counterexample obligation")?;
+    if let (Role::WasiStart, Claim::HostEvent { actual, expected }, Input::WasiStdout) =
+        (condition.entry, &condition.claim, input)
+    {
+        require(
+            actual != expected,
+            "claimed counterexample does not violate the obligation",
+        )?;
+        return Ok(Diagnostic {
+            status: Status::Refuted,
+            obligation: id.to_owned(),
+            entry: Some(condition.entry),
+            offset: Some(condition.offset),
+            length: condition.length,
+            message: format!(
+                "observed {}, required {}",
+                serde_json::to_string(actual).map_err(|e| e.to_string())?,
+                serde_json::to_string(expected).map_err(|e| e.to_string())?
+            ),
+        });
+    }
     let values = match (condition.entry, &condition.claim, input) {
         (Role::Add, Claim::Word { actual, expected }, Input::Add { a, b }) => {
             (actual.evaluate(*a, *b), expected.evaluate(*a, *b))
@@ -842,7 +882,7 @@ mod tests {
         let Decision::Evidence { format, steps } = produce(&equal).unwrap() else {
             panic!("equal GF(2) bytes produce evidence");
         };
-        assert_eq!(format, "amber-machine-evidence-v6");
+        assert_eq!(format, "amber-machine-evidence-v7");
         check(&equal, &steps).unwrap();
         let Rule::SameBitByte { width, bits } = &steps[0].rule else {
             panic!("bit equality uses same_bit_byte");
@@ -1071,6 +1111,61 @@ mod tests {
             let error = check(&obligations, &steps).unwrap_err();
             assert!(error.contains("callee-contract witness"), "{error}");
         }
+    }
+
+    #[test]
+    fn host_event_evidence_is_exact_and_mismatches_are_replayed() {
+        let expected = HostEvent::fixed_stdout_request();
+        let obligation = |actual| Obligation {
+            id: "wasi_start.stdout-fixed-request".into(),
+            entry: Role::WasiStart,
+            offset: 103,
+            length: None,
+            claim: Claim::HostEvent {
+                actual,
+                expected: expected.clone(),
+            },
+        };
+
+        let obligations = vec![obligation(expected.clone())];
+        let Decision::Evidence { steps, .. } = produce(&obligations).unwrap() else {
+            panic!("the exact host event produces evidence");
+        };
+        check(&obligations, &steps).unwrap();
+        assert_eq!(
+            serde_json::to_value(&steps[0].rule).unwrap(),
+            json!({
+                "rule": "checked_host_event",
+                "request": {
+                    "event": "wasi_fd_write",
+                    "fd": 1,
+                    "iovs": 0,
+                    "iovs_len": 1,
+                    "nwritten": 8,
+                }
+            })
+        );
+
+        let wrong = HostEvent::WasiFdWrite {
+            fd: 2,
+            iovs: 0,
+            iovs_len: 1,
+            nwritten: 8,
+        };
+        let obligations = vec![obligation(wrong)];
+        let Decision::Counterexample { obligation, input } = produce(&obligations).unwrap() else {
+            panic!("a changed host event scalar must be refuted");
+        };
+        assert_eq!(obligation, "wasi_start.stdout-fixed-request");
+        assert_eq!(input, Input::WasiStdout);
+        let diagnostic = counterexample(&obligations, &obligation, &input).unwrap();
+        assert_eq!(diagnostic.status, Status::Refuted);
+        assert!(diagnostic.message.contains("\"fd\":2"), "{diagnostic:?}");
+
+        let mut forged = steps;
+        forged[0].entry = Role::WasiStart;
+        let error = check(&obligations, &forged).unwrap_err();
+        assert!(error.contains("invalid proof step"), "{error}");
     }
 
     #[test]

@@ -678,6 +678,10 @@ fn resolve(path: &Path, contents: &[u8]) -> Answer<(Loaded, Vec<u8>)> {
         .ok_or("workspace manifest has no directory")?
         .to_path_buf();
     let stage = Stage::parse(&manifest.profile)?;
+    require(
+        stage != Stage::WasiStdout,
+        "amber-wasi-stdout supports only flat .amber inputs; workspace composition is unsupported",
+    )?;
     let (pkg, module) = manifest
         .entry
         .split_once("::")

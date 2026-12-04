@@ -1,0 +1,20 @@
+{
+  "schema": "amber-machine-contract-set-v1",
+  "package": "amber-wasi-stdout",
+  "test_corpus": "5802f8c18e02a0215f98aac44ea0af234ce0c97ae1a9613cfa1337e51a2ef6c3",
+  "targets": {
+    "wasm32-core": {
+      "machine": "wasm-core-wasi-stdout-fixed-v1",
+      "abi": "wasi-preview1-fd-write-fixed-request-v1",
+      "loader": "wasm-module-wasi-stdout-fixed-v1"
+    }
+  },
+  "stage": "wasi_stdout",
+  "wasi_stdout": "wasi.stdout-fixed-request.v1",
+  "release": {
+    "engines": {
+      "wasm32-core": "node-wasi-stdout-fixed"
+    },
+    "ffi_runners": {}
+  }
+}

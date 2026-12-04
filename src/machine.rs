@@ -3,6 +3,7 @@ use crate::{
     common::*,
     evidence::Input,
     native::{self, Reg},
+    wasi::{HostEvent, HostImport},
     wasm,
 };
 use serde::{Deserialize, Serialize};
@@ -586,6 +587,7 @@ struct Memory {
     initialized: [bool; CAP],
     calls: Vec<CallSite>,
     vector_spans: Vec<(usize, usize)>,
+    host_events: Vec<(usize, HostEvent)>,
 }
 
 impl Memory {
@@ -600,6 +602,7 @@ impl Memory {
             initialized: [false; CAP],
             calls: Vec::new(),
             vector_spans: Vec::new(),
+            host_events: Vec::new(),
         }
     }
 
@@ -824,7 +827,7 @@ fn arguments(role: Role, len: usize) -> Vec<Value> {
     use Region::*;
     use Value::{Pointer, Word as W};
     match role {
-        Role::Start => Vec::new(),
+        Role::Start | Role::WasiStart => Vec::new(),
         Role::Add => vec![W(Word::a()), W(Word::b())],
         Role::Copy | Role::SubSpan | Role::Sub4Span | Role::Crc32Span => vec![
             Pointer(Output, 0),
@@ -860,6 +863,10 @@ pub enum Claim {
     BitByte {
         actual: BitByte,
         expected: BitByte,
+    },
+    HostEvent {
+        actual: HostEvent,
+        expected: HostEvent,
     },
     VectorDispatch {
         blocks: usize,
@@ -1395,6 +1402,39 @@ fn wasm_run(
                 memory.callee(callee, &stack[from..], at)?;
                 stack.truncate(from);
             }
+            CallImport(import) => {
+                match import {
+                    HostImport::FdWrite => {
+                        let argument = |value: Value| -> Run<u32> {
+                            let number = value.constant().map_err(unsupported)?;
+                            u32::try_from(number).map_err(|_| {
+                                unsupported("WASI fd_write scalar argument exceeds u32")
+                            })
+                        };
+                        let nwritten = argument(pop(&mut stack)?)?;
+                        let iovs_len = argument(pop(&mut stack)?)?;
+                        let iovs = argument(pop(&mut stack)?)?;
+                        let fd = argument(pop(&mut stack)?)?;
+                        memory.host_events.push((
+                            at,
+                            HostEvent::WasiFdWrite {
+                                fd,
+                                iovs,
+                                iovs_len,
+                                nwritten,
+                            },
+                        ));
+                        // The Preview1 errno result is deliberately unspecified in
+                        // this profile. It is type-correct only to drop it; every
+                        // arithmetic, control-flow or memory use is rejected by
+                        // the ordinary value accessors above and below.
+                        stack.push(Value::Unspecified);
+                    }
+                }
+            }
+            Drop => {
+                pop(&mut stack)?;
+            }
             Return => {
                 memory.finish(root, at)?;
                 let actual = if root == Role::Add {
@@ -1707,6 +1747,34 @@ impl Program {
     }
 
     pub fn derive(&self, fuel: usize) -> Run<Vec<Obligation>> {
+        let has_role = |wanted| match self {
+            Self::Native(entries) => entries.contains_key(&wanted),
+            Self::Wasm(entries) => entries.contains_key(&wanted),
+        };
+        if has_role(Role::WasiStart) {
+            let value = self.run(Role::WasiStart, 0, fuel)?;
+            if value.memory.host_events.len() != 1 {
+                return Err(Diagnostic::machine(
+                    Status::Refuted,
+                    "host-event-sequence",
+                    Role::WasiStart,
+                    value.offset,
+                    0,
+                    "WASI stdout command must perform exactly one fd_write import call",
+                ));
+            }
+            let (offset, actual) = value.memory.host_events[0].clone();
+            return Ok(vec![Obligation {
+                id: "wasi_start.stdout-fixed-request".into(),
+                entry: Role::WasiStart,
+                offset,
+                length: None,
+                claim: Claim::HostEvent {
+                    actual,
+                    expected: HostEvent::fixed_stdout_request(),
+                },
+            }]);
+        }
         let mut result = Vec::new();
         let check_word = |role, id: &str, expected| -> Run<Obligation> {
             let value = self.run(role, 0, fuel)?;
@@ -1729,10 +1797,6 @@ impl Program {
                 Word::literal(1),
             )?);
         }
-        let has_role = |wanted| match self {
-            Self::Native(entries) => entries.contains_key(&wanted),
-            Self::Wasm(entries) => entries.contains_key(&wanted),
-        };
         let mut roles = vec![Role::Copy];
         for role in [
             Role::UpSpan,
@@ -1895,6 +1959,25 @@ impl Program {
                     "model has no Linux process entry",
                 )?;
                 concrete(Role::Start, 0, &[], &[], &[]).map(|value| json!({"status":word(value)}))
+            }
+            Input::WasiStdout => {
+                require(
+                    matches!(self, Self::Wasm(entries) if entries.contains_key(&Role::WasiStart)),
+                    "model has no WASI stdout command entry",
+                )?;
+                concrete(Role::WasiStart, 0, &[], &[], &[]).map(|value| {
+                    let events: Vec<HostEvent> = value
+                        .memory
+                        .host_events
+                        .iter()
+                        .map(|(_, event)| event.clone())
+                        .collect();
+                    json!({
+                        "host_events": events,
+                        "errno": "unobserved",
+                        "nwritten": "unobserved"
+                    })
+                })
             }
         };
         Ok(result)

@@ -105,8 +105,8 @@ def change_occurrence(source, destination, before, after, index):
 
 def check_closed_form_evidence(proof):
     evidence = json.loads(proof.read_bytes())
-    assert evidence["schema"] == "amber-machine-proof-v6"
-    assert evidence["evidence_format"] == "amber-machine-evidence-v6"
+    assert evidence["schema"] == "amber-machine-proof-v7"
+    assert evidence["evidence_format"] == "amber-machine-evidence-v7"
     steps = {step["obligation"]: step for step in evidence["obligations"]}
 
     two = steps["sub_span.length-2.byte-1"]["rule"]["atom"]

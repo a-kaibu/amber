@@ -1,6 +1,10 @@
 (* Implemented outer grammar. Comments start with # and end at the line break.
    A recipe's local names are resolved in its declared package and module.
-   The workspace manifest lists source paths, dependencies and target recipes. *)
+   The workspace manifest lists source paths, dependencies and target recipes.
+   Flat package profile `amber-wasi-stdout` admits exactly the wasm32-core
+   `wasi_start` implementation and the assembler mnemonic
+   `call_import wasi_snapshot_preview1.fd_write`; workspace composition is
+   outside that narrow fixed-request profile. *)
 ModuleFile      = "module", Identifier, Newline, { Declaration, Newline } ;
 Declaration     = [Visibility], (Contract | Representation | Implementation)
                 | Test | Export ;
@@ -21,7 +25,7 @@ FlatDeclaration = "contract", ContractId, "=", ModelName
                 | "implementation", Target, Identifier, ["implements", ContractId],
                   "{", Newline, MachineBody, "}" ;
 MachineBody     = { TargetLine, ["@", HexBytes], Newline } ;
-TargetLine      = ? instruction, operand or label accepted by the selected assembler ? ;
+TargetLine      = ? instruction, operand, label or fixed import call accepted by the selected assembler ? ;
 Identifier      = (Letter | "_"), { Letter | Digit | "_" | "-" } ;
 Decimal         = Digit, { Digit } ;
 HexBytes        = Hex, Hex, { Hex, Hex } ;

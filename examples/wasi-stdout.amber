@@ -1,0 +1,13 @@
+package amber-wasi-stdout
+contract wasi.stdout-fixed-request.v1 = wasi-preview1-fd-write-fixed-request
+require_target wasm32-core
+
+implementation wasm32-core wasi_start implements wasi.stdout-fixed-request.v1 {
+  i32.const 1 @ 4101
+  i32.const 0 @ 4100
+  i32.const 1 @ 4101
+  i32.const 8 @ 4108
+  call_import wasi_snapshot_preview1.fd_write @ 1000
+  drop @ 1a
+  end @ 0b
+}
