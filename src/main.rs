@@ -25,7 +25,7 @@ use std::{
 };
 
 const LAYOUT_SCHEMA: &str = "amber-machine-layout-v1";
-const PROOF_SCHEMA: &str = "amber-machine-proof-v9";
+const PROOF_SCHEMA: &str = "amber-machine-proof-v10";
 const REPLAY_SCHEMA: &str = "amber-machine-replay-v5";
 
 #[derive(Debug, Clone, Eq, PartialEq, Serialize, Deserialize)]
@@ -75,6 +75,8 @@ struct Expect {
     sub4_span: Option<String>,
     #[serde(default)]
     avg_span: Option<String>,
+    #[serde(default)]
+    paeth_span: Option<String>,
     #[serde(default)]
     crc32_span: Option<String>,
     #[serde(default)]
@@ -224,6 +226,7 @@ fn expect(bytes: &[u8]) -> Answer<Expect> {
             && lock.sub_span.as_deref() == (lock.stage == Stage::P3Sub).then_some(SUB_SPAN)
             && lock.sub4_span.as_deref() == (lock.stage == Stage::P3Sub).then_some(SUB4_SPAN)
             && lock.avg_span.as_deref() == (lock.stage == Stage::P3Sub).then_some(AVG_SPAN)
+            && lock.paeth_span.as_deref() == (lock.stage == Stage::P3Sub).then_some(PAETH_SPAN)
             && lock.crc32_span.as_deref() == (lock.stage == Stage::P3Sub).then_some(CRC32_SPAN)
             && lock.sub4_len_multiple == (lock.stage == Stage::P3Sub).then_some(SUB4_BPP)
             && stream_valid
@@ -737,6 +740,12 @@ fn verify(
                         prior_output: vec![0; CAP],
                     }),
                     Some(Role::AvgSpan) => d.length.map(|len| Input::Avg {
+                        len,
+                        source: vec![0; CAP],
+                        previous: vec![0; CAP],
+                        prior_output: vec![0; CAP],
+                    }),
+                    Some(Role::PaethSpan) => d.length.map(|len| Input::Paeth {
                         len,
                         source: vec![0; CAP],
                         previous: vec![0; CAP],

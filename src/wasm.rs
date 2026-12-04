@@ -64,8 +64,8 @@ fn profile(stage: Stage) -> ModuleProfile {
         ),
         Stage::P3Sub => core(
             b"\x03\x60\x02\x7e\x7e\x01\x7e\x60\x03\x7f\x7f\x7f\x00\x60\x04\x7f\x7f\x7f\x7f\x00",
-            b"\x06\x00\x01\x01\x01\x02\x01",
-            b"\x07\x03add\x00\x00\x04copy\x00\x01\x06memory\x02\x00\x08sub_span\x00\x02\x09sub4_span\x00\x03\x08avg_span\x00\x04\x0acrc32_span\x00\x05",
+            b"\x07\x00\x01\x01\x01\x02\x02\x01",
+            b"\x08\x03add\x00\x00\x04copy\x00\x01\x06memory\x02\x00\x08sub_span\x00\x02\x09sub4_span\x00\x03\x08avg_span\x00\x04\x0apaeth_span\x00\x05\x0acrc32_span\x00\x06",
         ),
         Stage::P1Stream | Stage::P2Stream => core(
             b"\x07\
@@ -101,6 +101,8 @@ pub enum Op {
     I32And,
     I32Xor,
     I32ShrU,
+    I32LeU,
+    Select,
     I64Add,
     I64Sub,
     Load8(u32),
@@ -307,6 +309,8 @@ fn encode_line(
         "i32.and" if role == Role::Crc32Span => &[0x71],
         "i32.xor" if role == Role::Crc32Span => &[0x73],
         "i32.shr_u" if matches!(role, Role::Crc32Span | Role::AvgSpan) => &[0x76],
+        "i32.le_u" if role == Role::PaethSpan => &[0x4d],
+        "select" if role == Role::PaethSpan => &[0x1b],
         "i64.add" => &[0x7c],
         "i64.sub" => &[0x7d],
         "drop" if role == Role::WasiStart => &[0x1a],
@@ -501,6 +505,8 @@ fn local_declarations(role: Role) -> &'static [u8] {
         Role::UpStep => b"\x02\x03\x7f\x02\x7e",
         // crc and mask locals, both i32.
         Role::Crc32Span => b"\x01\x02\x7f",
+        // pa, temporary, pb, pc, b_or_c, cond2, and choose_a locals.
+        Role::PaethSpan => b"\x01\x07\x7f",
         _ => b"\x00",
     }
 }
@@ -516,7 +522,7 @@ fn signature(role: Role) -> (&'static [Type], &'static [Type]) {
     match role {
         Role::Add => (&[Type::I64; 2], &[Type::I64]),
         Role::Copy | Role::SubSpan | Role::Sub4Span | Role::Crc32Span => (&[Type::I32; 3], &[]),
-        Role::AvgSpan | Role::UpSpan | Role::UpCommit => (&[Type::I32; 4], &[]),
+        Role::AvgSpan | Role::PaethSpan | Role::UpSpan | Role::UpCommit => (&[Type::I32; 4], &[]),
         Role::Start | Role::WasiStart => (&[], &[]),
         Role::UpRequirements => (&[], &[I32]),
         Role::UpInit => (&[I32, I32, I64], &[I32]),
@@ -543,6 +549,9 @@ fn body(
     }
     if role == Role::Crc32Span {
         locals.extend([I32, I32]);
+    }
+    if role == Role::PaethSpan {
+        locals.extend([I32; 7]);
     }
     let mut stack = Vec::new();
     let mut frames: Vec<Frame> = Vec::new();
@@ -628,6 +637,19 @@ fn body(
                 pop(&mut stack, Type::I32)?;
                 stack.push(Type::I32);
                 Op::I32ShrU
+            }
+            0x4d if role == Role::PaethSpan => {
+                pop(&mut stack, Type::I32)?;
+                pop(&mut stack, Type::I32)?;
+                stack.push(Type::I32);
+                Op::I32LeU
+            }
+            0x1b if role == Role::PaethSpan => {
+                pop(&mut stack, Type::I32)?;
+                pop(&mut stack, Type::I32)?;
+                pop(&mut stack, Type::I32)?;
+                stack.push(Type::I32);
+                Op::Select
             }
             0x29 | 0x37 if role.is_stream() => {
                 require(
@@ -961,8 +983,8 @@ mod tests {
             ),
             (
                 include_str!("../examples/p3-sub.amber"),
-                850,
-                "42d90ef6fd5bfdc08a86a80001133af83c71ca244f38081e35011197b81f281c",
+                1126,
+                "942013da5c24b52920ac2333b6a09669e8c002c39847c24e7261a8e5f1b43a1c",
             ),
             (
                 include_str!("../examples/up-stream.amber"),

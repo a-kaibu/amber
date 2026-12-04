@@ -139,6 +139,7 @@ pub(crate) fn contract_definition(id: &str, definition: &str) -> bool {
             | (SUB_SPAN, "sub-reconstruct-0-to-64")
             | (SUB4_SPAN, "sub4-reconstruct-0-to-64-multiple-4")
             | (AVG_SPAN, "avg-reconstruct-bpp1-previous-row-0-to-64")
+            | (PAETH_SPAN, "paeth-reconstruct-bpp1-previous-row-0-to-64")
             | (
                 CRC32_SPAN,
                 "crc32-ieee-reflected-le4-preserve-suffix-0-to-64"

@@ -8,7 +8,7 @@ permissions:
 jobs:
   p0-linux:
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@v6
         with:
@@ -38,6 +38,18 @@ jobs:
             --tool target/release/amber-machine \
             --prover target/release/amber-prover \
             --out target/attestation
+      - name: Prove and exercise the PNG filter row slices
+        run: |
+          python3 tests/p3_sub.py \
+            --tool target/release/amber-machine \
+            --prover target/release/amber-prover \
+            --node "$(command -v node)" --out target/p3-sub-linux
+      - name: Prove and execute the fixed WASI stdout request
+        run: |
+          python3 tests/wasi_stdout.py \
+            --tool target/release/amber-machine \
+            --prover target/release/amber-prover \
+            --node "$(command -v node)" --out target/wasi-stdout
       - uses: actions/upload-artifact@v4
         with:
           name: amber-machine-p0-linux
@@ -103,6 +115,19 @@ jobs:
             --node "$(command -v node)" --cxx "$(command -v g++)" --go "$(command -v go)" \
             --rustc "$(rustup which --toolchain 1.100.0 rustc)" --evidence target/p2-workspace \
             --out target/measure
+      - uses: actions/upload-artifact@v4
+        with:
+          name: amber-machine-p3-wasi-linux
+          path: |
+            target/p3-sub-linux/artifacts/p3-sub.*
+            target/p3-sub-linux/measurements-and-status.json
+            target/p3-sub-linux/negative-results.json
+            target/wasi-stdout/wasi-stdout.wasm*
+            target/wasi-stdout/negative-results.json
+            examples/p3-sub-contract-set.json
+            examples/p3-sub-corpus.json
+            examples/wasi-stdout-contract-set.json
+            examples/wasi-stdout-corpus.json
       - uses: actions/upload-artifact@v4
         with:
           name: amber-machine-p1-parts-linux

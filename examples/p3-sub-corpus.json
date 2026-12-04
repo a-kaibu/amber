@@ -33,5 +33,16 @@
     64
   ],
   "avg_random_cases": 8,
-  "avg_fixed_previous_cases": 2
+  "avg_fixed_previous_cases": 2,
+  "paeth_lengths": [
+    0,
+    1,
+    2,
+    3,
+    4,
+    16,
+    64
+  ],
+  "paeth_random_cases": 8,
+  "paeth_fixed_branch_cases": 1
 }

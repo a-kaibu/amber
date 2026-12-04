@@ -9,7 +9,7 @@ use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
 
 /// Version of the machine-checkable evidence representation. This is distinct
 /// from the outer proof-document schema, which also binds the artifact and model.
-pub const EVIDENCE_FORMAT: &str = "amber-machine-evidence-v9";
+pub const EVIDENCE_FORMAT: &str = "amber-machine-evidence-v10";
 /// Versioned external-prover request shape. Requests were unversioned inline
 /// obligation arrays before evidence v9; the compact table encoding starts at
 /// request schema v1 even though it is introduced together with evidence v9.
@@ -277,6 +277,13 @@ pub enum Input {
         previous: Vec<u8>,
         prior_output: Vec<u8>,
     },
+    #[serde(rename = "paeth")]
+    Paeth {
+        len: usize,
+        source: Vec<u8>,
+        previous: Vec<u8>,
+        prior_output: Vec<u8>,
+    },
     #[serde(rename = "crc32")]
     Crc32 {
         len: usize,
@@ -302,6 +309,7 @@ impl Input {
             Self::Sub { len, .. } => (Role::SubSpan, Some(len)),
             Self::Sub4 { len, .. } => (Role::Sub4Span, Some(len)),
             Self::Avg { len, .. } => (Role::AvgSpan, Some(len)),
+            Self::Paeth { len, .. } => (Role::PaethSpan, Some(len)),
             Self::Crc32 { len, .. } => (Role::Crc32Span, Some(len)),
             Self::Up { len, commit, .. } => (
                 if commit { Role::UpCommit } else { Role::UpSpan },
@@ -684,18 +692,37 @@ fn bv_differs(actual: &Bv, expected: &Bv, banks: &[Vec<u8>; 3]) -> bool {
 /// Deterministically search a small input space for a replayable nonlinear
 /// bitvector counterexample. This search is only refutation evidence: the
 /// verifier never uses success or failure of the search as an equality rule.
-fn bv_counterexample(actual: &Bv, expected: &Bv, len: usize) -> Answer<Input> {
+fn bv_input(
+    role: Role,
+    len: usize,
+    source: Vec<u8>,
+    previous: Vec<u8>,
+    prior_output: Vec<u8>,
+) -> Answer<Input> {
+    match role {
+        Role::AvgSpan => Ok(Input::Avg {
+            len,
+            source,
+            previous,
+            prior_output,
+        }),
+        Role::PaethSpan => Ok(Input::Paeth {
+            len,
+            source,
+            previous,
+            prior_output,
+        }),
+        _ => Err("unexpected nonlinear bitvector contract".into()),
+    }
+}
+
+fn bv_counterexample(role: Role, actual: &Bv, expected: &Bv, len: usize) -> Answer<Input> {
     let atoms: BTreeSet<_> = actual.atoms().chain(expected.atoms()).collect();
     let zero = || -> [Vec<u8>; 3] { std::array::from_fn(|_| vec![0; CAP]) };
     let inputs = zero();
     if bv_differs(actual, expected, &inputs) {
         let [source, previous, prior_output] = inputs;
-        return Ok(Input::Avg {
-            len,
-            source,
-            previous,
-            prior_output,
-        });
+        return bv_input(role, len, source, previous, prior_output);
     }
     for atom in atoms.iter().copied() {
         for byte in [1u8, 2, 128, 255] {
@@ -708,12 +735,7 @@ fn bv_counterexample(actual: &Bv, expected: &Bv, len: usize) -> Answer<Input> {
             trial[bank][atom.index] = byte;
             if bv_differs(actual, expected, &trial) {
                 let [source, previous, prior_output] = trial;
-                return Ok(Input::Avg {
-                    len,
-                    source,
-                    previous,
-                    prior_output,
-                });
+                return bv_input(role, len, source, previous, prior_output);
             }
         }
     }
@@ -737,12 +759,7 @@ fn bv_counterexample(actual: &Bv, expected: &Bv, len: usize) -> Answer<Input> {
         }
         if bv_differs(actual, expected, &trial) {
             let [source, previous, prior_output] = trial;
-            return Ok(Input::Avg {
-                len,
-                source,
-                previous,
-                prior_output,
-            });
+            return bv_input(role, len, source, previous, prior_output);
         }
     }
     Err("could not construct nonlinear bitvector counterexample".into())
@@ -921,12 +938,12 @@ pub fn produce(obligations: &[Obligation]) -> Answer<Decision> {
             Claim::BvByte { actual, expected } => {
                 if actual != expected {
                     let len = obligation.length.ok_or("buffer length missing")?;
-                    if obligation.entry != Role::AvgSpan {
+                    if !matches!(obligation.entry, Role::AvgSpan | Role::PaethSpan) {
                         return Err("unexpected nonlinear bitvector contract".into());
                     }
                     return Ok(Decision::Counterexample {
                         obligation: obligation.id.clone(),
-                        input: bv_counterexample(actual, expected, len)?,
+                        input: bv_counterexample(obligation.entry, actual, expected, len)?,
                     });
                 }
                 Rule::SameBvByte {
@@ -1083,85 +1100,103 @@ pub fn counterexample(obligations: &[Obligation], id: &str, input: &Input) -> An
             ),
         });
     }
-    let values = match (condition.entry, &condition.claim, input) {
-        (Role::Add, Claim::Word { actual, expected }, Input::Add { a, b }) => {
-            (actual.evaluate(*a, *b), expected.evaluate(*a, *b))
-        }
-        (Role::Start, Claim::Word { actual, expected }, Input::ProcessEntry) => (
-            actual.constant().ok_or("symbolic process result")?,
-            expected.constant().ok_or("symbolic process contract")?,
-        ),
-        (
-            Role::Copy,
-            Claim::Byte { actual, expected },
-            Input::Copy {
-                len,
-                source,
-                prior_output,
-            },
-        ) if Some(*len) == condition.length => {
-            byte_values(actual, expected, source, &[], prior_output)?
-        }
-        (
-            Role::SubSpan,
-            Claim::Byte { actual, expected },
-            Input::Sub {
-                len,
-                source,
-                prior_output,
-            },
-        ) if Some(*len) == condition.length => {
-            byte_values(actual, expected, source, &[], prior_output)?
-        }
-        (
-            Role::Sub4Span,
-            Claim::Byte { actual, expected },
-            Input::Sub4 {
-                len,
-                source,
-                prior_output,
-            },
-        ) if Some(*len) == condition.length => {
-            byte_values(actual, expected, source, &[], prior_output)?
-        }
-        (
-            Role::AvgSpan,
-            Claim::BvByte { actual, expected },
-            Input::Avg {
-                len,
-                source,
-                previous,
-                prior_output,
-            },
-        ) if Some(*len) == condition.length => {
-            bv_byte_values(actual, expected, source, previous, prior_output)?
-        }
-        (
-            Role::Crc32Span,
-            Claim::BitByte { actual, expected },
-            Input::Crc32 {
-                len,
-                source,
-                prior_output,
-            },
-        ) if Some(*len) == condition.length => {
-            bit_byte_values(actual, expected, source, prior_output)?
-        }
-        (
-            role @ (Role::UpSpan | Role::UpCommit),
-            Claim::Byte { actual, expected },
-            Input::Up {
-                len,
-                filtered,
-                previous,
-                prior_output,
-                commit,
-            },
-        ) if Some(*len) == condition.length && *commit == (role == Role::UpCommit) => {
-            byte_values(actual, expected, filtered, previous, prior_output)?
-        }
-        _ => return Err("counterexample input has the wrong shape".into()),
-    };
+    let values =
+        match (condition.entry, &condition.claim, input) {
+            (Role::Add, Claim::Word { actual, expected }, Input::Add { a, b }) => {
+                (actual.evaluate(*a, *b), expected.evaluate(*a, *b))
+            }
+            (Role::Start, Claim::Word { actual, expected }, Input::ProcessEntry) => (
+                actual.constant().ok_or("symbolic process result")?,
+                expected.constant().ok_or("symbolic process contract")?,
+            ),
+            (
+                Role::Copy,
+                Claim::Byte { actual, expected },
+                Input::Copy {
+                    len,
+                    source,
+                    prior_output,
+                },
+            ) if Some(*len) == condition.length => {
+                byte_values(actual, expected, source, &[], prior_output)?
+            }
+            (
+                Role::SubSpan,
+                Claim::Byte { actual, expected },
+                Input::Sub {
+                    len,
+                    source,
+                    prior_output,
+                },
+            ) if Some(*len) == condition.length => {
+                byte_values(actual, expected, source, &[], prior_output)?
+            }
+            (
+                Role::Sub4Span,
+                Claim::Byte { actual, expected },
+                Input::Sub4 {
+                    len,
+                    source,
+                    prior_output,
+                },
+            ) if Some(*len) == condition.length => {
+                byte_values(actual, expected, source, &[], prior_output)?
+            }
+            (
+                Role::AvgSpan,
+                Claim::BvByte { actual, expected },
+                Input::Avg {
+                    len,
+                    source,
+                    previous,
+                    prior_output,
+                },
+            ) if Some(*len) == condition.length => {
+                bv_byte_values(actual, expected, source, previous, prior_output)?
+            }
+            (
+                Role::PaethSpan,
+                Claim::BvByte { actual, expected },
+                Input::Paeth {
+                    len,
+                    source,
+                    previous,
+                    prior_output,
+                },
+            ) if Some(*len) == condition.length => {
+                bv_byte_values(actual, expected, source, previous, prior_output)?
+            }
+            (
+                Role::Crc32Span,
+                Claim::BitByte { actual, expected },
+                Input::Crc32 {
+                    len,
+                    source,
+                    prior_output,
+                },
+            ) if Some(*len) == condition.length => {
+                bit_byte_values(actual, expected, source, prior_output)?
+            }
+            (
+                role @ (Role::UpSpan | Role::UpCommit),
+                Claim::Byte { actual, expected },
+                Input::Up {
+                    len,
+                    filtered,
+                    previous,
+                    prior_output,
+                    commit,
+                },
+            ) if Some(*len) == condition.length && *commit == (role == Role::UpCommit) => {
+                byte_values(actual, expected, filtered, previous, prior_output)?
+            }
+            _ => return Err(format!(
+                "counterexample input has the wrong shape for {id}: obligation {:?}, input {:?}",
+                condition.entry,
+                input.entry_length()
+            )
+            .into()),
+        };
     require(
         values.0 != values.1,
         "claimed counterexample does not violate the obligation",

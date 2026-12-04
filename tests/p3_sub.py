@@ -26,6 +26,7 @@ def cases():
     sub4_lengths = sorted(set(corpus["sub4_lengths"]))
     crc32_lengths = sorted(set(corpus["crc32_lengths"]))
     avg_lengths = sorted(set(corpus["avg_lengths"]))
+    paeth_lengths = sorted(set(corpus["paeth_lengths"]))
 
     def buffers():
         return {
@@ -69,6 +70,16 @@ def cases():
         row["source"] = [0] * CAP
         row["previous"] = [((index * 29 + seed) % 251) + 1 for index in range(CAP)]
         yield {"input": "avg", "len": n, **row}
+    assert paeth_lengths == [0, 1, 2, 3, 4, 16, 64]
+    for n in paeth_lengths:
+        yield {"input": "paeth", "len": n, **buffers()}
+    for _ in range(corpus["paeth_random_cases"]):
+        yield {"input": "paeth", "len": rng.randrange(CAP + 1), **buffers()}
+    assert corpus["paeth_fixed_branch_cases"] == 1
+    row = buffers()
+    row["source"] = [100, 157, 216, 0] + row["source"][4:]
+    row["previous"] = [0, 1, 100, 140] + row["previous"][4:]
+    yield {"input": "paeth", "len": 4, **row}
 
 
 def oracle(row):
@@ -84,6 +95,20 @@ def oracle(row):
         prefix = []
         for index, byte in enumerate(row["source"][: row["len"]]):
             left = (byte + (left + row["previous"][index]) // 2) % 256
+            prefix.append(left)
+        return {"output": prefix + row["prior_output"][row["len"]:]}
+    if row["input"] == "paeth":
+        left = 0
+        prefix = []
+        for index, byte in enumerate(row["source"][: row["len"]]):
+            a = 0 if index == 0 else left
+            b = row["previous"][index]
+            c = 0 if index == 0 else row["previous"][index - 1]
+            pa = abs(b - c)
+            pb = abs(a - c)
+            pc = abs(a + b - 2 * c)
+            predictor = a if pa <= pb and pa <= pc else (b if pb <= pc else c)
+            left = (byte + predictor) % 256
             prefix.append(left)
         return {"output": prefix + row["prior_output"][row["len"]:]}
     if row["input"] == "sub4":
@@ -104,7 +129,7 @@ def oracle(row):
 
 def public_input(row):
     data = {key: value for key, value in row.items() if key not in ("src", "dst", "prev")}
-    if data["input"] not in ("avg", "up"):
+    if data["input"] not in ("avg", "paeth", "up"):
         data.pop("previous", None)
     return data
 
@@ -131,10 +156,10 @@ def change_occurrence(source, destination, before, after, index):
 
 def check_closed_form_evidence(proof):
     evidence = json.loads(proof.read_bytes())
-    assert evidence["schema"] == "amber-machine-proof-v9"
-    assert evidence["evidence_format"] == "amber-machine-evidence-v9"
+    assert evidence["schema"] == "amber-machine-proof-v10"
+    assert evidence["evidence_format"] == "amber-machine-evidence-v10"
     table = evidence["bitvectors"]
-    assert len(table) == 128
+    assert len(table) == 192
     # Each shared table entry is itself a canonical DAG, no root DAG occurs
     # twice, and references introduce entries in first-use order 0,1,2,....
     encoded_entries = [json.dumps(entry, separators=(",", ":")) for entry in table]
@@ -225,6 +250,17 @@ def check_closed_form_evidence(proof):
     assert avg_suffix_ref == 0
     assert table[avg_suffix_ref]["nodes"] == [[2, 2, 0]]
 
+    paeth_first_ref = steps["paeth_span.length-1.bv-byte-0"]["rule"]["bitvector"]
+    assert paeth_first_ref == 128 and len(table[paeth_first_ref]["nodes"]) == 6
+    paeth_second_ref = steps["paeth_span.length-2.bv-byte-1"]["rule"]["bitvector"]
+    assert paeth_second_ref == 129 and len(table[paeth_second_ref]["nodes"]) == 35
+    paeth_late_ref = steps["paeth_span.length-64.bv-byte-63"]["rule"]["bitvector"]
+    assert paeth_late_ref == 191 and len(table[paeth_late_ref]["nodes"]) == 1709
+    paeth_late = table[paeth_late_ref]
+    assert len({tuple(node) for node in paeth_late["nodes"]}) == len(paeth_late["nodes"])
+    assert any(node[0] == 8 or node[0] == 9 for node in paeth_late["nodes"])
+    assert any(node[0] == 10 for node in paeth_late["nodes"])
+
 
 def positive(tool, prover, node, work):
     artifacts = work / "artifacts"
@@ -253,7 +289,7 @@ def positive(tool, prover, node, work):
         assert build["proof"] == "unknown"
         layout = sidecar(artifact, ".layout.json")
         proof = sidecar(artifact, ".proof.json")
-        verify = cli(tool, "verify", artifact, layout, LOCK, prover, proof)
+        verify = cli(tool, "verify", artifact, layout, LOCK, prover, proof, timeout=90)
         assert verify["proof"] == "verified" and verify["test"] == "not_run"
         binding = verify["detail"]["binding"]
         assert binding["stage"] == "p3_sub"
@@ -263,20 +299,21 @@ def positive(tool, prover, node, work):
             "sub_span": "sub.span.v1",
             "sub4_span": "sub4.span.v1",
             "avg_span": "avg.span.v1",
+            "paeth_span": "paeth.span.v1",
             "crc32_span": "crc32.span.v1",
         }
         assert binding["profile"]["machine"] == (
-            "amd64-p3-sub-v5" if target == "x86-64-linux" else "wasm-core-p3-sub-v5"
+            "amd64-p3-sub-v6" if target == "x86-64-linux" else "wasm-core-p3-sub-v6"
         )
         check_closed_form_evidence(proof)
         # Shared nonlinear-DAG evidence keeps the complete proof comfortably
         # below the 16 MiB audit wire cap and leaves headroom for additional
         # nonlinear PNG filters. The v9 baseline is about 8.6 MiB.
-        assert proof.stat().st_size < 10 * 1024 * 1024
+        assert proof.stat().st_size < 11 * 1024 * 1024
 
-        audit = cli(auditor, "audit", artifact, layout, LOCK, proof)
+        audit = cli(auditor, "audit", artifact, layout, LOCK, proof, timeout=90)
         assert audit["proof"] == "verified"
-        assert audit["detail"]["obligations"] == (15650 if target == "x86-64-linux" else 15649)
+        assert audit["detail"]["obligations"] == (19810 if target == "x86-64-linux" else 19809)
 
         for row, answer in zip(rows, expected, strict=True):
             case = work / "model-input.json"
@@ -332,6 +369,7 @@ def negatives(tool, prover, node, work, artifacts, linux):
             proof,
             *extra,
             code=1,
+            timeout=90,
         )
         assert outcome["proof"] == status, outcome
         return outcome, proof
@@ -344,7 +382,7 @@ def negatives(tool, prover, node, work, artifacts, linux):
     assert failure["diagnostic"]["obligation"] == "sub_span.length-2.byte-1"
     assert failure["diagnostic"]["length"] == 2
     replay_record = Path(failure["detail"]["replay"])
-    replay = cli(tool, "replay", native_arithmetic, sidecar(elf, ".layout.json"), LOCK, replay_record)
+    replay = cli(tool, "replay", native_arithmetic, sidecar(elf, ".layout.json"), LOCK, replay_record, timeout=90)
     assert replay["detail"]["model_replayed"]
     witness = replay["detail"]["input"]
     assert witness["input"] == "sub" and witness["len"] == 2
@@ -362,7 +400,7 @@ def negatives(tool, prover, node, work, artifacts, linux):
     )
     failure, _ = verify(wasm_arithmetic, wasm, "refuted")
     assert failure["diagnostic"]["obligation"] == "sub_span.length-2.byte-1"
-    replay = cli(tool, "replay", wasm_arithmetic, sidecar(wasm, ".layout.json"), LOCK, Path(failure["detail"]["replay"]))
+    replay = cli(tool, "replay", wasm_arithmetic, sidecar(wasm, ".layout.json"), LOCK, Path(failure["detail"]["replay"]), timeout=90)
     assert replay["detail"]["model_replayed"]
     results["N01-wasm-arithmetic"] = failure["diagnostic"]
 
@@ -382,6 +420,7 @@ def negatives(tool, prover, node, work, artifacts, linux):
         sidecar(elf, ".layout.json"),
         LOCK,
         Path(failure["detail"]["replay"]),
+        timeout=90,
     )
     assert replay["detail"]["model_replayed"]
     witness = replay["detail"]["input"]
@@ -406,6 +445,7 @@ def negatives(tool, prover, node, work, artifacts, linux):
         sidecar(wasm, ".layout.json"),
         LOCK,
         Path(failure["detail"]["replay"]),
+        timeout=90,
     )
     assert replay["detail"]["model_replayed"]
     assert replay["detail"]["input"]["input"] == "sub4"
@@ -432,6 +472,7 @@ def negatives(tool, prover, node, work, artifacts, linux):
         sidecar(elf, ".layout.json"),
         LOCK,
         Path(failure["detail"]["replay"]),
+        timeout=90,
     )
     assert replay["detail"]["model_replayed"]
     results["N02-initialization"] = failure["diagnostic"]
@@ -459,6 +500,7 @@ def negatives(tool, prover, node, work, artifacts, linux):
         sidecar(elf, ".layout.json"),
         LOCK,
         Path(failure["detail"]["replay"]),
+        timeout=90,
     )
     assert replay["detail"]["model_replayed"]
     assert replay["detail"]["input"] == {
@@ -499,6 +541,7 @@ def negatives(tool, prover, node, work, artifacts, linux):
         sidecar(wasm, ".layout.json"),
         LOCK,
         Path(failure["detail"]["replay"]),
+        timeout=90,
     )
     assert replay["detail"]["model_replayed"]
     witness = replay["detail"]["input"]
@@ -524,6 +567,7 @@ def negatives(tool, prover, node, work, artifacts, linux):
         sidecar(elf, ".layout.json"),
         LOCK,
         Path(failure["detail"]["replay"]),
+        timeout=90,
     )
     assert replay["detail"]["model_replayed"]
     assert replay["detail"]["input"]["input"] == "crc32"
@@ -546,7 +590,7 @@ def negatives(tool, prover, node, work, artifacts, linux):
     failure, _ = verify(native_avg_add, elf, "refuted")
     assert failure["diagnostic"]["obligation"] == "avg_span.length-2.bv-byte-1"
     assert failure["diagnostic"]["entry"] == "avg_span"
-    replay = cli(tool, "replay", native_avg_add, sidecar(elf, ".layout.json"), LOCK, Path(failure["detail"]["replay"]))
+    replay = cli(tool, "replay", native_avg_add, sidecar(elf, ".layout.json"), LOCK, Path(failure["detail"]["replay"]), timeout=90)
     assert replay["detail"]["model_replayed"] and replay["detail"]["input"]["input"] == "avg"
     results["N01-native-avg-add"] = failure["diagnostic"]
 
@@ -554,7 +598,7 @@ def negatives(tool, prover, node, work, artifacts, linux):
     change_occurrence(wasm, wasm_avg_shift, bytes.fromhex("410176"), bytes.fromhex("010101"), 1)
     failure, _ = verify(wasm_avg_shift, wasm, "refuted")
     assert failure["diagnostic"]["obligation"] == "avg_span.length-2.bv-byte-1"
-    replay = cli(tool, "replay", wasm_avg_shift, sidecar(wasm, ".layout.json"), LOCK, Path(failure["detail"]["replay"]))
+    replay = cli(tool, "replay", wasm_avg_shift, sidecar(wasm, ".layout.json"), LOCK, Path(failure["detail"]["replay"]), timeout=90)
     assert replay["detail"]["model_replayed"] and replay["detail"]["input"]["input"] == "avg"
     results["N01-wasm-avg-shift"] = failure["diagnostic"]
 
@@ -564,7 +608,7 @@ def negatives(tool, prover, node, work, artifacts, linux):
     change_occurrence(wasm, wasm_avg_count, bytes.fromhex("410176"), bytes.fromhex("410276"), 1)
     failure, _ = verify(wasm_avg_count, wasm, "refuted")
     assert failure["diagnostic"]["obligation"].startswith("avg_span.length-")
-    replay = cli(tool, "replay", wasm_avg_count, sidecar(wasm, ".layout.json"), LOCK, Path(failure["detail"]["replay"]))
+    replay = cli(tool, "replay", wasm_avg_count, sidecar(wasm, ".layout.json"), LOCK, Path(failure["detail"]["replay"]), timeout=90)
     assert replay["detail"]["model_replayed"]
     results["N01-wasm-avg-shift-count"] = failure["diagnostic"]
 
@@ -599,6 +643,51 @@ def negatives(tool, prover, node, work, artifacts, linux):
         assert any(byte != 0 for byte in witness["previous"])
         results[f"N01-wasm-avg-previous-row-{suffix}"] = failure["diagnostic"]
 
+    # PNG Paeth dataflow mutations. Swapping the first absolute-value select's then/else
+    # operands preserves a valid instruction shape but chooses the negated value on
+    # the wrong sign; replacing the upper-left c load displacement
+    # with the current-up b displacement removes genuine upper-left use. Both
+    # must be semantic refutations with replayable Paeth witnesses.
+    wasm_paeth_sub_order = work / "paeth-wasm-abs-select-order.wasm"
+    change_occurrence(
+        wasm,
+        wasm_paeth_sub_order,
+        bytes.fromhex("2005200441808080807820044d1b"),
+        bytes.fromhex("2004200541808080807820044d1b"),
+        0,
+    )
+    failure, _ = verify(wasm_paeth_sub_order, wasm, "refuted")
+    assert failure["diagnostic"]["obligation"].startswith("paeth_span.length-")
+    assert failure["diagnostic"]["entry"] == "paeth_span"
+    replay = cli(tool, "replay", wasm_paeth_sub_order, sidecar(wasm, ".layout.json"), LOCK, Path(failure["detail"]["replay"]), timeout=90)
+    assert replay["detail"]["model_replayed"] and replay["detail"]["input"]["input"] == "paeth"
+    results["N01-wasm-paeth-abs-select-order"] = failure["diagnostic"]
+
+    wasm_paeth_upper_left = work / "paeth-wasm-no-upper-left.wasm"
+    change_occurrence(
+        wasm,
+        wasm_paeth_upper_left,
+        bytes.fromhex("20022d000120022d00006b"),
+        bytes.fromhex("20022d000120022d00016b"),
+        0,
+    )
+    failure, _ = verify(wasm_paeth_upper_left, wasm, "refuted")
+    assert failure["diagnostic"]["obligation"].startswith("paeth_span.length-")
+    replay = cli(tool, "replay", wasm_paeth_upper_left, sidecar(wasm, ".layout.json"), LOCK, Path(failure["detail"]["replay"]), timeout=90)
+    assert replay["detail"]["model_replayed"]
+    witness = replay["detail"]["input"]
+    assert witness["input"] == "paeth" and any(byte != 0 for byte in witness["previous"])
+    results["N01-wasm-paeth-upper-left"] = failure["diagnostic"]
+
+    # Unsigned comparison direction is deliberately not part of the narrow
+    # admitted comparison fragment and fails closed rather than verifying as a
+    # reversed tie rule.
+    wasm_paeth_direction = work / "paeth-wasm-comparison-direction.wasm"
+    change_occurrence(wasm, wasm_paeth_direction, bytes.fromhex("4d"), bytes.fromhex("4f"), 0)
+    failure, _ = verify(wasm_paeth_direction, wasm, "unsupported")
+    assert failure["diagnostic"]["obligation"] == "artifact-profile"
+    results["N06-wasm-paeth-comparison-direction"] = failure["diagnostic"]
+
     # Shift direction and signed/non-zero-extended loads are outside the exact
     # admitted fragment. They fail closed during decoding and never verify.
     wasm_avg_direction = work / "avg-wasm-shift-direction.wasm"
@@ -615,11 +704,12 @@ def negatives(tool, prover, node, work, artifacts, linux):
     # offset from 0 to 1 makes it read not-yet-written output[i], which trips
     # the explicit initialization recurrence check.
     wasm_avg_uninitialized = work / "avg-wasm-uninitialized.wasm"
-    change(
+    change_occurrence(
         wasm,
         wasm_avg_uninitialized,
         bytes.fromhex("20002d0000"),
         bytes.fromhex("20002d0001"),
+        0,
     )
     failure, _ = verify(wasm_avg_uninitialized, wasm, "refuted")
     assert failure["diagnostic"]["obligation"] == "initialization"
@@ -829,7 +919,7 @@ def main():
     work.mkdir(parents=True, exist_ok=True)
     artifacts, linux = positive(tool, prover, node, work)
     negatives(tool, prover, node, work, artifacts, linux)
-    print("P3 Sub/Average ELF and Wasm proofs, independent audits, model tests, Wasm engine and mutations passed")
+    print("P3 Sub/Average/Paeth ELF and Wasm proofs, independent audits, model tests, Wasm engine and mutations passed")
     print("Linux ELF execution " + ("passed" if linux else "not_run"))
 
 

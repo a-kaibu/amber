@@ -18,6 +18,16 @@ pub enum Reg {
     N,
     C,
     R8,
+    R9,
+    R10,
+    R11,
+}
+
+#[derive(Debug, Copy, Clone, Eq, PartialEq)]
+pub enum CmovCondition {
+    Sign,
+    AboveEqual,
+    Nonzero,
 }
 
 #[derive(Debug, Copy, Clone, Eq, PartialEq)]
@@ -66,6 +76,16 @@ pub enum Op {
     StoreDisp(u8),
     AddByte,
     Add32(Reg, Reg),
+    Sub32(Reg, Reg),
+    Mov32(Reg, Reg),
+    Cmp32(Reg, Reg),
+    Test32(Reg),
+    Cmov32(CmovCondition, Reg, Reg),
+    LoadByte {
+        to: Reg,
+        base: Reg,
+        displacement: u8,
+    },
     And32Imm(Reg, u32),
     Neg32(Reg),
     Shr32(Reg, u8),
@@ -76,10 +96,18 @@ pub enum Op {
     Jump(bool, usize),
     NearJump(Branch, usize),
     VectorCompare,
-    VectorJump { below: bool, to: usize },
-    VectorLoad { bank: usize, base: Reg },
+    VectorJump {
+        below: bool,
+        to: usize,
+    },
+    VectorLoad {
+        bank: usize,
+        base: Reg,
+    },
     VectorStore,
-    VectorAdd { subtract: bool },
+    VectorAdd {
+        subtract: bool,
+    },
     VectorAdvance(Reg),
     Stream(&'static str),
     Call(usize),
@@ -139,6 +167,185 @@ const SSE2: &[(&str, &[u8], Op)] = &[
     ),
 ];
 
+const PAETH_INSTRUCTIONS: &[(&str, &[u8], Op)] = &[
+    (
+        "mov r8d, 0",
+        b"\x41\xb8\x00\x00\x00\x00",
+        Op::Imm(Reg::R8, 0),
+    ),
+    (
+        "mov r10d, 1",
+        b"\x41\xba\x01\x00\x00\x00",
+        Op::Imm(Reg::R10, 1),
+    ),
+    (
+        "movzx eax, byte [rdx+1]",
+        b"\x0f\xb6\x42\x01",
+        Op::LoadByte {
+            to: Reg::A,
+            base: Reg::N,
+            displacement: 1,
+        },
+    ),
+    (
+        "movzx eax, byte [rdx]",
+        b"\x0f\xb6\x02",
+        Op::LoadByte {
+            to: Reg::A,
+            base: Reg::N,
+            displacement: 0,
+        },
+    ),
+    (
+        "movzx eax, byte [rsi]",
+        b"\x0f\xb6\x06",
+        Op::LoadByte {
+            to: Reg::A,
+            base: Reg::S,
+            displacement: 0,
+        },
+    ),
+    (
+        "movzx r8d, byte [rdx]",
+        b"\x44\x0f\xb6\x02",
+        Op::LoadByte {
+            to: Reg::R8,
+            base: Reg::N,
+            displacement: 0,
+        },
+    ),
+    (
+        "movzx r8d, byte [rdx+1]",
+        b"\x44\x0f\xb6\x42\x01",
+        Op::LoadByte {
+            to: Reg::R8,
+            base: Reg::N,
+            displacement: 1,
+        },
+    ),
+    (
+        "movzx r9d, byte [rdx]",
+        b"\x44\x0f\xb6\x0a",
+        Op::LoadByte {
+            to: Reg::R9,
+            base: Reg::N,
+            displacement: 0,
+        },
+    ),
+    (
+        "movzx r10d, byte [rdi]",
+        b"\x44\x0f\xb6\x17",
+        Op::LoadByte {
+            to: Reg::R10,
+            base: Reg::D,
+            displacement: 0,
+        },
+    ),
+    (
+        "movzx r10d, byte [rsi]",
+        b"\x44\x0f\xb6\x16",
+        Op::LoadByte {
+            to: Reg::R10,
+            base: Reg::S,
+            displacement: 0,
+        },
+    ),
+    (
+        "movzx r11d, byte [rdi]",
+        b"\x44\x0f\xb6\x1f",
+        Op::LoadByte {
+            to: Reg::R11,
+            base: Reg::D,
+            displacement: 0,
+        },
+    ),
+    ("mov r9d, eax", b"\x41\x89\xc1", Op::Mov32(Reg::R9, Reg::A)),
+    (
+        "mov r9d, r11d",
+        b"\x45\x89\xd9",
+        Op::Mov32(Reg::R9, Reg::R11),
+    ),
+    (
+        "mov r8d, r10d",
+        b"\x45\x89\xd0",
+        Op::Mov32(Reg::R8, Reg::R10),
+    ),
+    ("mov eax, r9d", b"\x44\x89\xc8", Op::Mov32(Reg::A, Reg::R9)),
+    ("sub eax, r8d", b"\x44\x29\xc0", Op::Sub32(Reg::A, Reg::R8)),
+    (
+        "sub r11d, r8d",
+        b"\x45\x29\xc3",
+        Op::Sub32(Reg::R11, Reg::R8),
+    ),
+    (
+        "sub r10d, r9d",
+        b"\x45\x29\xca",
+        Op::Sub32(Reg::R10, Reg::R9),
+    ),
+    ("neg r9d", b"\x41\xf7\xd9", Op::Neg32(Reg::R9)),
+    ("neg r8d", b"\x41\xf7\xd8", Op::Neg32(Reg::R8)),
+    ("test eax, eax", b"\x85\xc0", Op::Test32(Reg::A)),
+    ("test r11d, r11d", b"\x45\x85\xdb", Op::Test32(Reg::R11)),
+    ("test r10d, r10d", b"\x45\x85\xd2", Op::Test32(Reg::R10)),
+    (
+        "cmovs eax, r9d",
+        b"\x41\x0f\x48\xc1",
+        Op::Cmov32(CmovCondition::Sign, Reg::A, Reg::R9),
+    ),
+    (
+        "cmovs r11d, r9d",
+        b"\x45\x0f\x48\xd9",
+        Op::Cmov32(CmovCondition::Sign, Reg::R11, Reg::R9),
+    ),
+    (
+        "cmovs r10d, r8d",
+        b"\x45\x0f\x48\xd0",
+        Op::Cmov32(CmovCondition::Sign, Reg::R10, Reg::R8),
+    ),
+    (
+        "cmp r10d, r11d",
+        b"\x45\x39\xda",
+        Op::Cmp32(Reg::R10, Reg::R11),
+    ),
+    (
+        "cmp r10d, eax",
+        b"\x41\x39\xc2",
+        Op::Cmp32(Reg::R10, Reg::A),
+    ),
+    (
+        "cmp r11d, eax",
+        b"\x41\x39\xc3",
+        Op::Cmp32(Reg::R11, Reg::A),
+    ),
+    (
+        "cmovae r9d, r8d",
+        b"\x45\x0f\x43\xc8",
+        Op::Cmov32(CmovCondition::AboveEqual, Reg::R9, Reg::R8),
+    ),
+    (
+        "cmovae r8d, r10d",
+        b"\x45\x0f\x43\xc2",
+        Op::Cmov32(CmovCondition::AboveEqual, Reg::R8, Reg::R10),
+    ),
+    (
+        "cmovae eax, r8d",
+        b"\x41\x0f\x43\xc0",
+        Op::Cmov32(CmovCondition::AboveEqual, Reg::A, Reg::R8),
+    ),
+    (
+        "cmovnz r9d, r10d",
+        b"\x45\x0f\x45\xca",
+        Op::Cmov32(CmovCondition::Nonzero, Reg::R9, Reg::R10),
+    ),
+    (
+        "add r10d, r8d",
+        b"\x45\x01\xc2",
+        Op::Add32(Reg::R10, Reg::R8),
+    ),
+    ("add r9d, r9d", b"\x45\x01\xc9", Op::Add32(Reg::R9, Reg::R9)),
+    ("add eax, r9d", b"\x44\x01\xc8", Op::Add32(Reg::A, Reg::R9)),
+];
+
 pub type Code = BTreeMap<usize, (Op, usize)>;
 
 fn target(next: usize, displacement: i64) -> Answer<usize> {
@@ -172,7 +379,7 @@ fn decode(bytes: &[u8], start: usize, end: usize, role: Role, sse2: bool) -> Ans
             [0x88, 0x07, ..] => (Op::Store, 2),
             [0x88, 0x47, displacement, ..]
                 if (role == Role::Crc32Span && (1..=3).contains(displacement))
-                    || (role == Role::AvgSpan && *displacement == 1) =>
+                    || (matches!(role, Role::AvgSpan | Role::PaethSpan) && *displacement == 1) =>
             {
                 (Op::StoreDisp(*displacement), 3)
             }
@@ -192,17 +399,21 @@ fn decode(bytes: &[u8], start: usize, end: usize, role: Role, sse2: bool) -> Ans
             [0xc1, 0xe8, shift, ..] if role == Role::Crc32Span => (Op::Shr32(Reg::A, *shift), 3),
             [0x31, 0xc8, ..] if role == Role::Crc32Span => (Op::Xor32(Reg::A, Reg::C), 2),
             [0xf7, 0xd0, ..] if role == Role::Crc32Span => (Op::Not32(Reg::A), 2),
-            [0x0f, opcode @ (0x84 | 0x85), a, b, c, d, ..] if role == Role::Crc32Span => (
-                Op::NearJump(
-                    if *opcode == 0x84 {
-                        Branch::Zero
-                    } else {
-                        Branch::Nonzero
-                    },
-                    target(at + 6, i32::from_le_bytes([*a, *b, *c, *d]) as i64)?,
-                ),
-                6,
-            ),
+            [0x0f, opcode @ (0x84 | 0x85), a, b, c, d, ..]
+                if matches!(role, Role::Crc32Span | Role::PaethSpan) =>
+            {
+                (
+                    Op::NearJump(
+                        if *opcode == 0x84 {
+                            Branch::Zero
+                        } else {
+                            Branch::Nonzero
+                        },
+                        target(at + 6, i32::from_le_bytes([*a, *b, *c, *d]) as i64)?,
+                    ),
+                    6,
+                )
+            }
             [0x51 | 0x52 | 0x56 | 0x57 | 0x59 | 0x5a | 0x5e | 0x5f, ..] => {
                 let reg = match b[0] & 7 {
                     1 => Reg::C,
@@ -245,6 +456,11 @@ fn decode(bytes: &[u8], start: usize, end: usize, role: Role, sse2: bool) -> Ans
                 },
                 2,
             ),
+            _ if role == Role::PaethSpan => PAETH_INSTRUCTIONS
+                .iter()
+                .find(|(_, prefix, _)| b.starts_with(prefix))
+                .map(|(_, prefix, op)| (op.clone(), prefix.len()))
+                .ok_or_else(|| format!("unsupported Paeth instruction at file byte {at}"))?,
             _ if sse2 && role == Role::UpSpan => SSE2
                 .iter()
                 .find(|(_, prefix, _)| b.starts_with(prefix))
@@ -314,6 +530,11 @@ impl Encoded<'_> {
 }
 
 fn instruction(text: &str, role: Role, sse2: bool) -> Answer<Encoded<'_>> {
+    if role == Role::PaethSpan
+        && let Some((_, encoding, _)) = PAETH_INSTRUCTIONS.iter().find(|(name, _, _)| text == *name)
+    {
+        return Ok(Encoded::Bytes(encoding.to_vec()));
+    }
     if sse2 && role == Role::UpSpan {
         if let Some((_, encoding, _)) = SSE2.iter().find(|(name, _, _)| text == *name) {
             return Ok(Encoded::Bytes(encoding.to_vec()));
@@ -325,7 +546,7 @@ fn instruction(text: &str, role: Role, sse2: bool) -> Answer<Encoded<'_>> {
             return Ok(Encoded::Jump(0xeb, label));
         }
     }
-    if role == Role::Crc32Span {
+    if matches!(role, Role::Crc32Span | Role::PaethSpan) {
         if let Some(label) = text.strip_prefix("jz near ") {
             return Ok(Encoded::NearJump(Branch::Zero, label));
         }
@@ -370,7 +591,9 @@ fn instruction(text: &str, role: Role, sse2: bool) -> Answer<Encoded<'_>> {
         "shr eax, 1" if matches!(role, Role::Crc32Span | Role::AvgSpan) => &[0xd1, 0xe8],
         "xor eax, ecx" if role == Role::Crc32Span => &[0x31, 0xc8],
         "not eax" if role == Role::Crc32Span => &[0xf7, 0xd0],
-        "mov byte [rdi+1], al" if matches!(role, Role::Crc32Span | Role::AvgSpan) => {
+        "mov byte [rdi+1], al"
+            if matches!(role, Role::Crc32Span | Role::AvgSpan | Role::PaethSpan) =>
+        {
             &[0x88, 0x47, 0x01]
         }
         "mov byte [rdi+2], al" if role == Role::Crc32Span => &[0x88, 0x47, 0x02],

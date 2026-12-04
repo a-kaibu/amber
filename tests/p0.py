@@ -30,8 +30,8 @@ def execute(command, expected=0, timeout=20, env=ENV):
     return outcome.stdout
 
 
-def cli(tool, *arguments, code=0):
-    return json.loads(execute([tool, *arguments], expected=code))
+def cli(tool, *arguments, code=0, timeout=20):
+    return json.loads(execute([tool, *arguments], expected=code, timeout=timeout))
 
 
 def sidecar(file, suffix):

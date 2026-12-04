@@ -3,7 +3,7 @@ import { readFileSync } from "node:fs";
 const [file, corpus] = process.argv.slice(2);
 const { cases } = JSON.parse(readFileSync(corpus, "utf8"));
 const instance = await WebAssembly.instantiate(readFileSync(file), {});
-const { add, copy, memory, sub_span, sub4_span, avg_span, crc32_span, up_span, up_commit } = instance.instance.exports;
+const { add, copy, memory, sub_span, sub4_span, avg_span, paeth_span, crc32_span, up_span, up_commit } = instance.instance.exports;
 const result = [];
 for (const c of cases) {
   if (c.input === "add") {
@@ -16,6 +16,7 @@ for (const c of cases) {
   const isSub4 = c.input === "sub4";
   const isCrc32 = c.input === "crc32";
   const isAvg = c.input === "avg";
+  const isPaeth = c.input === "paeth";
   const isSub = c.input === "sub" || isSub4;
   const source = isUp ? c.filtered : c.source;
   function initialize(address, values) {
@@ -27,7 +28,7 @@ for (const c of cases) {
   }
   initialize(c.src, source);
   initialize(c.dst, c.prior_output);
-  if (isUp || isAvg) initialize(c.prev, c.previous);
+  if (isUp || isAvg || isPaeth) initialize(c.prev, c.previous);
   const expectedMemory = mem.slice();
   let prefix;
   if (isUp) {
@@ -51,6 +52,19 @@ for (const c of cases) {
       left = (byte + Math.floor((left + c.previous[index]) / 2)) & 255;
       return left;
     });
+  } else if (isPaeth) {
+    let left = 0;
+    prefix = source.slice(0, c.len).map((byte, index) => {
+      const b = c.previous[index];
+      const cc = index === 0 ? 0 : c.previous[index - 1];
+      const a = index === 0 ? 0 : left;
+      const pa = Math.abs(b - cc);
+      const pb = Math.abs(a - cc);
+      const pc = Math.abs(a + b - 2 * cc);
+      const predictor = pa <= pb && pa <= pc ? a : (pb <= pc ? b : cc);
+      left = (byte + predictor) & 255;
+      return left;
+    });
   } else if (isCrc32) {
     let crc = 0xffffffff;
     for (const byte of source.slice(0, c.len)) {
@@ -70,9 +84,9 @@ for (const c of cases) {
     const fn = c.commit ? up_commit : up_span;
     fn(c.dst, c.src, c.prev, c.len);
     if (c.len === 0) fn(-1, -1, -1, 0);
-  } else if (isSub || isAvg) {
-    const fn = isSub4 ? sub4_span : (isAvg ? avg_span : sub_span);
-    if (isAvg) {
+  } else if (isSub || isAvg || isPaeth) {
+    const fn = isSub4 ? sub4_span : (isAvg ? avg_span : (isPaeth ? paeth_span : sub_span));
+    if (isAvg || isPaeth) {
       fn(c.dst, c.src, c.prev, c.len);
       if (c.len === 0) fn(-1, -1, -1, 0);
     } else {

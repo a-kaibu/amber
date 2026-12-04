@@ -17,6 +17,8 @@ python3 tests/p1_parts.py --simd --tool "$D/amber-machine" --prover "$D/amber-pr
 python3 tests/p1_stream.py --workspace --simd --tool "$D/amber-machine" --prover "$D/amber-prover" --node "$(command -v node)" --out "$O/p2"
 python3 tests/workspace_runner.py --regressions --tool "$D/amber-machine" --prover "$D/amber-prover" --node "$(command -v node)" --out "$O/p2"
 python3 tests/p2_ffi.py --workspace --release --tool "$D/amber-machine" --prover "$D/amber-prover" --cxx "$(command -v g++)" --go "$(command -v go)" --out "$O/p2"
+python3 tests/p3_sub.py --tool "$D/amber-machine" --prover "$D/amber-prover" --node "$(command -v node)" --out "$O/p3-sub"
+python3 tests/wasi_stdout.py --tool "$D/amber-machine" --prover "$D/amber-prover" --node "$(command -v node)" --out "$O/wasi-stdout"
 python3 tests/attestation.py --tool "$D/amber-machine" --prover "$D/amber-prover" --out "$O/attestation"
 ```
 
@@ -32,6 +34,8 @@ python3 tests/attestation.py --tool "$D/amber-machine" --prover "$D/amber-prover
 | P1 wasm32-core | `b71c56b27c7cd95ef55bb6a993fc5165012cde8280869a8d3c0d7fecf93b2328` | `component` | 8538 | 797 ケース一致 | — | 成功 |
 | P2 x86-64-linux | `dbdf3556f9ac806090b90b5f1de201c2f2994ee5daf1e7de89e207750f29cbe1` | `component` | 9684 | 797 ケース一致 | — | 成功 |
 | P2 wasm32-core | `b71c56b27c7cd95ef55bb6a993fc5165012cde8280869a8d3c0d7fecf93b2328` | `component` | 8538 | 797 ケース一致 | — | 成功 |
+| P3 x86-64-linux | `0ef0d6fba317895cf8c2382f806ddd3c449dda1b26625bb81b6da4ca4d36883f` | `component` | 19810 | 78 ケース一致 | — | 監査済み |
+| P3 wasm32-core | `942013da5c24b52920ac2333b6a09669e8c002c39847c24e7261a8e5f1b43a1c` | `component` | 19809 | 78 ケース一致 | — | 監査済み |
 | P2 libamber_up.so | `b4b33597562d0a8b5ee946ac1f8495c6c44156008ea550fda89a2266f5c09c62` | `component` | 9683 | 監査済み | C++・Go・Python と guard page 付きネイティブ実行器 | 成功 |
 | P2 libamber_up.a | `43b4d914091dfb5a1622a6ca0fab824fdd573a72cf8c6623e2e3a881fd8f824e` | `component` | 9683 | 監査済み | 静的ホストにリンク | 成功 |
 | P2 static-client | `cea3327cd8399025ea01fa74174ef8a51d5118dd930e3a4800a5b75c889b595a` | `component` | 9683 | 監査済み | 外部リンク後の C++ ホスト | 成功 |
@@ -90,6 +94,6 @@ SSE2 の効果は16バイト未満では現れない。復元ループだけを�
 
 ## 方針と限界
 
-検証の信頼基盤は、対象の復号と型検査、領域・ABI・ロード条件、状態表現、記号演算、状態遷移とランクの規則、証拠検査器。検査器は最終バイト列から義務を再構築する。P0 の代数証拠、CRC の GF(2) 証拠、PNG Average bpp=1 の限定非線形 bitvector DAG 証拠と Up の専用状態遷移証拠を採用し、一般の SMT/LRAT には依存しない。証拠 v9 / proof v9 では、繰り返し出る非線形DAGを proof と外部生成器 request/response の最上位 `bitvectors` 表へ first-use order で一意に置き、等式stepと compact request は数値参照だけを持つ。重複・未使用・順序変更・範囲外参照・非正準DAGを拒否し、checker は参照を唯一の正準DAGへ解決したうえで、artifact から再構築した actual/expected の両方との構造一致だけを受け入れる。構造一致は一方向に健全だが incomplete であり、意味的同値 oracle はない。現在の P3 proof は native 8,645,036 バイト、Wasm 8,644,797 バイト（v8 ではそれぞれ 12,056,287 / 12,056,048 バイト）、外部 request は native 8,234,465 バイト、Wasm 8,234,315 バイト（同 11,645,657 / 11,645,507 バイト）で、16 MiB 上限を大きく下回る。反例入力形状は変わらず replay schema は v5 のままである。証拠と試験記録の結び付きは digest を照合する。加えて、証拠・反例記録・実行/FFI/ワークスペース試験記録は Ed25519 の発行者署名と用途別役割を検査できる。署名検証に使う公開鍵集合は信頼入力であり、既定では署名は任意だが署名付き記録には `--trust` が必要で、契約セットの `require_attestation` を有効にした場合はすべての対応記録に信頼済み署名が必須になる。
+検証の信頼基盤は、対象の復号と型検査、領域・ABI・ロード条件、状態表現、記号演算、状態遷移とランクの規則、証拠検査器。検査器は最終バイト列から義務を再構築する。P0 の代数証拠、CRC の GF(2) 証拠、PNG Average bpp=1 と PNG Paeth bpp=1 の限定非線形 bitvector DAG 証拠と Up の専用状態遷移証拠を採用し、一般の SMT/LRAT には依存しない。証拠 v10 / proof v10 では、繰り返し出る非線形DAGを proof と外部生成器 request/response の最上位 `bitvectors` 表へ first-use order で一意に置き、等式stepと compact request は数値参照だけを持つ。重複・未使用・順序変更・範囲外参照・非正準DAGを拒否し、checker は参照を唯一の正準DAGへ解決したうえで、artifact から再構築した actual/expected の両方との構造一致だけを受け入れる。構造一致は一方向に健全だが incomplete であり、意味的同値 oracle はない。Paeth を含む現在の P3 proof は native 9,985,219 バイト、Wasm 9,989,141 バイト（v8 ではそれぞれ 12,056,287 / 12,056,048 バイト）、外部 request も proof と同じ共有表を使い 16 MiB 上限を下回る。反例入力形状は変わらず replay schema は v5 のままである。証拠と試験記録の結び付きは digest を照合する。加えて、証拠・反例記録・実行/FFI/ワークスペース試験記録は Ed25519 の発行者署名と用途別役割を検査できる。署名検証に使う公開鍵集合は信頼入力であり、既定では署名は任意だが署名付き記録には `--trust` が必要で、契約セットの `require_attestation` を有効にした場合はすべての対応記録に信頼済み署名が必須になる。
 
-対応命令と未対応範囲は [ISA.md](ISA.md) を参照。WASI は README の固定 stdout 要求だけに限定され、一般の Preview1、Component Model、完全な PNG（Paeth、複数フィルター連結、一般の chunk 境界、bpp>1 Average を含む）、別の ISA、汎用の外部リンカー再配置、ネットワーク取得は指示書の後続範囲。限定 PNG へ進むには、各 chunk の境界と CRC、展開処理、他フィルターの契約を追加し、領域・状態を実際の部品呼出しへ接続する。別 ISA には命令意味と ABI と成果物ローダーが必要。証明サイズとプロセス間転送量は v9 の共有DAG表で大きく削減したが、Paeth 等の追加やより大きなモデルでは引き続き規模の制約になる。
+対応命令と未対応範囲は [ISA.md](ISA.md) を参照。WASI は README の固定 stdout 要求だけに限定され、一般の Preview1、Component Model、完全な PNG（複数フィルター連結、一般の chunk 境界、bpp>1 Average/Paeth を含む）、別の ISA、汎用の外部リンカー再配置、ネットワーク取得は指示書の後続範囲。限定 PNG へ進むには、各 chunk の境界と CRC、展開処理、他フィルターの契約を追加し、領域・状態を実際の部品呼出しへ接続する。別 ISA には命令意味と ABI と成果物ローダーが必要。証明サイズとプロセス間転送量は v10 の共有DAG表で大きく削減したが、より広いフィルター条件やより大きなモデルでは引き続き規模の制約になる。

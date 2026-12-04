@@ -389,15 +389,17 @@ impl BitWord {
 }
 
 /// Maximum number of nodes in one admitted nonlinear bitvector DAG. The
-/// deepest PNG Average byte at the fixed cap needs nine nodes per additional
-/// row byte in the shared recurrence (574 nodes at byte 63); the bound leaves
-/// only limited mutation room while keeping untrusted evidence finite.
-pub const BV_MAX_NODES: usize = 640;
+/// deepest PNG Paeth byte at the fixed cap is below two thousand nodes in the
+/// shared recurrence; the bound leaves only limited mutation room while
+/// keeping untrusted evidence finite.
+pub const BV_MAX_NODES: usize = 2048;
 
 /// Node of the deliberately small nonlinear bitvector fragment used for PNG
-/// Average. Numeric opcodes in the wire representation are:
+/// Average and Paeth. Numeric opcodes in the wire representation are:
 /// 0=const8, 1=const32, 2=atom8, 3=zero-extend 8→32, 4=wrapping add32,
-/// 5=logical shift-right by one in width 32, and 6=truncate 32→8.
+/// 5=logical shift-right by one in width 32, 6=truncate 32→8,
+/// 7=wrapping sub32, 8=unsigned-less-than32 as 0/1, 9=unsigned-less-or-equal32
+/// as 0/1, and 10=select32(condition,then,else).
 /// Operand indexes always point backwards, so the node vector is a topological
 /// DAG whose final node is the root. This is not a general bitvector solver:
 /// equality of these expressions is exactly structural equality after the
@@ -411,13 +413,24 @@ enum BvNode {
     Add32(usize, usize),
     Shr32One(usize),
     Trunc8(usize),
+    Sub32(usize, usize),
+    Ult32(usize, usize),
+    Ule32(usize, usize),
+    Select32(usize, usize, usize),
 }
 
 impl BvNode {
     fn width(self) -> u8 {
         match self {
             Self::Const8(_) | Self::Atom8(_) | Self::Trunc8(_) => 8,
-            Self::Const32(_) | Self::Zext32(_) | Self::Add32(..) | Self::Shr32One(_) => 32,
+            Self::Const32(_)
+            | Self::Zext32(_)
+            | Self::Add32(..)
+            | Self::Shr32One(_)
+            | Self::Sub32(..)
+            | Self::Ult32(..)
+            | Self::Ule32(..)
+            | Self::Select32(..) => 32,
         }
     }
 
@@ -427,7 +440,9 @@ impl BvNode {
             Self::Zext32(operand) | Self::Shr32One(operand) | Self::Trunc8(operand) => {
                 vec![operand]
             }
-            Self::Add32(left, right) => vec![left, right],
+            Self::Add32(left, right) | Self::Sub32(left, right) => vec![left, right],
+            Self::Ult32(left, right) | Self::Ule32(left, right) => vec![left, right],
+            Self::Select32(condition, then, otherwise) => vec![condition, then, otherwise],
         }
     }
 
@@ -437,6 +452,12 @@ impl BvNode {
             Self::Add32(left, right) => Self::Add32(map[left], map[right]),
             Self::Shr32One(operand) => Self::Shr32One(map[operand]),
             Self::Trunc8(operand) => Self::Trunc8(map[operand]),
+            Self::Sub32(left, right) => Self::Sub32(map[left], map[right]),
+            Self::Ult32(left, right) => Self::Ult32(map[left], map[right]),
+            Self::Ule32(left, right) => Self::Ule32(map[left], map[right]),
+            Self::Select32(condition, then, otherwise) => {
+                Self::Select32(map[condition], map[then], map[otherwise])
+            }
             leaf => leaf,
         }
     }
@@ -450,6 +471,10 @@ impl BvNode {
             Self::Add32(..) => 4,
             Self::Shr32One(_) => 5,
             Self::Trunc8(_) => 6,
+            Self::Sub32(..) => 7,
+            Self::Ult32(..) => 8,
+            Self::Ule32(..) => 9,
+            Self::Select32(..) => 10,
         }
     }
 
@@ -470,6 +495,12 @@ impl BvNode {
             Self::Add32(left, right) => vec![4, left as u64, right as u64],
             Self::Shr32One(operand) => vec![5, operand as u64],
             Self::Trunc8(operand) => vec![6, operand as u64],
+            Self::Sub32(left, right) => vec![7, left as u64, right as u64],
+            Self::Ult32(left, right) => vec![8, left as u64, right as u64],
+            Self::Ule32(left, right) => vec![9, left as u64, right as u64],
+            Self::Select32(condition, then, otherwise) => {
+                vec![10, condition as u64, then as u64, otherwise as u64]
+            }
         }
     }
 
@@ -500,6 +531,10 @@ impl BvNode {
             [4, _, _] => Ok(Self::Add32(index(1)?, index(2)?)),
             [5, _] => Ok(Self::Shr32One(index(1)?)),
             [6, _] => Ok(Self::Trunc8(index(1)?)),
+            [7, _, _] => Ok(Self::Sub32(index(1)?, index(2)?)),
+            [8, _, _] => Ok(Self::Ult32(index(1)?, index(2)?)),
+            [9, _, _] => Ok(Self::Ule32(index(1)?, index(2)?)),
+            [10, _, _, _] => Ok(Self::Select32(index(1)?, index(2)?, index(3)?)),
             _ => Err("unknown or malformed nonlinear bitvector node".into()),
         }
     }
@@ -519,24 +554,48 @@ fn cmp_subtree(
     right_nodes: &[BvNode],
     right: usize,
 ) -> Ordering {
-    if std::ptr::eq(left_nodes, right_nodes) && left == right {
-        return Ordering::Equal;
-    }
-    let a = left_nodes[left];
-    let b = right_nodes[right];
-    a.rank().cmp(&b.rank()).then_with(|| match (a, b) {
-        (BvNode::Const8(x), BvNode::Const8(y)) => x.cmp(&y),
-        (BvNode::Const32(x), BvNode::Const32(y)) => x.cmp(&y),
-        (BvNode::Atom8(x), BvNode::Atom8(y)) => x.cmp(&y),
-        (BvNode::Zext32(x), BvNode::Zext32(y))
-        | (BvNode::Shr32One(x), BvNode::Shr32One(y))
-        | (BvNode::Trunc8(x), BvNode::Trunc8(y)) => cmp_subtree(left_nodes, x, right_nodes, y),
-        (BvNode::Add32(al, ar), BvNode::Add32(bl, br)) => {
-            cmp_subtree(left_nodes, al, right_nodes, bl)
-                .then_with(|| cmp_subtree(left_nodes, ar, right_nodes, br))
+    fn compare(
+        left_nodes: &[BvNode],
+        left: usize,
+        right_nodes: &[BvNode],
+        right: usize,
+        cache: &mut HashMap<(usize, usize), Ordering>,
+    ) -> Ordering {
+        if std::ptr::eq(left_nodes, right_nodes) && left == right {
+            return Ordering::Equal;
         }
-        _ => unreachable!("equal node ranks have equal node kinds"),
-    })
+        if let Some(ordering) = cache.get(&(left, right)) {
+            return *ordering;
+        }
+        let a = left_nodes[left];
+        let b = right_nodes[right];
+        let ordering = a.rank().cmp(&b.rank()).then_with(|| match (a, b) {
+            (BvNode::Const8(x), BvNode::Const8(y)) => x.cmp(&y),
+            (BvNode::Const32(x), BvNode::Const32(y)) => x.cmp(&y),
+            (BvNode::Atom8(x), BvNode::Atom8(y)) => x.cmp(&y),
+            (BvNode::Zext32(x), BvNode::Zext32(y))
+            | (BvNode::Shr32One(x), BvNode::Shr32One(y))
+            | (BvNode::Trunc8(x), BvNode::Trunc8(y)) => {
+                compare(left_nodes, x, right_nodes, y, cache)
+            }
+            (BvNode::Add32(al, ar), BvNode::Add32(bl, br))
+            | (BvNode::Sub32(al, ar), BvNode::Sub32(bl, br))
+            | (BvNode::Ult32(al, ar), BvNode::Ult32(bl, br))
+            | (BvNode::Ule32(al, ar), BvNode::Ule32(bl, br)) => {
+                compare(left_nodes, al, right_nodes, bl, cache)
+                    .then_with(|| compare(left_nodes, ar, right_nodes, br, cache))
+            }
+            (BvNode::Select32(ac, at, ae), BvNode::Select32(bc, bt, be)) => {
+                compare(left_nodes, ac, right_nodes, bc, cache)
+                    .then_with(|| compare(left_nodes, at, right_nodes, bt, cache))
+                    .then_with(|| compare(left_nodes, ae, right_nodes, be, cache))
+            }
+            _ => unreachable!("equal node ranks have equal node kinds"),
+        });
+        cache.insert((left, right), ordering);
+        ordering
+    }
+    compare(left_nodes, left, right_nodes, right, &mut HashMap::new())
 }
 
 /// Width-tagged nonlinear bitvector DAG. The fragment is intentionally small:
@@ -655,6 +714,46 @@ impl Bv {
                     }
                     if matches!(self.nodes[operand], BvNode::Const32(_) | BvNode::Zext32(_)) {
                         return Err("noncanonical truncation".into());
+                    }
+                }
+                BvNode::Sub32(left, right) => {
+                    if self.nodes[left].width() != 32 || self.nodes[right].width() != 32 {
+                        return Err("sub32 operand width mismatch".into());
+                    }
+                    if left == right
+                        || matches!(self.nodes[right], BvNode::Const32(0))
+                        || (matches!(self.nodes[left], BvNode::Const32(_))
+                            && matches!(self.nodes[right], BvNode::Const32(_)))
+                    {
+                        return Err("noncanonical constant or canceling sub32".into());
+                    }
+                }
+                BvNode::Ult32(left, right) | BvNode::Ule32(left, right) => {
+                    if self.nodes[left].width() != 32 || self.nodes[right].width() != 32 {
+                        return Err("unsigned comparison operand width mismatch".into());
+                    }
+                    if left == right
+                        || (matches!(self.nodes[left], BvNode::Const32(_))
+                            && matches!(self.nodes[right], BvNode::Const32(_)))
+                    {
+                        return Err("noncanonical constant or reflexive unsigned comparison".into());
+                    }
+                }
+                BvNode::Select32(condition, then, otherwise) => {
+                    if self.nodes[condition].width() != 32
+                        || self.nodes[then].width() != 32
+                        || self.nodes[otherwise].width() != 32
+                    {
+                        return Err("select32 operand width mismatch".into());
+                    }
+                    if then == otherwise || matches!(self.nodes[condition], BvNode::Const32(_)) {
+                        return Err("noncanonical select32".into());
+                    }
+                    if matches!(self.nodes[then], BvNode::Const32(1))
+                        && matches!(self.nodes[otherwise], BvNode::Const32(0))
+                        && Self::zero_one_node(&self.nodes, condition)
+                    {
+                        return Err("noncanonical boolean materialization select32".into());
                     }
                 }
                 BvNode::Const8(_) | BvNode::Const32(_) => {}
@@ -825,6 +924,142 @@ impl Bv {
         Ok(Self { nodes })
     }
 
+    fn binary32(left: &Self, right: &Self, make: impl FnOnce(usize, usize) -> BvNode) -> Self {
+        let mut nodes = Vec::new();
+        let mut interned = HashMap::new();
+        let a = Self::import(left, &mut nodes, &mut interned);
+        let b = Self::import(right, &mut nodes, &mut interned);
+        Self::intern(&mut nodes, &mut interned, make(a, b));
+        Self { nodes }
+    }
+
+    /// Wrapping subtraction modulo 2^32. Operand order is significant.
+    pub fn sub32(left: &Self, right: &Self) -> Result<Self, &'static str> {
+        if left.width() != 32 || right.width() != 32 {
+            return Err("sub32 requires width-32 bitvectors");
+        }
+        if let (Some(a), Some(b)) = (left.constant_value(), right.constant_value()) {
+            return Ok(Self::const32((a as u32).wrapping_sub(b as u32)));
+        }
+        if right.constant_value() == Some(0) {
+            return Ok(left.clone());
+        }
+        if left == right {
+            return Ok(Self::const32(0));
+        }
+        Ok(Self::binary32(left, right, BvNode::Sub32))
+    }
+
+    fn comparison32(left: &Self, right: &Self, strict: bool) -> Result<Self, &'static str> {
+        if left.width() != 32 || right.width() != 32 {
+            return Err("unsigned comparison requires width-32 bitvectors");
+        }
+        if let (Some(a), Some(b)) = (left.constant_value(), right.constant_value()) {
+            let value = if strict { a < b } else { a <= b };
+            return Ok(Self::const32(u32::from(value)));
+        }
+        if left == right {
+            return Ok(Self::const32(u32::from(!strict)));
+        }
+        Ok(Self::binary32(
+            left,
+            right,
+            if strict { BvNode::Ult32 } else { BvNode::Ule32 },
+        ))
+    }
+
+    /// Unsigned `left < right`, represented numerically as width-32 zero or one.
+    pub fn ult32(left: &Self, right: &Self) -> Result<Self, &'static str> {
+        Self::comparison32(left, right, true)
+    }
+
+    /// Unsigned `left <= right`, represented numerically as width-32 zero or one.
+    pub fn ule32(left: &Self, right: &Self) -> Result<Self, &'static str> {
+        Self::comparison32(left, right, false)
+    }
+
+    fn zero_one_node(nodes: &[BvNode], root: usize) -> bool {
+        // Nodes are topologically ordered, so a single linear pass avoids the
+        // exponential retraversal that a naive recursive predicate has on the
+        // deeply shared Paeth recurrence.
+        let mut known = vec![false; nodes.len()];
+        for (at, node) in nodes.iter().copied().enumerate() {
+            known[at] = match node {
+                BvNode::Const32(value) => value <= 1,
+                BvNode::Ult32(..) | BvNode::Ule32(..) => true,
+                BvNode::Select32(_, then, otherwise) => known[then] && known[otherwise],
+                _ => false,
+            };
+        }
+        known[root]
+    }
+
+    /// Whether every concrete value of this width-32 expression is zero or one.
+    /// This is a conservative structural range fact, not a general solver.
+    pub fn is_zero_one(&self) -> bool {
+        self.width() == 32 && Self::zero_one_node(&self.nodes, self.nodes.len() - 1)
+    }
+
+    /// Dataflow choice: `then` when the width-32 condition is nonzero,
+    /// otherwise `otherwise`. A comparison materialized as select(cond,1,0)
+    /// is canonically the comparison itself; this is exact because comparisons
+    /// are already numeric zero/one values.
+    pub fn select32(condition: &Self, then: &Self, otherwise: &Self) -> Result<Self, &'static str> {
+        if condition.width() != 32 || then.width() != 32 || otherwise.width() != 32 {
+            return Err("select32 requires width-32 bitvectors");
+        }
+        if let Some(value) = condition.constant_value() {
+            return Ok(if value != 0 {
+                then.clone()
+            } else {
+                otherwise.clone()
+            });
+        }
+        if then == otherwise {
+            return Ok(then.clone());
+        }
+        if then.constant_value() == Some(1)
+            && otherwise.constant_value() == Some(0)
+            && condition.is_zero_one()
+        {
+            return Ok(condition.clone());
+        }
+        let mut nodes = Vec::new();
+        let mut interned = HashMap::new();
+        let c = Self::import(condition, &mut nodes, &mut interned);
+        let t = Self::import(then, &mut nodes, &mut interned);
+        let e = Self::import(otherwise, &mut nodes, &mut interned);
+        if t == e {
+            return Ok(then.clone());
+        }
+        Self::intern(&mut nodes, &mut interned, BvNode::Select32(c, t, e));
+        Ok(Self { nodes })
+    }
+
+    /// Unsigned sign-bit test `0x8000_0000 <= value`, exact for every u32.
+    pub fn signbit32(&self) -> Result<Self, &'static str> {
+        Self::ule32(&Self::const32(0x8000_0000), self)
+    }
+
+    /// Nonzero test. A known zero/one expression is already its own nonzero
+    /// condition; otherwise zero is unsigned-less-than every nonzero u32.
+    pub fn nonzero32(&self) -> Result<Self, &'static str> {
+        if self.is_zero_one() {
+            return Ok(self.clone());
+        }
+        Self::ult32(&Self::const32(0), self)
+    }
+
+    /// Absolute difference of width-32 inputs using only wrapping subtraction,
+    /// the sign bit of the forward difference, and dataflow selection. The
+    /// Paeth use site proves the no-overflow input ranges by construction;
+    /// the node semantics themselves remain exact total u32 semantics.
+    fn absdiff32(left: &Self, right: &Self) -> Result<Self, &'static str> {
+        let forward = Self::sub32(left, right)?;
+        let backward = Self::sub32(&Self::const32(0), &forward)?;
+        Self::select32(&forward.signbit32()?, &backward, &forward)
+    }
+
     /// One logical right shift in width 32. Multi-bit constant shifts are
     /// unfolded into this exact node so the admitted nonlinear primitive stays
     /// narrow.
@@ -882,6 +1117,22 @@ impl Bv {
                 }
                 BvNode::Shr32One(operand) => u64::from((values[operand] as u32) >> 1),
                 BvNode::Trunc8(operand) => values[operand] & 0xff,
+                BvNode::Sub32(left, right) => {
+                    u64::from((values[left] as u32).wrapping_sub(values[right] as u32))
+                }
+                BvNode::Ult32(left, right) => {
+                    u64::from((values[left] as u32) < (values[right] as u32))
+                }
+                BvNode::Ule32(left, right) => {
+                    u64::from((values[left] as u32) <= (values[right] as u32))
+                }
+                BvNode::Select32(condition, then, otherwise) => {
+                    values[if values[condition] != 0 {
+                        then
+                    } else {
+                        otherwise
+                    }]
+                }
             };
             values.push(value);
         }
@@ -898,9 +1149,10 @@ impl Bv {
 /// is the only modulo-256 step.
 pub fn png_average_output(index: usize) -> Bv {
     assert!(index < CAP, "PNG Average index outside the 64-byte model");
-    fn build(index: usize) -> Bv {
+    fn build_all() -> Vec<Bv> {
+        let mut outputs = Vec::with_capacity(CAP);
         let mut left = Bv::const8(0);
-        for at in 0..=index {
+        for at in 0..CAP {
             let previous = Bv::atom8(Region::Previous, at)
                 .zext32()
                 .expect("previous-row atom has width 8");
@@ -920,14 +1172,71 @@ pub fn png_average_output(index: usize) -> Bv {
                 .expect("both Average operands have width 32")
                 .trunc8()
                 .expect("Average sum has width 32");
+            outputs.push(left.clone());
         }
-        left
+        outputs
     }
     // Every length shares the same per-index mathematical obligations. Cache
     // those canonical DAGs rather than rebuilding the same nonlinear recurrences
     // for all 65 lengths in each verification, audit, and counterexample replay.
     static OUTPUTS: OnceLock<Vec<Bv>> = OnceLock::new();
-    OUTPUTS.get_or_init(|| (0..CAP).map(build).collect())[index].clone()
+    OUTPUTS.get_or_init(build_all)[index].clone()
+}
+
+/// Canonical nonlinear expression for byte `index` of PNG Paeth bpp=1
+/// reconstruction with the actual previous row. At the row edge `a=c=0`, so
+/// the Paeth predictor is exactly `b`; that finite boundary case is simplified
+/// before structural representation. Every later byte uses the complete
+/// three-way predictor in dataflow form. The sign-bit absolute-difference idiom
+/// is exact here because every compared minuend/subtrahend is either a
+/// zero-extended byte or the sum of two zero-extended bytes, hence at most 510.
+pub fn png_paeth_output(index: usize) -> Bv {
+    assert!(index < CAP, "PNG Paeth index outside the 64-byte model");
+    fn zext_atom(region: Region, index: usize) -> Bv {
+        Bv::atom8(region, index)
+            .zext32()
+            .expect("memory atom has width 8")
+    }
+    fn build_all() -> Vec<Bv> {
+        let mut outputs = Vec::with_capacity(CAP);
+        let mut left = Bv::const8(0);
+        for at in 0..CAP {
+            let input = zext_atom(Region::Input, at);
+            if at == 0 {
+                left = Bv::add32(&input, &zext_atom(Region::Previous, 0))
+                    .expect("edge Paeth operands have width 32")
+                    .trunc8()
+                    .expect("edge Paeth sum has width 32");
+                outputs.push(left.clone());
+                continue;
+            }
+            let a = left.zext32().expect("prior Paeth output has width 8");
+            let b = zext_atom(Region::Previous, at);
+            let c = zext_atom(Region::Previous, at - 1);
+            let pa = Bv::absdiff32(&b, &c).expect("Paeth pa operands have width 32");
+            let pb = Bv::absdiff32(&a, &c).expect("Paeth pb operands have width 32");
+            let both = Bv::add32(&a, &b).expect("Paeth sum operands have width 32");
+            let twice_c = Bv::add32(&c, &c).expect("Paeth doubled operands have width 32");
+            let pc = Bv::absdiff32(&both, &twice_c).expect("Paeth pc operands have width 32");
+            let pa_le_pb = Bv::ule32(&pa, &pb).expect("Paeth comparisons have width 32");
+            let pa_le_pc = Bv::ule32(&pa, &pc).expect("Paeth comparisons have width 32");
+            let pb_le_pc = Bv::ule32(&pb, &pc).expect("Paeth comparisons have width 32");
+            let choose_a = Bv::select32(&pa_le_pb, &pa_le_pc, &Bv::const32(0))
+                .expect("Paeth select operands have width 32");
+            let b_or_c =
+                Bv::select32(&pb_le_pc, &b, &c).expect("Paeth select operands have width 32");
+            let predictor =
+                Bv::select32(&choose_a, &a, &b_or_c).expect("Paeth select operands have width 32");
+            left = Bv::add32(&input, &predictor)
+                .expect("Paeth output operands have width 32")
+                .trunc8()
+                .expect("Paeth output sum has width 32");
+            outputs.push(left.clone());
+        }
+        outputs
+    }
+    static OUTPUTS: OnceLock<Vec<Bv>> = OnceLock::new();
+    OUTPUTS.get_or_init(build_all)[index].clone()
 }
 
 /// Structural GF(2) obligation for the PNG/IEEE reflected CRC32 of the first
@@ -1099,6 +1408,59 @@ mod tests {
                 .eval(&padded, &empty, &empty)
                 .expect("input atoms are in range")
         })
+    }
+
+    #[test]
+    fn png_paeth_bitvectors_evaluate_recurrence_ties_and_boundary() {
+        for index in [0, 1, 2, 8, 32, 63] {
+            let expression = png_paeth_output(index);
+            let encoded = serde_json::to_vec(&expression).unwrap();
+            let decoded: Bv = serde_json::from_slice(&encoded).unwrap();
+            assert_eq!(decoded, expression);
+        }
+        assert_eq!(png_paeth_output(0).node_count(), 6);
+        assert_eq!(png_paeth_output(1).node_count(), 35);
+        assert_eq!(png_paeth_output(2).node_count(), 62);
+        assert_eq!(png_paeth_output(63).node_count(), 1709);
+
+        // This fixed row exercises all three branches after the boundary:
+        // byte 1 chooses left, byte 2 chooses up, and byte 3 chooses upper-left.
+        let input = [100, 157, 216, 0];
+        let previous = [0, 1, 100, 140];
+        let expected: [u8; 4] = [100, 1, 60, 100];
+        let empty = [0; CAP];
+        for (index, byte) in expected.into_iter().enumerate() {
+            assert_eq!(
+                png_paeth_output(index).eval(&input, &previous, &empty),
+                Some(u64::from(byte))
+            );
+        }
+
+        let input: Vec<u8> = (0..CAP).map(|at| (at * 73 + 19) as u8).collect();
+        let previous: Vec<u8> = (0..CAP).map(|at| (at * 41 + 237) as u8).collect();
+        for index in [0, 1, 2, 8, 63] {
+            let mut left = 0u8;
+            for at in 0..=index {
+                let a = if at == 0 { 0 } else { left };
+                let b = previous[at];
+                let c = if at == 0 { 0 } else { previous[at - 1] };
+                let pa = u16::from(b.abs_diff(c));
+                let pb = u16::from(a.abs_diff(c));
+                let pc = (u16::from(a) + u16::from(b)).abs_diff(2 * u16::from(c));
+                let predictor = if pa <= pb && pa <= pc {
+                    a
+                } else if pb <= pc {
+                    b
+                } else {
+                    c
+                };
+                left = input[at].wrapping_add(predictor);
+            }
+            assert_eq!(
+                png_paeth_output(index).eval(&input, &previous, &empty),
+                Some(u64::from(left))
+            );
+        }
     }
 
     #[test]
