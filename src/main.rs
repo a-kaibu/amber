@@ -9,7 +9,7 @@ use amber_machine_poc::{
     evidence::{self, Decision, Input, Step},
     machine::{self, CodeRange, Diagnostic, DirectCall, Obligation, Program, Status},
     metrics::{BuildTiming, Sample, Span},
-    native, up, wasi, wasm, workspace, workspace_test,
+    native, stream_proof, up, wasi, wasm, workspace, workspace_test,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -25,7 +25,7 @@ use std::{
 };
 
 const LAYOUT_SCHEMA: &str = "amber-machine-layout-v1";
-const PROOF_SCHEMA: &str = "amber-machine-proof-v11";
+const PROOF_SCHEMA: &str = "amber-machine-proof-v12";
 const REPLAY_SCHEMA: &str = "amber-machine-replay-v6";
 
 #[derive(Debug, Clone, Eq, PartialEq, Serialize, Deserialize)]
@@ -597,6 +597,7 @@ fn build(input: &workspace::Loaded, target: Target) -> Answer<(Vec<u8>, Layout, 
 fn external_proof(
     generator: &Path,
     problems: &[Obligation],
+    stream_witnesses: &[stream_proof::WasmTransitionHint],
     limit: Duration,
 ) -> Result<(evidence::ProverResponse, usize, usize), Diagnostic> {
     if limit.is_zero() {
@@ -607,8 +608,11 @@ fn external_proof(
         ));
     }
     let failure = |error| Diagnostic::error(Status::Error, "external-generator", error);
-    let input = serde_json::to_vec(&evidence::ProverRequest::encode(problems))
-        .map_err(|e| failure(e.to_string()))?;
+    let input = serde_json::to_vec(&evidence::ProverRequest::encode_with_stream_hints(
+        problems,
+        stream_witnesses,
+    ))
+    .map_err(|e| failure(e.to_string()))?;
     if input.len() > MAX_WIRE {
         return Err(failure("proof request exceeds bound".into()));
     }
@@ -752,7 +756,7 @@ fn verify(
     signer: Option<&SecretKeyFile>,
 ) -> Answer<Report> {
     let generating = Span::start();
-    let problems = match c.program.derive(fuel) {
+    let derived = match c.program.derive(fuel) {
         Ok(p) => p,
         Err(d) => {
             if d.status == Status::Refuted {
@@ -840,13 +844,14 @@ fn verify(
             return Ok(Report::failure(d));
         }
     };
+    let problems = &derived.obligations;
     let vc = generating.finish();
     let generator =
         fs::canonicalize(generator).map_err(|e| format!("invalid proof generator: {e}"))?;
     let generator_hash = digest(&fs::read(&generator).map_err(|e| e.to_string())?);
     let proving = Span::start();
     let (response, proof_request_bytes, proof_response_bytes) =
-        match external_proof(&generator, &problems, timeout) {
+        match external_proof(&generator, problems, &derived.stream_witnesses, timeout) {
             Ok(exchange) => exchange,
             Err(diagnostic) => return Ok(Report::failure(diagnostic)),
         };
@@ -859,7 +864,7 @@ fn verify(
         } => {
             evidence::check_format(&format)?;
             let checking = Span::start();
-            evidence::check(&problems, &bitvectors, &steps)?;
+            evidence::check(&c.program, problems, &bitvectors, &steps)?;
             let proof_check = checking.finish();
             // Bitwise and shared nonlinear evidence can contain hundreds of
             // thousands of canonical atoms or DAG nodes. Keep proof files
@@ -891,7 +896,7 @@ fn verify(
             ))
         }
         Decision::Counterexample { obligation, input } => {
-            let error = evidence::counterexample(&problems, &obligation, &input)?;
+            let error = evidence::counterexample(problems, &obligation, &input)?;
             c.program
                 .model_input(&input, fuel)?
                 .map_err(|d| d.message)?;
@@ -919,9 +924,14 @@ fn audit(c: &Candidate, proof: &Path, trust: Option<&TrustStore>) -> Answer<usiz
         proof.generator.len() == 64 && proof.generator.bytes().all(|b| b.is_ascii_hexdigit()),
         "invalid generator provenance",
     )?;
-    let obligations = c.program.derive(FUEL).map_err(|d| d.message)?;
-    evidence::check(&obligations, &proof.bitvectors, &proof.obligations)?;
-    Ok(obligations.len())
+    let derived = c.program.derive(FUEL).map_err(|d| d.message)?;
+    evidence::check(
+        &c.program,
+        &derived.obligations,
+        &proof.bitvectors,
+        &proof.obligations,
+    )?;
+    Ok(derived.obligations.len())
 }
 
 fn replay(c: &Candidate, record: &Path, trust: Option<&TrustStore>) -> Answer<Report> {
@@ -948,7 +958,8 @@ fn replay(c: &Candidate, record: &Path, trust: Option<&TrustStore>) -> Answer<Re
     )?;
     let observed = c.program.model_input(&record.input, record.fuel)?;
     let reproduced = match (c.program.derive(record.fuel), observed) {
-        (Ok(problems), Ok(ref observed)) => {
+        (Ok(generated), Ok(ref observed)) => {
+            let problems = &generated.obligations;
             if let Input::WasiStdout { .. } = record.input {
                 let outcome: wasi::WasiOutcome = serde_json::from_value(json!({
                     "host_events": observed
@@ -973,7 +984,7 @@ fn replay(c: &Candidate, record: &Path, trust: Option<&TrustStore>) -> Answer<Re
                     "WASI model outcome differs from the regenerated counterexample outcome",
                 )?;
             }
-            evidence::counterexample(&problems, &record.diagnostic.obligation, &record.input)?
+            evidence::counterexample(problems, &record.diagnostic.obligation, &record.input)?
         }
         (Err(derived), Err(observed)) if derived == observed => observed,
         _ => return Err("counterexample did not reproduce in the model".into()),

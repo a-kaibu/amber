@@ -419,8 +419,8 @@ def change_in_entry(source, destination, layout_file, role, before, after, index
 
 def check_closed_form_evidence(proof):
     evidence = json.loads(proof.read_bytes())
-    assert evidence["schema"] == "amber-machine-proof-v11"
-    assert evidence["evidence_format"] == "amber-machine-evidence-v11"
+    assert evidence["schema"] == "amber-machine-proof-v12"
+    assert evidence["evidence_format"] == "amber-machine-evidence-v12"
     table = evidence["bitvectors"]
     assert len(table) == 350
     # Each shared table entry is itself a canonical DAG, no root DAG occurs

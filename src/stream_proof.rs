@@ -138,8 +138,9 @@ impl StreamGoalEnumeration {
     }
 }
 
-#[derive(Debug, Copy, Clone, Eq, PartialEq)]
-enum Var {
+#[derive(Debug, Copy, Clone, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Var {
     Width,
     Rows,
     Phase,
@@ -152,15 +153,17 @@ enum Var {
     Processed,
 }
 
-#[derive(Debug, Copy, Clone, Eq, PartialEq)]
-enum Address {
+#[derive(Debug, Copy, Clone, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Address {
     Workspace,
     Input,
     Output,
 }
 
-#[derive(Debug, Copy, Clone, Eq, PartialEq)]
-enum Term {
+#[derive(Debug, Copy, Clone, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Term {
     Unset,
     N(u64),
     V(Var),
@@ -308,6 +311,128 @@ impl Case {
             )),
         }
     }
+}
+
+/// Branch-control fact for one scalar Wasm instruction. `taken` means control
+/// transferred to the decoded branch target; for `if` that is the false edge
+/// after the void block, while for `br_if` it is the loop edge selected by a
+/// nonzero condition.
+#[derive(Debug, Copy, Clone, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case", tag = "branch", deny_unknown_fields)]
+pub enum WasmBranchWitness {
+    If { taken: bool },
+    BrIf { taken: bool },
+}
+
+/// Workspace memory fact observed at one scalar Wasm instruction. The admitted
+/// stream slice requires the dynamic base address to be the workspace base, so
+/// the displacement and width completely identify the workspace slot.
+#[derive(Debug, Copy, Clone, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case", tag = "memory", deny_unknown_fields)]
+pub enum WasmMemoryWitness {
+    Read {
+        displacement: usize,
+        size: usize,
+        value: Term,
+    },
+    Write {
+        displacement: usize,
+        size: usize,
+        value: Term,
+    },
+}
+
+/// One executed non-composite instruction transition. `pc` and `offset` are,
+/// respectively, the index in the independently decoded instruction vector and
+/// the corresponding artifact byte offset. `locals` and `stack` are the
+/// symbolic post-state of the instruction. Terminal `return` has no successor
+/// program counter; every other admitted instruction must encode `next_pc`.
+#[derive(Debug, Clone, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WasmStepWitness {
+    pub pc: usize,
+    pub offset: usize,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next_pc: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub branch: Option<WasmBranchWitness>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub memory: Option<WasmMemoryWitness>,
+    pub locals: Vec<Term>,
+    pub stack: Vec<Term>,
+}
+
+/// Terminal observation for a scalar Wasm stream path. A return carries the
+/// symbolic result before it is popped; a loop-header stop carries the decoded
+/// header location whose invariant the checker validates from the current
+/// symbolic state.
+#[derive(Debug, Copy, Clone, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case", tag = "terminal", deny_unknown_fields)]
+pub enum WasmTerminalWitness {
+    Returned {
+        pc: usize,
+        offset: usize,
+        result: Term,
+    },
+    LoopHeader {
+        pc: usize,
+        offset: usize,
+    },
+}
+
+/// Canonical final workspace effect. Entries are sorted by `(offset, size)`.
+#[derive(Debug, Copy, Clone, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WasmWriteWitness {
+    pub offset: usize,
+    pub size: usize,
+    pub value: Term,
+}
+
+/// Explicit path certificate for one machine-checked scalar core-Wasm stream
+/// transition. It is only a witness: validation re-decodes the artifact,
+/// re-evaluates every admitted instruction transition, and rejects a
+/// certificate unless every program counter, byte offset, post-state, branch,
+/// memory access, terminal result and final write agrees with the artifact and
+/// stream contract.
+#[derive(Debug, Clone, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WasmTransitionWitness {
+    pub role: Role,
+    pub lemma: Lemma,
+    pub case: u16,
+    pub entry_pc: usize,
+    pub entry_offset: usize,
+    pub steps: Vec<WasmStepWitness>,
+    pub terminal: WasmTerminalWitness,
+    pub writes: Vec<WasmWriteWitness>,
+}
+
+/// Untrusted witness hint carried from the verifier to the external proof
+/// generator in prover-request schema v3. The proof generator may copy or drop
+/// it, but audit never treats the request-side hint itself as evidence.
+#[derive(Debug, Clone, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WasmTransitionHint {
+    pub obligation: String,
+    pub witness: WasmTransitionWitness,
+}
+
+/// Reason a stream transition remains outside the first machine-checked
+/// evidence slice. The rule encoding intentionally uses the word "assumed"
+/// rather than presenting these facts as checked computation.
+#[derive(Debug, Copy, Clone, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LegacyTransitionReason {
+    TargetOutsideMachineCheckedSlice,
+    StepBackedgeOutsideMachineCheckedSlice,
+    StepRankOutsideMachineCheckedSlice,
+}
+
+#[derive(Debug, Copy, Clone, Eq, PartialEq)]
+pub enum TransitionEvidenceKind {
+    CheckedWasmScalarTerminal,
+    Assumed(LegacyTransitionReason),
 }
 
 #[derive(Debug, Clone, Eq, PartialEq)]
@@ -485,6 +610,7 @@ struct Path {
     stop: Stop,
     effect: Effect,
     at: usize,
+    witness: Option<WasmTransitionWitness>,
 }
 
 struct Fault {
@@ -493,11 +619,54 @@ struct Fault {
     exhausted: bool,
 }
 
+fn wasm_local_count(role: Role) -> usize {
+    match role {
+        Role::UpRequirements => 0,
+        Role::UpReset => 1,
+        Role::UpInit => 3,
+        Role::UpStep => 11,
+        _ => unreachable!("stream role"),
+    }
+}
+
+fn canonical_wasm_writes(effect: &Effect) -> Vec<WasmWriteWitness> {
+    effect
+        .writes
+        .iter()
+        .map(|(&(offset, size), &value)| WasmWriteWitness {
+            offset,
+            size,
+            value,
+        })
+        .collect()
+}
+
+fn finish_wasm_witness(
+    case: Case,
+    entry_pc: usize,
+    entry_offset: usize,
+    steps: Vec<WasmStepWitness>,
+    terminal: WasmTerminalWitness,
+    effect: &Effect,
+) -> WasmTransitionWitness {
+    WasmTransitionWitness {
+        role: case.role,
+        lemma: case.lemma(),
+        case: case.mask,
+        entry_pc,
+        entry_offset,
+        steps,
+        terminal,
+        writes: canonical_wasm_writes(effect),
+    }
+}
+
 fn run_wasm(
     body: &wasm::Code,
     header: Option<usize>,
     case: Case,
     fuel: usize,
+    collect_witness: bool,
 ) -> Result<Path, Fault> {
     use wasm::Op::*;
     let mut locals = [Term::Unset; 11];
@@ -518,7 +687,15 @@ fn run_wasm(
     let mut stack = Vec::new();
     let mut effect = Effect::empty();
     let mut at = body[entry].offset;
+    let entry_offset = at;
+    let local_count = wasm_local_count(case.role);
+    let mut witness_steps = collect_witness.then(Vec::new);
     for tick in 0..fuel {
+        let mut branch_witness = None;
+        let mut memory_witness = None;
+        let mut next_pc = None;
+        let mut header_stop = false;
+        let step_pc = pc;
         let step = (|| -> Answer<_> {
             let instr = body.get(pc).ok_or("Wasm program counter outside entry")?;
             at = instr.offset;
@@ -538,6 +715,7 @@ fn run_wasm(
                     locals[..6] == ARGUMENTS && locals[6..] == wanted && stack.is_empty(),
                     "loop header locals do not establish the inductive machine state",
                 )?;
+                header_stop = true;
                 return Ok(Some(Stop::Header));
             }
             let pop =
@@ -596,18 +774,35 @@ fn run_wasm(
                 }
                 Load8(off) => {
                     let address = pop(&mut stack)?;
-                    stack.push(effect.read(case, address, off as usize, 1)?);
+                    let value = effect.read(case, address, off as usize, 1)?;
+                    memory_witness = Some(WasmMemoryWitness::Read {
+                        displacement: off as usize,
+                        size: 1,
+                        value,
+                    });
+                    stack.push(value);
                 }
                 Store8(off) => {
                     let term = pop(&mut stack)?;
                     effect.write(pop(&mut stack)?, off as usize, 1, term)?;
+                    memory_witness = Some(WasmMemoryWitness::Write {
+                        displacement: off as usize,
+                        size: 1,
+                        value: term,
+                    });
                 }
                 WordMemory {
                     offset,
                     store: false,
                 } => {
                     let address = pop(&mut stack)?;
-                    stack.push(effect.read(case, address, offset as usize, 8)?);
+                    let value = effect.read(case, address, offset as usize, 8)?;
+                    memory_witness = Some(WasmMemoryWitness::Read {
+                        displacement: offset as usize,
+                        size: 8,
+                        value,
+                    });
+                    stack.push(value);
                 }
                 WordMemory {
                     offset,
@@ -615,14 +810,23 @@ fn run_wasm(
                 } => {
                     let term = pop(&mut stack)?;
                     effect.write(pop(&mut stack)?, offset as usize, 8, term)?;
+                    memory_witness = Some(WasmMemoryWitness::Write {
+                        displacement: offset as usize,
+                        size: 8,
+                        value: term,
+                    });
                 }
                 If(to) => {
-                    if case.equal(pop(&mut stack)?, N(0))? {
+                    let taken = case.equal(pop(&mut stack)?, N(0))?;
+                    branch_witness = Some(WasmBranchWitness::If { taken });
+                    if taken {
                         next = to;
                     }
                 }
                 BrIf(to) if Some(to) == header => {
-                    if !case.equal(pop(&mut stack)?, N(0))? {
+                    let taken = !case.equal(pop(&mut stack)?, N(0))?;
+                    branch_witness = Some(WasmBranchWitness::BrIf { taken });
+                    if taken {
                         next = to;
                     }
                 }
@@ -646,6 +850,7 @@ fn run_wasm(
                 }
             }
             pc = next;
+            next_pc = Some(pc);
             Ok(None)
         })()
         .map_err(|reason| Fault {
@@ -653,8 +858,44 @@ fn run_wasm(
             reason,
             exhausted: false,
         })?;
+        if let Some(steps) = witness_steps.as_mut()
+            && !header_stop
+        {
+            steps.push(WasmStepWitness {
+                pc: step_pc,
+                offset: at,
+                next_pc,
+                branch: branch_witness,
+                memory: memory_witness,
+                locals: locals[..local_count].to_vec(),
+                stack: stack.clone(),
+            });
+        }
         if let Some(stop) = step {
-            return Ok(Path { stop, effect, at });
+            let witness = collect_witness.then(|| {
+                let terminal = match stop {
+                    Stop::Returned(result) => WasmTerminalWitness::Returned {
+                        pc,
+                        offset: at,
+                        result,
+                    },
+                    Stop::Header => WasmTerminalWitness::LoopHeader { pc, offset: at },
+                };
+                finish_wasm_witness(
+                    case,
+                    entry,
+                    entry_offset,
+                    witness_steps.take().unwrap_or_default(),
+                    terminal,
+                    &effect,
+                )
+            });
+            return Ok(Path {
+                stop,
+                effect,
+                at,
+                witness,
+            });
         }
     }
     Err(Fault {
@@ -662,6 +903,411 @@ fn run_wasm(
         reason: "live proof path reached fuel limit".into(),
         exhausted: true,
     })
+}
+
+struct WasmValidationState {
+    locals: Vec<Term>,
+    stack: Vec<Term>,
+    effect: Effect,
+    pc: usize,
+}
+
+fn initial_wasm_validation_state(case: Case, entry: usize) -> WasmValidationState {
+    let mut locals = vec![Term::Unset; wasm_local_count(case.role)];
+    match case.role {
+        Role::UpInit => locals[..3].copy_from_slice(&[WS, V(Width), V(Rows)]),
+        Role::UpReset => locals[0] = WS,
+        Role::UpStep => {
+            locals[..6].copy_from_slice(&ARGUMENTS);
+            locals[6..].fill(N(0));
+            if case.loop_body {
+                locals[6..].copy_from_slice(&[V(Processed), V(Width), V(Col), V(Budget), V(Total)]);
+            }
+        }
+        _ => {}
+    }
+    WasmValidationState {
+        locals,
+        stack: Vec::new(),
+        effect: Effect::empty(),
+        pc: entry,
+    }
+}
+
+fn validate_wasm_header_state(case: Case, state: &WasmValidationState) -> Answer<()> {
+    require(
+        case.role == Role::UpStep && state.locals.len() == 11,
+        "loop header state is outside the up_step local frame",
+    )?;
+    let wanted = if case.loop_body {
+        [
+            Plus(Processed, case.span()),
+            V(Width),
+            case.next_column(),
+            V(Budget),
+            Plus(Total, case.span()),
+        ]
+    } else {
+        [N(0), V(Width), V(Col), V(Budget), V(Total)]
+    };
+    require(
+        state.locals[..6] == ARGUMENTS && state.locals[6..] == wanted && state.stack.is_empty(),
+        "loop header locals do not establish the inductive machine state",
+    )
+}
+
+struct WasmInstructionOutcome {
+    next_pc: Option<usize>,
+    branch: Option<WasmBranchWitness>,
+    memory: Option<WasmMemoryWitness>,
+    returned: Option<Term>,
+}
+
+/// Execute one admitted scalar Wasm stream instruction for witness checking.
+/// This is deliberately separate from `run_wasm`: the generation oracle may
+/// propose a trace, but this small-step checker validates the trace against
+/// the independently decoded instruction and the symbolic machine state.
+fn check_wasm_instruction(
+    instruction: &wasm::Instruction,
+    state: &mut WasmValidationState,
+    case: Case,
+    header: Option<usize>,
+) -> Answer<WasmInstructionOutcome> {
+    use wasm::Op::*;
+    let pop = |stack: &mut Vec<Term>| stack.pop().ok_or_else(|| "missing operand".to_string());
+    let pc = state.pc;
+    let mut next = pc + 1;
+    let mut branch = None;
+    let mut memory = None;
+    let mut returned = None;
+    match instruction.op {
+        Get(i) => {
+            let value = *state
+                .locals
+                .get(i)
+                .ok_or("local index outside the validated frame")?;
+            state.stack.push(value);
+        }
+        Set(i) => {
+            let value = pop(&mut state.stack)?;
+            *state
+                .locals
+                .get_mut(i)
+                .ok_or("local index outside the validated frame")? = value;
+        }
+        Tee(i) => {
+            let value = *state.stack.last().ok_or("missing tee operand")?;
+            *state
+                .locals
+                .get_mut(i)
+                .ok_or("local index outside the validated frame")? = value;
+        }
+        I32Const(n) => state.stack.push(N(u64::from(n))),
+        Const64(n) => state.stack.push(N(n)),
+        I32Add
+        | I64Add
+        | I32Sub
+        | I64Sub
+        | StreamNumber(0x46 | 0x4b | 0x6c | 0x72 | 0x51 | 0x56 | 0x7e | 0x80) => {
+            let r = pop(&mut state.stack)?;
+            let l = pop(&mut state.stack)?;
+            let value = match instruction.op {
+                I32Add => add(l, r, 32)?,
+                I64Add => add(l, r, 64)?,
+                I32Sub if l == V(Width) && r == N(1) => Plus(Width, -1),
+                StreamNumber(0x46 | 0x51) => N(case.equal(l, r)?.into()),
+                StreamNumber(0x4b | 0x56) => N(case.above(l, r)?.into()),
+                StreamNumber(0x72) => match (l, r) {
+                    (N(l), N(r)) => N(l | r),
+                    _ => return Err("unexpected bitwise OR".into()),
+                },
+                StreamNumber(0x6c) if l == V(Processed) && r == N(COUNT_FACTOR) => Term::Counts,
+                StreamNumber(0x7e) if l == V(Rows) && r == V(Width) => Term::BudgetProduct,
+                StreamNumber(0x80)
+                    if l == N(u64::MAX)
+                        && r == V(Width)
+                        && case.role == Role::UpInit
+                        && !case.bit(0) =>
+                {
+                    Term::RowLimit
+                }
+                _ => return Err("arithmetic outside the stream witness rules".into()),
+            };
+            state.stack.push(value);
+        }
+        I32Eqz => {
+            let term = pop(&mut state.stack)?;
+            state.stack.push(N(case.equal(term, N(0))?.into()));
+        }
+        StreamNumber(0xad) => {
+            let term = pop(&mut state.stack)?;
+            require(
+                term == V(Width),
+                "unsigned extension outside the stream witness rules",
+            )?;
+            state.stack.push(term);
+        }
+        Load8(off) => {
+            let address = pop(&mut state.stack)?;
+            let value = state.effect.read(case, address, off as usize, 1)?;
+            memory = Some(WasmMemoryWitness::Read {
+                displacement: off as usize,
+                size: 1,
+                value,
+            });
+            state.stack.push(value);
+        }
+        Store8(off) => {
+            let term = pop(&mut state.stack)?;
+            state
+                .effect
+                .write(pop(&mut state.stack)?, off as usize, 1, term)?;
+            memory = Some(WasmMemoryWitness::Write {
+                displacement: off as usize,
+                size: 1,
+                value: term,
+            });
+        }
+        WordMemory {
+            offset,
+            store: false,
+        } => {
+            let address = pop(&mut state.stack)?;
+            let value = state.effect.read(case, address, offset as usize, 8)?;
+            memory = Some(WasmMemoryWitness::Read {
+                displacement: offset as usize,
+                size: 8,
+                value,
+            });
+            state.stack.push(value);
+        }
+        WordMemory {
+            offset,
+            store: true,
+        } => {
+            let term = pop(&mut state.stack)?;
+            state
+                .effect
+                .write(pop(&mut state.stack)?, offset as usize, 8, term)?;
+            memory = Some(WasmMemoryWitness::Write {
+                displacement: offset as usize,
+                size: 8,
+                value: term,
+            });
+        }
+        If(to) => {
+            let taken = case.equal(pop(&mut state.stack)?, N(0))?;
+            branch = Some(WasmBranchWitness::If { taken });
+            if taken {
+                next = to;
+            }
+        }
+        BrIf(to) if Some(to) == header => {
+            let taken = !case.equal(pop(&mut state.stack)?, N(0))?;
+            branch = Some(WasmBranchWitness::BrIf { taken });
+            if taken {
+                next = to;
+            }
+        }
+        Call(_) => {
+            return Err("call instruction outside the terminal scalar Wasm witness slice".into());
+        }
+        Return => {
+            require(state.stack.len() == 1, "unexpected return operands")?;
+            returned = Some(pop(&mut state.stack)?);
+        }
+        Nop | End | Loop => {}
+        _ => {
+            return Err(
+                "unsupported control or instruction in the scalar Wasm witness checker".into(),
+            );
+        }
+    }
+    let next_pc = (returned.is_none()).then_some(next);
+    Ok(WasmInstructionOutcome {
+        next_pc,
+        branch,
+        memory,
+        returned,
+    })
+}
+
+fn validate_wasm_writes(witness: &WasmTransitionWitness, effect: &Effect) -> Answer<()> {
+    require(
+        witness
+            .writes
+            .windows(2)
+            .all(|pair| (pair[0].offset, pair[0].size) < (pair[1].offset, pair[1].size)),
+        "final workspace writes are not in canonical slot order",
+    )?;
+    require(
+        witness.writes == canonical_wasm_writes(effect),
+        "final workspace writes differ from the validated memory effects",
+    )
+}
+
+fn validate_wasm_path(
+    body: &wasm::Code,
+    header: Option<usize>,
+    case: Case,
+    witness: &WasmTransitionWitness,
+) -> Answer<usize> {
+    let entry = if case.loop_body {
+        header.ok_or("loop-body witness lacks its decoded loop header")?
+    } else {
+        0
+    };
+    let entry_instruction = body
+        .get(entry)
+        .ok_or("witness entry is outside the decoded instruction vector")?;
+    require(
+        witness.entry_pc == entry && witness.entry_offset == entry_instruction.offset,
+        "witness entry does not match the independently decoded artifact",
+    )?;
+    let mut state = initial_wasm_validation_state(case, entry);
+    let mut returned = None;
+    for (index, step) in witness.steps.iter().enumerate() {
+        if Some(state.pc) == header && (!case.loop_body || index > 0) {
+            return Err("witness continues after reaching the terminal loop header".into());
+        }
+        require(
+            step.pc == state.pc,
+            format!("witness step {index} has the wrong program counter"),
+        )?;
+        let instruction = body
+            .get(step.pc)
+            .ok_or("witness program counter is outside the decoded instruction vector")?;
+        require(
+            step.offset == instruction.offset,
+            format!("witness step {index} has the wrong artifact byte offset"),
+        )?;
+        let outcome = check_wasm_instruction(instruction, &mut state, case, header)
+            .map_err(|reason| format!("witness step {index} at byte {}: {reason}", step.offset))?;
+        require(
+            step.next_pc == outcome.next_pc,
+            format!("witness step {index} has the wrong successor program counter"),
+        )?;
+        require(
+            step.branch == outcome.branch,
+            format!("witness step {index} has the wrong branch outcome"),
+        )?;
+        require(
+            step.memory == outcome.memory,
+            format!("witness step {index} has the wrong workspace memory access"),
+        )?;
+        require(
+            step.locals == state.locals && step.stack == state.stack,
+            format!("witness step {index} has the wrong operand stack or locals"),
+        )?;
+        if let Some(result) = outcome.returned {
+            require(
+                index + 1 == witness.steps.len(),
+                "witness has instructions after terminal return",
+            )?;
+            returned = Some((result, step.pc, step.offset));
+        } else {
+            state.pc = outcome
+                .next_pc
+                .ok_or("nonterminal witness step lacks a successor program counter")?;
+        }
+    }
+
+    let (stop, terminal_offset) = match witness.terminal {
+        WasmTerminalWitness::Returned { pc, offset, result } => {
+            let Some((actual, actual_pc, actual_offset)) = returned else {
+                return Err(
+                    "witness terminal claims a return that the path does not execute".into(),
+                );
+            };
+            require(
+                pc == actual_pc && offset == actual_offset,
+                "return terminal does not match the executed artifact instruction",
+            )?;
+            require(
+                result == actual,
+                "terminal result packing differs from the validated return value",
+            )?;
+            (Stop::Returned(actual), offset)
+        }
+        WasmTerminalWitness::LoopHeader { pc, offset } => {
+            require(
+                returned.is_none(),
+                "loop-header terminal follows an executed return",
+            )?;
+            require(
+                !case.loop_body || !witness.steps.is_empty(),
+                "loop-body witness stops at its entry without executing an iteration",
+            )?;
+            require(
+                Some(state.pc) == header && pc == state.pc,
+                "witness path does not end at the decoded loop header",
+            )?;
+            let instruction = body
+                .get(state.pc)
+                .ok_or("terminal loop header is outside the decoded instruction vector")?;
+            require(
+                offset == instruction.offset,
+                "loop-header terminal has the wrong artifact byte offset",
+            )?;
+            validate_wasm_header_state(case, &state)?;
+            (Stop::Header, offset)
+        }
+    };
+    validate_wasm_writes(witness, &state.effect)?;
+    let path = Path {
+        stop,
+        effect: state.effect,
+        at: terminal_offset,
+        witness: None,
+    };
+    check_path(case.lemma(), case, &path)?;
+    Ok(terminal_offset)
+}
+
+/// Validate one explicit scalar core-Wasm terminal-transition witness against
+/// this independently decoded artifact. On success the result is the artifact
+/// byte offset of the terminal observation, which the evidence checker binds
+/// to the regenerated obligation location.
+pub fn validate_wasm_transition(
+    program: &Program,
+    role: Role,
+    lemma: Lemma,
+    case_bits: u16,
+    witness: &WasmTransitionWitness,
+) -> Answer<usize> {
+    let Program::Wasm(entries) = program else {
+        return Err("checked Wasm transition witness applied to a non-Wasm artifact".into());
+    };
+    let (goal, entry) = structural_goal_entry(program, role, lemma, case_bits)?;
+    require(
+        machine_checked_wasm_goal(program, goal),
+        format!("{lemma:?} case {case_bits} is outside the machine-checked scalar Wasm slice"),
+    )?;
+    require(
+        witness.role == role && witness.lemma == lemma && witness.case == case_bits,
+        "witness role, lemma or case does not match the stream obligation",
+    )?;
+    let GoalShape::Transition {
+        loop_body,
+        vector: false,
+    } = goal.shape
+    else {
+        return Err("stream witness goal is not a scalar transition".into());
+    };
+    let case = Case {
+        mask: case_bits,
+        role,
+        loop_body,
+        vector: false,
+    };
+    require(
+        entry.header_pc.is_some() == (role == Role::UpStep),
+        "decoded stream entry shape is inconsistent with its role",
+    )?;
+    let body = entries
+        .get(&role)
+        .ok_or("decoded artifact lacks the witness stream entry")?;
+    validate_wasm_path(body, entry.header_pc, case, witness)
 }
 
 const RAX: usize = 0;
@@ -924,6 +1570,7 @@ fn run_native(
                 stop,
                 effect,
                 at: here,
+                witness: None,
             });
         }
     }
@@ -1097,6 +1744,15 @@ pub struct PathFact {
     pub callee_offset: Option<usize>,
 }
 
+/// Result of the legacy proof-search oracle for one structural goal. The
+/// optional witness is an untrusted generation hint only; evidence checking
+/// independently replays it against the decoded artifact.
+#[derive(Debug, Clone)]
+pub struct ProvenStreamPath {
+    pub fact: PathFact,
+    pub witness: Option<WasmTransitionWitness>,
+}
+
 fn check_path(expected: Lemma, case: Case, path: &Path) -> Answer<()> {
     require(
         expected == case.lemma(),
@@ -1235,11 +1891,12 @@ fn run_case(
     header: Option<usize>,
     case: Case,
     fuel: usize,
+    collect_witness: bool,
 ) -> Result<Path, Diagnostic> {
     let role = case.role;
     match program {
         Program::Native(entries) => run_native(&entries[&role], header, case, fuel),
-        Program::Wasm(entries) => run_wasm(&entries[&role], header, case, fuel),
+        Program::Wasm(entries) => run_wasm(&entries[&role], header, case, fuel, collect_witness),
     }
     .map_err(|fault| diagnostic(role, fault))
 }
@@ -1247,6 +1904,66 @@ fn run_case(
 fn vector_stream(program: &Program) -> bool {
     matches!(program, Program::Native(entries) if entries.get(&Role::UpSpan)
         .is_some_and(|code| code.values().any(|(op, _)| *op == native::Op::VectorStore)))
+}
+
+fn machine_checked_wasm_goal(program: &Program, goal: StreamGoal) -> bool {
+    matches!(program, Program::Wasm(_))
+        && matches!(goal.shape, GoalShape::Transition { vector: false, .. })
+        && matches!(
+            goal.lemma,
+            Lemma::Requirements
+                | Lemma::InitCases
+                | Lemma::ResetEstablishes
+                | Lemma::StepEntry
+                | Lemma::StepExit
+        )
+}
+
+fn structural_goal_entry(
+    program: &Program,
+    role: Role,
+    lemma: Lemma,
+    case: u16,
+) -> Answer<(StreamGoal, StreamEntry)> {
+    let enumeration = enumerate_goals(program).map_err(|diagnostic| diagnostic.message)?;
+    let goal = *enumeration
+        .goals()
+        .iter()
+        .find(|goal| goal.role == role && goal.lemma == lemma && goal.case == case)
+        .ok_or_else(|| format!("no structural {role:?} stream goal for {lemma:?} case {case}"))?;
+    let entry =
+        enumeration.entries.get(&role).copied().ok_or_else(|| {
+            format!("structural {role:?} stream goal lacks its decoded entry shape")
+        })?;
+    Ok((goal, entry))
+}
+
+/// Classify a structurally existing stream fact for evidence v12. The first
+/// machine-checked slice is exactly scalar core-Wasm terminal transition
+/// evidence; backedges, rank and other targets remain explicitly assumed.
+pub fn transition_evidence_kind(
+    program: &Program,
+    role: Role,
+    lemma: Lemma,
+    case: u16,
+) -> Answer<TransitionEvidenceKind> {
+    let (goal, _) = structural_goal_entry(program, role, lemma, case)?;
+    Ok(match goal.shape {
+        GoalShape::Rank => TransitionEvidenceKind::Assumed(
+            LegacyTransitionReason::StepRankOutsideMachineCheckedSlice,
+        ),
+        GoalShape::Transition { .. } if goal.lemma == Lemma::StepBackedge => {
+            TransitionEvidenceKind::Assumed(
+                LegacyTransitionReason::StepBackedgeOutsideMachineCheckedSlice,
+            )
+        }
+        GoalShape::Transition { .. } if machine_checked_wasm_goal(program, goal) => {
+            TransitionEvidenceKind::CheckedWasmScalarTerminal
+        }
+        GoalShape::Transition { .. } => TransitionEvidenceKind::Assumed(
+            LegacyTransitionReason::TargetOutsideMachineCheckedSlice,
+        ),
+    })
 }
 
 /// Enumerate every structural stream goal before any proof search. Apart from
@@ -1304,7 +2021,7 @@ pub fn prove_goals(
     program: &Program,
     enumeration: &StreamGoalEnumeration,
     fuel: usize,
-) -> Result<Vec<PathFact>, Diagnostic> {
+) -> Result<Vec<ProvenStreamPath>, Diagnostic> {
     let mut paths = Vec::with_capacity(enumeration.goals().len());
     for &goal in enumeration.goals() {
         match goal.shape {
@@ -1322,7 +2039,8 @@ pub fn prove_goals(
                         "structural stream goal lacks its entry shape",
                     )
                 })?;
-                let path = run_case(program, entry.header_pc, case, fuel)?;
+                let collect_witness = machine_checked_wasm_goal(program, goal);
+                let path = run_case(program, entry.header_pc, case, fuel, collect_witness)?;
                 check_path(goal.lemma, case, &path).map_err(|reason| {
                     diagnostic(
                         goal.role,
@@ -1344,9 +2062,12 @@ pub fn prove_goals(
                         },
                     ));
                 }
-                paths.push(PathFact {
-                    terminal_offset: path.at,
-                    callee_offset: path.effect.call,
+                paths.push(ProvenStreamPath {
+                    fact: PathFact {
+                        terminal_offset: path.at,
+                        callee_offset: path.effect.call,
+                    },
+                    witness: path.witness.clone(),
                 });
             }
             GoalShape::Rank => {
@@ -1367,9 +2088,12 @@ pub fn prove_goals(
                         },
                     )
                 })?;
-                paths.push(PathFact {
-                    terminal_offset: entry.entry_offset,
-                    callee_offset: None,
+                paths.push(ProvenStreamPath {
+                    fact: PathFact {
+                        terminal_offset: entry.entry_offset,
+                        callee_offset: None,
+                    },
+                    witness: None,
                 });
             }
         }
@@ -1415,7 +2139,7 @@ fn workspace_word(bytes: &[u8; up::WORKSPACE_SIZE], offset: usize) -> u64 {
 }
 
 fn model_path(program: &Program, header: Option<usize>, case: Case) -> Answer<Path> {
-    let path = run_case(program, header, case, crate::common::FUEL)
+    let path = run_case(program, header, case, crate::common::FUEL, false)
         .map_err(|fault| format!("{}: {}", case.role.name(), fault.message))?;
     check_path(case.lemma(), case, &path)?;
     Ok(path)

@@ -293,7 +293,7 @@ def negatives(tool, prover, work, source, p1_release, policy_path, simd):
 
     bad_proof = work / "N06-transition.proof.json"
     document = json.loads(proof.read_bytes())
-    step = next(v for v in document["obligations"] if v["rule"]["rule"] == "checked_transition")
+    step = next(v for v in document["obligations"] if v["rule"]["rule"] == "checked_wasm_transition")
     step["rule"]["case"] = 100
     frozen(bad_proof, document)
     result = cli(tool, "audit", file, layout, policy_path, bad_proof, code=1)

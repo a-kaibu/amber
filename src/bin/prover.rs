@@ -16,9 +16,9 @@ fn run() -> Answer<()> {
     }
     let request: evidence::ProverRequest =
         serde_json::from_slice(&input).map_err(|e| e.to_string())?;
-    let problems = request.decode()?;
+    let (problems, stream_witnesses) = request.decode_with_witnesses()?;
     let measuring = Span::start();
-    let decision = evidence::produce(&problems)?;
+    let decision = evidence::produce_with_stream_hints(&problems, &stream_witnesses)?;
     let response = evidence::ProverResponse {
         decision,
         generator: Some(measuring.finish()),

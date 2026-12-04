@@ -1332,6 +1332,16 @@ pub struct Obligation {
     pub claim: Claim,
 }
 
+/// Obligations regenerated from the decoded artifact plus untrusted scalar
+/// stream witness hints produced while searching them. The hints are exported
+/// only on the prover-request wire; audit validation never uses them as
+/// evidence without independently checking the artifact transitions.
+#[derive(Debug)]
+pub struct DerivedObligations {
+    pub obligations: Vec<Obligation>,
+    pub stream_witnesses: Vec<crate::stream_proof::WasmTransitionHint>,
+}
+
 struct ResultValue {
     actual: Option<Word>,
     memory: Memory,
@@ -2505,7 +2515,7 @@ impl Program {
         Ok((value, result))
     }
 
-    pub fn derive(&self, fuel: usize) -> Run<Vec<Obligation>> {
+    pub fn derive(&self, fuel: usize) -> Run<DerivedObligations> {
         let has_role = |wanted| match self {
             Self::Native(entries) => entries.contains_key(&wanted),
             Self::Wasm(entries) => entries.contains_key(&wanted),
@@ -2536,7 +2546,10 @@ impl Program {
                     },
                 });
             }
-            return Ok(result);
+            return Ok(DerivedObligations {
+                obligations: result,
+                stream_witnesses: Vec::new(),
+            });
         }
         let mut result = Vec::new();
         let check_word = |role, id: &str, expected| -> Run<Obligation> {
@@ -2606,10 +2619,11 @@ impl Program {
                 "proof path count differs from the structural stream goal count",
             ));
         }
+        let mut stream_witnesses = Vec::new();
         for (goal, path) in stream_goals.goals().iter().zip(&stream_paths) {
             let id = goal.obligation_id();
             if let Some(length) = goal.callee_length() {
-                let offset = path.callee_offset.ok_or_else(|| {
+                let offset = path.fact.callee_offset.ok_or_else(|| {
                     Diagnostic::error(
                         Status::Error,
                         "stream-proof",
@@ -2626,10 +2640,16 @@ impl Program {
                     },
                 });
             }
+            if let Some(witness) = &path.witness {
+                stream_witnesses.push(crate::stream_proof::WasmTransitionHint {
+                    obligation: id.clone(),
+                    witness: witness.clone(),
+                });
+            }
             result.push(Obligation {
                 id,
                 entry: goal.role(),
-                offset: path.terminal_offset,
+                offset: path.fact.terminal_offset,
                 length: None,
                 claim: Claim::Transition {
                     lemma: goal.lemma(),
@@ -2637,7 +2657,10 @@ impl Program {
                 },
             });
         }
-        Ok(result)
+        Ok(DerivedObligations {
+            obligations: result,
+            stream_witnesses,
+        })
     }
 
     pub fn model_stream(&self, operations: Vec<crate::up::Operation>) -> Answer<serde_json::Value> {
