@@ -150,9 +150,13 @@ workspace の表現は 88 バイト、8 バイトアラインメントとした�
 
 `amber-machine build-lib examples/up-stream-sse2.amber shared libamber_up.so` と、形式を `static` にした `libamber_up.a` を生成できる。どちらも位置独立の同じ Amber 命令列を持ち、通常の `verify` と `audit` に渡せる。共有 ELF は RX コードと RW 動的テーブルを分け、外部依存や再配置を持たない制限付きプロファイル。静的アーカイブは索引付き ELF オブジェクトを1個含む。公開シンボルは `amber_up_requirements`、`amber_up_init`、`amber_up_step`、`amber_up_reset` の4つ。検査器はコードの証明に加え、ファイル内の配置、公開シンボル表とロード条件を照合する。[ELF gABI](https://gabi.xinuos.com/elf/08-dynamic.html)
 
+P2 ストリームの静的アーカイブに限り、閉じた8役割を分割した正準 relocatable fragment も作れる。`build-object SOURCE ROLE[,ROLE...] OUTPUT.o` は `start` を除く連続した役割部分集合を `elf64-amber-p2stream-relobj-pc32-v1` で出力し、レイアウトや証拠を出さない。fragment は `.amber.up`、`.symtab`、`.strtab`、`.rela.amber.up`、空の `.note.GNU-stack`、`.shstrtab` だけを持ち、hidden global function の `amber_role_<role>` だけを使う。呼出しは `e8 00000000`、RELA は displacement フィールドを指す `R_X86_64_PC32`、addend -4 だけである。object 符号化では `call` 行の `@` 注記もこのゼロ変位バイトに適用する。単体・ワークスペース入力のどちらでもよいが、fragment 自体に workspace seal や証明範囲は入らない。
+
+`compose-objects PLAN OUTPUT.a` は `amber-object-composition-v1` を読み、各 object の sha256、宣言役割、8役割の重複なし完全分割を検査し、正準役割順に連結して PC32 を `S + A - P`（A=-4）で解決する。入力 object の列順は出力に影響しない。同じ役割バイトなら `build-lib ... static` とバイト単位で同じ静的アーカイブと通常の `.layout.json` を生成する。composer は信頼根拠ではなく、書込み前の最終形式検査と、その後の通常の `verify`/`audit` が閉じた成果物だけを検査する。任意オブジェクト、ホスト提供シンボル、一般再配置、共有ライブラリ出力、システムリンカーによる多オブジェクト構成は対象外である。
+
 `ffi/amber_up.h` が C ABI を定義する。C++、Go、Python のクライアントは同一の共有ファイルを開き、同じ操作列の結果を返す。Go クライアントは workspace を C 側で確保し、Go のバイトスライスは同期呼び出しの間だけ渡す。[cgo のポインター規則](https://pkg.go.dev/cmd/cgo#hdr-Passing_pointers)
 
-`tests/p2_ffi.py --tool TOOL --prover PROVER --cxx CXX --go GO --out DIR` はライブラリのビルド・監査、Linux での3言語の実行、C++ ホストへの静的リンクを確認する。ビルド済みライブラリと監査器を通常使う際に C++ コンパイラや Go は不要。外部リンク済みホストも Amber 成分を独立監査する。
+`tests/p2_ffi.py --tool TOOL --prover PROVER --cxx CXX --go GO --out DIR` はライブラリのビルド・監査、object 分割と再構成のバイト一致、Linux での3言語の実行、C++ ホストへの静的リンクを確認する。ビルド済みライブラリと監査器を通常使う際に C++ コンパイラや Go は不要。外部リンク済みホストも Amber 成分を独立監査する。
 
 ### 外部リンク後の成分監査と P2 配布ゲート
 

@@ -4,6 +4,7 @@ use amber_machine_poc::{
     },
     common::*,
     elf_component::{self, Format},
+    elf_object,
     evidence::{self, Decision, Input, Step},
     machine::{self, CodeRange, Diagnostic, DirectCall, Obligation, Program, Status},
     metrics::{BuildTiming, Sample, Span},
@@ -353,6 +354,7 @@ fn candidate(artifact: &Path, layout_path: &Path, expected: &Path) -> Answer<Can
             include_bytes!("machine.rs").as_slice(),
             include_bytes!("native.rs").as_slice(),
             include_bytes!("elf_component.rs").as_slice(),
+            include_bytes!("elf_object.rs").as_slice(),
             include_bytes!("native_stream.rs").as_slice(),
             include_bytes!("stream_proof.rs").as_slice(),
             include_bytes!("up.rs").as_slice(),
@@ -1538,6 +1540,41 @@ fn run(args: &[String]) -> Answer<Report> {
                 "encode_link_ms":timing.encode.milliseconds+timing.link.milliseconds,
                 "phases":{"parse":parse,"encode":timing.encode,"link":timing.link}})))
         }
+        [mode, source_path, role_list, output] if mode == "build-object" => {
+            let parsing = Span::start();
+            let input = workspace::load(&path(source_path))?;
+            require(
+                input.package.targets().any(|target| target == Target::Native),
+                "object build requires a declared native target",
+            )?;
+            let roles = elf_object::parse_role_list(role_list)?;
+            let parse = parsing.finish();
+            let encoding = Span::start();
+            let bytes = elf_object::encode(&input.package, &roles)?;
+            let encode = encoding.finish();
+            fs::write(&path(output), &bytes).map_err(|e| e.to_string())?;
+            Ok(Report::success(Status::Unknown, "not_run", json!({
+                "artifact": digest(&bytes), "size": bytes.len(), "format": elf_object::OBJECT_LOADER,
+                "roles": roles, "workspace": input.seal,
+                "phases":{"parse":parse,"encode":encode}
+            })))
+        }
+        [mode, plan, output] if mode == "compose-objects" => {
+            let composing = Span::start();
+            let composed = elf_object::compose(&path(plan))?;
+            let compose = composing.finish();
+            let output = path(output);
+            fs::write(&output, &composed.bytes).map_err(|e| e.to_string())?;
+            write_json(&suffix(&output, ".layout.json"), &Layout {
+                schema: LAYOUT_SCHEMA.into(), target: Target::Native, stage: Stage::P2Stream,
+                entries: composed.spans, format: Some(Format::Static), workspace: composed.workspace.clone(),
+            })?;
+            Ok(Report::success(Status::Unknown, "not_run", json!({
+                "artifact": digest(&composed.bytes), "size": composed.bytes.len(), "format": Format::Static,
+                "objects": composed.objects, "workspace": composed.workspace,
+                "phases":{"compose":compose}
+            })))
+        }
         [mode, source_path, kind, output] if mode == "build-lib" => {
             let parsing = Span::start();
             let format = Format::parse(kind)?;
@@ -1669,7 +1706,7 @@ fn run(args: &[String]) -> Answer<Report> {
             let trust = trust_path.as_deref().map(load_trust).transpose()?;
             gate(&path(directory), &path(lock), &path(corpus), trust.as_ref())
         }
-        _ => Err("usage: keygen SECRET_KEY PUBLIC_KEY [--roles ROLES] | sign INPUT SECRET_KEY OUTPUT | trust OUTPUT PUBLIC_KEY... | lock WORKSPACE | test-plan WORKSPACE | test WORKSPACE ARTIFACT_DIR LOCK [--trust TRUST] [--sign-key SECRET_KEY] | oracle-up OPERATIONS | check SOURCE | build SOURCE TARGET OUTPUT | build-lib SOURCE shared|static OUTPUT | attach-static HOST ARCHIVE ARCHIVE_LAYOUT LOCK OUTPUT_LAYOUT | verify ARTIFACT LAYOUT LOCK GENERATOR PROOF [--fuel N] [--timeout-ms N] [--reuse true|false] [--trust TRUST] [--sign-key SECRET_KEY] | audit ARTIFACT LAYOUT LOCK PROOF [--trust TRUST] | model ARTIFACT LAYOUT LOCK INPUT | model-up ARTIFACT LAYOUT LOCK OPERATIONS | replay ARTIFACT LAYOUT LOCK RECORD [--trust TRUST] | gate ARTIFACT_DIR LOCK CORPUS [--trust TRUST]".into()),
+        _ => Err("usage: keygen SECRET_KEY PUBLIC_KEY [--roles ROLES] | sign INPUT SECRET_KEY OUTPUT | trust OUTPUT PUBLIC_KEY... | lock WORKSPACE | test-plan WORKSPACE | test WORKSPACE ARTIFACT_DIR LOCK [--trust TRUST] [--sign-key SECRET_KEY] | oracle-up OPERATIONS | check SOURCE | build SOURCE TARGET OUTPUT | build-object SOURCE ROLE[,ROLE...] OUTPUT.o | compose-objects PLAN OUTPUT.a | build-lib SOURCE shared|static OUTPUT | attach-static HOST ARCHIVE ARCHIVE_LAYOUT LOCK OUTPUT_LAYOUT | verify ARTIFACT LAYOUT LOCK GENERATOR PROOF [--fuel N] [--timeout-ms N] [--reuse true|false] [--trust TRUST] [--sign-key SECRET_KEY] | audit ARTIFACT LAYOUT LOCK PROOF [--trust TRUST] | model ARTIFACT LAYOUT LOCK INPUT | model-up ARTIFACT LAYOUT LOCK OPERATIONS | replay ARTIFACT LAYOUT LOCK RECORD [--trust TRUST] | gate ARTIFACT_DIR LOCK CORPUS [--trust TRUST]".into()),
     }
 }
 

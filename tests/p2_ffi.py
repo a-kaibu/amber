@@ -40,6 +40,69 @@ def wire(rows, trace):
     return request, expected
 
 
+def composition_plan(path, objects, workspace):
+    plan = {
+        "schema": "amber-object-composition-v1",
+        "stage": "p2_stream",
+        "target": "x86-64-linux",
+        "object_loader": "elf64-amber-p2stream-relobj-pc32-v1",
+        "output_format": "static",
+        "objects": objects,
+    }
+    if workspace is not None:
+        plan["workspace"] = workspace
+    frozen(path, plan)
+
+
+def check_object_composition(tool, prover, source, work, archive, lock):
+    archive_layout = json.loads(sidecar(archive, ".layout.json").read_bytes())
+    groups = [
+        ("add-copy", ["add", "copy"]),
+        ("span-commit", ["up_span", "up_commit"]),
+        ("requirements", ["up_requirements"]),
+        ("init", ["up_init"]),
+        ("step-reset", ["up_step", "up_reset"]),
+    ]
+    objects = []
+    for tag, roles in groups:
+        fragment = work / f"fragment-{tag}.o"
+        built = cli(tool, "build-object", source, ",".join(roles), fragment)
+        assert built["detail"]["format"] == "elf64-amber-p2stream-relobj-pc32-v1"
+        assert built["detail"]["roles"] == roles
+        assert built["detail"]["artifact"] == digest(fragment)
+        assert not sidecar(fragment, ".layout.json").exists()
+        assert not sidecar(fragment, ".proof.json").exists()
+        objects.append({"path": fragment.name, "digest": digest(fragment), "roles": roles})
+
+    forward_plan = work / "composition-forward.json"
+    composition_plan(forward_plan, objects, archive_layout.get("workspace"))
+    composed = work / "libamber_up.composed.a"
+    cli(tool, "compose-objects", forward_plan, composed)
+    assert composed.read_bytes() == archive.read_bytes()
+    assert sidecar(composed, ".layout.json").read_bytes() == sidecar(archive, ".layout.json").read_bytes()
+
+    permuted_plan = work / "composition-permuted.json"
+    composition_plan(permuted_plan, list(reversed(objects)), archive_layout.get("workspace"))
+    permuted = work / "libamber_up.permuted.a"
+    cli(tool, "compose-objects", permuted_plan, permuted)
+    assert digest(permuted) == digest(composed)
+    assert sidecar(permuted, ".layout.json").read_bytes() == sidecar(composed, ".layout.json").read_bytes()
+
+    proof = sidecar(composed, ".proof.json")
+    assert cli(tool, "verify", composed, sidecar(composed, ".layout.json"), lock, prover, proof)["proof"] == "verified"
+    assert cli(tool, "audit", composed, sidecar(composed, ".layout.json"), lock, proof)["proof"] == "verified"
+
+    wrong_digest = [dict(row) for row in objects]
+    wrong_digest[0]["digest"] = ("1" if wrong_digest[0]["digest"][0] == "0" else "0") + wrong_digest[0]["digest"][1:]
+    bad_plan = work / "composition-wrong-digest.json"
+    composition_plan(bad_plan, wrong_digest, archive_layout.get("workspace"))
+    failure = cli(tool, "compose-objects", bad_plan, work / "wrong-digest.a", code=1)
+    assert "digest mismatch" in failure["diagnostic"]["message"]
+    failure = cli(tool, "build-object", source, "start", work / "start.o", code=1)
+    assert failure["proof"] == "error"
+    print("closed-world object composition: byte-identical archive, permutation stability, verify and audit passed")
+
+
 def run_client(argv, request, expected, artifact, proof, rows, input_path, runner, lock):
     started = time.perf_counter()
     process = subprocess.run([str(arg) for arg in argv], input=request,
@@ -102,6 +165,8 @@ def main():
         for row in model["observations"]:
             row["workspace"] = row.pop("state") or [0xa5] * model["workspace_size"]
         compare(trace, model, rows)
+
+    check_object_composition(tool, prover, source, work, archive, lock)
 
     # Even with an updated digest, a different PT_DYNAMIC tag cannot pass inspection.
     edited = work / "N05-modified-dynamic.so"

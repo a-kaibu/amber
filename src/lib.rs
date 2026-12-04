@@ -2,6 +2,7 @@ pub mod attestation;
 pub mod bits;
 pub mod common;
 pub mod elf_component;
+pub mod elf_object;
 pub mod evidence;
 pub mod machine;
 pub mod metrics;

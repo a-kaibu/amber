@@ -411,6 +411,21 @@ fn instruction(text: &str, role: Role, sse2: bool) -> Answer<Encoded<'_>> {
     Ok(Encoded::Bytes(bytes.to_vec()))
 }
 
+#[derive(Debug, Clone, Eq, PartialEq)]
+pub(crate) struct CallRelocation {
+    /// Offset of the immutable little-endian displacement field within the
+    /// fragment text. This is one byte after the `e8` call opcode.
+    pub offset: usize,
+    pub target: Role,
+}
+
+#[derive(Debug, Clone, Eq, PartialEq)]
+pub(crate) struct Fragment {
+    pub text: Vec<u8>,
+    pub spans: BTreeMap<Role, (usize, usize)>,
+    pub relocations: Vec<CallRelocation>,
+}
+
 struct Body<'a> {
     instructions: Vec<(&'a Line, Encoded<'a>)>,
     labels: BTreeMap<&'a str, usize>,
@@ -483,6 +498,49 @@ impl<'a> Body<'a> {
         }
         Ok(result)
     }
+
+    /// Encode this body for a relocatable fragment. Role calls are emitted in
+    /// the canonical open-object form `e8 00 00 00 00`; the returned offsets
+    /// identify the four displacement bytes, not the opcode. Exact-encoding
+    /// annotations therefore constrain those zero object bytes in this mode.
+    fn link_unresolved(&self) -> Answer<(Vec<u8>, Vec<CallRelocation>)> {
+        let mut result = Vec::with_capacity(self.size);
+        let mut relocations = Vec::new();
+        for (line, encoded) in &self.instructions {
+            let pos = result.len();
+            let bytes = match encoded {
+                Encoded::Bytes(b) => b.clone(),
+                Encoded::Jump(op, label) => {
+                    let dest = self
+                        .labels
+                        .get(label)
+                        .ok_or_else(|| format!("unresolved label {label}"))?;
+                    let disp = i8::try_from(*dest as i64 - (pos + 2) as i64)
+                        .map_err(|_| "short branch outside rel8 range")?;
+                    vec![*op, disp as u8]
+                }
+                Encoded::NearJump(branch, label) => {
+                    let dest = self
+                        .labels
+                        .get(label)
+                        .ok_or_else(|| format!("unresolved label {label}"))?;
+                    let disp = i32::try_from(*dest as i64 - (pos + encoded.len()) as i64)
+                        .map_err(|_| "branch outside rel32 range")?;
+                    [branch.encoding(), &disp.to_le_bytes()].concat()
+                }
+                Encoded::Call(role) => {
+                    relocations.push(CallRelocation {
+                        offset: pos + 1,
+                        target: *role,
+                    });
+                    vec![0xe8, 0, 0, 0, 0]
+                }
+            };
+            source::exact(line, &bytes)?;
+            result.extend(bytes);
+        }
+        Ok((result, relocations))
+    }
 }
 
 pub(crate) fn link_text(
@@ -525,6 +583,67 @@ pub(crate) fn link_text(
             link: measuring.finish(),
         },
     ))
+}
+
+pub(crate) fn encode_fragment(package: &Package, roles: &[Role]) -> Answer<Fragment> {
+    require(!roles.is_empty(), "fragment requires at least one role")?;
+    let mut bodies = BTreeMap::new();
+    for &role in roles {
+        require(
+            role != Role::Start,
+            "relocatable fragments cannot contain start",
+        )?;
+        require(!bodies.contains_key(&role), "duplicate fragment role")?;
+        let lines = package
+            .entries
+            .get(&(Target::Native, role))
+            .ok_or_else(|| format!("missing native implementation for {}", role.name()))?;
+        bodies.insert(role, Body::parse(lines, role, package.stage.has_sse2())?);
+    }
+    let mut text = Vec::new();
+    let mut spans = BTreeMap::new();
+    let mut relocations = Vec::new();
+    for (&role, body) in &bodies {
+        let base = text.len();
+        let (bytes, mut calls) = body.link_unresolved()?;
+        text.extend(bytes);
+        spans.insert(role, (base, text.len()));
+        for call in &mut calls {
+            call.offset += base;
+        }
+        relocations.extend(calls);
+    }
+    Ok(Fragment {
+        text,
+        spans,
+        relocations,
+    })
+}
+
+/// Decode fragment role bodies and return every zero-displacement call's
+/// displacement-field offset. A nonzero direct-call operand is not valid in
+/// the open relocatable representation, even if it happens to decode to a
+/// plausible in-fragment target.
+pub(crate) fn unresolved_call_fields(
+    bytes: &[u8],
+    spans: &BTreeMap<Role, (usize, usize)>,
+    stage: Stage,
+) -> Answer<Vec<usize>> {
+    let mut result = Vec::new();
+    for (&role, &(start, end)) in spans {
+        let code = decode(bytes, start, end, role, stage.has_sse2())?;
+        for (at, (op, next)) in code {
+            if let Op::Call(_) = op {
+                require(
+                    next == at + 5 && bytes[at + 1..at + 5] == [0; 4],
+                    format!("direct call at fragment byte {at} is not in canonical zero form"),
+                )?;
+                result.push(at + 1);
+            }
+        }
+    }
+    result.sort_unstable();
+    Ok(result)
 }
 
 pub fn link(package: &Package) -> Answer<(Vec<u8>, BTreeMap<Role, (usize, usize)>, BuildTiming)> {

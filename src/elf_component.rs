@@ -305,6 +305,10 @@ fn ar_member(bytes: &mut Vec<u8>, name: &str, body: &[u8]) {
     }
 }
 
+pub(crate) fn static_text_origin() -> usize {
+    Format::Static.origin()
+}
+
 fn archive(text: &[u8], spans: &Spans) -> Vec<u8> {
     let mut object = vec![0; ELF_HEADER];
     object.extend(text);
@@ -344,6 +348,10 @@ fn archive(text: &[u8], spans: &Spans) -> Vec<u8> {
     ar_member(&mut ar, "/", &index);
     ar_member(&mut ar, "amber_up.o/", &object);
     ar
+}
+
+pub(crate) fn static_archive(text: &[u8], spans: &Spans) -> Vec<u8> {
+    archive(text, spans)
 }
 
 fn wrap(format: Format, text: &[u8], spans: &Spans) -> Vec<u8> {
