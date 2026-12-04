@@ -131,7 +131,7 @@
 
 ### PNG Average bpp=1/bpp=4 の狭い32ビット符号化
 
-`avg_span(output, input, previous, len)` は SysV の `rdi,rsi,rdx,rcx` に Up と同じ4引数を取る。r8 は引数を壊さない一時レジスタとしてだけ使い、`movzx eax, byte [rdx]` が前行バイト、`movzx r8d, byte [rdi]` が初期化済みの左出力バイト、`movzx r8d, byte [rsi]` が現在行入力バイトを32ビットへゼロ拡張する。`add eax, r8d` と `shr eax, 1` は `(left+previous)/2` を width-32 で計算し、入力加算後も `mov byte [rdi+1], al` だけが低8ビットへ切り詰める。ループ中の `rdi` は左出力バイトを指し、store displacement 1 が現在出力である。u8 で先に加算してからシフトする形、符号拡張 load、shift-left、非定数シフトは対象外である。bpp=4 では `len` を4の倍数に限定し、先頭4バイトを peel する。ループ不変量は `rsi=input[i]`、`rdx=previous[i-4]`、`rdi=output[i-4]` であり、上バイト `previous[i]` は `rdx` を一時的に4進めて load し、store も `rdi` を一時的に4進めて行う。core Wasm は memory immediate offset 4 と0を直接使う。証拠v10の非線形 bitvector DAG は、ゼロ拡張、add32、1ビット論理右シフト、trunc8、定数と8ビット memory atom だけを持つ。proof/request 共有表の各 entry はトポロジー順・重複なし・到達可能な正準DAGで、等式stepとrequestは数値参照だけを持つ。構造一致は健全だが incomplete であり、結合律や carry 分解の同値変形は証明しない。
+`avg_span(output, input, previous, len)` は SysV の `rdi,rsi,rdx,rcx` に Up と同じ4引数を取る。r8 は引数を壊さない一時レジスタとしてだけ使い、`movzx eax, byte [rdx]` が前行バイト、`movzx r8d, byte [rdi]` が初期化済みの左出力バイト、`movzx r8d, byte [rsi]` が現在行入力バイトを32ビットへゼロ拡張する。`add eax, r8d` と `shr eax, 1` は `(left+previous)/2` を width-32 で計算し、入力加算後も `mov byte [rdi+1], al` だけが低8ビットへ切り詰める。ループ中の `rdi` は左出力バイトを指し、store displacement 1 が現在出力である。u8 で先に加算してからシフトする形、符号拡張 load、shift-left、非定数シフトは対象外である。bpp=4 では `len` を4の倍数に限定し、先頭4バイトを peel する。ループ不変量は `rsi=input[i]`、`rdx=previous[i-4]`、`rdi=output[i-4]` であり、上バイト `previous[i]` は `rdx` を一時的に4進めて load し、store も `rdi` を一時的に4進めて行う。core Wasm は memory immediate offset 4 と0を直接使う。証拠v11の非線形 bitvector DAG は、ゼロ拡張、add32、1ビット論理右シフト、trunc8、定数と8ビット memory atom だけを持つ。proof/request 共有表の各 entry はトポロジー順・重複なし・到達可能な正準DAGで、等式stepとrequestは数値参照だけを持つ。構造一致は健全だが incomplete であり、結合律や carry 分解の同値変形は証明しない。
 
 ### Paeth bpp=1/bpp=4 のデータフロー符号化
 
@@ -180,21 +180,21 @@
 | 比較 | `45` i32.eqz、`46` i32.eq、`4b` i32.gt_u、`51` i64.eq、`56` i64.gt_u |
 | 算術・ビット | `6a/6b/6c` i32 add/sub/mul、`72` i32.or、`7c/7d/7e/80` i64 add/sub/mul/div_u、`ad` i64.extend_i32_u。`avg_span`/`avg4_span` では `76` i32.shr_u を定数カウントに限ってモデルし、`paeth_span`/`paeth4_span` では `4d` i32.le_u と `1b` select を追加し、`png2_span` では direct call による部品合成だけを行う。`crc32_span`/`crc32_chunk_span` では `71` i32.and、`73` i32.xor、`76` i32.shr_u を追加し、ANDは定数マスク側が必要、subによる複製はゼロ/1入力に限定する |
 | メモリ | `2d` load8_u、`3a` store8、`29` i64.load、`37` i64.store。align 0 と u32 LEB offset |
-| 制御 | `03 40` loop、`04 40` if、`0d` br_if と u32 LEB depth、`0b` end、`0f` return、`01` nop |
+| 制御 | `03 40` loop、`04 40` if、`0d` br_if と u32 LEB depth、`0b` end、`0f` return、`01` nop。固定 WASI errno guard では明示 trap の `00` unreachable を `_start` に限って認める |
 | 呼出し | `10` と u32 LEB 関数インデックス |
-| スタック | `1a` drop。固定 WASI stdout プロファイルの `_start` に限る |
+| スタック | `1a` drop。狭い WASI 本文では符号化できるが、errno guard の証明対象は errno を捨てず分岐と trap へ使う |
 
 LEB は正規符号化を要求する。結果なしブロック、固定した関数型とローカル、固定1ページのリニアメモリを検査する。アドレスの有効性はページ全体と、個別の入力・出力・workspace 領域の両方に依存する。
 
-### 固定 WASI stdout の import/data 形
+### WASI fd_write errno guard の import/data 形
 
-`wasi.stdout-fixed-request.v1` だけは core Wasm のモジュール形を次のように拡張する。type 0 は `(i32,i32,i32,i32)->i32`、type 1 は `()->()`。import section は `wasi_snapshot_preview1.fd_write` の関数import1つだけで type 0 を参照し、関数インデックス0を占める。定義 `_start` は関数インデックス1として export されるため、ソース構文は `call_import wasi_snapshot_preview1.fd_write` とし、符号化は `10 00` 固定である。memory export はインデックス0、min=max=1ページ。data section は active segment1つだけで、オフセット式は `i32.const 0; end`、内容は27バイトの固定画像 `[10 00 00 00][0b 00 00 00][00×8]amber-wasi\n` である。
+`wasi.stdout-fd-write-errno-guard.v1` だけは core Wasm のモジュール形を次のように拡張する。type 0 は `(i32,i32,i32,i32)->i32`、type 1 は `()->()`。import section は `wasi_snapshot_preview1.fd_write` の関数import1つだけで type 0 を参照し、関数インデックス0を占める。定義 `_start` は関数インデックス1として export されるため、ソース構文は `call_import wasi_snapshot_preview1.fd_write` とし、符号化は `10 00` 固定である。memory export はインデックス0、min=max=1ページ。data section は active segment1つだけで、オフセット式は `i32.const 0; end`、内容は27バイトの固定画像 `[10 00 00 00][0b 00 00 00][00×8]amber-wasi\n` である。
 
-この形で認めるホスト呼出しは `_start` 内の1回だけで、意味モデルは fd・iovs・iovs_len・nwritten の4つの i32 スカラーを記録する。fd_write の errno 戻り値は unspecified とし、`drop` で捨てることだけを認める。算術、分岐、load/store のアドレスまたは値として観測する経路は unsupported。固定 stdout プロファイルにはゲストから読める論理入力・出力領域を作らず、一般のリニアメモリ意味論は持たない。固定画像とホスト書込み範囲は証拠 binding の前提に明示する。
+意味モデルは fd_write の errno 結果を Preview1 の閉じた有効タグ域 0〜76 の concrete 値として扱い、各値について `_start` 全体を実行する。義務は77件あり、各ケースで順序付きイベントがちょうど1回の `fd_write(fd=1, iovs=0, iovs_len=1, nwritten=8)` であること、errno 0 だけ正常 return、1〜76 では `unreachable` による明示 trap になることを照合する。`unreachable` はパス枝刈りではなく、観測対象の終端である。errno を使う算術や制御は concrete 値のもとで意味を持つが、load/store のアドレスまたは値として観測する一般メモリ経路は unsupported。固定 stdout プロファイルにはゲストから読める論理入力・出力領域を作らず、一般のリニアメモリ意味論は持たない。errno の有効域、固定画像、ホスト書込み範囲は証拠 binding の前提に明示する。errno 0 は要求が受理されたことだけを表し、`nwritten == 11`、全バイト配送、部分書込み完了を証明しない。
 
 ## 対応外の範囲
 
-間接呼出し、再帰、任意の既存オブジェクトの取込み、一般的な命令や再配置、実行時の命令変更、Wasm SIMD、AVX 系の自動検出、x86-64 Linux と core Wasm 以外の実行モデルはこの PoC の対応外。CRC chunk 契約は固定4バイトtype接頭辞つき単一片だけを扱い、type文字の合法性、chunk長フィールド、複数chunk走査、streaming、完全なPNG構文は対応外。WASI は前節の固定 stdout 要求だけに限定し、`proc_exit`、args/environ、poll、他の fd、可変 iovec、部分書込み完了、errno 解釈、その他の Preview1 関数と Component Model は対応外である。動的 ELF は内部参照が位置独立で、外部依存と再配置表を持たない構成に限定する。
+間接呼出し、再帰、任意の既存オブジェクトの取込み、一般的な命令や再配置、実行時の命令変更、Wasm SIMD、AVX 系の自動検出、x86-64 Linux と core Wasm 以外の実行モデルはこの PoC の対応外。CRC chunk 契約は固定4バイトtype接頭辞つき単一片だけを扱い、type文字の合法性、chunk長フィールド、複数chunk走査、streaming、完全なPNG構文は対応外。WASI は前節の fd_write errno guard だけに限定し、`proc_exit`、args/environ、poll、他の fd、可変 iovec、部分書込み完了、errno 名や人間向け意味の解釈、nwritten やバイト配送の証明、その他の Preview1 関数と Component Model は対応外である。動的 ELF は内部参照が位置独立で、外部依存と再配置表を持たない構成に限定する。
 
 - [Intel の命令リファレンス](https://www.intel.com/content/www/us/en/developer/articles/technical/intel-sdm.html)
 - [WebAssembly の命令符号化](https://webassembly.github.io/spec/core/binary/instructions.html)

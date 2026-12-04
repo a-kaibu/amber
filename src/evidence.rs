@@ -2,18 +2,18 @@ use crate::{
     bits::{BitByte, Bv},
     common::*,
     machine::{Byte, Claim, Diagnostic, Obligation, Region, Status, Word},
-    wasi::HostEvent,
+    wasi::{Errno, WasiOutcome},
 };
 use serde::{Deserialize, Serialize, ser::SerializeStruct};
 use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
 
 /// Version of the machine-checkable evidence representation. This is distinct
 /// from the outer proof-document schema, which also binds the artifact and model.
-pub const EVIDENCE_FORMAT: &str = "amber-machine-evidence-v10";
+pub const EVIDENCE_FORMAT: &str = "amber-machine-evidence-v11";
 /// Versioned external-prover request shape. Requests were unversioned inline
-/// obligation arrays before evidence v9; the compact table encoding starts at
-/// request schema v1 even though it is introduced together with evidence v9.
-pub const PROVER_REQUEST_SCHEMA: &str = "amber-machine-prover-request-v1";
+/// obligation arrays before evidence v9. Schema v1 introduced the compact
+/// table encoding; schema v2 adds explicit WASI errno-case claims.
+pub const PROVER_REQUEST_SCHEMA: &str = "amber-machine-prover-request-v2";
 const CALLEE_WITNESS_DOMAIN: &[u8] = b"amber-callee-contract-v1\0";
 
 /// Compact commitment to the contiguous block of callee-contract obligations
@@ -58,8 +58,9 @@ pub enum Rule {
         lemma: crate::stream_proof::Lemma,
         case: u16,
     },
-    CheckedHostEvent {
-        request: HostEvent,
+    CheckedWasiErrnoCase {
+        errno: Errno,
+        outcome: WasiOutcome,
     },
 }
 
@@ -101,9 +102,10 @@ pub enum CompactClaim {
         actual: usize,
         expected: usize,
     },
-    HostEvent {
-        actual: HostEvent,
-        expected: HostEvent,
+    WasiErrnoCase {
+        errno: Errno,
+        actual: WasiOutcome,
+        expected: WasiOutcome,
     },
     VectorDispatch {
         blocks: usize,
@@ -136,7 +138,21 @@ impl Serialize for CompactClaim {
             Self::Byte { actual, expected } => equality!("byte", actual, expected),
             Self::BitByte { actual, expected } => equality!("bit_byte", actual, expected),
             Self::BvByte { actual, expected } => equality!("bv_byte", actual, expected),
-            Self::HostEvent { actual, expected } => equality!("host_event", actual, expected),
+            Self::WasiErrnoCase {
+                errno,
+                actual,
+                expected,
+            } => {
+                let equal = actual == expected;
+                let mut state = serializer.serialize_struct("Claim", if equal { 4 } else { 5 })?;
+                state.serialize_field("relation", "wasi_errno_case")?;
+                state.serialize_field("errno", errno)?;
+                state.serialize_field("actual", actual)?;
+                if !equal {
+                    state.serialize_field("expected", expected)?;
+                }
+                state.end()
+            }
             Self::VectorDispatch { blocks } => {
                 let mut state = serializer.serialize_struct("Claim", 2)?;
                 state.serialize_field("relation", "vector_dispatch")?;
@@ -179,9 +195,10 @@ enum CompactClaimWire {
         actual: usize,
         expected: Option<usize>,
     },
-    HostEvent {
-        actual: HostEvent,
-        expected: Option<HostEvent>,
+    WasiErrnoCase {
+        errno: Errno,
+        actual: WasiOutcome,
+        expected: Option<WasiOutcome>,
     },
     VectorDispatch {
         blocks: usize,
@@ -214,7 +231,12 @@ impl<'de> Deserialize<'de> for CompactClaim {
                 expected: expected.unwrap_or(actual),
                 actual,
             },
-            CompactClaimWire::HostEvent { actual, expected } => Self::HostEvent {
+            CompactClaimWire::WasiErrnoCase {
+                errno,
+                actual,
+                expected,
+            } => Self::WasiErrnoCase {
+                errno,
                 expected: expected.unwrap_or_else(|| actual.clone()),
                 actual,
             },
@@ -324,7 +346,9 @@ pub enum Input {
         commit: bool,
     },
     ProcessEntry,
-    WasiStdout,
+    WasiStdout {
+        errno: Errno,
+    },
 }
 
 impl Input {
@@ -346,7 +370,7 @@ impl Input {
                 Some(len),
             ),
             Self::ProcessEntry => (Role::Start, None),
-            Self::WasiStdout => (Role::WasiStart, None),
+            Self::WasiStdout { .. } => (Role::WasiStart, None),
         }
     }
 }
@@ -477,7 +501,12 @@ fn compact_claim(claim: &Claim, interner: &mut BvInterner) -> CompactClaim {
             actual: interner.intern(actual),
             expected: interner.intern(expected),
         },
-        Claim::HostEvent { actual, expected } => CompactClaim::HostEvent {
+        Claim::WasiErrnoCase {
+            errno,
+            actual,
+            expected,
+        } => CompactClaim::WasiErrnoCase {
+            errno: *errno,
             actual: actual.clone(),
             expected: expected.clone(),
         },
@@ -513,7 +542,12 @@ fn expand_claim(claim: &CompactClaim, bitvectors: &[Bv]) -> Answer<Claim> {
             )?;
             Claim::BvByte { actual, expected }
         }
-        CompactClaim::HostEvent { actual, expected } => Claim::HostEvent {
+        CompactClaim::WasiErrnoCase {
+            errno,
+            actual,
+            expected,
+        } => Claim::WasiErrnoCase {
+            errno: *errno,
             actual: actual.clone(),
             expected: expected.clone(),
         },
@@ -1007,15 +1041,20 @@ pub fn produce(obligations: &[Obligation]) -> Answer<Decision> {
                     bitvector: bitvectors.intern(actual),
                 }
             }
-            Claim::HostEvent { actual, expected } => {
+            Claim::WasiErrnoCase {
+                errno,
+                actual,
+                expected,
+            } => {
                 if actual != expected {
                     return Ok(Decision::Counterexample {
                         obligation: obligation.id.clone(),
-                        input: Input::WasiStdout,
+                        input: Input::WasiStdout { errno: *errno },
                     });
                 }
-                Rule::CheckedHostEvent {
-                    request: (*actual).clone(),
+                Rule::CheckedWasiErrnoCase {
+                    errno: *errno,
+                    outcome: actual.clone(),
                 }
             }
             Claim::Callee { role } => {
@@ -1094,8 +1133,21 @@ pub fn check(obligations: &[Obligation], bitvectors: &[Bv], steps: &[Step]) -> A
                     None => false,
                 }
             }
-            (Claim::HostEvent { actual, expected }, Rule::CheckedHostEvent { request }) => {
-                actual == request && expected == request
+            (
+                Claim::WasiErrnoCase {
+                    errno,
+                    actual,
+                    expected,
+                },
+                Rule::CheckedWasiErrnoCase {
+                    errno: checked_errno,
+                    outcome,
+                },
+            ) => {
+                errno == checked_errno
+                    && actual == outcome
+                    && expected == outcome
+                    && expected == &WasiOutcome::expected_fixed_stdout(*errno)
             }
             (
                 Claim::Callee { role },
@@ -1136,9 +1188,20 @@ pub fn counterexample(obligations: &[Obligation], id: &str, input: &Input) -> An
         .iter()
         .find(|item| item.id == id)
         .ok_or("unknown counterexample obligation")?;
-    if let (Role::WasiStart, Claim::HostEvent { actual, expected }, Input::WasiStdout) =
-        (condition.entry, &condition.claim, input)
+    if let (
+        Role::WasiStart,
+        Claim::WasiErrnoCase {
+            errno,
+            actual,
+            expected,
+        },
+        Input::WasiStdout { errno: input_errno },
+    ) = (condition.entry, &condition.claim, input)
     {
+        require(
+            input_errno == errno,
+            "counterexample errno does not match the obligation case",
+        )?;
         require(
             actual != expected,
             "claimed counterexample does not violate the obligation",
@@ -1150,7 +1213,8 @@ pub fn counterexample(obligations: &[Obligation], id: &str, input: &Input) -> An
             offset: Some(condition.offset),
             length: condition.length,
             message: format!(
-                "observed {}, required {}",
+                "errno {} observed {}, required {}",
+                errno.get(),
                 serde_json::to_string(actual).map_err(|e| e.to_string())?,
                 serde_json::to_string(expected).map_err(|e| e.to_string())?
             ),
@@ -1766,14 +1830,16 @@ mod tests {
     }
 
     #[test]
-    fn host_event_evidence_is_exact_and_mismatches_are_replayed() {
-        let expected = HostEvent::fixed_stdout_request();
+    fn wasi_errno_case_evidence_is_exact_and_mismatches_replay_their_errno() {
+        let errno = Errno::new(1).unwrap();
+        let expected = WasiOutcome::expected_fixed_stdout(errno);
         let obligation = |actual| Obligation {
-            id: "wasi_start.stdout-fixed-request".into(),
+            id: "wasi_start.errno-1.fd-write-errno-guard".into(),
             entry: Role::WasiStart,
             offset: 103,
             length: None,
-            claim: Claim::HostEvent {
+            claim: Claim::WasiErrnoCase {
+                errno,
                 actual,
                 expected: expected.clone(),
             },
@@ -1781,24 +1847,31 @@ mod tests {
 
         let obligations = vec![obligation(expected.clone())];
         let Decision::Evidence { steps, .. } = produce(&obligations).unwrap() else {
-            panic!("the exact host event produces evidence");
+            panic!("the exact errno outcome produces evidence");
         };
         check(&obligations, &[], &steps).unwrap();
         assert_eq!(
             serde_json::to_value(&steps[0].rule).unwrap(),
             json!({
-                "rule": "checked_host_event",
-                "request": {
-                    "event": "wasi_fd_write",
-                    "fd": 1,
-                    "iovs": 0,
-                    "iovs_len": 1,
-                    "nwritten": 8,
+                "rule": "checked_wasi_errno_case",
+                "errno": 1,
+                "outcome": {
+                    "host_events": [{
+                        "event": "wasi_fd_write",
+                        "fd": 1,
+                        "iovs": 0,
+                        "iovs_len": 1,
+                        "nwritten": 8,
+                    }],
+                    "termination": "trap",
                 }
             })
         );
+        let request = ProverRequest::encode(&obligations);
+        assert_eq!(request.decode().unwrap(), obligations);
 
-        let wrong = HostEvent::WasiFdWrite {
+        let mut wrong = expected.clone();
+        wrong.host_events[0] = crate::wasi::HostEvent::WasiFdWrite {
             fd: 2,
             iovs: 0,
             iovs_len: 1,
@@ -1806,18 +1879,40 @@ mod tests {
         };
         let obligations = vec![obligation(wrong)];
         let Decision::Counterexample { obligation, input } = produce(&obligations).unwrap() else {
-            panic!("a changed host event scalar must be refuted");
+            panic!("a changed errno-case outcome must be refuted");
         };
-        assert_eq!(obligation, "wasi_start.stdout-fixed-request");
-        assert_eq!(input, Input::WasiStdout);
+        assert_eq!(obligation, "wasi_start.errno-1.fd-write-errno-guard");
+        assert_eq!(input, Input::WasiStdout { errno });
         let diagnostic = counterexample(&obligations, &obligation, &input).unwrap();
         assert_eq!(diagnostic.status, Status::Refuted);
+        assert!(diagnostic.message.contains("errno 1"), "{diagnostic:?}");
         assert!(diagnostic.message.contains("\"fd\":2"), "{diagnostic:?}");
+        assert!(
+            counterexample(
+                &obligations,
+                &obligation,
+                &Input::WasiStdout { errno: Errno::ZERO }
+            )
+            .is_err()
+        );
 
-        let mut forged = steps;
-        forged[0].entry = Role::WasiStart;
-        let error = check(&obligations, &[], &forged).unwrap_err();
-        assert!(error.contains("invalid proof step"), "{error}");
+        for mutate in [0usize, 1] {
+            let mut forged = steps.clone();
+            let Rule::CheckedWasiErrnoCase {
+                errno: rule_errno,
+                outcome,
+            } = &mut forged[0].rule
+            else {
+                panic!("errno case uses checked_wasi_errno_case");
+            };
+            if mutate == 0 {
+                *rule_errno = Errno::ZERO;
+            } else {
+                outcome.termination = crate::wasi::Termination::Return;
+            }
+            let error = check(&obligations, &[], &forged).unwrap_err();
+            assert!(error.contains("invalid proof step"), "{error}");
+        }
     }
 
     fn bv_obligation(id: &str, actual: Bv, expected: Bv) -> Obligation {

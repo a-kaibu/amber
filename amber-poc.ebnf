@@ -2,9 +2,10 @@
    A recipe's local names are resolved in its declared package and module.
    The workspace manifest lists source paths, dependencies and target recipes.
    Flat package profile `amber-wasi-stdout` admits exactly the wasm32-core
-   `wasi_start` implementation and the assembler mnemonic
-   `call_import wasi_snapshot_preview1.fd_write`; workspace composition is
-   outside that narrow fixed-request profile. *)
+   `wasi_start` implementation, the assembler mnemonic
+   `call_import wasi_snapshot_preview1.fd_write`, and the explicit
+   `unreachable` trap used after checking the returned Preview1 errno;
+   workspace composition is outside that narrow errno-guard profile. *)
 ModuleFile      = "module", Identifier, Newline, { Declaration, Newline } ;
 Declaration     = [Visibility], (Contract | Representation | Implementation)
                 | Test | Export ;

@@ -8,7 +8,6 @@ import subprocess
 
 ROOT = Path(__file__).resolve().parents[1]
 LOCK = ROOT / "examples/wasi-stdout-contract-set.json"
-CORPUS = ROOT / "examples/wasi-stdout-corpus.json"
 SOURCE = ROOT / "examples/wasi-stdout.amber"
 RUNNER = ROOT / "tests/wasi-runner.mjs"
 ENV = {**os.environ, "PATH": ""}
@@ -16,18 +15,36 @@ ENV = {**os.environ, "PATH": ""}
 EXPECTED_REQUEST = {"event": "wasi_fd_write", "fd": 1, "iovs": 0, "iovs_len": 1, "nwritten": 8}
 EXPECTED_PREMISES = [
     "wasi-preview1-fd_write-scalar-abi-i32-i32-i32-i32-to-i32",
+    "wasi-preview1-fd_write-errno-result-zero-extended-valid-tag-0-to-76",
     "wasi-one-page-memory-image-data0-26-ciovec0-buf16-len11-nwritten8-zero12-15-payload16-amber-wasi-newline-zero27-65535-le",
     "no-external-memory-mutation-before-_start",
     "host-writes-at-most-u32le-nwritten-cell-8-for-this-call",
 ]
+PROFILE = {
+    "machine": "wasm-core-wasi-errno-guard-v1",
+    "abi": "wasi-preview1-fd-write-errno-guard-v1",
+    "loader": "wasm-module-wasi-errno-guard-v1",
+}
+CONTRACT = "wasi.stdout-fd-write-errno-guard.v1"
+
+
+def expected_outcome(errno, events=None):
+    return {
+        "host_events": [EXPECTED_REQUEST] if events is None else events,
+        "termination": "return" if errno == 0 else "trap",
+    }
+
+
+def input_case(errno):
+    return {"input": "wasi_stdout", "errno": errno}
+
+
+def obligation_id(errno):
+    return f"wasi_start.errno-{errno}.fd-write-errno-guard"
 
 
 def write(file, value):
     file.write_text(json.dumps(value, indent=2) + "\n", encoding="utf-8")
-
-
-def checksum(path):
-    return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
 def execute(command, expected=0, timeout=20, env=ENV):
@@ -118,43 +135,52 @@ def positive(tool, prover, node, work):
     proof = sidecar(artifact, ".proof.json")
     verified = cli(tool, "verify", artifact, layout, LOCK, prover, proof)
     assert verified["proof"] == "verified" and verified["test"] == "not_run"
+    assert verified["detail"]["obligations"] == 77
     binding = verified["detail"]["binding"]
     guarantees = binding["guarantees"]
     assert binding["stage"] == "wasi_stdout" and binding["target"] == "wasm32-core"
-    assert binding["profile"] == {
-        "machine": "wasm-core-wasi-stdout-fixed-v1",
-        "abi": "wasi-preview1-fd-write-fixed-request-v1",
-        "loader": "wasm-module-wasi-stdout-fixed-v1",
-    }
+    assert binding["profile"] == PROFILE
     assert guarantees["scope"] == "whole_program"
-    assert guarantees["contracts"] == {"wasi_start": "wasi.stdout-fixed-request.v1"}
+    assert guarantees["contracts"] == {"wasi_start": CONTRACT}
     assert guarantees["external"] == ["wasi_preview1.fd_write.stdout"]
     assert guarantees["premises"] == EXPECTED_PREMISES
     assert guarantees["max_buffer"] == 0 and guarantees["representation"] is None
 
     record = json.loads(proof.read_bytes())
-    assert record["schema"] == "amber-machine-proof-v10"
-    assert record["evidence_format"] == "amber-machine-evidence-v10"
+    assert record["schema"] == "amber-machine-proof-v11"
+    assert record["evidence_format"] == "amber-machine-evidence-v11"
     assert record["bitvectors"] == []
-    assert len(record["obligations"]) == 1
-    step = record["obligations"][0]
-    assert step["obligation"] == "wasi_start.stdout-fixed-request"
-    assert step["rule"] == {"rule": "checked_host_event", "request": EXPECTED_REQUEST}
+    assert len(record["obligations"]) == 77
+    steps = record["obligations"]
+    assert [step["rule"]["errno"] for step in steps] == list(range(77))
+    assert [step["obligation"] for step in steps] == [obligation_id(errno) for errno in range(77)]
+    for errno, step in enumerate(steps):
+        assert step["rule"] == {
+            "rule": "checked_wasi_errno_case",
+            "errno": errno,
+            "outcome": expected_outcome(errno),
+        }
 
     audited = cli(tool, "audit", artifact, layout, LOCK, proof)
-    assert audited["proof"] == "verified" and audited["detail"]["obligations"] == 1
+    assert audited["proof"] == "verified" and audited["detail"]["obligations"] == 77
 
-    case = work / "input.json"
-    write(case, {"input": "wasi_stdout"})
-    model = cli(tool, "model", artifact, layout, LOCK, case)
-    assert model["detail"] == {
-        "errno": "unobserved",
-        "host_events": [EXPECTED_REQUEST],
-        "nwritten": "unobserved",
-    }
+    for errno in (0, 1, 28, 76):
+        case = work / f"input-{errno}.json"
+        write(case, input_case(errno))
+        model = cli(tool, "model", artifact, layout, LOCK, case)
+        assert model["detail"] == {
+            "errno": errno,
+            "host_events": [EXPECTED_REQUEST],
+            "termination": "return" if errno == 0 else "trap",
+            "nwritten": "unobserved",
+        }
+    bad_case = work / "input-77.json"
+    write(bad_case, input_case(77))
+    rejected = cli(tool, "model", artifact, layout, LOCK, bad_case, code=1)
+    assert rejected["proof"] == "error" and "errno" in rejected["diagnostic"]["message"]
 
     engine = json.loads(execute([node, RUNNER, artifact]))
-    assert engine["schema"] == "amber-wasi-stdout-engine-v1" and engine["test"] == "passed"
+    assert engine["schema"] == "amber-wasi-stdout-engine-v2" and engine["test"] == "passed"
     assert engine["events"] == [{
         "module": "wasi_snapshot_preview1",
         "field": "fd_write",
@@ -167,26 +193,107 @@ def positive(tool, prover, node, work):
         "nwritten_before_hex": "00000000",
         "nwritten_after_hex": "0b000000",
     }]
-    assert engine["errno"] == 0 and engine["output_delivery"] == "not_claimed"
+    assert engine["errno"] == 0 and engine["termination"] == "return"
+    assert engine["output_delivery"] == "not_claimed"
     assert engine["memory_mutation_footprint"] == [{"offset": 8, "length": 4}]
     assert all(change["offset"] >= 8 and change["offset"] + change["length"] <= 12 for change in engine["memory_mutations"])
     nonzero = json.loads(execute([node, RUNNER, artifact, "28"]))
-    assert nonzero["test"] == "passed" and nonzero["errno"] == 28 and nonzero["events"] == engine["events"]
+    assert nonzero["test"] == "passed" and nonzero["errno"] == 28 and nonzero["termination"] == "trap"
+    assert nonzero["events"][0]["nwritten_after_hex"] == "00000000"
+    assert nonzero["memory_mutations"] == [] and nonzero["memory_mutation_footprint"] == []
     return artifact, layout, proof
 
 
-def source_variant(work, name, replacement):
+def source_program(work, name, body):
     source = work / f"{name}.amber"
-    text = SOURCE.read_text(encoding="utf-8").replace("  drop @ 1a\n", replacement)
-    assert text != SOURCE.read_text(encoding="utf-8")
-    source.write_text(text, encoding="utf-8")
+    source.write_text(
+        "package amber-wasi-stdout\n"
+        f"contract {CONTRACT} = wasi-preview1-fd-write-errno-guard\n"
+        "require_target wasm32-core\n\n"
+        f"implementation wasm32-core wasi_start implements {CONTRACT} {{\n"
+        + body
+        + "  end @ 0b\n}\n",
+        encoding="utf-8",
+    )
     return source
+
+
+REQUEST = (
+    "  i32.const 1 @ 4101\n"
+    "  i32.const 0 @ 4100\n"
+    "  i32.const 1 @ 4101\n"
+    "  i32.const 8 @ 4108\n"
+    "  call_import wasi_snapshot_preview1.fd_write @ 1000\n"
+)
+GUARD = (
+    "  i32.eqz @ 45\n"
+    "  i32.eqz @ 45\n"
+    "  if @ 0440\n"
+    "  unreachable @ 00\n"
+    "  end @ 0b\n"
+)
+
+
+def build_source(tool, work, name, body):
+    source = source_program(work, name, body)
+    mutant = work / f"{name}.wasm"
+    cli(tool, "build", source, "wasm32-core", mutant)
+    return mutant, sidecar(mutant, ".layout.json")
+
+
+def check_replay(tool, mutant, layout, replay_path, errno):
+    record = json.loads(replay_path.read_bytes())
+    assert record["schema"] == "amber-machine-replay-v6"
+    assert record["input"] == input_case(errno)
+    replay = cli(tool, "replay", mutant, layout, LOCK, replay_path)
+    assert replay["proof"] == "refuted" and replay["detail"] == {
+        "input": input_case(errno),
+        "model_replayed": True,
+    }
 
 
 def negatives(tool, prover, node, work, artifact, layout, proof):
     results = {}
     original = artifact.read_bytes()
-    pattern = bytes((0x41, 1, 0x41, 0, 0x41, 1, 0x41, 8, 0x10, 0, 0x1a, 0x0b))
+
+    def verify_fail(mutant, mutant_layout, errno, name):
+        outcome = cli(tool, "verify", mutant, mutant_layout, LOCK, prover, work / f"{name}.proof.json", code=1)
+        assert outcome["proof"] == "refuted", outcome
+        diagnostic = outcome["diagnostic"]
+        assert diagnostic["obligation"] == obligation_id(errno), diagnostic
+        check_replay(tool, mutant, mutant_layout, Path(outcome["detail"]["replay"]), errno)
+        results[name] = diagnostic
+        return outcome
+
+    # The old drop-only implementation is correct for errno zero but silently
+    # returns for a failing host call. The first failing enumerated case is 1.
+    for name, body in (
+        ("drop-style-implementation", REQUEST + "  drop @ 1a\n"),
+        ("unreachable-replaced-with-nop", REQUEST + GUARD.replace("  unreachable @ 00\n", "  nop @ 01\n")),
+        ("unreachable-removed", REQUEST + GUARD.replace("  unreachable @ 00\n", "")),
+    ):
+        mutant, mutant_layout = build_source(tool, work, name, body)
+        verify_fail(mutant, mutant_layout, 1, name)
+        observed = json.loads(execute([node, RUNNER, mutant, "1"], expected=1))
+        assert observed["test"] == "failed" and "expected termination trap" in observed["error"]
+
+    # Losing one eqz inverts the guard: errno zero traps instead of returning.
+    inverted_body = REQUEST + GUARD.replace("  i32.eqz @ 45\n  i32.eqz @ 45\n", "  i32.eqz @ 45\n")
+    mutant, mutant_layout = build_source(tool, work, "missing-one-eqz-inverted-guard", inverted_body)
+    verify_fail(mutant, mutant_layout, 0, "missing-one-eqz-inverted-guard")
+
+    # Arithmetic on errno now has concrete per-case semantics. Adding zero is an
+    # identity and remains verifiable rather than being rejected as unspecified.
+    arithmetic, arithmetic_layout = build_source(
+        tool, work, "errno-arithmetic-identity",
+        REQUEST + "  i32.const 0\n  i32.add\n" + GUARD,
+    )
+    arithmetic_outcome = cli(tool, "verify", arithmetic, arithmetic_layout, LOCK, prover, work / "errno-arithmetic-identity.proof.json")
+    assert arithmetic_outcome["proof"] == "verified" and arithmetic_outcome["detail"]["obligations"] == 77
+    results["errno-arithmetic-identity"] = {"proof": "verified", "obligations": 77}
+
+    # Wrong fixed request scalars violate the ordered host-event part of every outcome.
+    pattern = bytes((0x41, 1, 0x41, 0, 0x41, 1, 0x41, 8, 0x10, 0, 0x45, 0x45, 0x04, 0x40, 0x00, 0x0b, 0x0b))
     code = original.index(pattern)
     scalar_offsets = {
         "wrong-fd": (code + 1, 2),
@@ -194,69 +301,49 @@ def negatives(tool, prover, node, work, artifact, layout, proof):
         "wrong-iovec-count": (code + 5, 0),
         "wrong-nwritten-pointer": (code + 7, 0),
     }
-
-    def verify(mutant, status, *extra):
-        outcome = cli(tool, "verify", mutant, layout, LOCK, prover, work / "mutant.proof.json", *extra, code=1)
-        assert outcome["proof"] == status, outcome
-        return outcome
-
     for name, (offset, value) in scalar_offsets.items():
         mutant = work / f"{name}.wasm"
         data = bytearray(original)
         data[offset] = value
         mutant.write_bytes(data)
-        outcome = verify(mutant, "refuted")
-        diagnostic = outcome["diagnostic"]
-        assert diagnostic["obligation"] == "wasi_start.stdout-fixed-request"
-        replay_path = Path(outcome["detail"]["replay"])
-        replay_record = json.loads(replay_path.read_bytes())
-        assert replay_record["schema"] == "amber-machine-replay-v5"
-        assert replay_record["input"] == {"input": "wasi_stdout"}
-        replay = cli(tool, "replay", mutant, layout, LOCK, replay_path)
-        assert replay["proof"] == "refuted" and replay["detail"] == {
-            "input": {"input": "wasi_stdout"},
-            "model_replayed": True,
-        }
+        verify_fail(mutant, layout, 0, name)
         if name == "wrong-fd":
             observed = json.loads(execute([node, RUNNER, mutant]))
             assert observed["events"][0]["fd"] == 2
-        results[name] = diagnostic
 
-    request_block = (
-        "  i32.const 1 @ 4101\n"
-        "  i32.const 0 @ 4100\n"
-        "  i32.const 1 @ 4101\n"
-        "  i32.const 8 @ 4108\n"
-        "  call_import wasi_snapshot_preview1.fd_write @ 1000\n"
-        "  drop @ 1a\n"
-    )
-    original_source = SOURCE.read_text(encoding="utf-8")
-    for name, replacement in (
-        ("missing-host-event", ""),
-        ("extra-host-event", request_block + request_block),
-    ):
-        source = work / f"{name}.amber"
-        source.write_text(original_source.replace(request_block, replacement), encoding="utf-8")
-        mutant = work / f"{name}.wasm"
-        cli(tool, "build", source, "wasm32-core", mutant)
-        outcome = cli(tool, "verify", mutant, sidecar(mutant, ".layout.json"), LOCK, prover,
-                      work / f"{name}.proof.json", code=1)
-        assert outcome["proof"] == "refuted" and outcome["diagnostic"]["obligation"] == "host-event-sequence"
-        results[name] = outcome["diagnostic"]
-    extra_event_engine = json.loads(execute([node, RUNNER, work / "extra-host-event.wasm"], expected=1))
+    # Missing and duplicated calls violate the exactly-one ordered host event.
+    missing, missing_layout = build_source(tool, work, "missing-host-event", "  nop @ 01\n")
+    verify_fail(missing, missing_layout, 0, "missing-host-event")
+    extra_body = REQUEST + "  drop @ 1a\n" + REQUEST + GUARD
+    extra, extra_layout = build_source(tool, work, "extra-host-event", extra_body)
+    verify_fail(extra, extra_layout, 0, "extra-host-event")
+    extra_event_engine = json.loads(execute([node, RUNNER, extra], expected=1))
     assert extra_event_engine["test"] == "failed" and "exactly one" in extra_event_engine["error"]
 
+    # Linear-memory access remains outside the proof model, even though errno is concrete.
+    memory_body = REQUEST + "  i32.load8_u 0\n" + GUARD
+    memory_access, memory_layout = build_source(tool, work, "guest-memory-access", memory_body)
+    outcome = cli(tool, "verify", memory_access, memory_layout, LOCK, prover, work / "guest-memory-access.proof.json", code=1)
+    assert outcome["proof"] == "unsupported" and outcome["diagnostic"]["obligation"] == "address-origin"
+    results["guest-memory-access"] = outcome["diagnostic"]
+
+    # The engine still rejects guest writes outside the host nwritten footprint.
+    write_body = REQUEST + GUARD + "  i32.const 16\n  i32.const 88\n  i32.store8 0\n"
+    guest_write, _ = build_source(tool, work, "guest-memory-write", write_body)
+    rejected = json.loads(execute([node, RUNNER, guest_write], expected=1))
+    assert rejected["test"] == "failed" and "footprint exceeds" in rejected["error"]
+    results["guest-memory-write-footprint"] = {"status": "failed", "message": rejected["error"]}
+
+    # Artifact/profile mutations remain fail-closed.
     payload = work / "payload-mutation.wasm"
     data = original.replace(b"amber-wasi\n", b"xmber-wasi\n")
     assert data != original
     payload.write_bytes(data)
-    error = verify(payload, "unsupported")["diagnostic"]
-    assert error["obligation"] == "artifact-profile"
-    results["payload-data-mutation"] = error
+    outcome = cli(tool, "verify", payload, layout, LOCK, prover, work / "payload.proof.json", code=1)
+    assert outcome["proof"] == "unsupported" and outcome["diagnostic"]["obligation"] == "artifact-profile"
+    results["payload-data-mutation"] = outcome["diagnostic"]
 
-    image = bytes.fromhex(
-        "100000000b0000000000000000000000" + b"amber-wasi\n".hex()
-    )
+    image = bytes.fromhex("100000000b0000000000000000000000" + b"amber-wasi\n".hex())
     image_at = original.index(image)
     for name, offset, value, message in (
         ("runner-payload-out-of-bounds", 4, (65535).to_bytes(4, "little"), "outside linear memory"),
@@ -272,15 +359,15 @@ def negatives(tool, prover, node, work, artifact, layout, proof):
 
     missing_import = work / "missing-import.wasm"
     missing_import.write_bytes(without_import_section(original))
-    error = verify(missing_import, "unsupported")["diagnostic"]
-    assert error["obligation"] == "artifact-profile"
-    results["missing-import"] = error
+    outcome = cli(tool, "verify", missing_import, layout, LOCK, prover, work / "missing-import.proof.json", code=1)
+    assert outcome["proof"] == "unsupported" and outcome["diagnostic"]["obligation"] == "artifact-profile"
+    results["missing-import"] = outcome["diagnostic"]
 
     extra_import = work / "extra-import.wasm"
     extra_import.write_bytes(with_extra_import(original))
-    error = verify(extra_import, "unsupported")["diagnostic"]
-    assert error["obligation"] == "artifact-profile"
-    results["extra-import"] = error
+    outcome = cli(tool, "verify", extra_import, layout, LOCK, prover, work / "extra-import.proof.json", code=1)
+    assert outcome["proof"] == "unsupported" and outcome["diagnostic"]["obligation"] == "artifact-profile"
+    results["extra-import"] = outcome["diagnostic"]
     rejected = json.loads(execute([node, RUNNER, extra_import], expected=1))
     assert rejected["test"] == "failed" and "singleton" in rejected["error"]
 
@@ -288,59 +375,31 @@ def negatives(tool, prover, node, work, artifact, layout, proof):
     data = original.replace(b"_start", b"xstart")
     assert data != original
     wrong_export.write_bytes(data)
-    error = verify(wrong_export, "unsupported")["diagnostic"]
-    assert error["obligation"] == "artifact-profile"
-    results["wrong-export"] = error
+    outcome = cli(tool, "verify", wrong_export, layout, LOCK, prover, work / "wrong-export.proof.json", code=1)
+    assert outcome["proof"] == "unsupported" and outcome["diagnostic"]["obligation"] == "artifact-profile"
+    results["wrong-export"] = outcome["diagnostic"]
 
-    variants = {
-        "errno-arithmetic": ("  i32.const 0\n  i32.add\n  drop\n", "machine-state"),
-        "errno-control": ("  if\n  end\n", "machine-state"),
-        "errno-memory": ("  i32.load8_u 0\n  drop\n", "address-origin"),
-    }
-    for name, (replacement, obligation) in variants.items():
-        source = source_variant(work, name, replacement)
-        mutant = work / f"{name}.wasm"
-        cli(tool, "build", source, "wasm32-core", mutant)
-        mutant_layout = sidecar(mutant, ".layout.json")
-        outcome = cli(tool, "verify", mutant, mutant_layout, LOCK, prover, work / f"{name}.proof.json", code=1)
-        assert outcome["proof"] == "unsupported" and outcome["diagnostic"]["obligation"] == obligation
-        results[name] = outcome["diagnostic"]
-
-    shape_variants = {
-        "missing-drop": "",
-        "type-mismatch-extra-drop": "  drop\n  drop\n",
-    }
-    for name, replacement in shape_variants.items():
-        source = source_variant(work, name, replacement)
-        mutant = work / f"{name}.wasm"
-        cli(tool, "build", source, "wasm32-core", mutant)
-        mutant_layout = sidecar(mutant, ".layout.json")
-        outcome = cli(tool, "verify", mutant, mutant_layout, LOCK, prover, work / f"{name}.proof.json", code=1)
-        assert outcome["proof"] == "unsupported" and outcome["diagnostic"]["obligation"] == "artifact-profile"
-        results[name] = outcome["diagnostic"]
-
-    guest_memory = source_variant(work, "guest-memory-access", "  drop\n  i32.const 0\n  i32.load8_u 0\n  drop\n")
-    guest_wasm = work / "guest-memory-access.wasm"
-    cli(tool, "build", guest_memory, "wasm32-core", guest_wasm)
-    outcome = cli(tool, "verify", guest_wasm, sidecar(guest_wasm, ".layout.json"), LOCK, prover,
-                  work / "guest-memory-access.proof.json", code=1)
-    assert outcome["proof"] == "unsupported" and outcome["diagnostic"]["obligation"] == "address-origin"
-    results["guest-memory-access"] = outcome["diagnostic"]
-
-    guest_write = source_variant(work, "guest-memory-write", "  drop\n  i32.const 16\n  i32.const 88\n  i32.store8 0\n")
-    guest_write_wasm = work / "guest-memory-write.wasm"
-    cli(tool, "build", guest_write, "wasm32-core", guest_write_wasm)
-    rejected = json.loads(execute([node, RUNNER, guest_write_wasm], expected=1))
-    assert rejected["test"] == "failed" and "footprint exceeds" in rejected["error"]
-    results["guest-memory-write-footprint"] = {"status": "failed", "message": rejected["error"]}
-
-    tampered = work / "tampered-host-event.proof.json"
+    # Copying a valid errno-zero step over another errno case is not evidence.
+    tampered = work / "tampered-cross-errno.proof.json"
     evidence = json.loads(proof.read_bytes())
-    evidence["obligations"][0]["rule"]["request"]["fd"] = 2
+    copied = dict(evidence["obligations"][0])
+    target = evidence["obligations"][1]
+    for key in ("obligation", "entry", "offset", "length", "depends_on"):
+        if key in target:
+            copied[key] = target[key]
+        else:
+            copied.pop(key, None)
+    evidence["obligations"][1] = copied
     write(tampered, evidence)
     error = cli(tool, "audit", artifact, layout, LOCK, tampered, code=1)["diagnostic"]
     assert "invalid proof step" in error["message"]
-    results["tampered-host-event-proof"] = error
+    results["tampered-proof-copied-across-errno-cases"] = error
+
+    # The controlled host oracle is the closed Preview1 errno domain.
+    for bad in ("77", "65536"):
+        rejected = json.loads(execute([node, RUNNER, artifact, bad], expected=1))
+        assert rejected["test"] == "failed" and "0..=76" in rejected["error"]
+    results["out-of-range-controlled-errno"] = {"status": "failed", "values": [77, 65536]}
 
     policy = json.loads(LOCK.read_bytes())
     for key in ("machine", "abi", "loader"):
@@ -367,7 +426,7 @@ def main():
     work.mkdir(parents=True)
     artifact, layout, proof = positive(args.tool.resolve(), args.prover.resolve(), args.node.resolve(), work)
     negatives(args.tool.resolve(), args.prover.resolve(), args.node.resolve(), work, artifact, layout, proof)
-    print("WASI stdout fixed-request proof, offline audit, model, Node engine, and mutation negatives passed")
+    print("WASI stdout fd_write errno-guard proof, offline audit, model, Node engine, and mutation negatives passed")
     print("Linux execution not_run: this stage intentionally has no native target")
 
 

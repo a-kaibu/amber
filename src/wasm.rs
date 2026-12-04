@@ -116,6 +116,7 @@ pub enum Op {
     End,
     Return,
     Nop,
+    Unreachable,
 }
 
 #[derive(Debug)]
@@ -314,6 +315,7 @@ fn encode_line(
         "i64.add" => &[0x7c],
         "i64.sub" => &[0x7d],
         "drop" if role == Role::WasiStart => &[0x1a],
+        "unreachable" if role == Role::WasiStart => &[0x00],
         "return" => &[0x0f],
         "if" => &[0x04, 0x40],
         "loop" => &[0x03, 0x40],
@@ -800,6 +802,7 @@ fn body(
                 returning = true;
                 Op::Return
             }
+            0x00 if role == Role::WasiStart => Op::Unreachable,
             0x01 => Op::Nop,
             _ => {
                 if role.is_stream()
@@ -1014,15 +1017,19 @@ mod tests {
     #[test]
     fn wasi_stdout_module_roundtrip_uses_the_imported_function_index_space() {
         let text = "package amber-wasi-stdout\n\
-                    contract wasi.stdout-fixed-request.v1 = wasi-preview1-fd-write-fixed-request\n\
+                    contract wasi.stdout-fd-write-errno-guard.v1 = wasi-preview1-fd-write-errno-guard\n\
                     require_target wasm32-core\n\
-                    implementation wasm32-core wasi_start implements wasi.stdout-fixed-request.v1 {\n\
+                    implementation wasm32-core wasi_start implements wasi.stdout-fd-write-errno-guard.v1 {\n\
                       i32.const 1 @ 4101\n\
                       i32.const 0 @ 4100\n\
                       i32.const 1 @ 4101\n\
                       i32.const 8 @ 4108\n\
                       call_import wasi_snapshot_preview1.fd_write @ 1000\n\
-                      drop @ 1a\n\
+                      i32.eqz @ 45\n\
+                      i32.eqz @ 45\n\
+                      if @ 0440\n\
+                      unreachable @ 00\n\
+                      end @ 0b\n\
                       end @ 0b\n\
                     }\n";
         let package = source::parse(text).unwrap();
@@ -1041,7 +1048,11 @@ mod tests {
                 Op::I32Const(1),
                 Op::I32Const(8),
                 Op::CallImport(HostImport::FdWrite),
-                Op::Drop,
+                Op::I32Eqz,
+                Op::I32Eqz,
+                Op::If(10),
+                Op::Unreachable,
+                Op::End,
                 Op::Return,
             ]
         );

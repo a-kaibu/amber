@@ -1,8 +1,313 @@
 {
-  "schema": "amber-wasi-stdout-corpus-v1",
+  "schema": "amber-wasi-stdout-corpus-v2",
   "cases": [
     {
-      "input": "wasi_stdout"
+      "input": "wasi_stdout",
+      "errno": 0
+    },
+    {
+      "input": "wasi_stdout",
+      "errno": 1
+    },
+    {
+      "input": "wasi_stdout",
+      "errno": 2
+    },
+    {
+      "input": "wasi_stdout",
+      "errno": 3
+    },
+    {
+      "input": "wasi_stdout",
+      "errno": 4
+    },
+    {
+      "input": "wasi_stdout",
+      "errno": 5
+    },
+    {
+      "input": "wasi_stdout",
+      "errno": 6
+    },
+    {
+      "input": "wasi_stdout",
+      "errno": 7
+    },
+    {
+      "input": "wasi_stdout",
+      "errno": 8
+    },
+    {
+      "input": "wasi_stdout",
+      "errno": 9
+    },
+    {
+      "input": "wasi_stdout",
+      "errno": 10
+    },
+    {
+      "input": "wasi_stdout",
+      "errno": 11
+    },
+    {
+      "input": "wasi_stdout",
+      "errno": 12
+    },
+    {
+      "input": "wasi_stdout",
+      "errno": 13
+    },
+    {
+      "input": "wasi_stdout",
+      "errno": 14
+    },
+    {
+      "input": "wasi_stdout",
+      "errno": 15
+    },
+    {
+      "input": "wasi_stdout",
+      "errno": 16
+    },
+    {
+      "input": "wasi_stdout",
+      "errno": 17
+    },
+    {
+      "input": "wasi_stdout",
+      "errno": 18
+    },
+    {
+      "input": "wasi_stdout",
+      "errno": 19
+    },
+    {
+      "input": "wasi_stdout",
+      "errno": 20
+    },
+    {
+      "input": "wasi_stdout",
+      "errno": 21
+    },
+    {
+      "input": "wasi_stdout",
+      "errno": 22
+    },
+    {
+      "input": "wasi_stdout",
+      "errno": 23
+    },
+    {
+      "input": "wasi_stdout",
+      "errno": 24
+    },
+    {
+      "input": "wasi_stdout",
+      "errno": 25
+    },
+    {
+      "input": "wasi_stdout",
+      "errno": 26
+    },
+    {
+      "input": "wasi_stdout",
+      "errno": 27
+    },
+    {
+      "input": "wasi_stdout",
+      "errno": 28
+    },
+    {
+      "input": "wasi_stdout",
+      "errno": 29
+    },
+    {
+      "input": "wasi_stdout",
+      "errno": 30
+    },
+    {
+      "input": "wasi_stdout",
+      "errno": 31
+    },
+    {
+      "input": "wasi_stdout",
+      "errno": 32
+    },
+    {
+      "input": "wasi_stdout",
+      "errno": 33
+    },
+    {
+      "input": "wasi_stdout",
+      "errno": 34
+    },
+    {
+      "input": "wasi_stdout",
+      "errno": 35
+    },
+    {
+      "input": "wasi_stdout",
+      "errno": 36
+    },
+    {
+      "input": "wasi_stdout",
+      "errno": 37
+    },
+    {
+      "input": "wasi_stdout",
+      "errno": 38
+    },
+    {
+      "input": "wasi_stdout",
+      "errno": 39
+    },
+    {
+      "input": "wasi_stdout",
+      "errno": 40
+    },
+    {
+      "input": "wasi_stdout",
+      "errno": 41
+    },
+    {
+      "input": "wasi_stdout",
+      "errno": 42
+    },
+    {
+      "input": "wasi_stdout",
+      "errno": 43
+    },
+    {
+      "input": "wasi_stdout",
+      "errno": 44
+    },
+    {
+      "input": "wasi_stdout",
+      "errno": 45
+    },
+    {
+      "input": "wasi_stdout",
+      "errno": 46
+    },
+    {
+      "input": "wasi_stdout",
+      "errno": 47
+    },
+    {
+      "input": "wasi_stdout",
+      "errno": 48
+    },
+    {
+      "input": "wasi_stdout",
+      "errno": 49
+    },
+    {
+      "input": "wasi_stdout",
+      "errno": 50
+    },
+    {
+      "input": "wasi_stdout",
+      "errno": 51
+    },
+    {
+      "input": "wasi_stdout",
+      "errno": 52
+    },
+    {
+      "input": "wasi_stdout",
+      "errno": 53
+    },
+    {
+      "input": "wasi_stdout",
+      "errno": 54
+    },
+    {
+      "input": "wasi_stdout",
+      "errno": 55
+    },
+    {
+      "input": "wasi_stdout",
+      "errno": 56
+    },
+    {
+      "input": "wasi_stdout",
+      "errno": 57
+    },
+    {
+      "input": "wasi_stdout",
+      "errno": 58
+    },
+    {
+      "input": "wasi_stdout",
+      "errno": 59
+    },
+    {
+      "input": "wasi_stdout",
+      "errno": 60
+    },
+    {
+      "input": "wasi_stdout",
+      "errno": 61
+    },
+    {
+      "input": "wasi_stdout",
+      "errno": 62
+    },
+    {
+      "input": "wasi_stdout",
+      "errno": 63
+    },
+    {
+      "input": "wasi_stdout",
+      "errno": 64
+    },
+    {
+      "input": "wasi_stdout",
+      "errno": 65
+    },
+    {
+      "input": "wasi_stdout",
+      "errno": 66
+    },
+    {
+      "input": "wasi_stdout",
+      "errno": 67
+    },
+    {
+      "input": "wasi_stdout",
+      "errno": 68
+    },
+    {
+      "input": "wasi_stdout",
+      "errno": 69
+    },
+    {
+      "input": "wasi_stdout",
+      "errno": 70
+    },
+    {
+      "input": "wasi_stdout",
+      "errno": 71
+    },
+    {
+      "input": "wasi_stdout",
+      "errno": 72
+    },
+    {
+      "input": "wasi_stdout",
+      "errno": 73
+    },
+    {
+      "input": "wasi_stdout",
+      "errno": 74
+    },
+    {
+      "input": "wasi_stdout",
+      "errno": 75
+    },
+    {
+      "input": "wasi_stdout",
+      "errno": 76
     }
   ]
 }

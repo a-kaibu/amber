@@ -60,18 +60,18 @@ amber-machine trust OUTPUT PUBLIC_KEY...
 | x86-64 Linux 静的 ELF | `start` | Linux の初期スタック条件から、相対 call で到達した `add` の戻り値を終了コードに渡して 1 を返す |
 | x86-64 Linux 静的 ELF | `add`、`copy` | SysV AMD64 ABI 下での全 u64 加算と、0〜8 バイトのコピー |
 | core Wasm | `add`、`copy` | i64 加算の全入力と、wasm32 の論理領域に対する 0〜8 バイトのコピー |
-| WASI Preview1 固定 stdout コマンド | `wasi_start` | 固定メモリイメージから、ちょうど1回の `fd_write(fd=1, iovs=0, iovs_len=1, nwritten=8)` 要求を行う |
+| WASI Preview1 fd_write errno guard | `wasi_start` | 固定メモリイメージからちょうど1回の `fd_write(fd=1, iovs=0, iovs_len=1, nwritten=8)` 要求を行い、errno 0 だけ return、1〜76 では明示 trap する |
 
 コピーは、長さ以上の有効で非重複な領域、入力の初期化、呼出し中の寿命と排他、領域内と許可した一つ先のポインター計算がラップしないことを前提にする。長さゼロのポインターは参照しない。モデルは全バイト値を記号で保ち、各長さで書込み量、書き込んだ値、未使用部分の保存を確認する。制御フローは有限の各長さを実際の命令でたどり、残った実行経路を `unknown` にする。
 
-証拠形式は有限の義務向けに選んだ。加算は mod 2⁶⁴ のアフィン式、コピーは記号バイトを用いる。別プロセスが差分ゼロの係数または一致するバイトを証拠として返し、独立検査は最終バイト列から再生成した義務に対して各規則を照合する。加算を減算に置き換えた場合は新しい成果物の digest に結び付く反例を保存し、モデルと各実行環境で再生できる。証拠 v10 はこれらに加え、固定 WASI stdout 例のホスト要求を `checked_host_event` で完全に照合する。一般のビットベクトルや SMT/LRAT は対象外。Up の有限長の証拠と帰納ステップは後述。
+証拠形式は有限の義務向けに選んだ。加算は mod 2⁶⁴ のアフィン式、コピーは記号バイトを用いる。別プロセスが差分ゼロの係数または一致するバイトを証拠として返し、独立検査は最終バイト列から再生成した義務に対して各規則を照合する。加算を減算に置き換えた場合は新しい成果物の digest に結び付く反例を保存し、モデルと各実行環境で再生できる。証拠 v11 はこれらに加え、WASI fd_write errno guard の errno、順序付き host event、終端を `checked_wasi_errno_case` で完全に照合する。一般のビットベクトルや SMT/LRAT は対象外。Up の有限長の証拠と帰納ステップは後述。
 
 信頼基盤にはデコーダー、Wasm 部分集合の型検査、ELF ローダーの解釈、命令モデル、義務生成、証拠規則の検査が含まれる。コーパスは承認済み契約セットが digest で固定する。証拠と実行記録は Ed25519 の発行者署名を検査できる。署名の検査に使う公開鍵集合そのものは信頼入力であり、契約セットで `require_attestation` を有効にした場合は信頼集合なしの監査とゲートを拒否する。
 
 ## P0 の命令とロードの部分集合
 
 - x86-64 は `mov rax,rdi`、`mov rdi,rax`、`mov edi/esi/eax,imm32`、`add/sub rax,rsi`、`test rdx,rdx`、`jz/jnz rel8`、`call rel32`、`ret`、`movzx eax,byte [rsi]`、`mov byte [rdi],al`、`inc rsi/rdi`、`dec rdx`、`nop`、Linux `exit` の明示的な `syscall` を扱う。許可する正確な符号化は `src/native.rs` にある。モデルが読み取るフラグは ZF。ELF は固定ベースの単一 RX `PT_LOAD` で、配置と rel8/rel32 の計算は内部リンカーが行う。
-- Wasm は `local.get/set/tee`、小さい `i32.const`、32/64 ビットの `add/sub`、`i32.eqz`、`i32.load8_u/store8`、結果なしの `if/loop`、ループ向けの `br_if`、`return/end`、`nop` を扱う。P0 のシグネチャは加算とコピーの2つ。P0 では import、追加 locals、メモリ拡張を使わない。固定 stdout 例だけが後述の単一 WASI import、`drop`、active data segment を使う。
+- Wasm は `local.get/set/tee`、小さい `i32.const`、32/64 ビットの `add/sub`、`i32.eqz`、`i32.load8_u/store8`、結果なしの `if/loop`、ループ向けの `br_if`、`return/end`、`nop` を扱う。P0 のシグネチャは加算とコピーの2つ。P0 では import、追加 locals、メモリ拡張を使わない。固定 WASI stdout 例だけが後述の単一 WASI import、errno 分岐、明示 `unreachable` trap、active data segment を使う。
 - ソースでは一行に一命令を記述する。ラベルと明示的な相対参照を解決し、`@` に続く 16 進符号化があればリンク後に一致を検査する。曖昧な命令拡張は行わない。
 
 参照資料
@@ -104,7 +104,7 @@ P1 の配布ゲートには、状態付きストリームの `requirements`、`i
 
 `avg4_span(output, input, previous, len)` と `paeth4_span(output, input, previous, len)` は `len` を 0〜64 の4の倍数に限定する実際の bpp=4 PNG 行契約である。`i<4` では左と左上を0とし、`i>=4` では左を初期化済み `output[i-4]`、左上を `previous[i-4]`、上を `previous[i]` とする。Average は `(input[i]+floor((left+previous[i])/2)) mod 256`、Paeth は bpp1 と同じ `pa<=pb && pa<=pc ? a : (pb<=pc ? b : c)` tie規則で `input[i]+predictor` を計算する。`i>=len` の物理出力は保存する。非倍数長はモデル入力として拒否され、証明義務も生成されない。x86-64実装は先頭4バイトを peel し、現在の上バイトと現在の出力storeへは trailing base を一時的に4進めて戻す。inc/dec は x86 どおり CF を保存するため、cmp と cmovae の間に挟んでも carry 条件だけは有効だが、SF/ZF 条件は無効化される。core Wasm実装は memory immediate offset 0〜4 を使う。`png2_span(output,input,16)` は row0 Sub を `output[0..16]`、その出力を前行とする row1 Paeth を `output[16..32]` に構成し、`output[32..64]` を保存する。論理前行入力はなく、x86/core Wasm とも検証済み `sub_span` と `paeth_span` だけを順に呼ぶ。len は16固定である。現在の v9 全proofは native 15,313,923 バイト・25,956義務、Wasm 15,317,845 バイト・25,955義務で、共有表は350 entries のまま32MiB上限を約17.4MiB下回る。
 
-`avg_span(output, input, previous, len)` は `len` を 0〜64、`0 <= i < len` として `output[i] = (input[i] + floor((left + previous[i])/2)) mod 256`、ただし `left` は `i=0` で0、それ以外では `output[i-1]` を満たす。これは bpp=1 の実際の PNG Average 行契約であり、`up=0` 固定の特例ではない。実装と期待式は前行・左値・入力を32ビットへゼロ拡張し、left+previous の加算と1ビット論理右シフトを width-32 で行い、最後のバイトstoreでだけ trunc8 する。先に u8 で加算してからシフトする誤った形ではない。`len` 以降の64バイト物理出力は保存する。証拠 v10 / proof v10 の `same_bv_byte` は、8ビット memory atom/const、32ビット const、zext8→32、add32/sub32、lshr32-by-1、ult32/ule32、select32、trunc8 だけのトポロジカル DAG を幅付きで監査する。DAG 自体の正準化は定数畳込み、加算ゼロ除去、可換な operand順、構造共用、`trunc8(zext32(x))` の取消しだけであり、結合律・分配・carry/bit blasting の同値は扱わない。構造一致は常に意味的一致を含意するが incomplete であり、非正準または未対応の形は fail-closed、具体的な反例は refutation aid にすぎない。v10 では proof と外部生成器 request（`amber-machine-prover-request-v1`）/ response の最上位 `bitvectors` 表に各正準DAGを first-use order で一度だけ置き、証拠stepの `bitvector` と request の `actual` / `expected` は数値 index だけを持つ。重複、未使用、順序変更、範囲外参照、トポロジー違反、非正準DAGは拒否する。数値 index の一致は証明ではなく、独立 checker は復号した機械 artifact から両辺の義務式を再構築し、index が指す唯一の検査済み正準DAGと両辺が構造的に一致することを比較する。意味的同値 oracle や prover 指定の expected への信頼はない。request で `actual == expected` のとき `expected` を省略する従来の短縮形は index 表現でも同じである。反例入力の形は変わらないので replay schema は v5 のままである。この共有表とGF(2)証拠により、png2 と固定chunk CRC を含む現在の P3 proof は native 15,313,923 バイト、Wasm 15,317,845 バイトで、外部 request/response も 32 MiB 未満になる。
+`avg_span(output, input, previous, len)` は `len` を 0〜64、`0 <= i < len` として `output[i] = (input[i] + floor((left + previous[i])/2)) mod 256`、ただし `left` は `i=0` で0、それ以外では `output[i-1]` を満たす。これは bpp=1 の実際の PNG Average 行契約であり、`up=0` 固定の特例ではない。実装と期待式は前行・左値・入力を32ビットへゼロ拡張し、left+previous の加算と1ビット論理右シフトを width-32 で行い、最後のバイトstoreでだけ trunc8 する。先に u8 で加算してからシフトする誤った形ではない。`len` 以降の64バイト物理出力は保存する。証拠 v11 / proof v11 の `same_bv_byte` は、8ビット memory atom/const、32ビット const、zext8→32、add32/sub32、lshr32-by-1、ult32/ule32、select32、trunc8 だけのトポロジカル DAG を幅付きで監査する。DAG 自体の正準化は定数畳込み、加算ゼロ除去、可換な operand順、構造共用、`trunc8(zext32(x))` の取消しだけであり、結合律・分配・carry/bit blasting の同値は扱わない。構造一致は常に意味的一致を含意するが incomplete であり、非正準または未対応の形は fail-closed、具体的な反例は refutation aid にすぎない。v11 では proof と外部生成器 request（`amber-machine-prover-request-v2`）/ response の最上位 `bitvectors` 表に各正準DAGを first-use order で一度だけ置き、証拠stepの `bitvector` と request の `actual` / `expected` は数値 index だけを持つ。重複、未使用、順序変更、範囲外参照、トポロジー違反、非正準DAGは拒否する。数値 index の一致は証明ではなく、独立 checker は復号した機械 artifact から両辺の義務式を再構築し、index が指す唯一の検査済み正準DAGと両辺が構造的に一致することを比較する。意味的同値 oracle や prover 指定の expected への信頼はない。request で `actual == expected` のとき `expected` を省略する従来の短縮形は index 表現でも同じである。WASI errno を反例入力へ加えたため replay schema は v6 である。この共有表とGF(2)証拠により、png2 と固定chunk CRC を含む現在の P3 proof は native 15,313,923 バイト、Wasm 15,317,845 バイトで、外部 request/response も 32 MiB 未満になる。
 
 `crc32_span(output, input, len)` は `len` を 0〜64 として、IEEE reflected CRC32（polynomial `0xedb88320`、初期値 `0xffffffff`、最終xor `0xffffffff`）の4バイトを little-endian で `output[0..4]` に書く。物理64バイトモデルでは `output[4..64]` を常に保存し、`len` 以降を保存するSub契約とは意図的に形が違う。実装はlookup tableを使わないbitwise CRCで、xor、定数マスク、定数論理シフト、ゼロ/1条件の複製だけを使う。GF(2) 証拠は region/index/bit の正準アトムを持つGF(2)線形バイト項を `same_bit_byte` で幅付きに監査する。変数依存どうしのANDや一般の非線形negはunsupportedであり、改変されたxor/shift/maskは反証またはunsupportedになる。len 64の出力byte 3の8レーンは合計2015個の入力bit参照を持つ。プロファイルは `amd64-p3-sub-v9` と `wasm-core-p3-sub-v9`、命令燃料上限は8192である。
 
@@ -117,15 +117,17 @@ python3 tests/p3_sub.py \
   --node "$(command -v node)" --out target/p3-sub
 ```
 
-## WASI Preview1 の固定 stdout 要求
+## WASI Preview1 fd_write errno guard
 
-`examples/wasi-stdout.amber` は、WASI を一般的に対応付けるのではなく、1つの固定コマンド形だけを検査する縦断例である。対象は wasm32-core だけで、パッケージ `amber-wasi-stdout`、入口 `wasi_start`、契約 `wasi.stdout-fixed-request.v1` を持つ。プロファイルは `wasm-core-wasi-stdout-fixed-v1`、`wasi-preview1-fd-write-fixed-request-v1`、`wasm-module-wasi-stdout-fixed-v1` に固定する。
+`examples/wasi-stdout.amber` は、WASI を一般的に対応付けるのではなく、1つの固定コマンド形と errno 失敗時の明示 trap だけを検査する縦断例である。対象は wasm32-core だけで、パッケージ `amber-wasi-stdout`、入口 `wasi_start`、契約 `wasi.stdout-fd-write-errno-guard.v1` を持つ。プロファイルは `wasm-core-wasi-errno-guard-v1`、`wasi-preview1-fd-write-errno-guard-v1`、`wasm-module-wasi-errno-guard-v1` に固定する。
 
 モジュール形状は正準で、型セクションは `fd_write: (i32,i32,i32,i32)->i32` と `_start: ()->()` の2つだけ、import は `wasi_snapshot_preview1.fd_write` 1つだけ、定義関数は1つ、memory は min=max=1 ページ、export は `_start`（関数インデックス1）と `memory` の2つだけ、active data segment はオフセット0に固定された1つだけである。データ画像は次の27バイトに完全に固定する。オフセット0に little-endian u32 の `ciovec.buf=16`、オフセット4に `buf_len=11`、オフセット8に `nwritten` スクラッチ、オフセット12〜15はゼロ、オフセット16〜26は ASCII の `amber-wasi\n`、残りの1ページはゼロである。
 
-証明義務は、`_start` がちょうど1回だけ `fd_write(fd=1, iovs=0, iovs_len=1, nwritten=8)` を呼ぶことである。証拠 v10 の `checked_host_event` はこの4個のスカラー要求を完全に照合し、fd、iovec ポインター、個数、nwritten ポインターのいずれかを変えた成果物は反例として再生できる。追加 import、import 欠落、export 変更、payload または data segment 変更は loader/profile 検査で拒否する。errno と nwritten は意図的に未観測値であり、成功や部分書込みの性質は主張しない。errno を drop せず残す形、errno を算術・分岐・メモリアクセスに使う形、ゲストがリニアメモリを読む形は unsupported になる。
+証明義務は Preview1 errno の閉じた有効域 0〜76 を昇順に列挙した77件である。各ケースではちょうど1回の `fd_write(fd=1, iovs=0, iovs_len=1, nwritten=8)` と終端を照合し、errno 0 だけ正常 return、1〜76 は wasm `unreachable` による明示 trap を要求する。これは失敗を黙って正常終了しないことの証明であり、errno 0 が `nwritten == 11`、全バイト書込み、または stdout への配送を意味する証明ではない。nwritten は証明モデルでは意図的に `unobserved` であり、部分書込み完了も保証しない。
 
-ホスト側の前提は証拠 binding に列挙する。Preview1 のスカラー ABI、固定メモリ画像、`_start` 前に外部がメモリを変更しないこと、ホスト書込みがこの呼出しの nwritten セル（オフセット8の4バイト）だけに収まることである。`tests/wasi-runner.mjs` は Node で singleton import だけを供給し、iovec テーブルと payload の境界・重なりを検査して、要求イベント、payload、errno、メモリ変更範囲を記録する。契約セットの release 実行器 ID は `node-wasi-stdout-fixed`。stdout バイトの実際の配送はこの実行器でも主張しない。
+証拠 v11 / proof v11 の `checked_wasi_errno_case` は errno、順序付き host event、終端を完全に照合し、fd、iovec ポインター、個数、nwritten ポインター、呼出し回数、guard のいずれかを変えた成果物は該当 errno の入力として反例 replay できる。追加 import、import 欠落、export 変更、payload または data segment 変更は loader/profile 検査で拒否する。errno は各ケースで concrete なので、errno を使う意味のある算術や制御は具体値として扱うが、ゲストのリニアメモリ読み書きを含む一般メモリモデルは引き続き unsupported である。
+
+ホスト側の前提は証拠 binding に列挙する。Preview1 のスカラー ABI、errno 結果がゼロ拡張された有効タグ 0〜76 であること、固定メモリ画像、`_start` 前に外部がメモリを変更しないこと、ホスト書込みがこの呼出しの nwritten セル（オフセット8の4バイト）だけに収まることである。`tests/wasi-runner.mjs` は Node で singleton import だけを供給し、iovec テーブルと payload の境界・重なりを検査する。制御 errno は 0〜76 に限り、errno 0 では nwritten セルだけを更新して return、1〜76 ではそのセルへ書かず trap を期待する。契約セットの release 実行器 ID は `node-wasi-stdout-errno-guard`。stdout バイトの実際の配送はこの実行器でも主張しない。
 
 ```sh
 python3 tests/wasi_stdout.py \

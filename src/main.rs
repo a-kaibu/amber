@@ -25,8 +25,8 @@ use std::{
 };
 
 const LAYOUT_SCHEMA: &str = "amber-machine-layout-v1";
-const PROOF_SCHEMA: &str = "amber-machine-proof-v10";
-const REPLAY_SCHEMA: &str = "amber-machine-replay-v5";
+const PROOF_SCHEMA: &str = "amber-machine-proof-v11";
+const REPLAY_SCHEMA: &str = "amber-machine-replay-v6";
 
 #[derive(Debug, Clone, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -139,7 +139,7 @@ struct ReleasePolicy {
 
 fn engine_runner(stage: Stage, target: Target) -> &'static str {
     match (stage, target) {
-        (Stage::WasiStdout, Target::Wasm) => "node-wasi-stdout-fixed",
+        (Stage::WasiStdout, Target::Wasm) => "node-wasi-stdout-errno-guard",
         (_, Target::Native) => "linux-x86-64",
         (_, Target::Wasm) => "node-webassembly",
     }
@@ -820,7 +820,9 @@ fn verify(
                         commit: role == Role::UpCommit,
                     }),
                     Some(Role::Start) => Some(Input::ProcessEntry),
-                    Some(Role::WasiStart) => Some(Input::WasiStdout),
+                    Some(Role::WasiStart) => Some(Input::WasiStdout {
+                        errno: wasi::Errno::ZERO,
+                    }),
                     _ => None,
                 };
                 if let Some(input) = input

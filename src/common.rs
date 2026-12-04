@@ -26,7 +26,7 @@ pub const UP_INIT: &str = "up.init.v1";
 pub const UP_STEP: &str = "up.step.v1";
 pub const UP_RESET: &str = "up.reset.v1";
 pub const COMMIT: &str = "up.commit.v1";
-pub const WASI_STDOUT: &str = "wasi.stdout-fixed-request.v1";
+pub const WASI_STDOUT: &str = "wasi.stdout-fd-write-errno-guard.v1";
 pub const CAP: usize = 64;
 pub const MAX_WIRE: usize = 32 * 1024 * 1024;
 pub const FUEL: usize = 8192;
@@ -388,9 +388,9 @@ pub fn machine_profiles(stage: Stage) -> Vec<(Target, &'static str, &'static str
         ],
         Stage::WasiStdout => vec![(
             Target::Wasm,
-            "wasm-core-wasi-stdout-fixed-v1",
-            "wasi-preview1-fd-write-fixed-request-v1",
-            "wasm-module-wasi-stdout-fixed-v1",
+            "wasm-core-wasi-errno-guard-v1",
+            "wasi-preview1-fd-write-errno-guard-v1",
+            "wasm-module-wasi-errno-guard-v1",
         )],
     }
 }

@@ -1,13 +1,17 @@
 package amber-wasi-stdout
-contract wasi.stdout-fixed-request.v1 = wasi-preview1-fd-write-fixed-request
+contract wasi.stdout-fd-write-errno-guard.v1 = wasi-preview1-fd-write-errno-guard
 require_target wasm32-core
 
-implementation wasm32-core wasi_start implements wasi.stdout-fixed-request.v1 {
+implementation wasm32-core wasi_start implements wasi.stdout-fd-write-errno-guard.v1 {
   i32.const 1 @ 4101
   i32.const 0 @ 4100
   i32.const 1 @ 4101
   i32.const 8 @ 4108
   call_import wasi_snapshot_preview1.fd_write @ 1000
-  drop @ 1a
+  i32.eqz @ 45
+  i32.eqz @ 45
+  if @ 0440
+  unreachable @ 00
+  end @ 0b
   end @ 0b
 }

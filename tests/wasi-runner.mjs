@@ -1,7 +1,8 @@
 #!/usr/bin/env node
 import { readFileSync } from "node:fs";
 
-const SCHEMA = "amber-wasi-stdout-engine-v1";
+const SCHEMA = "amber-wasi-stdout-engine-v2";
+const MODULE = "wasi_snapshot_preview1";
 
 function hex(bytes) {
   return Buffer.from(bytes).toString("hex");
@@ -26,19 +27,41 @@ function overlaps(a, alen, b, blen) {
   return alen !== 0 && blen !== 0 && a < b + blen && b < a + alen;
 }
 
+function memoryMutations(before, after) {
+  const changes = [];
+  let at = 0;
+  while (at < before.length) {
+    if (before[at] === after[at]) {
+      at += 1;
+      continue;
+    }
+    const start = at;
+    while (at + 1 < before.length && before[at + 1] !== after[at + 1]) at += 1;
+    const end = at + 1;
+    changes.push({
+      offset: start,
+      length: end - start,
+      before_hex: hex(before.slice(start, end)),
+      after_hex: hex(after.slice(start, end)),
+    });
+    at = end;
+  }
+  return changes;
+}
+
 async function run() {
   const [artifact, errnoText = "0"] = process.argv.slice(2);
   if (!artifact) fail("usage: node tests/wasi-runner.mjs ARTIFACT [ERRNO]");
-  if (!/^\d+$/.test(errnoText)) fail("controlled errno must be a decimal u16");
+  if (!/^\d+$/.test(errnoText)) fail("controlled errno must be a valid WASI Preview1 errno tag in 0..=76");
   const errno = Number(errnoText);
-  if (errno > 0xffff) fail("controlled errno must be a decimal u16");
+  if (errno > 76) fail("controlled errno must be a valid WASI Preview1 errno tag in 0..=76");
 
   const bytes = readFileSync(artifact);
   const module = new WebAssembly.Module(bytes);
   const imports = WebAssembly.Module.imports(module);
   if (
     imports.length !== 1 ||
-    imports[0].module !== "wasi_snapshot_preview1" ||
+    imports[0].module !== MODULE ||
     imports[0].name !== "fd_write" ||
     imports[0].kind !== "function"
   ) {
@@ -96,10 +119,12 @@ async function run() {
     const payloadLength = parts.reduce((total, part) => total + part.length, 0);
     const payload = Buffer.concat(parts.map((part) => Buffer.from(part)));
     const beforeNwritten = new Uint8Array(memory.buffer.slice(nwritten, nwritten + 4));
-    view.setUint32(nwritten, payloadLength, true);
+    // A failing host call is modelled conservatively as not writing the count.
+    // Delivery or completion is not claimed even for errno zero.
+    if (errno === 0) view.setUint32(nwritten, payloadLength, true);
     const afterNwritten = new Uint8Array(memory.buffer.slice(nwritten, nwritten + 4));
     events.push({
-      module: "wasi_snapshot_preview1",
+      module: MODULE,
       field: "fd_write",
       fd,
       iovs,
@@ -116,40 +141,37 @@ async function run() {
   // The import environment is deliberately singleton-shaped: no proc_exit,
   // args, environ, clocks, randomness, poll, or other file descriptors exist.
   const importObject = Object.freeze({
-    wasi_snapshot_preview1: Object.freeze({ fd_write: fdWrite }),
+    [MODULE]: Object.freeze({ fd_write: fdWrite }),
   });
   const instance = await WebAssembly.instantiate(module, importObject);
   memory = instance.exports.memory;
   if (!(memory instanceof WebAssembly.Memory) || typeof instance.exports._start !== "function") {
     fail("instantiated exports have the wrong types");
   }
+
   const before = new Uint8Array(memory.buffer.slice(0));
-  instance.exports._start();
+  let termination = "return";
+  let trapMessage = null;
+  try {
+    instance.exports._start();
+  } catch (error) {
+    if (!(error instanceof WebAssembly.RuntimeError)) throw error;
+    termination = "trap";
+    trapMessage = error.message;
+  }
   const after = new Uint8Array(memory.buffer);
   if (events.length !== 1) fail(`expected exactly one fd_write event, saw ${events.length}`);
 
-  const mutations = [];
-  let at = 0;
-  while (at < before.length) {
-    if (before[at] === after[at]) {
-      at += 1;
-      continue;
-    }
-    const start = at;
-    while (at + 1 < before.length && before[at + 1] !== after[at + 1]) at += 1;
-    const end = at + 1;
-    mutations.push({
-      offset: start,
-      length: end - start,
-      before_hex: hex(before.slice(start, end)),
-      after_hex: hex(after.slice(start, end)),
-    });
-    at = end;
+  const expectedTermination = errno === 0 ? "return" : "trap";
+  if (termination !== expectedTermination) {
+    fail(`expected termination ${expectedTermination} for errno ${errno}, observed ${termination}`);
   }
 
+  const mutations = memoryMutations(before, after);
   const cell = events[0].nwritten;
+  const footprint = errno === 0 ? [{ offset: cell, length: 4 }] : [];
   const outside = mutations.filter(({ offset, length }) =>
-    offset < cell || offset + length > cell + 4
+    footprint.length === 0 || offset < cell || offset + length > cell + 4
   );
   if (outside.length !== 0) {
     fail("memory mutation footprint exceeds the nwritten cell");
@@ -158,12 +180,14 @@ async function run() {
   return {
     schema: SCHEMA,
     test: "passed",
-    supplied_imports: [{ module: "wasi_snapshot_preview1", field: "fd_write" }],
+    supplied_imports: [{ module: MODULE, field: "fd_write" }],
     events,
     errno,
+    termination,
+    trap_message: trapMessage,
     output_delivery: "not_claimed",
     memory_mutations: mutations,
-    memory_mutation_footprint: [{ offset: events[0].nwritten, length: 4 }],
+    memory_mutation_footprint: footprint,
   };
 }
 

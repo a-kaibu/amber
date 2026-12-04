@@ -3,7 +3,7 @@ use crate::{
     common::*,
     evidence::Input,
     native::{self, Reg},
-    wasi::{HostEvent, HostImport},
+    wasi::{Errno, HostEvent, HostImport, Termination, WasiOutcome},
     wasm,
 };
 use serde::{Deserialize, Serialize, ser::SerializeStruct};
@@ -727,6 +727,10 @@ struct Memory {
     calls: Vec<CallSite>,
     vector_spans: Vec<(usize, usize)>,
     host_events: Vec<(usize, HostEvent)>,
+    /// Concrete host oracle for this individual WASI run. Derivation installs
+    /// each valid Preview1 errno in turn; the value is never an unspecified or
+    /// partially symbolic machine value.
+    wasi_errno: Option<Errno>,
 }
 
 impl Memory {
@@ -742,6 +746,7 @@ impl Memory {
             calls: Vec::new(),
             vector_spans: Vec::new(),
             host_events: Vec::new(),
+            wasi_errno: None,
         }
     }
 
@@ -1173,9 +1178,10 @@ pub enum Claim {
         actual: Bv,
         expected: Bv,
     },
-    HostEvent {
-        actual: HostEvent,
-        expected: HostEvent,
+    WasiErrnoCase {
+        errno: Errno,
+        actual: WasiOutcome,
+        expected: WasiOutcome,
     },
     VectorDispatch {
         blocks: usize,
@@ -1208,7 +1214,21 @@ impl Serialize for Claim {
             Self::Byte { actual, expected } => equality!("byte", actual, expected),
             Self::BitByte { actual, expected } => equality!("bit_byte", actual, expected),
             Self::BvByte { actual, expected } => equality!("bv_byte", actual, expected),
-            Self::HostEvent { actual, expected } => equality!("host_event", actual, expected),
+            Self::WasiErrnoCase {
+                errno,
+                actual,
+                expected,
+            } => {
+                let equal = actual == expected;
+                let mut state = serializer.serialize_struct("Claim", if equal { 4 } else { 5 })?;
+                state.serialize_field("relation", "wasi_errno_case")?;
+                state.serialize_field("errno", errno)?;
+                state.serialize_field("actual", actual)?;
+                if !equal {
+                    state.serialize_field("expected", expected)?;
+                }
+                state.end()
+            }
             Self::VectorDispatch { blocks } => {
                 let mut state = serializer.serialize_struct("Claim", 2)?;
                 state.serialize_field("relation", "vector_dispatch")?;
@@ -1251,9 +1271,10 @@ enum ClaimWire {
         actual: Bv,
         expected: Option<Bv>,
     },
-    HostEvent {
-        actual: HostEvent,
-        expected: Option<HostEvent>,
+    WasiErrnoCase {
+        errno: Errno,
+        actual: WasiOutcome,
+        expected: Option<WasiOutcome>,
     },
     VectorDispatch {
         blocks: usize,
@@ -1286,7 +1307,12 @@ impl<'de> Deserialize<'de> for Claim {
                 expected: expected.unwrap_or_else(|| actual.clone()),
                 actual,
             },
-            ClaimWire::HostEvent { actual, expected } => Self::HostEvent {
+            ClaimWire::WasiErrnoCase {
+                errno,
+                actual,
+                expected,
+            } => Self::WasiErrnoCase {
+                errno,
                 expected: expected.unwrap_or_else(|| actual.clone()),
                 actual,
             },
@@ -1310,6 +1336,21 @@ struct ResultValue {
     actual: Option<Word>,
     memory: Memory,
     offset: usize,
+    termination: Termination,
+}
+
+impl ResultValue {
+    fn wasi_outcome(&self) -> WasiOutcome {
+        WasiOutcome {
+            host_events: self
+                .memory
+                .host_events
+                .iter()
+                .map(|(_, event)| event.clone())
+                .collect(),
+            termination: self.termination,
+        }
+    }
 }
 
 fn native_run(
@@ -1724,6 +1765,7 @@ fn native_run(
                         actual,
                         memory,
                         offset: pc,
+                        termination: Termination::Return,
                     });
                 }
             }
@@ -1751,6 +1793,7 @@ fn native_run(
                     actual: Some(Word::literal(result)),
                     memory,
                     offset: pc,
+                    termination: Termination::Return,
                 });
             }
             Nop => {}
@@ -2027,13 +2070,27 @@ fn wasm_run(
                                 nwritten,
                             },
                         ));
-                        // The Preview1 errno result is deliberately unspecified in
-                        // this profile. It is type-correct only to drop it; every
-                        // arithmetic, control-flow or memory use is rejected by
-                        // the ordinary value accessors above and below.
-                        stack.push(Value::Unspecified);
+                        // The host oracle for this run is one concrete, valid
+                        // Preview1 errno tag. It is zero-extended into the i32
+                        // result and may therefore be observed by arithmetic or
+                        // control flow. Derivation enumerates the complete closed
+                        // errno domain instead of leaving this value unspecified.
+                        let errno = memory.wasi_errno.ok_or_else(|| {
+                            unsupported("WASI fd_write host errno oracle is missing")
+                        })?;
+                        stack.push(Value::number(u64::from(errno.get())));
                     }
                 }
+            }
+            Unreachable => {
+                // WebAssembly unreachable is an explicit trap outcome, never an
+                // assumption that discards or prunes the execution path.
+                return Ok(ResultValue {
+                    actual: None,
+                    memory,
+                    offset: at,
+                    termination: Termination::Trap,
+                });
             }
             Drop => {
                 pop(&mut stack)?;
@@ -2049,6 +2106,7 @@ fn wasm_run(
                     actual,
                     memory,
                     offset: at,
+                    termination: Termination::Return,
                 });
             }
             Loop | End | Nop => {}
@@ -2143,6 +2201,12 @@ pub fn region_map(program: &Program) -> (BTreeMap<Role, CodeRange>, Vec<DirectCa
 impl Program {
     fn run(&self, role: Role, len: usize, fuel: usize) -> Run<ResultValue> {
         self.run_with(role, arguments(role, len), Memory::new(len), fuel)
+    }
+
+    fn run_wasi(&self, errno: Errno, fuel: usize) -> Run<ResultValue> {
+        let mut memory = Memory::new(0);
+        memory.wasi_errno = Some(errno);
+        self.run_with(Role::WasiStart, Vec::new(), memory, fuel)
     }
 
     fn run_with(
@@ -2447,28 +2511,32 @@ impl Program {
             Self::Wasm(entries) => entries.contains_key(&wanted),
         };
         if has_role(Role::WasiStart) {
-            let value = self.run(Role::WasiStart, 0, fuel)?;
-            if value.memory.host_events.len() != 1 {
-                return Err(Diagnostic::machine(
-                    Status::Refuted,
-                    "host-event-sequence",
-                    Role::WasiStart,
-                    value.offset,
-                    0,
-                    "WASI stdout command must perform exactly one fd_write import call",
-                ));
+            // Enumerate the complete closed Preview1 errno domain in ascending
+            // order. Each run receives one concrete host-oracle value, so the
+            // errno-dependent branch is executed rather than approximated by an
+            // unspecified value or pruned as an assumption.
+            let mut result = Vec::new();
+            for errno in Errno::all() {
+                let value = self.run_wasi(errno, fuel)?;
+                let actual = value.wasi_outcome();
+                let offset = value
+                    .memory
+                    .host_events
+                    .first()
+                    .map_or(value.offset, |(offset, _)| *offset);
+                result.push(Obligation {
+                    id: format!("wasi_start.errno-{}.fd-write-errno-guard", errno.get()),
+                    entry: Role::WasiStart,
+                    offset,
+                    length: None,
+                    claim: Claim::WasiErrnoCase {
+                        errno,
+                        actual,
+                        expected: WasiOutcome::expected_fixed_stdout(errno),
+                    },
+                });
             }
-            let (offset, actual) = value.memory.host_events[0].clone();
-            return Ok(vec![Obligation {
-                id: "wasi_start.stdout-fixed-request".into(),
-                entry: Role::WasiStart,
-                offset,
-                length: None,
-                claim: Claim::HostEvent {
-                    actual,
-                    expected: HostEvent::fixed_stdout_request(),
-                },
-            }]);
+            return Ok(result);
         }
         let mut result = Vec::new();
         let check_word = |role, id: &str, expected| -> Run<Obligation> {
@@ -2744,24 +2812,22 @@ impl Program {
                 )?;
                 concrete(Role::Start, 0, &[], &[], &[]).map(|value| json!({"status":word(value)}))
             }
-            Input::WasiStdout => {
+            Input::WasiStdout { errno } => {
                 require(
                     matches!(self, Self::Wasm(entries) if entries.contains_key(&Role::WasiStart)),
                     "model has no WASI stdout command entry",
                 )?;
-                concrete(Role::WasiStart, 0, &[], &[], &[]).map(|value| {
-                    let events: Vec<HostEvent> = value
-                        .memory
-                        .host_events
-                        .iter()
-                        .map(|(_, event)| event.clone())
-                        .collect();
-                    json!({
-                        "host_events": events,
-                        "errno": "unobserved",
-                        "nwritten": "unobserved"
+                let mut memory = Memory::concrete(0, &[], &[], &[]);
+                memory.wasi_errno = Some(*errno);
+                self.run_with(Role::WasiStart, Vec::new(), memory, fuel)
+                    .map(|value| {
+                        json!({
+                            "errno": errno.get(),
+                            "host_events": value.wasi_outcome().host_events,
+                            "termination": value.termination,
+                            "nwritten": "unobserved"
+                        })
                     })
-                })
             }
         };
         Ok(result)
