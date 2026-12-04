@@ -428,9 +428,157 @@ pub struct WasmTransitionHint {
     pub witness: WasmTransitionWitness,
 }
 
-/// Reason a stream transition remains outside the first machine-checked
-/// evidence slice. The rule encoding intentionally uses the word "assumed"
-/// rather than presenting these facts as checked computation.
+/// Structured arithmetic predicate in the scalar stream rank certificate.
+/// The first checker admits exactly one canonical certificate rather than a
+/// general expression language; the structure makes the induction invariant
+/// and guard side conditions explicit in evidence.
+#[derive(Debug, Copy, Clone, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case", tag = "predicate", deny_unknown_fields)]
+pub enum RankPredicate {
+    Le {
+        lesser: Var,
+        greater: Var,
+    },
+    Lt {
+        lesser: Var,
+        greater: Var,
+    },
+    Ne {
+        left: Var,
+        right: Var,
+    },
+    Range {
+        value: Var,
+        min: u64,
+        max: u64,
+    },
+    ModEq {
+        value: Var,
+        modulus: Var,
+        residue: Var,
+    },
+    Multiple {
+        value: Var,
+        modulus: Var,
+    },
+}
+
+#[derive(Debug, Copy, Clone, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case", tag = "update", deny_unknown_fields)]
+pub enum RankUpdate {
+    AddNoWrap {
+        value: Var,
+        amount: u8,
+    },
+    AddModulo {
+        value: Var,
+        modulus: Var,
+        amount: u8,
+    },
+}
+
+#[derive(Debug, Copy, Clone, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RankRecurrence {
+    pub processed: RankUpdate,
+    pub total: RankUpdate,
+    pub column: RankUpdate,
+}
+
+/// Explicit scalar rank certificate: measure, invariant, backedge guards,
+/// recurrence, frame, finite capacity and scalar span. Validation requires
+/// exactly the canonical certificate below and then independently checks the
+/// finite bounded arithmetic cases.
+#[derive(Debug, Clone, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct StreamRankWitness {
+    pub capacity: u8,
+    pub span: u8,
+    pub measure_length: Var,
+    pub measure_index: Var,
+    pub invariant: Vec<RankPredicate>,
+    pub backedge_guard: Vec<RankPredicate>,
+    pub recurrence: RankRecurrence,
+    pub frame: Vec<Var>,
+}
+
+pub fn scalar_wasm_rank_certificate() -> StreamRankWitness {
+    use RankPredicate::*;
+    use RankUpdate::*;
+    use Var::*;
+    StreamRankWitness {
+        capacity: CAP as u8,
+        span: 1,
+        measure_length: InputLen,
+        measure_index: Processed,
+        invariant: vec![
+            Le {
+                lesser: Processed,
+                greater: InputLen,
+            },
+            Le {
+                lesser: Processed,
+                greater: OutputLen,
+            },
+            Le {
+                lesser: Total,
+                greater: Budget,
+            },
+            Range {
+                value: Width,
+                min: 1,
+                max: CAP as u64,
+            },
+            Lt {
+                lesser: Col,
+                greater: Width,
+            },
+            ModEq {
+                value: Total,
+                modulus: Width,
+                residue: Col,
+            },
+            Multiple {
+                value: Budget,
+                modulus: Width,
+            },
+        ],
+        backedge_guard: vec![
+            Ne {
+                left: Processed,
+                right: InputLen,
+            },
+            Ne {
+                left: Total,
+                right: Budget,
+            },
+            Ne {
+                left: Processed,
+                right: OutputLen,
+            },
+        ],
+        recurrence: RankRecurrence {
+            processed: AddNoWrap {
+                value: Processed,
+                amount: 1,
+            },
+            total: AddNoWrap {
+                value: Total,
+                amount: 1,
+            },
+            column: AddModulo {
+                value: Col,
+                modulus: Width,
+                amount: 1,
+            },
+        },
+        frame: vec![InputLen, OutputLen, Width, Budget],
+    }
+}
+
+/// Reason a stream transition remains outside the machine-checked evidence
+/// slice. The rule encoding intentionally uses the word "assumed" rather than
+/// presenting these facts as checked computation.
 #[derive(Debug, Copy, Clone, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum LegacyTransitionReason {
@@ -442,6 +590,7 @@ pub enum LegacyTransitionReason {
 #[derive(Debug, Copy, Clone, Eq, PartialEq)]
 pub enum TransitionEvidenceKind {
     CheckedWasmScalarTerminal,
+    CheckedStreamRank,
     Assumed(LegacyTransitionReason),
 }
 
@@ -1850,32 +1999,63 @@ fn check_path(expected: Lemma, case: Case, path: &Path) -> Answer<()> {
     }
 }
 
-fn rank() -> Answer<()> {
-    // Integer indices are within the ABI limit. Strict inequalities at the
-    // call preserve both prefix bounds and decrease n-k by precisely one.
-    for n in 0..=CAP {
-        for m in 0..=CAP {
-            for k in 0..n.min(m) {
-                require(
-                    k + 1 <= m && (n - (k + 1)) + 1 == n - k,
-                    "invalid loop rank",
-                )?;
+/// Validate the explicit scalar stream rank certificate. The obligation is
+/// not a machine path: it is the arithmetic lemma that the scalar backedge
+/// consumes one byte, decreases `input_len - processed`, and restores the
+/// column modulo width. Validation first requires the canonical measure,
+/// invariant, guards, recurrence and frame to be stated explicitly in the
+/// evidence, then independently enumerates the finite bounded cases. The two
+/// non-finite arithmetic facts are primitive rules of this narrow calculus:
+/// strict u64 successor (`t <= b` and `t != b` imply `t + 1 <= b` without a
+/// carry) and successor modulo congruence (`c = t mod w` implies
+/// `(t + 1) mod w = (c + 1) mod w`). They are named by the certificate
+/// recurrence rather than being hidden in an unlabelled oracle.
+pub fn validate_stream_rank(witness: &StreamRankWitness, expected_spans: &[u8]) -> Answer<()> {
+    require(
+        expected_spans == [1],
+        "scalar Wasm rank requires exactly the scalar backedge span inventory",
+    )?;
+    require(
+        witness == &scalar_wasm_rank_certificate(),
+        "stream rank certificate differs from the canonical scalar measure, invariant, guards or recurrence",
+    )?;
+
+    let mut strict_cases = 0usize;
+    for input_len in 0..=CAP {
+        for output_len in 0..=CAP {
+            for processed in 0..=input_len.min(output_len) {
+                if processed != input_len && processed != output_len {
+                    strict_cases += 1;
+                    require(
+                        processed + 1 <= input_len.min(output_len)
+                            && input_len - (processed + 1) < input_len - processed
+                            && output_len - (processed + 1) < output_len - processed,
+                        "scalar stream backedge does not decrease the bounded rank",
+                    )?;
+                }
             }
         }
     }
-    // Quotient is irrelevant: an arbitrary total with this residue advances
-    // by one without wrap, since the call path assumes total < budget <= MAX.
-    // The verified checked product keeps budget an exact multiple of width.
+    require(
+        strict_cases == 89_440,
+        "wrong scalar rank finite case count",
+    )?;
+
+    let mut column_cases = 0usize;
     for width in 1..=CAP {
         for col in 0..width {
+            column_cases += 1;
             let next = if col + 1 == width { 0 } else { col + 1 };
             require(
                 next < width && next == (col + 1) % width,
-                "column induction",
+                "scalar stream backedge does not preserve the column recurrence",
             )?;
         }
     }
-    Ok(())
+    require(
+        column_cases == 2_080,
+        "wrong scalar column finite case count",
+    )
 }
 
 fn diagnostic(role: Role, fault: Fault) -> Diagnostic {
@@ -1998,10 +2178,10 @@ fn structural_goal_entry(
     Ok((goal, entry))
 }
 
-/// Classify a structurally existing stream fact for evidence v12. The current
+/// Classify a structurally existing stream fact for evidence v13. The current
 /// machine-checked slice is scalar core-Wasm transition evidence, including
-/// compositional scalar backedges; rank and other targets remain explicitly
-/// assumed.
+/// compositional scalar backedges, plus the target-independent finite rank
+/// arithmetic. Other targets remain explicitly assumed.
 pub fn transition_evidence_kind(
     program: &Program,
     role: Role,
@@ -2010,6 +2190,9 @@ pub fn transition_evidence_kind(
 ) -> Answer<TransitionEvidenceKind> {
     let (goal, _) = structural_goal_entry(program, role, lemma, case)?;
     Ok(match goal.shape {
+        GoalShape::Rank if matches!(program, Program::Wasm(_)) => {
+            TransitionEvidenceKind::CheckedStreamRank
+        }
         GoalShape::Rank => TransitionEvidenceKind::Assumed(
             LegacyTransitionReason::StepRankOutsideMachineCheckedSlice,
         ),
@@ -2137,16 +2320,6 @@ pub fn prove_goals(
                         Status::Error,
                         "stream-proof",
                         "rank goal lacks the up_step entry shape",
-                    )
-                })?;
-                rank().map_err(|reason| {
-                    diagnostic(
-                        Role::UpStep,
-                        Fault {
-                            at: entry.entry_offset,
-                            reason,
-                            exhausted: false,
-                        },
                     )
                 })?;
                 paths.push(ProvenStreamPath {
