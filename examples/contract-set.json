@@ -5,7 +5,7 @@
   "copy": "copy.bytes.v1",
   "copy_max": 8,
   "startup_status": 1,
-  "test_corpus": "603e3727ad6135f0b33e79c6a33974be1f997712fd27d83afdb0b1bda84c6559",
+  "test_corpus": "167d00668a0d0423b16f7899732c44609f47da022b30c5dcd4b6e1232f71b27f",
   "targets": {
     "x86-64-linux": {
       "machine": "amd64-p0-v1",

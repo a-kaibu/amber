@@ -87,6 +87,7 @@ def positive(tool, prover, node, work):
     auditor = proofless / tool.name
     shutil.copy2(tool, auditor)
     rows = cases()
+    assert len(rows) == json.loads(CORPUS.read_bytes())["case_count"]
     expected = [oracle(row) for row in rows]
     inputs = work / "runtime-inputs.json"
     write(inputs, {"cases": rows})
@@ -121,7 +122,7 @@ def positive(tool, prover, node, work):
             engine_rows = json.loads(execute([sys.executable, ROOT / "tests/linux-runner.py", artifact, layout, inputs]))
             assert engine_rows == expected
             execute([artifact], expected=1)
-            receipt(artifact, layout, target, "engine", "linux-x86-64", platform.platform(), len(rows) + 1)
+            receipt(artifact, layout, target, "engine", "linux-x86-64", platform.platform(), len(rows))
         else:
             assert not sidecar(artifact, ".engine.json").exists(), "use a fresh output directory when skipping Linux"
         details.append({"target": target, "build":result["detail"], "verify":verify["detail"],

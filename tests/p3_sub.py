@@ -579,6 +579,7 @@ def positive(tool, prover, node, work):
     assert policy["crc32_chunk4_type_bytes"] == 4
     cli(tool, "check", SOURCE)
     rows = list(cases())
+    assert len(rows) == json.loads(CORPUS.read_bytes())["case_count"]
     expected = [oracle(row) for row in rows]
     inputs = work / "runtime-inputs.json"
     write(inputs, {"cases": rows})

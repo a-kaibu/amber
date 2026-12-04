@@ -5,7 +5,7 @@
   "copy": "copy.bytes64.v1",
   "copy_max": 64,
   "startup_status": 1,
-  "test_corpus": "856249b8c2ed43f58d3a3359376207b350e5fd45aead0361c084335760628c8d",
+  "test_corpus": "a22a47ae0eee0eb954ba15ca208e779bf4f291f0494179d3bed6f9ffdcd1d709",
   "targets": {
     "x86-64-linux": {
       "machine": "amd64-p1-parts-v1",

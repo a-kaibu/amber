@@ -161,7 +161,7 @@ workspace の表現は 88 バイト、8 バイトアラインメントとした�
 
 `model-up ARTIFACT LAYOUT LOCK OPERATIONS.json` は復号した命令を対象に、その操作列の物理 workspace と公開結果を出す。`tests/p1_stream.py --tool TOOL --prover PROVER --node NODE --out DIR` はモデル、実際の Linux ELF と Wasm、逐次参照仕様を照合する。幅の境界、複数の分割方法、呼出し先・状態表現・初期化・保存レジスター・出力範囲の変異も試験する。
 
-`amber-machine gate DIR p1-stream-contract-set.json p1-stream-corpus.json` は両成果物の証明を再監査し、各モデルと実行環境が作成した操作列とトレースの digest を照合する。操作列は契約セットに含まれる。`--trust` を渡した場合は各記録の発行者署名も検査する。Linux を実行していない出力ではゲートは通らない。
+`amber-machine gate DIR p1-stream-contract-set.json p1-stream-corpus.json` は両成果物の証明を再監査し、各モデルと実行環境が作成した操作列とトレースの digest を照合する。操作列は契約セットに含まれる。非ストリームのコーパスに `case_count` または明示的な `cases` 一覧がある場合は、receipt の件数とも完全一致を要求する。`--trust` を渡した場合は各記録の発行者署名も検査する。Linux を実行していない出力ではゲートは通らない。
 
 ### SSE2 の行処理部品
 

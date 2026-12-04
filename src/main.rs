@@ -1064,7 +1064,7 @@ fn gate(
         "test corpus differs from the independently approved contract set",
     )?;
     let corpus_json: Value = parse_json(&corpus_bytes)?;
-    let corpus_cases = match corpus_json.get("cases") {
+    let explicit_cases = match corpus_json.get("cases") {
         Some(cases) => Some(
             cases
                 .as_array()
@@ -1073,6 +1073,24 @@ fn gate(
         ),
         None => None,
     };
+    let declared_cases = match corpus_json.get("case_count") {
+        Some(count) => Some(
+            usize::try_from(
+                count
+                    .as_u64()
+                    .ok_or("test corpus case_count field is not an unsigned integer")?,
+            )
+            .map_err(|_| "test corpus case_count field exceeds this platform")?,
+        ),
+        None => None,
+    };
+    if let (Some(explicit), Some(declared)) = (explicit_cases, declared_cases) {
+        require(
+            explicit == declared,
+            "test corpus case_count differs from its explicit case list",
+        )?;
+    }
+    let corpus_cases = explicit_cases.or(declared_cases);
     let operations = if let Some(policy) = &policy.stream {
         let bytes = read(&directory.join("oracle-operations.json"))?;
         require(

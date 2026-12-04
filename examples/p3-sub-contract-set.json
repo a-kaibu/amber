@@ -5,7 +5,7 @@
   "copy": "copy.bytes64.v1",
   "copy_max": 64,
   "startup_status": 1,
-  "test_corpus": "5fa6e2029821785595cfd4cc95db91adaa0d0a5d8be73c3d3e23b422654f3788",
+  "test_corpus": "4873d303bbdccb8f51e0a79c7601af66e194cae5249b6404d1fcd2e0088b68e6",
   "targets": {
     "x86-64-linux": {
       "machine": "amd64-p3-sub-v9",

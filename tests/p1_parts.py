@@ -144,6 +144,7 @@ def main():
     assert checksum(CORPUS) == json.loads(lock.read_bytes())["test_corpus"]
     cli(tool, "check", source)
     rows = list(cases())
+    assert len(rows) == json.loads(CORPUS.read_bytes())["case_count"]
     inputs = work / "runtime-inputs.json"
     write(inputs, {"cases": rows})
     expected = [oracle(row) for row in rows]
