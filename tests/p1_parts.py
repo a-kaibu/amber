@@ -180,7 +180,7 @@ def main():
                              "model_cases": len(rows), "engine": engine})
         print(f"{target}: {audit['detail']['obligations']} obligations, {len(rows)} model cases, engine {engine}")
     release = cli(tool, "gate", work, lock, CORPUS, code=1)
-    assert release["test"] == "not_run" and "stream" in release["diagnostic"]["message"]
+    assert release["test"] == "not_run" and "release requires verified entry points" in release["diagnostic"]["message"]
     write(work / "measurements-and-status.json", measurements)
 
 

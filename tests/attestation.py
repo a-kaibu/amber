@@ -54,7 +54,7 @@ def write_receipt(tool, artifact, layout, target, tag, runner, secret):
         "environment": platform.platform(),
         "corpus": digest(ROOT / "examples/corpus.json"),
         "test": "passed",
-        "cases": 23,
+        "cases": 37,
     })
     sign_in_place(tool, file, secret)
     return file
