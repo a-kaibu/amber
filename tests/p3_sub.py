@@ -1043,13 +1043,12 @@ def negatives(tool, prover, node, work, artifacts, linux):
     # well-formed but false compact-table reference and is rejected.
     tampered_paeth4_ref = work / "paeth4-tampered-bitvector-reference.proof.json"
     evidence = json.loads(sidecar(elf, ".proof.json").read_bytes())
-    step = next(s for s in evidence["obligations"] if s["obligation"] == "paeth4_span.length-8.bv-byte-4")
+    step = next(s for s in evidence["obligations"] if s["obligation"] == "paeth4_span.length-16.bv-byte-4")
     assert step["rule"]["bitvector"] == 258
     step["rule"]["bitvector"] = 257
     write_compact(tampered_paeth4_ref, evidence)
     outcome = cli(tool, "audit", elf, sidecar(elf, ".layout.json"), LOCK, tampered_paeth4_ref, code=1)
-    message = outcome["diagnostic"]["message"]
-    assert "invalid proof step" in message or "noncanonical nonlinear bitvector table ordering" in message
+    assert "invalid proof step" in outcome["diagnostic"]["message"]
     results["N03-paeth4-bitvector-reference-tampering"] = outcome["diagnostic"]
 
     # A noncanonical DAG inside the shared table is rejected while decoding
@@ -1064,11 +1063,11 @@ def negatives(tool, prover, node, work, artifacts, linux):
     assert "truncation" in outcome["diagnostic"]["message"] or "noncanonical" in outcome["diagnostic"]["message"]
     results["N03-avg-bitvector-noncanonical-table"] = outcome["diagnostic"]
 
-    # A stale v3/wrong machine-profile policy is not accepted for the v4
-    # target-independent artifact shape.
+    # The immediately stale v6 machine-profile policy is not accepted for the
+    # current v7 target-independent artifact shape.
     wrong_profile_lock = work / "wrong-profile-contract-set.json"
     policy = json.loads(LOCK.read_bytes())
-    policy["targets"]["x86-64-linux"]["machine"] = "amd64-p3-sub-v3"
+    policy["targets"]["x86-64-linux"]["machine"] = "amd64-p3-sub-v6"
     write_compact(wrong_profile_lock, policy)
     wrong_profile = work / "wrong-profile.proof.json"
     outcome = cli(
