@@ -3219,6 +3219,11 @@ fn png_image_up_paeth_rows2_zlib_outputs() -> Vec<Vec<Bv>> {
                     .expect("png image up paeth rows2 row0 select has width 32"),
             );
         }
+        let valid_byte = valid
+            .trunc8()
+            .expect("png image up paeth rows2 validity has width 32")
+            .zext32()
+            .expect("png image up paeth rows2 validity byte has width 8");
         let mut row1_left = Bv::const32(0);
         for index in 0..width {
             let residual = zlib_input32(50 + width + index);
@@ -3259,7 +3264,7 @@ fn png_image_up_paeth_rows2_zlib_outputs() -> Vec<Vec<Bv>> {
                 .zext32()
                 .expect("png image up paeth rows2 row1 byte has width 8");
             row.push(
-                Bv::select32(&valid, &pixel_byte, &Bv::const32(0))
+                Bv::select32(&valid_byte, &pixel_byte, &Bv::const32(0))
                     .expect("png image up paeth rows2 row1 select operands have width 32")
                     .trunc8()
                     .expect("png image up paeth rows2 row1 select has width 32"),
