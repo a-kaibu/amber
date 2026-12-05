@@ -603,6 +603,16 @@ const ZLIB_INSTRUCTIONS: &[(&str, &[u8], Op)] = &[
     ),
     ("sub ecx, edx", &[0x29, 0xd1], Op::Sub32(Reg::C, Reg::N)),
     (
+        "mov r9d, eax",
+        &[0x41, 0x89, 0xc1],
+        Op::Mov32(Reg::R9, Reg::A),
+    ),
+    (
+        "mov eax, r9d",
+        &[0x44, 0x89, 0xc8],
+        Op::Mov32(Reg::A, Reg::R9),
+    ),
+    (
         "and edx, 255",
         &[0x83, 0xe2, 0xff],
         Op::And32Imm(Reg::N, 255),

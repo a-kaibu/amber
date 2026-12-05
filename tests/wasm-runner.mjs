@@ -3,7 +3,7 @@ import { readFileSync } from "node:fs";
 const [file, corpus] = process.argv.slice(2);
 const { cases } = JSON.parse(readFileSync(corpus, "utf8"));
 const instance = await WebAssembly.instantiate(readFileSync(file), {});
-const { add, copy, memory, sub_span, sub4_span, avg_span, paeth_span, avg4_span, paeth4_span, png2_span, crc32_span, crc32_chunk_span, zlib_stored_span, zlib2_span, png_idat_span, png_zlib_span, png_zlib2_span, png_zlib_split_span, png_zlib3_span, png_zlib4_span, png_image_zlib_span, png_image_filter1_zlib_span, png_image_filter3_zlib_span, png_image_filter2_rows2_zlib_span, up_span, up_commit } = instance.instance.exports;
+const { add, copy, memory, sub_span, sub4_span, avg_span, paeth_span, avg4_span, paeth4_span, png2_span, crc32_span, crc32_chunk_span, zlib_stored_span, zlib2_span, png_idat_span, png_zlib_span, png_zlib2_span, png_zlib_split_span, png_zlib3_span, png_zlib4_span, png_image_zlib_span, png_image_filter1_zlib_span, png_image_filter3_zlib_span, png_image_filter2_rows2_zlib_span, png_image_sub_up_rows2_zlib_span, up_span, up_commit } = instance.instance.exports;
 const result = [];
 for (const c of cases) {
   if (c.input === "add") {
@@ -28,6 +28,7 @@ for (const c of cases) {
   const isPngImageFilter1Zlib = c.input === "png_image_filter1_zlib";
   const isPngImageFilter3Zlib = c.input === "png_image_filter3_zlib";
   const isPngImageFilter2Rows2Zlib = c.input === "png_image_filter2_rows2_zlib";
+  const isPngImageSubUpRows2Zlib = c.input === "png_image_sub_up_rows2_zlib";
   const isAvg = c.input === "avg";
   const isPaeth = c.input === "paeth";
   const isAvg4 = c.input === "avg4";
@@ -276,6 +277,59 @@ for (const c of cases) {
       for (let index = 0; index < width; index += 1) prefix[index] = source[49 + index];
       for (let index = 0; index < width; index += 1) {
         prefix[width + index] = (source[49 + index] + source[50 + width + index]) & 255;
+      }
+    }
+    prefix.push(valid ? 1 : 0);
+  } else if (isPngImageSubUpRows2Zlib) {
+    const n = c.len - 56;
+    const width = Math.floor((n - 2) / 2);
+    function crc32(bytes) {
+      let crc = 0xffffffff;
+      for (const byte of bytes) {
+        crc ^= byte;
+        for (let bit = 0; bit < 8; bit += 1) crc = (crc >>> 1) ^ (0xedb88320 & -(crc & 1));
+      }
+      return (crc ^ 0xffffffff) >>> 0;
+    }
+    const ihdrCrc = crc32(source.slice(12, 29));
+    const idatCrc = crc32(source.slice(37, 52 + n));
+    const ihdrChecksum = [(ihdrCrc >>> 24) & 255, (ihdrCrc >>> 16) & 255, (ihdrCrc >>> 8) & 255, ihdrCrc & 255];
+    const idatChecksum = [(idatCrc >>> 24) & 255, (idatCrc >>> 16) & 255, (idatCrc >>> 8) & 255, idatCrc & 255];
+    const payload = source.slice(48, 48 + n);
+    let a = 1;
+    let b = 0;
+    for (const byte of payload) {
+      a += byte;
+      b += a;
+    }
+    const adler = [(b >>> 8) & 255, b & 255, (a >>> 8) & 255, a & 255];
+    const signature = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a];
+    const ihdrData = [0, 0, 0, width, 0, 0, 0, 2, 8, 0, 0, 0, 0];
+    let valid = true;
+    for (let index = 0; index < 8; index += 1) valid &&= source[index] === signature[index];
+    valid &&= source[8] === 0 && source[9] === 0 && source[10] === 0 && source[11] === 13 &&
+      source[12] === 0x49 && source[13] === 0x48 && source[14] === 0x44 && source[15] === 0x52;
+    for (let index = 0; index < 13; index += 1) valid &&= source[16 + index] === ihdrData[index];
+    for (let index = 0; index < 4; index += 1) valid &&= source[29 + index] === ihdrChecksum[index];
+    valid &&= source[33] === 0 && source[34] === 0 && source[35] === 0 && source[36] === 11 + n &&
+      source[37] === 0x49 && source[38] === 0x44 && source[39] === 0x41 && source[40] === 0x54 &&
+      source[41] === 0x78 && source[42] === 1 && source[43] === 1 && source[44] === n &&
+      source[45] === 0 && source[46] === 0xff - n && source[47] === 0xff && source[48] === 1 && source[49 + width] === 2 && n % 2 === 0;
+    for (let index = 0; index < 4; index += 1) {
+      valid &&= source[48 + n + index] === adler[index];
+      valid &&= source[52 + n + index] === idatChecksum[index];
+    }
+    prefix = Array(16).fill(0);
+    if (valid) {
+      let left = 0;
+      const row0 = [];
+      for (let index = 0; index < width; index += 1) {
+        left = (source[49 + index] + left) & 255;
+        row0.push(left);
+        prefix[index] = left;
+      }
+      for (let index = 0; index < width; index += 1) {
+        prefix[width + index] = (row0[index] + source[50 + width + index]) & 255;
       }
     }
     prefix.push(valid ? 1 : 0);
@@ -592,6 +646,8 @@ for (const c of cases) {
     png_image_filter3_zlib_span(c.dst, c.src, c.len);
   } else if (isPngImageFilter2Rows2Zlib) {
     png_image_filter2_rows2_zlib_span(c.dst, c.src, c.len);
+  } else if (isPngImageSubUpRows2Zlib) {
+    png_image_sub_up_rows2_zlib_span(c.dst, c.src, c.len);
   } else {
     copy(c.dst, c.src, c.len);
   }
