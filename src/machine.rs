@@ -381,7 +381,10 @@ enum Value {
 }
 
 fn pointer_arithmetic_limit(role: Role, len: usize) -> usize {
-    if role.is_png_image_zlib() || role.is_png_image_filter1_zlib() {
+    if role.is_png_image_zlib()
+        || role.is_png_image_filter1_zlib()
+        || role.is_png_image_filter3_zlib()
+    {
         len.max(PNG_IMAGE_ZLIB_OUTPUT_BYTES)
     } else if role.is_png_zlib4() {
         len.max(PNG_ZLIB4_OUTPUT_BYTES)
@@ -751,6 +754,7 @@ impl Diagnostic {
                     | Role::PngZlib4Span
                     | Role::PngImageZlibSpan
                     | Role::PngImageFilter1ZlibSpan
+                    | Role::PngImageFilter3ZlibSpan
                     | Role::UpSpan
                     | Role::UpCommit
             )
@@ -857,6 +861,7 @@ impl Memory {
                     | Role::PngZlib4Span
                     | Role::PngImageZlibSpan
                     | Role::PngImageFilter1ZlibSpan
+                    | Role::PngImageFilter3ZlibSpan
                     | Role::UpSpan,
                     true,
                     Region::Output,
@@ -881,6 +886,7 @@ impl Memory {
                     | Role::PngZlib4Span
                     | Role::PngImageZlibSpan
                     | Role::PngImageFilter1ZlibSpan
+                    | Role::PngImageFilter3ZlibSpan
                     | Role::UpSpan,
                     false,
                     Region::Input,
@@ -903,7 +909,8 @@ impl Memory {
                     | Role::PngZlib3Span
                     | Role::PngZlib4Span
                     | Role::PngImageZlibSpan
-                    | Role::PngImageFilter1ZlibSpan,
+                    | Role::PngImageFilter1ZlibSpan
+                    | Role::PngImageFilter3ZlibSpan,
                     false,
                     Region::Output,
                 ) => true,
@@ -935,6 +942,8 @@ impl Memory {
                 PNG_IMAGE_ZLIB_OUTPUT_BYTES
             } else if role == Role::PngImageFilter1ZlibSpan && region == Region::Output {
                 PNG_IMAGE_FILTER1_ZLIB_OUTPUT_BYTES
+            } else if role == Role::PngImageFilter3ZlibSpan && region == Region::Output {
+                PNG_IMAGE_FILTER3_ZLIB_OUTPUT_BYTES
             } else if role == Role::PngZlib4Span && region == Region::Output {
                 PNG_ZLIB4_OUTPUT_BYTES
             } else if role == Role::PngZlib2Span && region == Region::Output {
@@ -1216,6 +1225,8 @@ impl Memory {
             PNG_IMAGE_ZLIB_OUTPUT_BYTES
         } else if role == Role::PngImageFilter1ZlibSpan {
             PNG_IMAGE_FILTER1_ZLIB_OUTPUT_BYTES
+        } else if role == Role::PngImageFilter3ZlibSpan {
+            PNG_IMAGE_FILTER3_ZLIB_OUTPUT_BYTES
         } else if role == Role::PngZlib4Span {
             PNG_ZLIB4_OUTPUT_BYTES
         } else if role == Role::PngZlib2Span {
@@ -1249,6 +1260,7 @@ impl Memory {
                 | Role::PngZlib4Span
                 | Role::PngImageZlibSpan
                 | Role::PngImageFilter1ZlibSpan
+                | Role::PngImageFilter3ZlibSpan
                 | Role::UpSpan
                 | Role::UpCommit
         ) && !self.initialized[..output_prefix].iter().all(|value| *value)
@@ -1285,7 +1297,8 @@ fn arguments(role: Role, len: usize) -> Vec<Value> {
         | Role::PngZlib3Span
         | Role::PngZlib4Span
         | Role::PngImageZlibSpan
-        | Role::PngImageFilter1ZlibSpan => vec![
+        | Role::PngImageFilter1ZlibSpan
+        | Role::PngImageFilter3ZlibSpan => vec![
             Pointer(Output, 0),
             Pointer(Input, 0),
             Value::number(len as u64),
@@ -2692,11 +2705,17 @@ impl Program {
                     PNG_IMAGE_ZLIB_MAX_LEN,
                     "png_image_zlib_span is defined only for len in 58..=64",
                 )
-            } else {
+            } else if role == Role::PngImageFilter1ZlibSpan {
                 (
                     PNG_IMAGE_FILTER1_ZLIB_MIN_LEN,
                     PNG_IMAGE_FILTER1_ZLIB_MAX_LEN,
                     "png_image_filter1_zlib_span is defined only for len in 58..=64",
+                )
+            } else {
+                (
+                    PNG_IMAGE_FILTER3_ZLIB_MIN_LEN,
+                    PNG_IMAGE_FILTER3_ZLIB_MAX_LEN,
+                    "png_image_filter3_zlib_span is defined only for len in 58..=64",
                 )
             };
             if !(min..=max).contains(&len) {
@@ -2716,8 +2735,10 @@ impl Program {
                 PNG_ZLIB4_OUTPUT_BYTES
             } else if role == Role::PngImageZlibSpan {
                 PNG_IMAGE_ZLIB_OUTPUT_BYTES
-            } else {
+            } else if role == Role::PngImageFilter1ZlibSpan {
                 PNG_IMAGE_FILTER1_ZLIB_OUTPUT_BYTES
+            } else {
+                PNG_IMAGE_FILTER3_ZLIB_OUTPUT_BYTES
             };
             for at in 0..CAP {
                 let expected = if at < output_bytes {
@@ -2733,8 +2754,10 @@ impl Program {
                         crate::bits::png_zlib4_output(len - min + 1, at)
                     } else if role == Role::PngImageZlibSpan {
                         crate::bits::png_image_zlib_output(len - min + 2, at)
-                    } else {
+                    } else if role == Role::PngImageFilter1ZlibSpan {
                         crate::bits::png_image_filter1_zlib_output(len - min + 2, at)
+                    } else {
+                        crate::bits::png_image_filter3_zlib_output(len - min + 2, at)
                     }
                 } else {
                     Bv::atom8(Region::Output, at)
@@ -3041,6 +3064,7 @@ impl Program {
             Role::PngZlib4Span,
             Role::PngImageZlibSpan,
             Role::PngImageFilter1ZlibSpan,
+            Role::PngImageFilter3ZlibSpan,
             Role::UpCommit,
         ] {
             if has_role(role) {
@@ -3103,6 +3127,12 @@ impl Program {
                 }
                 if role == Role::PngImageFilter1ZlibSpan
                     && !(PNG_IMAGE_FILTER1_ZLIB_MIN_LEN..=PNG_IMAGE_FILTER1_ZLIB_MAX_LEN)
+                        .contains(&n)
+                {
+                    continue;
+                }
+                if role == Role::PngImageFilter3ZlibSpan
+                    && !(PNG_IMAGE_FILTER3_ZLIB_MIN_LEN..=PNG_IMAGE_FILTER3_ZLIB_MAX_LEN)
                         .contains(&n)
                 {
                     continue;
@@ -3478,6 +3508,29 @@ impl Program {
                 shape(*len, &[source, prior_output])?;
                 concrete(
                     Role::PngImageFilter1ZlibSpan,
+                    *len,
+                    source,
+                    &[],
+                    prior_output,
+                )
+                .map(|value| json!({"output":stored_bytes(&value.memory.output[..cap])}))
+            }
+            Input::PngImageFilter3Zlib {
+                len,
+                source,
+                prior_output,
+            } => {
+                require(
+                    cap == CAP,
+                    "png image filter3 zlib model requires the 64-byte profile",
+                )?;
+                require(
+                    (PNG_IMAGE_FILTER3_ZLIB_MIN_LEN..=PNG_IMAGE_FILTER3_ZLIB_MAX_LEN).contains(len),
+                    "png image filter3 zlib total length must be in 58..=64",
+                )?;
+                shape(*len, &[source, prior_output])?;
+                concrete(
+                    Role::PngImageFilter3ZlibSpan,
                     *len,
                     source,
                     &[],

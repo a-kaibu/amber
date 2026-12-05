@@ -26,6 +26,7 @@ pub const PNG_ZLIB3_SPAN: &str = "png.zlib3-idat-stored16.v1";
 pub const PNG_ZLIB4_SPAN: &str = "png.zlib4-idat-stored16.v1";
 pub const PNG_IMAGE_ZLIB_SPAN: &str = "png.image-gray8-row-zlib-stored8.v1";
 pub const PNG_IMAGE_FILTER1_ZLIB_SPAN: &str = "png.image-gray8-sub-row-zlib-stored8.v1";
+pub const PNG_IMAGE_FILTER3_ZLIB_SPAN: &str = "png.image-gray8-avg-row-zlib-stored8.v1";
 pub const CRC32_OUTPUT_BYTES: usize = 4;
 pub const CRC32_CHUNK_TYPE_BYTES: usize = 4;
 pub const SUB4_BPP: usize = 4;
@@ -62,6 +63,9 @@ pub const PNG_IMAGE_ZLIB_MAX_LEN: usize = 64;
 pub const PNG_IMAGE_FILTER1_ZLIB_OUTPUT_BYTES: usize = 17;
 pub const PNG_IMAGE_FILTER1_ZLIB_MIN_LEN: usize = 58;
 pub const PNG_IMAGE_FILTER1_ZLIB_MAX_LEN: usize = 64;
+pub const PNG_IMAGE_FILTER3_ZLIB_OUTPUT_BYTES: usize = 17;
+pub const PNG_IMAGE_FILTER3_ZLIB_MIN_LEN: usize = 58;
+pub const PNG_IMAGE_FILTER3_ZLIB_MAX_LEN: usize = 64;
 pub const UP_REQUIREMENTS: &str = "up.requirements.v1";
 pub const UP_INIT: &str = "up.init.v1";
 pub const UP_STEP: &str = "up.step.v1";
@@ -204,6 +208,7 @@ impl Stage {
             roles.push(Role::PngZlib4Span);
             roles.push(Role::PngImageZlibSpan);
             roles.push(Role::PngImageFilter1ZlibSpan);
+            roles.push(Role::PngImageFilter3ZlibSpan);
         }
         if self == Self::P3Sub {
             roles.extend([
@@ -280,6 +285,7 @@ pub enum Role {
     PngZlib4Span,
     PngImageZlibSpan,
     PngImageFilter1ZlibSpan,
+    PngImageFilter3ZlibSpan,
     UpSpan,
     UpCommit,
     UpRequirements,
@@ -314,6 +320,7 @@ impl Role {
             "png_zlib4_span" => Ok(Self::PngZlib4Span),
             "png_image_zlib_span" => Ok(Self::PngImageZlibSpan),
             "png_image_filter1_zlib_span" => Ok(Self::PngImageFilter1ZlibSpan),
+            "png_image_filter3_zlib_span" => Ok(Self::PngImageFilter3ZlibSpan),
             "up_span" => Ok(Self::UpSpan),
             "up_requirements" => Ok(Self::UpRequirements),
             "up_init" => Ok(Self::UpInit),
@@ -348,6 +355,7 @@ impl Role {
             Self::PngZlib4Span => Some(PNG_ZLIB4_SPAN),
             Self::PngImageZlibSpan => Some(PNG_IMAGE_ZLIB_SPAN),
             Self::PngImageFilter1ZlibSpan => Some(PNG_IMAGE_FILTER1_ZLIB_SPAN),
+            Self::PngImageFilter3ZlibSpan => Some(PNG_IMAGE_FILTER3_ZLIB_SPAN),
             Self::UpSpan => Some(SPAN),
             Self::UpRequirements => Some(UP_REQUIREMENTS),
             Self::UpInit => Some(UP_INIT),
@@ -420,8 +428,15 @@ impl Role {
         self == Self::PngImageFilter1ZlibSpan
     }
 
+    pub fn is_png_image_filter3_zlib(self) -> bool {
+        self == Self::PngImageFilter3ZlibSpan
+    }
+
     pub fn uses_compact_png_crc(self) -> bool {
-        self.is_png_zlib4() || self.is_png_image_zlib() || self.is_png_image_filter1_zlib()
+        self.is_png_zlib4()
+            || self.is_png_image_zlib()
+            || self.is_png_image_filter1_zlib()
+            || self.is_png_image_filter3_zlib()
     }
 
     pub fn is_png_zlib_family(self) -> bool {
@@ -432,6 +447,7 @@ impl Role {
             || self.is_png_zlib4()
             || self.is_png_image_zlib()
             || self.is_png_image_filter1_zlib()
+            || self.is_png_image_filter3_zlib()
     }
 
     /// Roles whose byte arithmetic is represented in the nonlinear width-32
@@ -466,6 +482,7 @@ impl Role {
             Self::PngZlib4Span => "png_zlib4_span",
             Self::PngImageZlibSpan => "png_image_zlib_span",
             Self::PngImageFilter1ZlibSpan => "png_image_filter1_zlib_span",
+            Self::PngImageFilter3ZlibSpan => "png_image_filter3_zlib_span",
             Self::UpSpan => "up_span",
             Self::UpRequirements => "up_requirements",
             Self::UpInit => "up_init",
@@ -594,15 +611,15 @@ pub fn machine_profiles(stage: Stage) -> Vec<(Target, &'static str, &'static str
         Stage::PngZlib => vec![
             (
                 Target::Native,
-                "amd64-png-zlib-v7",
+                "amd64-png-zlib-v8",
                 "sysv-amd64-linux-entry-v1",
                 "elf64-fixed-rx-v1",
             ),
             (
                 Target::Wasm,
-                "wasm-core-png-zlib-v7",
-                "wasm32-png-zlib-signatures-v7",
-                "wasm-module-png-zlib-v7",
+                "wasm-core-png-zlib-v8",
+                "wasm32-png-zlib-signatures-v8",
+                "wasm-module-png-zlib-v8",
             ),
         ],
         Stage::WasiStdout => vec![(

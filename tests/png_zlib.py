@@ -15,14 +15,15 @@ CORPUS = EXAMPLES / "png-zlib-corpus.json"
 SOURCE = EXAMPLES / "png-zlib.amber"
 SOURCE_LOCK = ROOT / "tests" / "png-zlib.amber.lock"
 CAP = 64
-EXPECTED_OBLIGATIONS = {"x86-64-linux": 7074, "wasm32-core": 7073}
-EXPECTED_BITVECTORS = 720
+EXPECTED_OBLIGATIONS = {"x86-64-linux": 7522, "wasm32-core": 7521}
+EXPECTED_BITVECTORS = 755
 EXPECTED_ZLIB2_VALID_NODES = 1777
 EXPECTED_SPLIT_VALID_NODES = 1812
 EXPECTED_ZLIB3_VALID_NODES = 2081
 EXPECTED_ZLIB4_VALID_NODES = 1855
 EXPECTED_IMAGE_VALID_NODES = 2124
 EXPECTED_IMAGE_FILTER1_VALID_NODES = 2124
+EXPECTED_IMAGE_FILTER3_VALID_NODES = 2125
 EXPECTED_VALID_OPCODES = [1, 2, 3, 4, 5, 6, 7, 9, 10, 11, 12]
 
 
@@ -368,6 +369,44 @@ def pngimagefilter1_row(rng, length, mutate=None):
     return {"input":"png_image_filter1_zlib","len":length,"src":1024,"dst":2048,"source":source,"prior_output":prior}
 
 
+def pngimagefilter3_row(rng, length, mutate=None):
+    n = length - 56
+    source = list(rng.randbytes(CAP)); prior = list(rng.randbytes(CAP)); pixels = list(rng.randbytes(n - 1))
+    residuals=[]; left=0
+    for pixel in pixels:
+        residuals.append((pixel-(left//2))&255); left=pixel
+    source[:8] = [0x89,0x50,0x4e,0x47,0x0d,0x0a,0x1a,0x0a]
+    source[8:12] = [0,0,0,13]; source[12:16] = [0x49,0x48,0x44,0x52]
+    source[16:29] = [0,0,0,n-1,0,0,0,1,8,0,0,0,0]
+    source[33:37] = [0,0,0,11+n]; source[37:41] = [0x49,0x44,0x41,0x54]
+    source[41:48] = [0x78,1,1,n,0,0xff-n,0xff]
+    source[48] = 3; source[49:48+n] = residuals
+    payload = source[48:48+n]
+    a=1; b=0
+    for byte in payload: a += byte; b += a
+    source[48+n:52+n] = [(b>>8)&255,b&255,(a>>8)&255,a&255]
+    def refresh_ihdr():
+        source[29:33] = list((zlib.crc32(bytes(source[12:29]))&0xffffffff).to_bytes(4,'big'))
+    def refresh_idat():
+        source[52+n:56+n] = list((zlib.crc32(bytes(source[37:52+n]))&0xffffffff).to_bytes(4,'big'))
+    refresh_ihdr(); refresh_idat()
+    if mutate is not None:
+        positions={"signature-0":0,"signature-7":7,"ihdr-length-low":11,"ihdr-type-I":12,"ihdr-type-H":13,"ihdr-type-D":14,"ihdr-type-R":15,"width-high":16,"width-low":19,"height-low":23,"bitdepth":24,"color-type":25,"compression":26,"filter-method":27,"interlace":28,"ihdr-crc-0":29,"ihdr-crc-3":32,"idat-length-low":36,"idat-type-I":37,"idat-type-T":40,"idat-crc-0":52+n,"idat-crc-3":55+n,"zlib-cmf":41,"zlib-flg":42,"stored-final":43,"stored-len":44,"stored-nlen":46,"scanline-filter":48,"adler-0":48+n,"adler-3":51+n,"pixel":49}
+        if mutate == "ihdr-length-relation": source[11]=12
+        elif mutate == "width-relation": source[19]=n
+        elif mutate == "idat-length-relation": source[36]=11+n+1
+        elif mutate == "length-zlib-relation": source[44]=(n+1)&255; source[46]=0xff-source[44]
+        elif mutate in positions:
+            if mutate == "pixel" and n < 2: raise AssertionError("pixel requires n >= 2")
+            source[positions[mutate]] ^= 1
+        else: raise AssertionError(mutate)
+        if mutate.startswith(("signature","ihdr-length","ihdr-type","width","height","bitdepth","color-type","compression","filter-method","interlace")):
+            refresh_ihdr()
+        if not mutate.startswith(("ihdr-crc","idat-crc")):
+            refresh_idat()
+    return {"input":"png_image_filter3_zlib","len":length,"src":1024,"dst":2048,"source":source,"prior_output":prior}
+
+
 def cases():
     corpus = json.loads(CORPUS.read_bytes())
     rng = random.Random(corpus["seed"])
@@ -423,6 +462,12 @@ def cases():
         rows.append(pngimagefilter1_row(rng, rng.randrange(58, 65)))
     for spec in corpus["invalid_image_filter1_cases"]:
         rows.append(pngimagefilter1_row(rng, spec["len"], spec["mutation"]))
+    for length in corpus["lengths_image_filter3"]:
+        rows.append(pngimagefilter3_row(rng, length))
+    for _ in range(corpus["random_image_filter3_cases"]):
+        rows.append(pngimagefilter3_row(rng, rng.randrange(58, 65)))
+    for spec in corpus["invalid_image_filter3_cases"]:
+        rows.append(pngimagefilter3_row(rng, spec["len"], spec["mutation"]))
     assert len(rows) == corpus["case_count"]
     return rows
 
@@ -432,6 +477,27 @@ def oracle(row):
         return {"value": str((int(row["a"]) + int(row["b"])) % (1 << 64))}
     if row["input"] == "copy":
         return {"output": row["source"][:row["len"]] + row["prior_output"][row["len"]:]}
+    if row["input"] == "png_image_filter3_zlib":
+        n = row["len"] - 56; source = row["source"]
+        ihdr_crc = zlib.crc32(bytes(source[12:29])) & 0xffffffff
+        idat_crc = zlib.crc32(bytes(source[37:52+n])) & 0xffffffff
+        payload = source[48:48+n]; a=1; b=0
+        for byte in payload: a += byte; b += a
+        adler=[(b>>8)&255,b&255,(a>>8)&255,a&255]
+        valid=(source[:8]==[0x89,0x50,0x4e,0x47,0x0d,0x0a,0x1a,0x0a]
+            and source[8:12]==[0,0,0,13] and source[12:16]==[0x49,0x48,0x44,0x52]
+            and source[16:29]==[0,0,0,n-1,0,0,0,1,8,0,0,0,0]
+            and source[29:33]==list(ihdr_crc.to_bytes(4,'big'))
+            and source[33:37]==[0,0,0,11+n] and source[37:41]==[0x49,0x44,0x41,0x54]
+            and source[41:48]==[0x78,1,1,n,0,0xff-n,0xff]
+            and source[48]==3
+            and source[48+n:52+n]==adler
+            and source[52+n:56+n]==list(idat_crc.to_bytes(4,'big')))
+        reconstructed=[]; left=0
+        for residual in source[49:48+n]:
+            left=(residual+(left//2))&255; reconstructed.append(left)
+        prefix=(reconstructed+[0]*(17-n)) if valid else [0]*16
+        return {"output":prefix+[1 if valid else 0]+row["prior_output"][17:]}
     if row["input"] == "png_image_filter1_zlib":
         n = row["len"] - 56; source = row["source"]
         ihdr_crc = zlib.crc32(bytes(source[12:29])) & 0xffffffff
@@ -585,6 +651,14 @@ def change_first(source, destination, before, after):
     destination.write_bytes(data.replace(before, after, 1))
 
 
+def change_last(source, destination, before, after):
+    data = source.read_bytes()
+    assert len(before) == len(after)
+    at = data.rfind(before)
+    assert at >= 0
+    destination.write_bytes(data[:at] + after + data[at + len(before):])
+
+
 def change_nth(source, destination, before, after, index):
     data = source.read_bytes()
     assert len(before) == len(after)
@@ -676,6 +750,14 @@ def positive(tool, prover, node, work):
         valid_filter1_dag = evidence["bitvectors"][valid_filter1_step["rule"]["bitvector"]]
         assert valid_filter1_dag["width"] == 8 and len(valid_filter1_dag["nodes"]) == EXPECTED_IMAGE_FILTER1_VALID_NODES
         assert sorted({node[0] for node in valid_filter1_dag["nodes"]}) == EXPECTED_VALID_OPCODES
+        steps_filter3 = [row for row in evidence["obligations"] if row["entry"] == "png_image_filter3_zlib_span"]
+        assert len(steps_filter3) == 7 * 64
+        assert steps_filter3[0]["obligation"] == "png_image_filter3_zlib_span.length-58.bv-byte-0"
+        assert steps_filter3[-1]["obligation"] == "png_image_filter3_zlib_span.length-64.bv-byte-63"
+        valid_filter3_step = next(row for row in steps_filter3 if row["obligation"] == "png_image_filter3_zlib_span.length-64.bv-byte-16")
+        valid_filter3_dag = evidence["bitvectors"][valid_filter3_step["rule"]["bitvector"]]
+        assert valid_filter3_dag["width"] == 8 and len(valid_filter3_dag["nodes"]) == EXPECTED_IMAGE_FILTER3_VALID_NODES
+        assert sorted({node[0] for node in valid_filter3_dag["nodes"]}) == EXPECTED_VALID_OPCODES
         for row, answer in zip(rows, expected, strict=True):
             case = work / "model-input.json"
             model_row = {k: v for k, v in row.items() if k not in ("src", "dst")}
@@ -1011,6 +1093,29 @@ def negatives(tool, prover, node, work, artifacts):
                  Path(outcome["detail"]["replay"]))
     assert replay["detail"]["model_replayed"]
     assert replay["detail"]["input"]["input"] == "png_image_filter1_zlib"
+
+    # Average-filter mutations must refute the final role and replay with its
+    # own input type. The last small-constant-three equality is the scanline
+    # filter check in png_image_filter3_zlib_span.
+    filter3_type = work / "n27-filter3-type.wasm"
+    change_last(wasm, filter3_type, bytes.fromhex("4103210e"), bytes.fromhex("4101210e"))
+    outcome = verify(filter3_type, wasm, "refuted", "N27-filter3-type-wasm")
+    assert outcome["diagnostic"]["entry"] == "png_image_filter3_zlib_span"
+    replay = cli(tool, "replay", filter3_type, sidecar(wasm, ".layout.json"), LOCK,
+                 Path(outcome["detail"]["replay"]))
+    assert replay["detail"]["model_replayed"]
+    assert replay["detail"]["input"]["input"] == "png_image_filter3_zlib"
+
+    # The x86 recurrence halves the previous reconstruction in edx. Shifting
+    # eax instead leaves the predictor unshifted and changes later pixels.
+    filter3_shift = work / "n28-filter3-shift.elf"
+    change_first(elf, filter3_shift, bytes.fromhex("d1ea"), bytes.fromhex("d1e8"))
+    outcome = verify(filter3_shift, elf, "refuted", "N28-filter3-shift-elf")
+    assert outcome["diagnostic"]["entry"] == "png_image_filter3_zlib_span"
+    replay = cli(tool, "replay", filter3_shift, sidecar(elf, ".layout.json"), LOCK,
+                 Path(outcome["detail"]["replay"]))
+    assert replay["detail"]["model_replayed"]
+    assert replay["detail"]["input"]["input"] == "png_image_filter3_zlib"
 
     # Artifact-first audit rejects substitution inside the shared nonlinear bitvector table.
     # Artifact-first audit rejects substitution inside the shared nonlinear bitvector table.
