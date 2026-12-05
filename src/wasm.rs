@@ -666,6 +666,23 @@ impl ValidationStack {
     }
 }
 
+fn declared_locals(declared: &[u8]) -> Answer<Vec<Type>> {
+    let mut reader = Reader::new(declared, 0);
+    let groups = reader.number()?;
+    let mut locals = Vec::new();
+    for _ in 0..groups {
+        let count = reader.number()?;
+        let ty = match reader.byte()? {
+            0x7f => I32,
+            0x7e => I64,
+            byte => return Err(format!("unsupported Wasm local type 0x{byte:02x}").into()),
+        };
+        locals.extend((0..count).map(|_| ty));
+    }
+    require(reader.done(), "trailing Wasm local declarations")?;
+    Ok(locals)
+}
+
 fn signature(role: Role) -> (&'static [Type], &'static [Type]) {
     match role {
         Role::Add => (&[Type::I64; 2], &[Type::I64]),
@@ -708,18 +725,7 @@ fn body(
     )?;
     let (parameters, result) = signature(role);
     let mut locals = parameters.to_vec();
-    if role == Role::UpStep {
-        locals.extend([I32, I32, I32, I64, I64]);
-    }
-    if role.is_crc32() {
-        locals.extend([I32, I32]);
-    }
-    if role.is_png_paeth() {
-        locals.extend([I32; 7]);
-    }
-    if role.is_zlib_stored() || (role.is_png_idat() || role.is_png_zlib_family()) {
-        locals.extend([I32; 12]);
-    }
+    locals.extend(declared_locals(declared)?);
     let mut validation = ValidationStack::new();
     let mut code: Code = Vec::new();
     while !reader.done() {
@@ -1437,6 +1443,19 @@ mod tests {
 
         let error = validate_role_expression(Role::Add, &[0x00, 0x0b]).unwrap_err();
         assert!(error.contains("unsupported Wasm opcode 0x00"), "{error}");
+    }
+
+    #[test]
+    fn validation_local_types_come_from_the_exact_declarations() {
+        assert_eq!(
+            declared_locals(local_declarations(Role::UpStep)).unwrap(),
+            [I32, I32, I32, I64, I64]
+        );
+        assert_eq!(
+            declared_locals(local_declarations(Role::PngZlibSplitSpan)).unwrap(),
+            [I32; 12]
+        );
+        assert!(declared_locals(&[1, 1, 0x70]).is_err());
     }
 
     #[test]
