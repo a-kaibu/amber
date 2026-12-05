@@ -497,6 +497,12 @@ pub enum Input {
         source: Vec<u8>,
         prior_output: Vec<u8>,
     },
+    #[serde(rename = "png_image_avg_paeth_rows2_zlib")]
+    PngImageAvgPaethRows2Zlib {
+        len: usize,
+        source: Vec<u8>,
+        prior_output: Vec<u8>,
+    },
     Up {
         len: usize,
         filtered: Vec<u8>,
@@ -552,6 +558,9 @@ impl Input {
             }
             Self::PngImageUpAvgRows2Zlib { len, .. } => {
                 (Role::PngImageUpAvgRows2ZlibSpan, Some(len))
+            }
+            Self::PngImageAvgPaethRows2Zlib { len, .. } => {
+                (Role::PngImageAvgPaethRows2ZlibSpan, Some(len))
             }
             Self::Up { len, commit, .. } => (
                 if commit { Role::UpCommit } else { Role::UpSpan },
@@ -1290,6 +1299,11 @@ fn bv_input(
             source,
             prior_output,
         }),
+        Role::PngImageAvgPaethRows2ZlibSpan => Ok(Input::PngImageAvgPaethRows2Zlib {
+            len,
+            source,
+            prior_output,
+        }),
         _ => Err("unexpected nonlinear bitvector contract".into()),
     }
 }
@@ -1802,6 +1816,76 @@ fn png_image_up_avg_rows2_zlib_valid_source(len: usize, pixel: impl Fn(usize) ->
     source
 }
 
+fn png_image_avg_paeth_rows2_zlib_valid_source(len: usize, pixel: impl Fn(usize) -> u8) -> Vec<u8> {
+    let n = len - PNG_IMAGE_AVG_PAETH_ROWS2_ZLIB_MIN_LEN + 4;
+    let width = (n - 2) / 2;
+    let crc32 = |bytes: &[u8]| {
+        let mut crc = 0xffff_ffffu32;
+        for byte in bytes {
+            crc ^= u32::from(*byte);
+            for _ in 0..8 {
+                crc = (crc >> 1) ^ (0xedb8_8320 & 0u32.wrapping_sub(crc & 1));
+            }
+        }
+        crc ^ 0xffff_ffff
+    };
+    let mut scanline = vec![3u8];
+    scanline.push(pixel(0));
+    for index in 1..width {
+        scanline.push(pixel(index).wrapping_sub(pixel(index - 1) / 2));
+    }
+    scanline.push(4);
+    let mut left = 0u8;
+    for index in 0..width {
+        let a = i32::from(left);
+        let b = i32::from(pixel(index));
+        let c = if index == 0 {
+            0
+        } else {
+            i32::from(pixel(index - 1))
+        };
+        let predictor = if index == 0 {
+            b
+        } else {
+            let pa = (b - c).abs();
+            let pb = (a - c).abs();
+            let pc = (a + b - 2 * c).abs();
+            if pa <= pb && pa <= pc {
+                a
+            } else if pb <= pc {
+                b
+            } else {
+                c
+            }
+        };
+        scanline.push(pixel(width + index).wrapping_sub(predictor as u8));
+        left = pixel(width + index);
+    }
+    while scanline.len() < n {
+        scanline.push(0);
+    }
+    let mut source = vec![0; CAP];
+    source[..8].copy_from_slice(&[0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+    source[8..12].copy_from_slice(&[0, 0, 0, 13]);
+    source[12..16].copy_from_slice(b"IHDR");
+    source[16..29].copy_from_slice(&[0, 0, 0, width as u8, 0, 0, 0, 2, 8, 0, 0, 0, 0]);
+    let ihdr_crc = crc32(&source[12..29]);
+    source[29..33].copy_from_slice(&ihdr_crc.to_be_bytes());
+    source[33..37].copy_from_slice(&[0, 0, 0, (11 + n) as u8]);
+    source[37..41].copy_from_slice(b"IDAT");
+    source[41..48].copy_from_slice(&[0x78, 1, 1, n as u8, 0, 0xff - n as u8, 0xff]);
+    source[48..48 + n].copy_from_slice(&scanline);
+    let (mut a, mut b) = (1usize, 0usize);
+    for byte in &scanline {
+        a += usize::from(*byte);
+        b += a;
+    }
+    source[48 + n..52 + n].copy_from_slice(&[(b >> 8) as u8, b as u8, (a >> 8) as u8, a as u8]);
+    let idat_crc = crc32(&source[37..52 + n]);
+    source[52 + n..56 + n].copy_from_slice(&idat_crc.to_be_bytes());
+    source
+}
+
 fn png_image_sub_paeth_rows2_zlib_valid_source(len: usize, pixel: impl Fn(usize) -> u8) -> Vec<u8> {
     let n = len - PNG_IMAGE_SUB_PAETH_ROWS2_ZLIB_MIN_LEN + 4;
     let width = (n - 2) / 2;
@@ -2033,8 +2117,10 @@ fn bv_counterexample(role: Role, actual: &Bv, expected: &Bv, len: usize) -> Answ
                 png_image_up_paeth_rows2_zlib_valid_source(len, pattern)
             } else if role == Role::PngImageSubPaethRows2ZlibSpan {
                 png_image_sub_paeth_rows2_zlib_valid_source(len, pattern)
-            } else {
+            } else if role == Role::PngImageUpAvgRows2ZlibSpan {
                 png_image_up_avg_rows2_zlib_valid_source(len, pattern)
+            } else {
+                png_image_avg_paeth_rows2_zlib_valid_source(len, pattern)
             };
             let mut trial = zero();
             trial[0] = valid_source.clone();
@@ -3208,6 +3294,21 @@ pub fn counterexample_value_pair(
             },
         ) if Some(*len) == condition.length
             && (PNG_IMAGE_UP_AVG_ROWS2_ZLIB_MIN_LEN..=PNG_IMAGE_UP_AVG_ROWS2_ZLIB_MAX_LEN)
+                .contains(len) =>
+        {
+            bv_byte_values(actual, expected, source, &[], prior_output)?
+        }
+        (
+            Role::PngImageAvgPaethRows2ZlibSpan,
+            Claim::BvByte { actual, expected },
+            Input::PngImageAvgPaethRows2Zlib {
+                len,
+                source,
+                prior_output,
+            },
+        ) if Some(*len) == condition.length
+            && (PNG_IMAGE_AVG_PAETH_ROWS2_ZLIB_MIN_LEN
+                ..=PNG_IMAGE_AVG_PAETH_ROWS2_ZLIB_MAX_LEN)
                 .contains(len) =>
         {
             bv_byte_values(actual, expected, source, &[], prior_output)?

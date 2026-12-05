@@ -79,8 +79,8 @@ fn profile(stage: Stage) -> ModuleProfile {
         ),
         Stage::PngZlib => core(
             TYPES,
-            b"\x10\x00\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01",
-            b"\x11\x03add\x00\x00\x04copy\x00\x01\x06memory\x02\x00\x0dpng_zlib_span\x00\x02\x0epng_zlib2_span\x00\x03\x13png_zlib_split_span\x00\x04\x0epng_zlib3_span\x00\x05\x0epng_zlib4_span\x00\x06\x13png_image_zlib_span\x00\x07\x1bpng_image_filter1_zlib_span\x00\x08\x1bpng_image_filter3_zlib_span\x00\x09\x21png_image_filter2_rows2_zlib_span\x00\x0a\x20png_image_sub_up_rows2_zlib_span\x00\x0b\x21png_image_sub_avg_rows2_zlib_span\x00\x0c\x22png_image_up_paeth_rows2_zlib_span\x00\x0d\x23png_image_sub_paeth_rows2_zlib_span\x00\x0e\x20png_image_up_avg_rows2_zlib_span\x00\x0f",
+            b"\x11\x00\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01",
+            b"\x12\x03add\x00\x00\x04copy\x00\x01\x06memory\x02\x00\x0dpng_zlib_span\x00\x02\x0epng_zlib2_span\x00\x03\x13png_zlib_split_span\x00\x04\x0epng_zlib3_span\x00\x05\x0epng_zlib4_span\x00\x06\x13png_image_zlib_span\x00\x07\x1bpng_image_filter1_zlib_span\x00\x08\x1bpng_image_filter3_zlib_span\x00\x09\x21png_image_filter2_rows2_zlib_span\x00\x0a\x20png_image_sub_up_rows2_zlib_span\x00\x0b\x21png_image_sub_avg_rows2_zlib_span\x00\x0c\x22png_image_up_paeth_rows2_zlib_span\x00\x0d\x23png_image_sub_paeth_rows2_zlib_span\x00\x0e\x20png_image_up_avg_rows2_zlib_span\x00\x0f\x23png_image_avg_paeth_rows2_zlib_span\x00\x10",
         ),
         Stage::P1Stream | Stage::P2Stream => core(
             b"\x07\
@@ -564,7 +564,8 @@ fn local_declarations(role: Role) -> &'static [u8] {
         | Role::PngImageSubAvgRows2ZlibSpan
         | Role::PngImageUpPaethRows2ZlibSpan
         | Role::PngImageSubPaethRows2ZlibSpan
-        | Role::PngImageUpAvgRows2ZlibSpan => b"\x01\x0c\x7f",
+        | Role::PngImageUpAvgRows2ZlibSpan
+        | Role::PngImageAvgPaethRows2ZlibSpan => b"\x01\x0c\x7f",
         _ => b"\x00",
     }
 }
@@ -719,7 +720,8 @@ fn signature(role: Role) -> (&'static [Type], &'static [Type]) {
         | Role::PngImageSubAvgRows2ZlibSpan
         | Role::PngImageUpPaethRows2ZlibSpan
         | Role::PngImageSubPaethRows2ZlibSpan
-        | Role::PngImageUpAvgRows2ZlibSpan => (&[Type::I32; 3], &[]),
+        | Role::PngImageUpAvgRows2ZlibSpan
+        | Role::PngImageAvgPaethRows2ZlibSpan => (&[Type::I32; 3], &[]),
         Role::AvgSpan
         | Role::PaethSpan
         | Role::Avg4Span
