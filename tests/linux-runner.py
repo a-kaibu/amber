@@ -106,6 +106,11 @@ png_zlib4 = (
     if "png_zlib4_span" in layout
     else None
 )
+png_image_zlib = (
+    C.CFUNCTYPE(None, C.c_void_p, C.c_void_p, C.c_uint64)(address + layout["png_image_zlib_span"][0])
+    if "png_image_zlib_span" in layout
+    else None
+)
 
 
 def guarded(n, content, end):
@@ -144,6 +149,7 @@ def run_buffer(case):
     is_png_zlib_split = case["input"] == "png_zlib_split"
     is_png_zlib3 = case["input"] == "png_zlib3"
     is_png_zlib4 = case["input"] == "png_zlib4"
+    is_png_image_zlib = case["input"] == "png_image_zlib"
     is_avg = case["input"] == "avg"
     is_paeth = case["input"] == "paeth"
     is_avg4 = case["input"] == "avg4"
@@ -218,6 +224,9 @@ def run_buffer(case):
             result = {}
         elif is_png_zlib4:
             png_zlib4(dst, src, n)
+            result = {}
+        elif is_png_image_zlib:
+            png_image_zlib(dst, src, n)
             result = {}
         else:
             copy(dst, src, n)

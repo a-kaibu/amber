@@ -24,6 +24,7 @@ pub const PNG_ZLIB2_SPAN: &str = "png.zlib2-idat-stored16.v1";
 pub const PNG_ZLIB_SPLIT_SPAN: &str = "png.zlib-split-idat-stored16.v1";
 pub const PNG_ZLIB3_SPAN: &str = "png.zlib3-idat-stored16.v1";
 pub const PNG_ZLIB4_SPAN: &str = "png.zlib4-idat-stored16.v1";
+pub const PNG_IMAGE_ZLIB_SPAN: &str = "png.image-gray8-row-zlib-stored8.v1";
 pub const CRC32_OUTPUT_BYTES: usize = 4;
 pub const CRC32_CHUNK_TYPE_BYTES: usize = 4;
 pub const SUB4_BPP: usize = 4;
@@ -54,6 +55,9 @@ pub const PNG_ZLIB3_MAX_LEN: usize = 63;
 pub const PNG_ZLIB4_OUTPUT_BYTES: usize = 17;
 pub const PNG_ZLIB4_MIN_LEN: usize = 60;
 pub const PNG_ZLIB4_MAX_LEN: usize = 64;
+pub const PNG_IMAGE_ZLIB_OUTPUT_BYTES: usize = 17;
+pub const PNG_IMAGE_ZLIB_MIN_LEN: usize = 58;
+pub const PNG_IMAGE_ZLIB_MAX_LEN: usize = 64;
 pub const UP_REQUIREMENTS: &str = "up.requirements.v1";
 pub const UP_INIT: &str = "up.init.v1";
 pub const UP_STEP: &str = "up.step.v1";
@@ -194,6 +198,7 @@ impl Stage {
             roles.push(Role::PngZlibSplitSpan);
             roles.push(Role::PngZlib3Span);
             roles.push(Role::PngZlib4Span);
+            roles.push(Role::PngImageZlibSpan);
         }
         if self == Self::P3Sub {
             roles.extend([
@@ -268,6 +273,7 @@ pub enum Role {
     PngZlibSplitSpan,
     PngZlib3Span,
     PngZlib4Span,
+    PngImageZlibSpan,
     UpSpan,
     UpCommit,
     UpRequirements,
@@ -300,6 +306,7 @@ impl Role {
             "png_zlib_split_span" => Ok(Self::PngZlibSplitSpan),
             "png_zlib3_span" => Ok(Self::PngZlib3Span),
             "png_zlib4_span" => Ok(Self::PngZlib4Span),
+            "png_image_zlib_span" => Ok(Self::PngImageZlibSpan),
             "up_span" => Ok(Self::UpSpan),
             "up_requirements" => Ok(Self::UpRequirements),
             "up_init" => Ok(Self::UpInit),
@@ -332,6 +339,7 @@ impl Role {
             Self::PngZlibSplitSpan => Some(PNG_ZLIB_SPLIT_SPAN),
             Self::PngZlib3Span => Some(PNG_ZLIB3_SPAN),
             Self::PngZlib4Span => Some(PNG_ZLIB4_SPAN),
+            Self::PngImageZlibSpan => Some(PNG_IMAGE_ZLIB_SPAN),
             Self::UpSpan => Some(SPAN),
             Self::UpRequirements => Some(UP_REQUIREMENTS),
             Self::UpInit => Some(UP_INIT),
@@ -396,12 +404,21 @@ impl Role {
         self == Self::PngZlib4Span
     }
 
+    pub fn is_png_image_zlib(self) -> bool {
+        self == Self::PngImageZlibSpan
+    }
+
+    pub fn uses_compact_png_crc(self) -> bool {
+        self.is_png_zlib4() || self.is_png_image_zlib()
+    }
+
     pub fn is_png_zlib_family(self) -> bool {
         self.is_png_zlib()
             || self.is_png_zlib2()
             || self.is_png_zlib_split()
             || self.is_png_zlib3()
             || self.is_png_zlib4()
+            || self.is_png_image_zlib()
     }
 
     /// Roles whose byte arithmetic is represented in the nonlinear width-32
@@ -434,6 +451,7 @@ impl Role {
             Self::PngZlibSplitSpan => "png_zlib_split_span",
             Self::PngZlib3Span => "png_zlib3_span",
             Self::PngZlib4Span => "png_zlib4_span",
+            Self::PngImageZlibSpan => "png_image_zlib_span",
             Self::UpSpan => "up_span",
             Self::UpRequirements => "up_requirements",
             Self::UpInit => "up_init",
@@ -562,15 +580,15 @@ pub fn machine_profiles(stage: Stage) -> Vec<(Target, &'static str, &'static str
         Stage::PngZlib => vec![
             (
                 Target::Native,
-                "amd64-png-zlib-v5",
+                "amd64-png-zlib-v6",
                 "sysv-amd64-linux-entry-v1",
                 "elf64-fixed-rx-v1",
             ),
             (
                 Target::Wasm,
-                "wasm-core-png-zlib-v5",
-                "wasm32-png-zlib-signatures-v5",
-                "wasm-module-png-zlib-v5",
+                "wasm-core-png-zlib-v6",
+                "wasm32-png-zlib-signatures-v6",
+                "wasm-module-png-zlib-v6",
             ),
         ],
         Stage::WasiStdout => vec![(

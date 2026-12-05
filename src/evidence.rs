@@ -443,6 +443,12 @@ pub enum Input {
         source: Vec<u8>,
         prior_output: Vec<u8>,
     },
+    #[serde(rename = "png_image_zlib")]
+    PngImageZlib {
+        len: usize,
+        source: Vec<u8>,
+        prior_output: Vec<u8>,
+    },
     Up {
         len: usize,
         filtered: Vec<u8>,
@@ -478,6 +484,7 @@ impl Input {
             Self::PngZlibSplit { len, .. } => (Role::PngZlibSplitSpan, Some(len)),
             Self::PngZlib3 { len, .. } => (Role::PngZlib3Span, Some(len)),
             Self::PngZlib4 { len, .. } => (Role::PngZlib4Span, Some(len)),
+            Self::PngImageZlib { len, .. } => (Role::PngImageZlibSpan, Some(len)),
             Self::Up { len, commit, .. } => (
                 if commit { Role::UpCommit } else { Role::UpSpan },
                 Some(len),
@@ -1170,6 +1177,11 @@ fn bv_input(
             source,
             prior_output,
         }),
+        Role::PngImageZlibSpan => Ok(Input::PngImageZlib {
+            len,
+            source,
+            prior_output,
+        }),
         _ => Err("unexpected nonlinear bitvector contract".into()),
     }
 }
@@ -1370,6 +1382,44 @@ fn png_zlib3_valid_source(len: usize, payload: impl Fn(usize) -> u8) -> Vec<u8> 
     source
 }
 
+fn png_image_zlib_valid_source(len: usize, pixel: impl Fn(usize) -> u8) -> Vec<u8> {
+    let n = len - PNG_IMAGE_ZLIB_MIN_LEN + 2;
+    let crc32 = |bytes: &[u8]| {
+        let mut crc = 0xffff_ffffu32;
+        for byte in bytes {
+            crc ^= u32::from(*byte);
+            for _ in 0..8 {
+                crc = (crc >> 1) ^ (0xedb8_8320 & 0u32.wrapping_sub(crc & 1));
+            }
+        }
+        crc ^ 0xffff_ffff
+    };
+    let mut source = vec![0; CAP];
+    source[..8].copy_from_slice(&[0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+    source[8..12].copy_from_slice(&[0, 0, 0, 13]);
+    source[12..16].copy_from_slice(b"IHDR");
+    source[16..29].copy_from_slice(&[0, 0, 0, (n - 1) as u8, 0, 0, 0, 1, 8, 0, 0, 0, 0]);
+    let ihdr_crc = crc32(&source[12..29]);
+    source[29..33].copy_from_slice(&ihdr_crc.to_be_bytes());
+    source[33..37].copy_from_slice(&[0, 0, 0, (11 + n) as u8]);
+    source[37..41].copy_from_slice(b"IDAT");
+    source[41..48].copy_from_slice(&[0x78, 1, 1, n as u8, 0, 0xff - n as u8, 0xff]);
+    source[48] = 0;
+    let (mut a, mut b) = (1usize, 0usize);
+    a += usize::from(source[48]);
+    b += a;
+    for index in 0..n - 1 {
+        let byte = pixel(index);
+        source[49 + index] = byte;
+        a += usize::from(byte);
+        b += a;
+    }
+    source[48 + n..52 + n].copy_from_slice(&[(b >> 8) as u8, b as u8, (a >> 8) as u8, a as u8]);
+    let idat_crc = crc32(&source[37..52 + n]);
+    source[52 + n..56 + n].copy_from_slice(&idat_crc.to_be_bytes());
+    source
+}
+
 fn png_zlib4_valid_source(len: usize, payload: impl Fn(usize) -> u8) -> Vec<u8> {
     let n = len - PNG_ZLIB4_MIN_LEN + 1;
     let crc32 = |bytes: &[u8]| {
@@ -1444,8 +1494,10 @@ fn bv_counterexample(role: Role, actual: &Bv, expected: &Bv, len: usize) -> Answ
                 png_zlib_split_valid_source(len, pattern)
             } else if role == Role::PngZlib3Span {
                 png_zlib3_valid_source(len, pattern)
-            } else {
+            } else if role == Role::PngZlib4Span {
                 png_zlib4_valid_source(len, pattern)
+            } else {
+                png_image_zlib_valid_source(len, pattern)
             };
             let mut trial = zero();
             trial[0] = valid_source.clone();
@@ -2496,6 +2548,19 @@ pub fn counterexample_value_pair(
             },
         ) if Some(*len) == condition.length
             && (PNG_ZLIB4_MIN_LEN..=PNG_ZLIB4_MAX_LEN).contains(len) =>
+        {
+            bv_byte_values(actual, expected, source, &[], prior_output)?
+        }
+        (
+            Role::PngImageZlibSpan,
+            Claim::BvByte { actual, expected },
+            Input::PngImageZlib {
+                len,
+                source,
+                prior_output,
+            },
+        ) if Some(*len) == condition.length
+            && (PNG_IMAGE_ZLIB_MIN_LEN..=PNG_IMAGE_ZLIB_MAX_LEN).contains(len) =>
         {
             bv_byte_values(actual, expected, source, &[], prior_output)?
         }

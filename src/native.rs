@@ -642,7 +642,7 @@ fn decode(bytes: &[u8], start: usize, end: usize, role: Role, sse2: bool) -> Ans
             [0x48, 0xff, 0xca, ..] => (Op::Dec(Reg::N), 3),
             [0x48, 0xff, 0xcf, ..] => (Op::Dec(Reg::D), 3),
             [0x48, 0xff, 0xc9, ..] => (Op::Dec(Reg::C), 3),
-            [0x49, 0xff, 0xca, ..] if role.is_png_zlib4() => (Op::Dec(Reg::R10), 3),
+            [0x49, 0xff, 0xca, ..] if role.uses_compact_png_crc() => (Op::Dec(Reg::R10), 3),
             [0x0f, 0xb6, 0x06, ..] => (Op::Load, 3),
             [0x0f, 0xb6, 0x02, ..] if role.is_png_average() => (Op::LoadPreviousA, 3),
             [0x44, 0x0f, 0xb6, 0x06, ..] if role.is_png_average() => (Op::LoadInputR8, 4),
@@ -773,7 +773,7 @@ fn decode(bytes: &[u8], start: usize, end: usize, role: Role, sse2: bool) -> Ans
                     5,
                 )
             }
-            [0x41, 0xb8, a, x, c, d, ..] if role.is_png_zlib4() => {
+            [0x41, 0xb8, a, x, c, d, ..] if role.uses_compact_png_crc() => {
                 (Op::Imm(Reg::R8, u32::from_le_bytes([*a, *x, *c, *d])), 6)
             }
             [0x41, opcode @ (0xba | 0xbb), a, x, c, d, ..]
@@ -887,16 +887,16 @@ fn instruction(text: &str, role: Role, sse2: bool) -> Answer<Encoded<'_>> {
     if role.is_zlib_stored() || (role.is_png_idat() || role.is_png_zlib_family()) {
         if let Some(bytes) = zlib_imm(text) {
             require(
-                !text.starts_with("mov r8d, ") || role.is_png_zlib4(),
-                "mov r8d imm32 is limited to png_zlib4_span",
+                !text.starts_with("mov r8d, ") || role.uses_compact_png_crc(),
+                "mov r8d imm32 is limited to compact PNG CRC roles",
             )?;
             return Ok(Encoded::Bytes(bytes));
         }
         if let Some((_, encoding, _)) = ZLIB_INSTRUCTIONS.iter().find(|(name, _, _)| text == *name)
         {
             require(
-                text != "dec r10" || role.is_png_zlib4(),
-                "dec r10 is limited to png_zlib4_span",
+                text != "dec r10" || role.uses_compact_png_crc(),
+                "dec r10 is limited to compact PNG CRC roles",
             )?;
             return Ok(Encoded::Bytes(encoding.to_vec()));
         }

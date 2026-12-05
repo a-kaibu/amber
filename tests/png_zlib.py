@@ -15,12 +15,13 @@ CORPUS = EXAMPLES / "png-zlib-corpus.json"
 SOURCE = EXAMPLES / "png-zlib.amber"
 SOURCE_LOCK = ROOT / "tests" / "png-zlib.amber.lock"
 CAP = 64
-EXPECTED_OBLIGATIONS = {"x86-64-linux": 6178, "wasm32-core": 6177}
-EXPECTED_BITVECTORS = 643
+EXPECTED_OBLIGATIONS = {"x86-64-linux": 6626, "wasm32-core": 6625}
+EXPECTED_BITVECTORS = 685
 EXPECTED_ZLIB2_VALID_NODES = 1777
 EXPECTED_SPLIT_VALID_NODES = 1812
 EXPECTED_ZLIB3_VALID_NODES = 2081
 EXPECTED_ZLIB4_VALID_NODES = 1855
+EXPECTED_IMAGE_VALID_NODES = 2124
 EXPECTED_VALID_OPCODES = [1, 2, 3, 4, 5, 6, 7, 9, 10, 11, 12]
 
 
@@ -291,6 +292,44 @@ def png4_row(rng, length, mutate=None):
     return {"input":"png_zlib4","len":length,"src":1024,"dst":2048,"source":source,"prior_output":prior}
 
 
+def pngimage_row(rng, length, mutate=None):
+    n = length - 56
+    source = list(rng.randbytes(CAP)); prior = list(rng.randbytes(CAP)); pixels = list(rng.randbytes(n - 1))
+    source[:8] = [0x89,0x50,0x4e,0x47,0x0d,0x0a,0x1a,0x0a]
+    source[8:12] = [0,0,0,13]; source[12:16] = [0x49,0x48,0x44,0x52]
+    source[16:29] = [0,0,0,n-1,0,0,0,1,8,0,0,0,0]
+    source[33:37] = [0,0,0,11+n]; source[37:41] = [0x49,0x44,0x41,0x54]
+    source[41:48] = [0x78,1,1,n,0,0xff-n,0xff]
+    source[48] = 0; source[49:48+n] = pixels
+    payload = source[48:48+n]
+    a=1; b=0
+    for byte in payload: a += byte; b += a
+    source[48+n:52+n] = [(b>>8)&255,b&255,(a>>8)&255,a&255]
+    def refresh_ihdr():
+        source[29:33] = list((zlib.crc32(bytes(source[12:29]))&0xffffffff).to_bytes(4,'big'))
+    def refresh_idat():
+        source[52+n:56+n] = list((zlib.crc32(bytes(source[37:52+n]))&0xffffffff).to_bytes(4,'big'))
+    refresh_ihdr(); refresh_idat()
+    if mutate is not None:
+        positions={"signature-0":0,"signature-7":7,"ihdr-length-low":11,"ihdr-type-I":12,"ihdr-type-H":13,"ihdr-type-D":14,"ihdr-type-R":15,"width-high":16,"width-low":19,"height-low":23,"bitdepth":24,"color-type":25,"compression":26,"filter-method":27,"interlace":28,"ihdr-crc-0":29,"ihdr-crc-3":32,"idat-length-low":36,"idat-type-I":37,"idat-type-T":40,"idat-crc-0":52+n,"idat-crc-3":55+n,"zlib-cmf":41,"zlib-flg":42,"stored-final":43,"stored-len":44,"stored-nlen":46,"scanline-filter":48,"adler-0":48+n,"adler-3":51+n,"pixel":49}
+        if mutate == "ihdr-length-relation": source[11]=12
+        elif mutate == "width-relation": source[19]=n
+        elif mutate == "idat-length-relation": source[36]=11+n+1
+        elif mutate == "length-zlib-relation": source[44]=(n+1)&255; source[46]=0xff-source[44]
+        elif mutate in positions:
+            if mutate == "pixel" and n < 2: raise AssertionError("pixel requires n >= 2")
+            source[positions[mutate]] ^= 1
+        else: raise AssertionError(mutate)
+        if mutate.startswith(("signature","ihdr-length","ihdr-type","width","height","bitdepth","color-type","compression","filter-method","interlace")):
+            refresh_ihdr()
+        if not mutate.startswith("ihdr-crc"):
+            # Keep the IDAT checksum well-formed except when the checksum itself
+            # is the mutation target, so each row isolates the intended check.
+            if not mutate.startswith("idat-crc"):
+                refresh_idat()
+    return {"input":"png_image_zlib","len":length,"src":1024,"dst":2048,"source":source,"prior_output":prior}
+
+
 def cases():
     corpus = json.loads(CORPUS.read_bytes())
     rng = random.Random(corpus["seed"])
@@ -334,6 +373,12 @@ def cases():
         rows.append(png4_row(rng, rng.randrange(60, 65)))
     for spec in corpus["invalid4_cases"]:
         rows.append(png4_row(rng, spec["len"], spec["mutation"]))
+    for length in corpus["lengths_image"]:
+        rows.append(pngimage_row(rng, length))
+    for _ in range(corpus["random_image_cases"]):
+        rows.append(pngimage_row(rng, rng.randrange(58, 65)))
+    for spec in corpus["invalid_image_cases"]:
+        rows.append(pngimage_row(rng, spec["len"], spec["mutation"]))
     assert len(rows) == corpus["case_count"]
     return rows
 
@@ -343,6 +388,24 @@ def oracle(row):
         return {"value": str((int(row["a"]) + int(row["b"])) % (1 << 64))}
     if row["input"] == "copy":
         return {"output": row["source"][:row["len"]] + row["prior_output"][row["len"]:]}
+    if row["input"] == "png_image_zlib":
+        n = row["len"] - 56; source = row["source"]
+        ihdr_crc = zlib.crc32(bytes(source[12:29])) & 0xffffffff
+        idat_crc = zlib.crc32(bytes(source[37:52+n])) & 0xffffffff
+        payload = source[48:48+n]; a=1; b=0
+        for byte in payload: a += byte; b += a
+        adler=[(b>>8)&255,b&255,(a>>8)&255,a&255]
+        valid=(source[:8]==[0x89,0x50,0x4e,0x47,0x0d,0x0a,0x1a,0x0a]
+            and source[8:12]==[0,0,0,13] and source[12:16]==[0x49,0x48,0x44,0x52]
+            and source[16:29]==[0,0,0,n-1,0,0,0,1,8,0,0,0,0]
+            and source[29:33]==list(ihdr_crc.to_bytes(4,'big'))
+            and source[33:37]==[0,0,0,11+n] and source[37:41]==[0x49,0x44,0x41,0x54]
+            and source[41:48]==[0x78,1,1,n,0,0xff-n,0xff]
+            and source[48]==0
+            and source[48+n:52+n]==adler
+            and source[52+n:56+n]==list(idat_crc.to_bytes(4,'big')))
+        prefix=(payload+[0]*(16-n)) if valid else [0]*16
+        return {"output":prefix+[1 if valid else 0]+row["prior_output"][17:]}
     if row["input"] == "png_zlib4":
         n = row["len"] - 59; source = row["source"]
         crc1 = zlib.crc32(bytes(source[4:15])) & 0xffffffff
@@ -532,6 +595,14 @@ def positive(tool, prover, node, work):
         valid4_dag = evidence["bitvectors"][valid4_step["rule"]["bitvector"]]
         assert valid4_dag["width"] == 8 and len(valid4_dag["nodes"]) == EXPECTED_ZLIB4_VALID_NODES
         assert sorted({node[0] for node in valid4_dag["nodes"]}) == EXPECTED_VALID_OPCODES
+        steps_image = [row for row in evidence["obligations"] if row["entry"] == "png_image_zlib_span"]
+        assert len(steps_image) == 7 * 64
+        assert steps_image[0]["obligation"] == "png_image_zlib_span.length-58.bv-byte-0"
+        assert steps_image[-1]["obligation"] == "png_image_zlib_span.length-64.bv-byte-63"
+        valid_image_step = next(row for row in steps_image if row["obligation"] == "png_image_zlib_span.length-64.bv-byte-16")
+        valid_image_dag = evidence["bitvectors"][valid_image_step["rule"]["bitvector"]]
+        assert valid_image_dag["width"] == 8 and len(valid_image_dag["nodes"]) == EXPECTED_IMAGE_VALID_NODES
+        assert sorted({node[0] for node in valid_image_dag["nodes"]}) == EXPECTED_VALID_OPCODES
         for row, answer in zip(rows, expected, strict=True):
             case = work / "model-input.json"
             model_row = {k: v for k, v in row.items() if k not in ("src", "dst")}
