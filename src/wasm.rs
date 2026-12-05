@@ -119,7 +119,7 @@ pub enum Op {
     Unreachable,
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone, Copy)]
 pub struct Instruction {
     pub offset: usize,
     pub op: Op,

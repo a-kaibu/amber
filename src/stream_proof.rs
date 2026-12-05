@@ -335,7 +335,9 @@ impl Case {
 /// Branch-control fact for one scalar Wasm instruction. `taken` means control
 /// transferred to the decoded branch target; for `if` that is the false edge
 /// after the void block, while for `br_if` it is the loop edge selected by a
-/// nonzero condition.
+/// nonzero condition. The instruction identity and target are not duplicated
+/// in evidence: validation independently decodes both at the current point in
+/// the path.
 #[derive(Debug, Copy, Clone, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case", tag = "branch", deny_unknown_fields)]
 pub enum WasmBranchWitness {
@@ -345,86 +347,102 @@ pub enum WasmBranchWitness {
 
 /// Workspace memory fact observed at one scalar Wasm instruction. The admitted
 /// stream slice requires the dynamic base address to be the workspace base, so
-/// the displacement and width completely identify the workspace slot.
+/// the displacement and width completely identify the workspace slot. The
+/// value is a stream-term table reference on the wire and a symbolic term in
+/// the checker's expanded form.
 #[derive(Debug, Copy, Clone, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case", tag = "memory", deny_unknown_fields)]
-pub enum WasmMemoryWitness {
+#[serde(bound(serialize = "T: Serialize", deserialize = "T: Deserialize<'de>"))]
+pub enum WasmMemoryWitness<T> {
     Read {
         displacement: usize,
         size: usize,
-        value: Term,
+        value: T,
     },
     Write {
         displacement: usize,
         size: usize,
-        value: Term,
+        value: T,
     },
 }
 
-/// One executed non-composite instruction transition. `pc` and `offset` are,
-/// respectively, the index in the independently decoded instruction vector and
-/// the corresponding artifact byte offset. `locals` and `stack` are the
-/// symbolic post-state of the instruction. Terminal `return` has no successor
-/// program counter; every other admitted instruction must encode `next_pc`.
+/// Sparse write to one Wasm local. Entries in a step are unique and sorted by
+/// local index. Unchanged locals are implicit: validation reconstructs the
+/// complete frame from obligation context and prior machine state.
+#[derive(Debug, Copy, Clone, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+#[serde(bound(serialize = "T: Serialize", deserialize = "T: Deserialize<'de>"))]
+pub struct WasmLocalWriteWitness<T> {
+    pub index: usize,
+    pub value: T,
+}
+
+/// Canonical net operand-stack delta for one instruction. Validation applies
+/// `pops` first, then pushes the terms in wire order. A no-op delta is encoded
+/// by omitting the optional stack field rather than by an empty delta.
 #[derive(Debug, Clone, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct WasmStepWitness {
-    pub pc: usize,
-    pub offset: usize,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub next_pc: Option<usize>,
+#[serde(bound(serialize = "T: Serialize", deserialize = "T: Deserialize<'de>"))]
+pub struct WasmStackWitness<T> {
+    pub pops: usize,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub pushes: Vec<T>,
+}
+
+/// Sparse certificate for one executed non-composite scalar Wasm instruction.
+/// Program counters, byte offsets and successor locations are deliberately
+/// absent: evidence validation independently decodes the artifact and replays
+/// control flow. What remains is the semantic branch/memory effect plus the
+/// net local and operand-stack delta attested for this instruction.
+#[derive(Debug, Clone, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+#[serde(bound(serialize = "T: Serialize", deserialize = "T: Deserialize<'de>"))]
+pub struct WasmStepWitness<T> {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub branch: Option<WasmBranchWitness>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub memory: Option<WasmMemoryWitness>,
-    pub locals: Vec<Term>,
-    pub stack: Vec<Term>,
+    pub memory: Option<WasmMemoryWitness<T>>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub local_writes: Vec<WasmLocalWriteWitness<T>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stack: Option<WasmStackWitness<T>>,
 }
 
-/// Terminal observation for a scalar Wasm stream path. A return carries the
-/// symbolic result before it is popped; a loop-header stop carries the decoded
-/// header location whose invariant the checker validates from the current
-/// symbolic state.
+/// Terminal observation for a scalar Wasm stream path. The artifact location
+/// is validator output, not wire input; only the symbolic return value is
+/// semantic evidence. A loop-header stop has no additional wire payload.
 #[derive(Debug, Copy, Clone, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case", tag = "terminal", deny_unknown_fields)]
-pub enum WasmTerminalWitness {
-    Returned {
-        pc: usize,
-        offset: usize,
-        result: Term,
-    },
-    LoopHeader {
-        pc: usize,
-        offset: usize,
-    },
+#[serde(bound(serialize = "T: Serialize", deserialize = "T: Deserialize<'de>"))]
+pub enum WasmTerminalWitness<T> {
+    Returned { result: T },
+    LoopHeader,
 }
 
 /// Canonical final workspace effect. Entries are sorted by `(offset, size)`.
 #[derive(Debug, Copy, Clone, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct WasmWriteWitness {
+#[serde(bound(serialize = "T: Serialize", deserialize = "T: Deserialize<'de>"))]
+pub struct WasmWriteWitness<T> {
     pub offset: usize,
     pub size: usize,
-    pub value: Term,
+    pub value: T,
 }
 
-/// Explicit path certificate for one machine-checked scalar core-Wasm stream
-/// transition. It is only a witness: validation re-decodes the artifact,
-/// re-evaluates every admitted instruction transition, and rejects a
-/// certificate unless every program counter, byte offset, post-state, branch,
-/// memory access, terminal result and final write agrees with the artifact and
-/// stream contract.
+/// Context-free sparse path certificate for one machine-checked scalar
+/// core-Wasm stream transition. Obligation context `(role, lemma, case)` is
+/// supplied by validation. The body contains no entry/terminal byte offsets or
+/// program counters; validation re-decodes the artifact, re-evaluates every
+/// admitted instruction transition, and rejects a certificate unless every
+/// branch, memory access, sparse state delta, terminal result and final write
+/// agrees with the artifact and stream contract.
 #[derive(Debug, Clone, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct WasmTransitionWitness {
-    pub role: Role,
-    pub lemma: Lemma,
-    pub case: u16,
-    pub entry_pc: usize,
-    pub entry_offset: usize,
-    pub steps: Vec<WasmStepWitness>,
-    pub terminal: WasmTerminalWitness,
-    pub writes: Vec<WasmWriteWitness>,
+#[serde(bound(serialize = "T: Serialize", deserialize = "T: Deserialize<'de>"))]
+pub struct WasmTransitionWitness<T> {
+    pub steps: Vec<WasmStepWitness<T>>,
+    pub terminal: WasmTerminalWitness<T>,
+    pub writes: Vec<WasmWriteWitness<T>>,
 }
 
 /// Artifact-validated facts obtained by replaying a scalar Wasm transition
@@ -437,14 +455,15 @@ pub struct ValidatedWasmTransition {
     pub callee_offset: Option<usize>,
 }
 
-/// Untrusted witness hint carried from the verifier to the external proof
-/// generator in prover-request schema v3. The proof generator may copy or drop
-/// it, but audit never treats the request-side hint itself as evidence.
+/// Untrusted compressed witness reference carried from the verifier to the
+/// external proof generator. The generator may copy or drop it, but audit
+/// never treats the request-side hint itself as evidence. The index denotes a
+/// canonical first-use-order witness-body table entry in the same request.
 #[derive(Debug, Clone, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct WasmTransitionHint {
     pub obligation: String,
-    pub witness: WasmTransitionWitness,
+    pub witness: usize,
 }
 
 /// General-purpose registers tracked by the scalar native stream checker.
@@ -474,19 +493,21 @@ pub enum NativeRegister {
 /// calculus, not merely the low half of a wider stale value.
 #[derive(Debug, Copy, Clone, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct NativeRegisterWriteWitness {
+#[serde(bound(serialize = "T: Serialize", deserialize = "T: Deserialize<'de>"))]
+pub struct NativeRegisterWriteWitness<T> {
     pub register: NativeRegister,
     pub width: u8,
-    pub value: Term,
+    pub value: T,
 }
 
 /// A terminal register fact. Unlike an instruction write this is a value in
 /// the full architectural register, so it has no write-width field.
 #[derive(Debug, Copy, Clone, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct NativeRegisterValueWitness {
+#[serde(bound(serialize = "T: Serialize", deserialize = "T: Deserialize<'de>"))]
+pub struct NativeRegisterValueWitness<T> {
     pub register: NativeRegister,
-    pub value: Term,
+    pub value: T,
 }
 
 #[derive(Debug, Copy, Clone, Eq, PartialEq, Serialize, Deserialize)]
@@ -499,16 +520,14 @@ pub enum NativeBranchCondition {
     Always,
 }
 
-/// Native branch outcome and the independently decoded target. The target is
-/// included for taken and untaken conditional branches alike; evidence
-/// validation recomputes both the condition and the target from the artifact.
+/// Native branch outcome. The branch kind is retained as semantic evidence,
+/// while the decoded target ordinal and byte offset are deliberately absent:
+/// validation recomputes them from the artifact and the outcome.
 #[derive(Debug, Copy, Clone, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct NativeBranchWitness {
     pub condition: NativeBranchCondition,
     pub taken: bool,
-    pub target_pc: usize,
-    pub target_offset: usize,
 }
 
 /// Three-valued ZF/CF fact in the narrow symbolic stream calculus. `Unknown`
@@ -530,17 +549,18 @@ pub enum NativeFlagFact {
 /// tracked relations, so no older comparison may be reused by a later branch.
 #[derive(Debug, Copy, Clone, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case", tag = "flags", deny_unknown_fields)]
-pub enum NativeFlagsWitness {
+#[serde(bound(serialize = "T: Serialize", deserialize = "T: Deserialize<'de>"))]
+pub enum NativeFlagsWitness<T> {
     Compare {
         width: u8,
-        left: Term,
-        right: Term,
+        left: T,
+        right: T,
         zf: NativeFlagFact,
         cf: NativeFlagFact,
     },
     Test {
         width: u8,
-        value: Term,
+        value: T,
         zf: NativeFlagFact,
         cf: NativeFlagFact,
     },
@@ -554,22 +574,23 @@ pub enum NativeFlagsWitness {
 /// checked to be exactly that base.
 #[derive(Debug, Copy, Clone, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case", tag = "memory", deny_unknown_fields)]
-pub enum NativeMemoryWitness {
+#[serde(bound(serialize = "T: Serialize", deserialize = "T: Deserialize<'de>"))]
+pub enum NativeMemoryWitness<T> {
     Read {
         displacement: usize,
         size: usize,
-        value: Term,
+        value: T,
     },
     Write {
         displacement: usize,
         size: usize,
-        value: Term,
+        value: T,
     },
     ReadWrite {
         displacement: usize,
         size: usize,
-        read: Term,
-        write: Term,
+        read: T,
+        write: T,
     },
 }
 
@@ -578,7 +599,8 @@ pub enum NativeMemoryWitness {
 /// of later frame-pointer arithmetic and exposes the exact canonical frame.
 #[derive(Debug, Copy, Clone, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case", tag = "frame", deny_unknown_fields)]
-pub enum NativeFrameWitness {
+#[serde(bound(serialize = "T: Serialize", deserialize = "T: Deserialize<'de>"))]
+pub enum NativeFrameWitness<T> {
     Adjust {
         sp_before: i32,
         sp_after: i32,
@@ -588,67 +610,64 @@ pub enum NativeFrameWitness {
         sp_after: i32,
         position: i32,
         width: usize,
-        value: Term,
+        value: T,
     },
     Pop {
         sp_before: i32,
         sp_after: i32,
         position: i32,
         width: usize,
-        value: Term,
+        value: T,
     },
     Read {
         sp_before: i32,
         sp_after: i32,
         position: i32,
         width: usize,
-        value: Term,
+        value: T,
     },
     Write {
         sp_before: i32,
         sp_after: i32,
         position: i32,
         width: usize,
-        value: Term,
+        value: T,
     },
 }
 
-/// Sparse exact certificate for one native instruction transition. `pc` is
-/// the ordinal in the independently decoded instruction-key order and
-/// `offset` is the native artifact byte offset used as the `native::Code`
-/// key. Post-state is represented only by architectural effects: register
+/// Sparse exact certificate for one native instruction transition. Program
+/// counters, byte offsets and successor locations are not duplicated on the
+/// wire. Post-state is represented only by architectural effects: register
 /// writes, flag provenance, workspace memory, stack-frame access and control
-/// transfer. The checker reconstructs the complete symbolic state itself.
+/// outcome. The checker reconstructs the complete symbolic state itself.
 #[derive(Debug, Clone, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct NativeStepWitness {
-    pub pc: usize,
-    pub offset: usize,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub next_pc: Option<usize>,
+#[serde(bound(serialize = "T: Serialize", deserialize = "T: Deserialize<'de>"))]
+pub struct NativeStepWitness<T> {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub branch: Option<NativeBranchWitness>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub registers: Vec<NativeRegisterWriteWitness>,
+    pub registers: Vec<NativeRegisterWriteWitness<T>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub flags: Option<NativeFlagsWitness>,
+    pub flags: Option<NativeFlagsWitness<T>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub memory: Option<NativeMemoryWitness>,
+    pub memory: Option<NativeMemoryWitness<T>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub frame: Option<NativeFrameWitness>,
+    pub frame: Option<NativeFrameWitness<T>>,
     /// Exact nested composition evidence present only on the scalar native
     /// up_commit call step. It is checked against the decoded callee artifacts;
     /// it is never a prover-supplied substitute for replaying them.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub callee: Option<NativeCommitCompositionWitness>,
+    pub callee: Option<NativeCommitCompositionWitness<T>>,
 }
 
 #[derive(Debug, Copy, Clone, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct NativeFrameSlotWitness {
+#[serde(bound(serialize = "T: Serialize", deserialize = "T: Deserialize<'de>"))]
+pub struct NativeFrameSlotWitness<T> {
     pub position: i32,
     pub width: usize,
-    pub value: Term,
+    pub value: T,
 }
 
 /// Complete frame shape at a terminal observation. Entries are sorted by
@@ -656,9 +675,10 @@ pub struct NativeFrameSlotWitness {
 /// at `sp == 0`; at the up_step loop header it is the canonical 56-byte frame.
 #[derive(Debug, Clone, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct NativeFrameShapeWitness {
+#[serde(bound(serialize = "T: Serialize", deserialize = "T: Deserialize<'de>"))]
+pub struct NativeFrameShapeWitness<T> {
     pub sp: i32,
-    pub slots: Vec<NativeFrameSlotWitness>,
+    pub slots: Vec<NativeFrameSlotWitness<T>>,
 }
 
 /// One byte write in the data memory footprint of the exact scalar
@@ -667,22 +687,20 @@ pub struct NativeFrameShapeWitness {
 /// numeric locations, so the output/input/workspace substitution is explicit.
 #[derive(Debug, Copy, Clone, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct NativeDataWriteWitness {
+#[serde(bound(serialize = "T: Serialize", deserialize = "T: Deserialize<'de>"))]
+pub struct NativeDataWriteWitness<T> {
     pub role: Role,
-    pub address: Term,
-    pub value: Term,
+    pub address: T,
+    pub value: T,
 }
 
-/// One direct nested call performed by `up_commit`. `return_offset` is the
-/// byte offset in `up_commit` at which execution must resume; validation
-/// derives it from the decoded call instruction rather than trusting this field.
+/// One direct nested call performed by `up_commit`, in execution order. The
+/// call, callee-entry and return byte offsets are validator-recomputed artifact
+/// facts and are intentionally absent from the compressed wire form.
 #[derive(Debug, Copy, Clone, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct NativeNestedCallWitness {
     pub role: Role,
-    pub call_offset: usize,
-    pub entry_offset: usize,
-    pub return_offset: usize,
 }
 
 /// Stack facts of the exact scalar `up_commit` execution. `caller_sp` is the
@@ -705,33 +723,31 @@ pub struct NativeCommitStackWitness {
 /// private stack and no instruction capable of writing a callee-saved register.
 #[derive(Debug, Clone, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct NativeCommitCompositionWitness {
-    pub entry_offset: usize,
-    pub writes: Vec<NativeDataWriteWitness>,
+#[serde(bound(serialize = "T: Serialize", deserialize = "T: Deserialize<'de>"))]
+pub struct NativeCommitCompositionWitness<T> {
+    pub writes: Vec<NativeDataWriteWitness<T>>,
     pub nested_calls: Vec<NativeNestedCallWitness>,
     pub stack: NativeCommitStackWitness,
-    pub callee_saved: Vec<NativeRegisterValueWitness>,
+    pub callee_saved: Vec<NativeRegisterValueWitness<T>>,
 }
 
-/// Terminal observation for a scalar native stream path. A return includes
-/// the checked packed result, the exact empty frame, and every callee-saved
-/// register value. A loop-header stop includes the canonical induction
-/// registers and frame established by the transition.
+/// Terminal observation for a scalar native stream path. Artifact locations
+/// are validator output. A return includes the checked packed result, the
+/// exact empty frame, and every callee-saved register value. A loop-header
+/// stop includes the canonical induction registers and frame established by
+/// the transition.
 #[derive(Debug, Clone, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case", tag = "terminal", deny_unknown_fields)]
-pub enum NativeTerminalWitness {
+#[serde(bound(serialize = "T: Serialize", deserialize = "T: Deserialize<'de>"))]
+pub enum NativeTerminalWitness<T> {
     Returned {
-        pc: usize,
-        offset: usize,
-        result: Term,
-        frame: NativeFrameShapeWitness,
-        callee_saved: Vec<NativeRegisterValueWitness>,
+        result: T,
+        frame: NativeFrameShapeWitness<T>,
+        callee_saved: Vec<NativeRegisterValueWitness<T>>,
     },
     LoopHeader {
-        pc: usize,
-        offset: usize,
-        frame: NativeFrameShapeWitness,
-        registers: Vec<NativeRegisterValueWitness>,
+        frame: NativeFrameShapeWitness<T>,
+        registers: Vec<NativeRegisterValueWitness<T>>,
     },
 }
 
@@ -739,29 +755,27 @@ pub enum NativeTerminalWitness {
 /// `(offset, size)`, just as in the scalar Wasm witness format.
 #[derive(Debug, Copy, Clone, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct NativeWriteWitness {
+#[serde(bound(serialize = "T: Serialize", deserialize = "T: Deserialize<'de>"))]
+pub struct NativeWriteWitness<T> {
     pub offset: usize,
     pub size: usize,
-    pub value: Term,
+    pub value: T,
 }
 
-/// Explicit path certificate for one machine-checked scalar x86-64 native
-/// stream transition. The certificate is evidence input only:
-/// validation decodes the artifact independently, reexecutes each admitted
-/// instruction, reconstructs symbolic machine/frame/memory state, and rejects
-/// any disagreement in control flow, width, flags, memory, stack shape,
-/// terminal packing, callee-saved restoration or final workspace effects.
+/// Context-free sparse path certificate for one machine-checked scalar x86-64
+/// native stream transition. Obligation context `(role, lemma, case)` is
+/// supplied externally by evidence validation. Validation decodes the artifact
+/// independently, reexecutes each admitted instruction, reconstructs symbolic
+/// machine/frame/memory state, and rejects any disagreement in control flow,
+/// width, flags, memory, stack shape, terminal packing, callee-saved
+/// restoration or final workspace effects.
 #[derive(Debug, Clone, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct NativeTransitionWitness {
-    pub role: Role,
-    pub lemma: Lemma,
-    pub case: u16,
-    pub entry_pc: usize,
-    pub entry_offset: usize,
-    pub steps: Vec<NativeStepWitness>,
-    pub terminal: NativeTerminalWitness,
-    pub writes: Vec<NativeWriteWitness>,
+#[serde(bound(serialize = "T: Serialize", deserialize = "T: Deserialize<'de>"))]
+pub struct NativeTransitionWitness<T> {
+    pub steps: Vec<NativeStepWitness<T>>,
+    pub terminal: NativeTerminalWitness<T>,
+    pub writes: Vec<NativeWriteWitness<T>>,
 }
 
 /// Artifact-validated facts obtained by replaying a scalar native transition
@@ -772,23 +786,704 @@ pub struct ValidatedNativeTransition {
     pub callee_offset: Option<usize>,
 }
 
-/// Untrusted native witness hint carried separately from Wasm hints on the
-/// prover-request wire. It is generation input only and is never evidence by
-/// itself.
+/// Untrusted native compressed witness reference. Like its Wasm counterpart,
+/// this is generation input only and never evidence by itself.
 #[derive(Debug, Clone, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct NativeTransitionHint {
     pub obligation: String,
-    pub witness: NativeTransitionWitness,
+    pub witness: usize,
 }
 
-/// Untrusted stream-transition hints partitioned by target. Keeping the
-/// collections separate preserves the compact Wasm request shape while making
-/// native witness generation explicitly target-specific.
+/// Canonical compressed stream witness body. Wasm and native bodies share one
+/// table namespace so a checked transition reference is unambiguous regardless
+/// of target and future wire users do not need parallel table indexes.
+#[derive(Debug, Clone, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum StreamWitnessBody {
+    Wasm(WasmTransitionWitness<usize>),
+    Native(NativeTransitionWitness<usize>),
+}
+
+/// Canonical tables used by compressed stream evidence. `terms` is the shared
+/// first-use-order stream-term table; `witnesses` is the shared first-use-order
+/// context-free witness-body table.
+#[derive(Debug, Default, Clone, Eq, PartialEq)]
+pub struct StreamWitnessTables {
+    pub terms: Vec<Term>,
+    pub witnesses: Vec<StreamWitnessBody>,
+}
+
+/// Untrusted stream-transition hints partitioned by target. The hints are only
+/// references into `tables`; copying one into a proof never makes it valid.
 #[derive(Debug, Default, Clone, Eq, PartialEq)]
 pub struct StreamWitnessHints {
+    pub tables: StreamWitnessTables,
     pub wasm: Vec<WasmTransitionHint>,
     pub native: Vec<NativeTransitionHint>,
+}
+
+/// Symbolic and compact witness-body forms. The symbolic form is what the
+/// small-step checker produces and validates. The compact form is the wire
+/// representation; every `usize` denotes `StreamWitnessTables::terms[index]`.
+pub type SymbolicWasmTransitionWitness = WasmTransitionWitness<Term>;
+pub type CompactWasmTransitionWitness = WasmTransitionWitness<usize>;
+pub type SymbolicNativeTransitionWitness = NativeTransitionWitness<Term>;
+pub type CompactNativeTransitionWitness = NativeTransitionWitness<usize>;
+
+/// Fallible structural transformation of every stream term payload in a
+/// witness object. This is the single walker used for witness generation,
+/// wire-table resolution and canonical reference collection, so Wasm, native
+/// frame/register/memory/terminal data and the nested native composition
+/// witness cannot drift into separate incomplete encodings.
+pub trait MapStreamTerms<T> {
+    type Mapped<U>;
+
+    fn try_map_terms<U, E>(
+        self,
+        map: &mut impl FnMut(T) -> Result<U, E>,
+    ) -> Result<Self::Mapped<U>, E>;
+}
+
+impl<T, W> MapStreamTerms<T> for Option<W>
+where
+    W: MapStreamTerms<T>,
+{
+    type Mapped<U> = Option<W::Mapped<U>>;
+
+    fn try_map_terms<U, E>(
+        self,
+        map: &mut impl FnMut(T) -> Result<U, E>,
+    ) -> Result<Self::Mapped<U>, E> {
+        self.map(|value| value.try_map_terms(map)).transpose()
+    }
+}
+
+impl<T, W> MapStreamTerms<T> for Vec<W>
+where
+    W: MapStreamTerms<T>,
+{
+    type Mapped<U> = Vec<W::Mapped<U>>;
+
+    fn try_map_terms<U, E>(
+        self,
+        map: &mut impl FnMut(T) -> Result<U, E>,
+    ) -> Result<Self::Mapped<U>, E> {
+        self.into_iter()
+            .map(|value| value.try_map_terms(map))
+            .collect()
+    }
+}
+
+fn map_term_vec<T, U, E>(
+    values: Vec<T>,
+    map: &mut impl FnMut(T) -> Result<U, E>,
+) -> Result<Vec<U>, E> {
+    values.into_iter().map(map).collect()
+}
+
+impl<T> MapStreamTerms<T> for WasmMemoryWitness<T> {
+    type Mapped<U> = WasmMemoryWitness<U>;
+
+    fn try_map_terms<U, E>(
+        self,
+        map: &mut impl FnMut(T) -> Result<U, E>,
+    ) -> Result<Self::Mapped<U>, E> {
+        Ok(match self {
+            Self::Read {
+                displacement,
+                size,
+                value,
+            } => WasmMemoryWitness::Read {
+                displacement,
+                size,
+                value: map(value)?,
+            },
+            Self::Write {
+                displacement,
+                size,
+                value,
+            } => WasmMemoryWitness::Write {
+                displacement,
+                size,
+                value: map(value)?,
+            },
+        })
+    }
+}
+
+impl<T> MapStreamTerms<T> for WasmLocalWriteWitness<T> {
+    type Mapped<U> = WasmLocalWriteWitness<U>;
+
+    fn try_map_terms<U, E>(
+        self,
+        map: &mut impl FnMut(T) -> Result<U, E>,
+    ) -> Result<Self::Mapped<U>, E> {
+        Ok(WasmLocalWriteWitness {
+            index: self.index,
+            value: map(self.value)?,
+        })
+    }
+}
+
+impl<T> MapStreamTerms<T> for WasmStackWitness<T> {
+    type Mapped<U> = WasmStackWitness<U>;
+
+    fn try_map_terms<U, E>(
+        self,
+        map: &mut impl FnMut(T) -> Result<U, E>,
+    ) -> Result<Self::Mapped<U>, E> {
+        Ok(WasmStackWitness {
+            pops: self.pops,
+            pushes: map_term_vec(self.pushes, map)?,
+        })
+    }
+}
+
+impl<T> MapStreamTerms<T> for WasmStepWitness<T> {
+    type Mapped<U> = WasmStepWitness<U>;
+
+    fn try_map_terms<U, E>(
+        self,
+        map: &mut impl FnMut(T) -> Result<U, E>,
+    ) -> Result<Self::Mapped<U>, E> {
+        Ok(WasmStepWitness {
+            branch: self.branch,
+            memory: self.memory.try_map_terms(map)?,
+            local_writes: self.local_writes.try_map_terms(map)?,
+            stack: self.stack.try_map_terms(map)?,
+        })
+    }
+}
+
+impl<T> MapStreamTerms<T> for WasmTerminalWitness<T> {
+    type Mapped<U> = WasmTerminalWitness<U>;
+
+    fn try_map_terms<U, E>(
+        self,
+        map: &mut impl FnMut(T) -> Result<U, E>,
+    ) -> Result<Self::Mapped<U>, E> {
+        Ok(match self {
+            Self::Returned { result } => WasmTerminalWitness::Returned {
+                result: map(result)?,
+            },
+            Self::LoopHeader => WasmTerminalWitness::LoopHeader,
+        })
+    }
+}
+
+impl<T> MapStreamTerms<T> for WasmWriteWitness<T> {
+    type Mapped<U> = WasmWriteWitness<U>;
+
+    fn try_map_terms<U, E>(
+        self,
+        map: &mut impl FnMut(T) -> Result<U, E>,
+    ) -> Result<Self::Mapped<U>, E> {
+        Ok(WasmWriteWitness {
+            offset: self.offset,
+            size: self.size,
+            value: map(self.value)?,
+        })
+    }
+}
+
+impl<T> MapStreamTerms<T> for WasmTransitionWitness<T> {
+    type Mapped<U> = WasmTransitionWitness<U>;
+
+    fn try_map_terms<U, E>(
+        self,
+        map: &mut impl FnMut(T) -> Result<U, E>,
+    ) -> Result<Self::Mapped<U>, E> {
+        Ok(WasmTransitionWitness {
+            steps: self.steps.try_map_terms(map)?,
+            terminal: self.terminal.try_map_terms(map)?,
+            writes: self.writes.try_map_terms(map)?,
+        })
+    }
+}
+
+impl<T> MapStreamTerms<T> for NativeRegisterWriteWitness<T> {
+    type Mapped<U> = NativeRegisterWriteWitness<U>;
+
+    fn try_map_terms<U, E>(
+        self,
+        map: &mut impl FnMut(T) -> Result<U, E>,
+    ) -> Result<Self::Mapped<U>, E> {
+        Ok(NativeRegisterWriteWitness {
+            register: self.register,
+            width: self.width,
+            value: map(self.value)?,
+        })
+    }
+}
+
+impl<T> MapStreamTerms<T> for NativeRegisterValueWitness<T> {
+    type Mapped<U> = NativeRegisterValueWitness<U>;
+
+    fn try_map_terms<U, E>(
+        self,
+        map: &mut impl FnMut(T) -> Result<U, E>,
+    ) -> Result<Self::Mapped<U>, E> {
+        Ok(NativeRegisterValueWitness {
+            register: self.register,
+            value: map(self.value)?,
+        })
+    }
+}
+
+impl<T> MapStreamTerms<T> for NativeFlagsWitness<T> {
+    type Mapped<U> = NativeFlagsWitness<U>;
+
+    fn try_map_terms<U, E>(
+        self,
+        map: &mut impl FnMut(T) -> Result<U, E>,
+    ) -> Result<Self::Mapped<U>, E> {
+        Ok(match self {
+            Self::Compare {
+                width,
+                left,
+                right,
+                zf,
+                cf,
+            } => NativeFlagsWitness::Compare {
+                width,
+                left: map(left)?,
+                right: map(right)?,
+                zf,
+                cf,
+            },
+            Self::Test {
+                width,
+                value,
+                zf,
+                cf,
+            } => NativeFlagsWitness::Test {
+                width,
+                value: map(value)?,
+                zf,
+                cf,
+            },
+            Self::Invalidated => NativeFlagsWitness::Invalidated,
+        })
+    }
+}
+
+impl<T> MapStreamTerms<T> for NativeMemoryWitness<T> {
+    type Mapped<U> = NativeMemoryWitness<U>;
+
+    fn try_map_terms<U, E>(
+        self,
+        map: &mut impl FnMut(T) -> Result<U, E>,
+    ) -> Result<Self::Mapped<U>, E> {
+        Ok(match self {
+            Self::Read {
+                displacement,
+                size,
+                value,
+            } => NativeMemoryWitness::Read {
+                displacement,
+                size,
+                value: map(value)?,
+            },
+            Self::Write {
+                displacement,
+                size,
+                value,
+            } => NativeMemoryWitness::Write {
+                displacement,
+                size,
+                value: map(value)?,
+            },
+            Self::ReadWrite {
+                displacement,
+                size,
+                read,
+                write,
+            } => NativeMemoryWitness::ReadWrite {
+                displacement,
+                size,
+                read: map(read)?,
+                write: map(write)?,
+            },
+        })
+    }
+}
+
+impl<T> MapStreamTerms<T> for NativeFrameWitness<T> {
+    type Mapped<U> = NativeFrameWitness<U>;
+
+    fn try_map_terms<U, E>(
+        self,
+        map: &mut impl FnMut(T) -> Result<U, E>,
+    ) -> Result<Self::Mapped<U>, E> {
+        Ok(match self {
+            Self::Adjust {
+                sp_before,
+                sp_after,
+            } => NativeFrameWitness::Adjust {
+                sp_before,
+                sp_after,
+            },
+            Self::Push {
+                sp_before,
+                sp_after,
+                position,
+                width,
+                value,
+            } => NativeFrameWitness::Push {
+                sp_before,
+                sp_after,
+                position,
+                width,
+                value: map(value)?,
+            },
+            Self::Pop {
+                sp_before,
+                sp_after,
+                position,
+                width,
+                value,
+            } => NativeFrameWitness::Pop {
+                sp_before,
+                sp_after,
+                position,
+                width,
+                value: map(value)?,
+            },
+            Self::Read {
+                sp_before,
+                sp_after,
+                position,
+                width,
+                value,
+            } => NativeFrameWitness::Read {
+                sp_before,
+                sp_after,
+                position,
+                width,
+                value: map(value)?,
+            },
+            Self::Write {
+                sp_before,
+                sp_after,
+                position,
+                width,
+                value,
+            } => NativeFrameWitness::Write {
+                sp_before,
+                sp_after,
+                position,
+                width,
+                value: map(value)?,
+            },
+        })
+    }
+}
+
+impl<T> MapStreamTerms<T> for NativeFrameSlotWitness<T> {
+    type Mapped<U> = NativeFrameSlotWitness<U>;
+
+    fn try_map_terms<U, E>(
+        self,
+        map: &mut impl FnMut(T) -> Result<U, E>,
+    ) -> Result<Self::Mapped<U>, E> {
+        Ok(NativeFrameSlotWitness {
+            position: self.position,
+            width: self.width,
+            value: map(self.value)?,
+        })
+    }
+}
+
+impl<T> MapStreamTerms<T> for NativeFrameShapeWitness<T> {
+    type Mapped<U> = NativeFrameShapeWitness<U>;
+
+    fn try_map_terms<U, E>(
+        self,
+        map: &mut impl FnMut(T) -> Result<U, E>,
+    ) -> Result<Self::Mapped<U>, E> {
+        Ok(NativeFrameShapeWitness {
+            sp: self.sp,
+            slots: self.slots.try_map_terms(map)?,
+        })
+    }
+}
+
+impl<T> MapStreamTerms<T> for NativeDataWriteWitness<T> {
+    type Mapped<U> = NativeDataWriteWitness<U>;
+
+    fn try_map_terms<U, E>(
+        self,
+        map: &mut impl FnMut(T) -> Result<U, E>,
+    ) -> Result<Self::Mapped<U>, E> {
+        Ok(NativeDataWriteWitness {
+            role: self.role,
+            address: map(self.address)?,
+            value: map(self.value)?,
+        })
+    }
+}
+
+impl<T> MapStreamTerms<T> for NativeCommitCompositionWitness<T> {
+    type Mapped<U> = NativeCommitCompositionWitness<U>;
+
+    fn try_map_terms<U, E>(
+        self,
+        map: &mut impl FnMut(T) -> Result<U, E>,
+    ) -> Result<Self::Mapped<U>, E> {
+        Ok(NativeCommitCompositionWitness {
+            writes: self.writes.try_map_terms(map)?,
+            nested_calls: self.nested_calls,
+            stack: self.stack,
+            callee_saved: self.callee_saved.try_map_terms(map)?,
+        })
+    }
+}
+
+impl<T> MapStreamTerms<T> for NativeStepWitness<T> {
+    type Mapped<U> = NativeStepWitness<U>;
+
+    fn try_map_terms<U, E>(
+        self,
+        map: &mut impl FnMut(T) -> Result<U, E>,
+    ) -> Result<Self::Mapped<U>, E> {
+        Ok(NativeStepWitness {
+            branch: self.branch,
+            registers: self.registers.try_map_terms(map)?,
+            flags: self.flags.try_map_terms(map)?,
+            memory: self.memory.try_map_terms(map)?,
+            frame: self.frame.try_map_terms(map)?,
+            callee: self.callee.try_map_terms(map)?,
+        })
+    }
+}
+
+impl<T> MapStreamTerms<T> for NativeTerminalWitness<T> {
+    type Mapped<U> = NativeTerminalWitness<U>;
+
+    fn try_map_terms<U, E>(
+        self,
+        map: &mut impl FnMut(T) -> Result<U, E>,
+    ) -> Result<Self::Mapped<U>, E> {
+        Ok(match self {
+            Self::Returned {
+                result,
+                frame,
+                callee_saved,
+            } => NativeTerminalWitness::Returned {
+                result: map(result)?,
+                frame: frame.try_map_terms(map)?,
+                callee_saved: callee_saved.try_map_terms(map)?,
+            },
+            Self::LoopHeader { frame, registers } => NativeTerminalWitness::LoopHeader {
+                frame: frame.try_map_terms(map)?,
+                registers: registers.try_map_terms(map)?,
+            },
+        })
+    }
+}
+
+impl<T> MapStreamTerms<T> for NativeWriteWitness<T> {
+    type Mapped<U> = NativeWriteWitness<U>;
+
+    fn try_map_terms<U, E>(
+        self,
+        map: &mut impl FnMut(T) -> Result<U, E>,
+    ) -> Result<Self::Mapped<U>, E> {
+        Ok(NativeWriteWitness {
+            offset: self.offset,
+            size: self.size,
+            value: map(self.value)?,
+        })
+    }
+}
+
+impl<T> MapStreamTerms<T> for NativeTransitionWitness<T> {
+    type Mapped<U> = NativeTransitionWitness<U>;
+
+    fn try_map_terms<U, E>(
+        self,
+        map: &mut impl FnMut(T) -> Result<U, E>,
+    ) -> Result<Self::Mapped<U>, E> {
+        Ok(NativeTransitionWitness {
+            steps: self.steps.try_map_terms(map)?,
+            terminal: self.terminal.try_map_terms(map)?,
+            writes: self.writes.try_map_terms(map)?,
+        })
+    }
+}
+
+/// Encode a symbolic Wasm body against a term interner. Traversal order is
+/// the canonical field order of the witness type; this order is part of the
+/// wire canonicalization because it determines first-use term indexes.
+pub fn encode_wasm_witness(
+    witness: SymbolicWasmTransitionWitness,
+    intern: &mut impl FnMut(Term) -> usize,
+) -> CompactWasmTransitionWitness {
+    witness
+        .try_map_terms(&mut |term| Ok::<usize, std::convert::Infallible>(intern(term)))
+        .expect("infallible term interning")
+}
+
+/// Encode a symbolic native body, including every nested up_commit composition
+/// write/callee-saved value and hence the `ByteSum` terms they carry.
+pub fn encode_native_witness(
+    witness: SymbolicNativeTransitionWitness,
+    intern: &mut impl FnMut(Term) -> usize,
+) -> CompactNativeTransitionWitness {
+    witness
+        .try_map_terms(&mut |term| Ok::<usize, std::convert::Infallible>(intern(term)))
+        .expect("infallible term interning")
+}
+
+fn term_table_entry(terms: &[Term], index: usize) -> Answer<Term> {
+    terms
+        .get(index)
+        .copied()
+        .ok_or_else(|| format!("stream term table reference {index} is outside the table"))
+}
+
+/// Resolve a compact Wasm body to the symbolic form checked by the small-step
+/// validator. Numeric indexes never participate in semantic equality.
+pub fn resolve_wasm_witness(
+    witness: &CompactWasmTransitionWitness,
+    terms: &[Term],
+) -> Answer<SymbolicWasmTransitionWitness> {
+    witness
+        .clone()
+        .try_map_terms(&mut |index| term_table_entry(terms, index))
+}
+
+/// Resolve a compact native body, again including the complete nested
+/// composition witness rather than only top-level transition fields.
+pub fn resolve_native_witness(
+    witness: &CompactNativeTransitionWitness,
+    terms: &[Term],
+) -> Answer<SymbolicNativeTransitionWitness> {
+    witness
+        .clone()
+        .try_map_terms(&mut |index| term_table_entry(terms, index))
+}
+
+/// Collect compact term references in the same canonical walker order used by
+/// `encode_wasm_witness`.
+pub fn wasm_witness_term_references(witness: &CompactWasmTransitionWitness) -> Vec<usize> {
+    let mut references = Vec::new();
+    let _unused: Result<CompactWasmUnit, String> = witness.clone().try_map_terms(&mut |index| {
+        references.push(index);
+        Ok(())
+    });
+    references
+}
+
+/// Unit-shaped Wasm body type used only by the reference collector.
+type CompactWasmUnit = WasmTransitionWitness<()>;
+
+/// Collect compact term references in the same canonical walker order used by
+/// `encode_native_witness`, descending through the nested callee composition.
+pub fn native_witness_term_references(witness: &CompactNativeTransitionWitness) -> Vec<usize> {
+    let mut references = Vec::new();
+    let _unused: Result<CompactNativeUnit, String> = witness.clone().try_map_terms(&mut |index| {
+        references.push(index);
+        Ok(())
+    });
+    references
+}
+
+/// Unit-shaped native body type used only by the reference collector.
+type CompactNativeUnit = NativeTransitionWitness<()>;
+
+impl StreamWitnessBody {
+    pub fn term_references(&self) -> Vec<usize> {
+        match self {
+            Self::Wasm(witness) => wasm_witness_term_references(witness),
+            Self::Native(witness) => native_witness_term_references(witness),
+        }
+    }
+}
+
+impl StreamWitnessTables {
+    fn intern_term_in(terms: &mut Vec<Term>, term: Term) -> usize {
+        if let Some(index) = terms.iter().position(|candidate| *candidate == term) {
+            return index;
+        }
+        let index = terms.len();
+        terms.push(term);
+        index
+    }
+
+    fn intern_encoded_body(&mut self, body: StreamWitnessBody) -> usize {
+        if let Some(index) = self
+            .witnesses
+            .iter()
+            .position(|candidate| *candidate == body)
+        {
+            return index;
+        }
+        let index = self.witnesses.len();
+        self.witnesses.push(body);
+        index
+    }
+
+    /// Intern a symbolic Wasm body and all terms reached by the canonical
+    /// witness walker. Bodies are unique and introduced in first-use order.
+    pub fn intern_wasm(&mut self, witness: &SymbolicWasmTransitionWitness) -> usize {
+        let terms = &mut self.terms;
+        let compact = encode_wasm_witness(witness.clone(), &mut |term| {
+            Self::intern_term_in(terms, term)
+        });
+        self.intern_encoded_body(StreamWitnessBody::Wasm(compact))
+    }
+
+    /// Intern a symbolic native body. The walker is deliberately the same one
+    /// used for resolution and canonical-table validation, including the
+    /// nested up_commit composition and `ByteSum` values.
+    pub fn intern_native(&mut self, witness: &SymbolicNativeTransitionWitness) -> usize {
+        let terms = &mut self.terms;
+        let compact = encode_native_witness(witness.clone(), &mut |term| {
+            Self::intern_term_in(terms, term)
+        });
+        self.intern_encoded_body(StreamWitnessBody::Native(compact))
+    }
+
+    /// Re-intern a wire body whose indexes belong to `source_terms`. This is
+    /// how the untrusted request-hint namespace is copied into the independent
+    /// canonical proof/response namespace without trusting either numeric
+    /// index as a semantic object.
+    pub fn intern_wire_body(
+        &mut self,
+        body: &StreamWitnessBody,
+        source_terms: &[Term],
+    ) -> Answer<usize> {
+        Ok(match body {
+            StreamWitnessBody::Wasm(witness) => {
+                let symbolic = resolve_wasm_witness(witness, source_terms)?;
+                self.intern_wasm(&symbolic)
+            }
+            StreamWitnessBody::Native(witness) => {
+                let symbolic = resolve_native_witness(witness, source_terms)?;
+                self.intern_native(&symbolic)
+            }
+        })
+    }
+}
+
+impl StreamWitnessHints {
+    pub fn push_wasm(&mut self, obligation: String, witness: &SymbolicWasmTransitionWitness) {
+        let index = self.tables.intern_wasm(witness);
+        self.wasm.push(WasmTransitionHint {
+            obligation,
+            witness: index,
+        });
+    }
+
+    pub fn push_native(&mut self, obligation: String, witness: &SymbolicNativeTransitionWitness) {
+        let index = self.tables.intern_native(witness);
+        self.native.push(NativeTransitionHint {
+            obligation,
+            witness: index,
+        });
+    }
 }
 
 /// Structured arithmetic predicate in the scalar stream rank certificate.
@@ -982,8 +1677,8 @@ pub enum TransitionEvidenceKind {
 /// untrusted until the evidence checker independently replays it.
 #[derive(Debug, Clone, Eq, PartialEq)]
 pub enum GeneratedStreamWitness {
-    Wasm(WasmTransitionWitness),
-    Native(NativeTransitionWitness),
+    Wasm(SymbolicWasmTransitionWitness),
+    Native(SymbolicNativeTransitionWitness),
 }
 
 #[derive(Debug, Clone, Eq, PartialEq)]
@@ -1210,7 +1905,7 @@ fn wasm_local_count(role: Role) -> usize {
     }
 }
 
-fn canonical_wasm_writes(effect: &Effect) -> Vec<WasmWriteWitness> {
+fn canonical_wasm_writes(effect: &Effect) -> Vec<WasmWriteWitness<Term>> {
     effect
         .writes
         .iter()
@@ -1222,20 +1917,51 @@ fn canonical_wasm_writes(effect: &Effect) -> Vec<WasmWriteWitness> {
         .collect()
 }
 
+fn wasm_local_writes(before: &[Term], after: &[Term]) -> Vec<WasmLocalWriteWitness<Term>> {
+    debug_assert_eq!(before.len(), after.len());
+    before
+        .iter()
+        .zip(after)
+        .enumerate()
+        .filter_map(|(index, (&before, &value))| {
+            (before != value).then_some(WasmLocalWriteWitness { index, value })
+        })
+        .collect()
+}
+
+fn wasm_stack_delta(before: &[Term], after: &[Term]) -> Option<WasmStackWitness<Term>> {
+    let common = before
+        .iter()
+        .zip(after)
+        .take_while(|(before, after)| before == after)
+        .count();
+    let pops = before.len() - common;
+    let pushes = after[common..].to_vec();
+    (pops != 0 || !pushes.is_empty()).then_some(WasmStackWitness { pops, pushes })
+}
+
+fn sparse_wasm_step(
+    before_locals: &[Term],
+    before_stack: &[Term],
+    after_locals: &[Term],
+    after_stack: &[Term],
+    branch: Option<WasmBranchWitness>,
+    memory: Option<WasmMemoryWitness<Term>>,
+) -> WasmStepWitness<Term> {
+    WasmStepWitness {
+        branch,
+        memory,
+        local_writes: wasm_local_writes(before_locals, after_locals),
+        stack: wasm_stack_delta(before_stack, after_stack),
+    }
+}
+
 fn finish_wasm_witness(
-    case: Case,
-    entry_pc: usize,
-    entry_offset: usize,
-    steps: Vec<WasmStepWitness>,
-    terminal: WasmTerminalWitness,
+    steps: Vec<WasmStepWitness<Term>>,
+    terminal: WasmTerminalWitness<Term>,
     effect: &Effect,
-) -> WasmTransitionWitness {
+) -> SymbolicWasmTransitionWitness {
     WasmTransitionWitness {
-        role: case.role,
-        lemma: case.lemma(),
-        case: case.mask,
-        entry_pc,
-        entry_offset,
         steps,
         terminal,
         writes: canonical_wasm_writes(effect),
@@ -1268,15 +1994,14 @@ fn run_wasm(
     let mut stack = Vec::new();
     let mut effect = Effect::empty();
     let mut at = body[entry].offset;
-    let entry_offset = at;
     let local_count = wasm_local_count(case.role);
     let mut witness_steps = collect_witness.then(Vec::new);
     for tick in 0..fuel {
         let mut branch_witness = None;
         let mut memory_witness = None;
-        let mut next_pc = None;
         let mut header_stop = false;
-        let step_pc = pc;
+        let before_locals = locals[..local_count].to_vec();
+        let before_stack = stack.clone();
         let step = (|| -> Answer<_> {
             let instr = body.get(pc).ok_or("Wasm program counter outside entry")?;
             at = instr.offset;
@@ -1435,7 +2160,6 @@ fn run_wasm(
                 }
             }
             pc = next;
-            next_pc = Some(pc);
             Ok(None)
         })()
         .map_err(|reason| Fault {
@@ -1446,30 +2170,22 @@ fn run_wasm(
         if let Some(steps) = witness_steps.as_mut()
             && !header_stop
         {
-            steps.push(WasmStepWitness {
-                pc: step_pc,
-                offset: at,
-                next_pc,
-                branch: branch_witness,
-                memory: memory_witness,
-                locals: locals[..local_count].to_vec(),
-                stack: stack.clone(),
-            });
+            steps.push(sparse_wasm_step(
+                &before_locals,
+                &before_stack,
+                &locals[..local_count],
+                &stack,
+                branch_witness,
+                memory_witness,
+            ));
         }
         if let Some(stop) = step {
             let witness = collect_witness.then(|| {
                 let terminal = match stop {
-                    Stop::Returned(result) => WasmTerminalWitness::Returned {
-                        pc,
-                        offset: at,
-                        result,
-                    },
-                    Stop::Header => WasmTerminalWitness::LoopHeader { pc, offset: at },
+                    Stop::Returned(result) => WasmTerminalWitness::Returned { result },
+                    Stop::Header => WasmTerminalWitness::LoopHeader,
                 };
                 GeneratedStreamWitness::Wasm(finish_wasm_witness(
-                    case,
-                    entry,
-                    entry_offset,
                     witness_steps.take().unwrap_or_default(),
                     terminal,
                     &effect,
@@ -1544,7 +2260,7 @@ fn validate_wasm_header_state(case: Case, state: &WasmValidationState) -> Answer
 struct WasmInstructionOutcome {
     next_pc: Option<usize>,
     branch: Option<WasmBranchWitness>,
-    memory: Option<WasmMemoryWitness>,
+    memory: Option<WasmMemoryWitness<Term>>,
     returned: Option<Term>,
 }
 
@@ -1731,7 +2447,7 @@ fn check_wasm_instruction(
     })
 }
 
-fn validate_wasm_writes(witness: &WasmTransitionWitness, effect: &Effect) -> Answer<()> {
+fn validate_wasm_writes(witness: &SymbolicWasmTransitionWitness, effect: &Effect) -> Answer<()> {
     require(
         witness
             .writes
@@ -1745,47 +2461,104 @@ fn validate_wasm_writes(witness: &WasmTransitionWitness, effect: &Effect) -> Ans
     )
 }
 
+fn validate_wasm_sparse_step(
+    index: usize,
+    step: &WasmStepWitness<Term>,
+    before_locals: &[Term],
+    before_stack: &[Term],
+    after_locals: &[Term],
+    after_stack: &[Term],
+) -> Answer<()> {
+    require(
+        step.local_writes
+            .windows(2)
+            .all(|pair| pair[0].index < pair[1].index),
+        format!("witness step {index} local writes are not unique in canonical order"),
+    )?;
+    let mut claimed_locals = before_locals.to_vec();
+    for write in &step.local_writes {
+        require(
+            write.index < claimed_locals.len(),
+            format!(
+                "witness step {index} local write index {} is outside the frame",
+                write.index
+            ),
+        )?;
+        require(
+            write.value != Term::Unset,
+            format!("witness step {index} local write has an unspecified value"),
+        )?;
+        require(
+            claimed_locals[write.index] != write.value,
+            format!("witness step {index} contains a noncanonical unchanged local write"),
+        )?;
+        claimed_locals[write.index] = write.value;
+    }
+
+    let mut claimed_stack = before_stack.to_vec();
+    if let Some(delta) = &step.stack {
+        require(
+            delta.pops != 0 || !delta.pushes.is_empty(),
+            format!("witness step {index} contains a noncanonical empty stack delta"),
+        )?;
+        require(
+            delta.pops <= claimed_stack.len(),
+            format!("witness step {index} stack pop underflow"),
+        )?;
+        require(
+            delta.pushes.iter().all(|term| *term != Term::Unset),
+            format!("witness step {index} pushes an unspecified value"),
+        )?;
+        let len = claimed_stack.len() - delta.pops;
+        claimed_stack.truncate(len);
+        claimed_stack.extend(delta.pushes.iter().copied());
+    }
+
+    require(
+        claimed_locals == after_locals && claimed_stack == after_stack,
+        format!("witness step {index} has the wrong sparse operand stack or local delta"),
+    )?;
+    require(
+        step.local_writes == wasm_local_writes(before_locals, after_locals),
+        format!("witness step {index} local writes differ from the canonical sparse delta"),
+    )?;
+    require(
+        step.stack == wasm_stack_delta(before_stack, after_stack),
+        format!("witness step {index} stack delta is not canonical or has the wrong push order"),
+    )
+}
+
 fn validate_wasm_path(
     body: &wasm::Code,
     header: Option<usize>,
     case: Case,
-    witness: &WasmTransitionWitness,
+    witness: &SymbolicWasmTransitionWitness,
 ) -> Answer<ValidatedWasmTransition> {
     let entry = if case.loop_body {
         header.ok_or("loop-body witness lacks its decoded loop header")?
     } else {
         0
     };
-    let entry_instruction = body
-        .get(entry)
-        .ok_or("witness entry is outside the decoded instruction vector")?;
-    require(
-        witness.entry_pc == entry && witness.entry_offset == entry_instruction.offset,
-        "witness entry does not match the independently decoded artifact",
-    )?;
+    if body.get(entry).is_none() {
+        return Err("witness entry is outside the decoded instruction vector".into());
+    }
     let mut state = initial_wasm_validation_state(case, entry);
     let mut returned = None;
     for (index, step) in witness.steps.iter().enumerate() {
         if Some(state.pc) == header && (!case.loop_body || index > 0) {
             return Err("witness continues after reaching the terminal loop header".into());
         }
-        require(
-            step.pc == state.pc,
-            format!("witness step {index} has the wrong program counter"),
-        )?;
+        let instruction_pc = state.pc;
         let instruction = body
-            .get(step.pc)
+            .get(instruction_pc)
             .ok_or("witness program counter is outside the decoded instruction vector")?;
-        require(
-            step.offset == instruction.offset,
-            format!("witness step {index} has the wrong artifact byte offset"),
-        )?;
-        let outcome = check_wasm_instruction(instruction, &mut state, case, header)
-            .map_err(|reason| format!("witness step {index} at byte {}: {reason}", step.offset))?;
-        require(
-            step.next_pc == outcome.next_pc,
-            format!("witness step {index} has the wrong successor program counter"),
-        )?;
+        let instruction_offset = instruction.offset;
+        let before_locals = state.locals.clone();
+        let before_stack = state.stack.clone();
+        let outcome =
+            check_wasm_instruction(instruction, &mut state, case, header).map_err(|reason| {
+                format!("witness step {index} at byte {instruction_offset}: {reason}")
+            })?;
         require(
             step.branch == outcome.branch,
             format!("witness step {index} has the wrong branch outcome"),
@@ -1794,16 +2567,20 @@ fn validate_wasm_path(
             step.memory == outcome.memory,
             format!("witness step {index} has the wrong workspace memory access"),
         )?;
-        require(
-            step.locals == state.locals && step.stack == state.stack,
-            format!("witness step {index} has the wrong operand stack or locals"),
+        validate_wasm_sparse_step(
+            index,
+            step,
+            &before_locals,
+            &before_stack,
+            &state.locals,
+            &state.stack,
         )?;
         if let Some(result) = outcome.returned {
             require(
                 index + 1 == witness.steps.len(),
                 "witness has instructions after terminal return",
             )?;
-            returned = Some((result, step.pc, step.offset));
+            returned = Some((result, instruction_offset));
         } else {
             state.pc = outcome
                 .next_pc
@@ -1811,24 +2588,20 @@ fn validate_wasm_path(
         }
     }
 
-    let (stop, terminal_offset) = match witness.terminal {
-        WasmTerminalWitness::Returned { pc, offset, result } => {
-            let Some((actual, actual_pc, actual_offset)) = returned else {
+    let (stop, terminal_offset) = match &witness.terminal {
+        WasmTerminalWitness::Returned { result } => {
+            let Some((actual, actual_offset)) = returned else {
                 return Err(
                     "witness terminal claims a return that the path does not execute".into(),
                 );
             };
             require(
-                pc == actual_pc && offset == actual_offset,
-                "return terminal does not match the executed artifact instruction",
-            )?;
-            require(
-                result == actual,
+                *result == actual,
                 "terminal result packing differs from the validated return value",
             )?;
-            (Stop::Returned(actual), offset)
+            (Stop::Returned(actual), actual_offset)
         }
-        WasmTerminalWitness::LoopHeader { pc, offset } => {
+        WasmTerminalWitness::LoopHeader => {
             require(
                 returned.is_none(),
                 "loop-header terminal follows an executed return",
@@ -1838,18 +2611,14 @@ fn validate_wasm_path(
                 "loop-body witness stops at its entry without executing an iteration",
             )?;
             require(
-                Some(state.pc) == header && pc == state.pc,
+                Some(state.pc) == header,
                 "witness path does not end at the decoded loop header",
             )?;
             let instruction = body
                 .get(state.pc)
                 .ok_or("terminal loop header is outside the decoded instruction vector")?;
-            require(
-                offset == instruction.offset,
-                "loop-header terminal has the wrong artifact byte offset",
-            )?;
             validate_wasm_header_state(case, &state)?;
-            (Stop::Header, offset)
+            (Stop::Header, instruction.offset)
         }
     };
     validate_wasm_writes(witness, &state.effect)?;
@@ -1867,15 +2636,16 @@ fn validate_wasm_path(
 }
 
 /// Validate one explicit scalar core-Wasm terminal-transition witness against
-/// this independently decoded artifact. On success the result is the artifact
-/// byte offset of the terminal observation, which the evidence checker binds
-/// to the regenerated obligation location.
+/// this independently decoded artifact. The obligation supplies role, lemma
+/// and case externally; the compressed body is context-free and its term
+/// indexes are resolved through the canonical table before replay.
 pub fn validate_wasm_transition(
     program: &Program,
     role: Role,
     lemma: Lemma,
     case_bits: u16,
-    witness: &WasmTransitionWitness,
+    terms: &[Term],
+    compact_witness: &CompactWasmTransitionWitness,
 ) -> Answer<ValidatedWasmTransition> {
     let Program::Wasm(entries) = program else {
         return Err("checked Wasm transition witness applied to a non-Wasm artifact".into());
@@ -1884,10 +2654,6 @@ pub fn validate_wasm_transition(
     require(
         machine_checked_wasm_goal(program, goal),
         format!("{lemma:?} case {case_bits} is outside the machine-checked scalar Wasm slice"),
-    )?;
-    require(
-        witness.role == role && witness.lemma == lemma && witness.case == case_bits,
-        "witness role, lemma or case does not match the stream obligation",
     )?;
     let GoalShape::Transition {
         loop_body,
@@ -1906,10 +2672,11 @@ pub fn validate_wasm_transition(
         entry.header_pc.is_some() == (role == Role::UpStep),
         "decoded stream entry shape is inconsistent with its role",
     )?;
+    let witness = resolve_wasm_witness(compact_witness, terms)?;
     let body = entries
         .get(&role)
         .ok_or("decoded artifact lacks the witness stream entry")?;
-    validate_wasm_path(body, entry.header_pc, case, witness)
+    validate_wasm_path(body, entry.header_pc, case, &witness)
 }
 
 const RAX: usize = 0;
@@ -2404,7 +3171,12 @@ fn native_flag_fact(value: bool) -> NativeFlagFact {
     }
 }
 
-fn native_compare_witness(case: Case, left: Term, right: Term, width: u8) -> NativeFlagsWitness {
+fn native_compare_witness(
+    case: Case,
+    left: Term,
+    right: Term,
+    width: u8,
+) -> NativeFlagsWitness<Term> {
     let equality = case.equal(left, right).ok();
     let above = case.above(left, right).ok();
     let below = case.above(right, left).ok();
@@ -2427,7 +3199,7 @@ fn native_compare_witness(case: Case, left: Term, right: Term, width: u8) -> Nat
     }
 }
 
-fn native_test_witness(case: Case, value: Term, width: u8) -> NativeFlagsWitness {
+fn native_test_witness(case: Case, value: Term, width: u8) -> NativeFlagsWitness<Term> {
     let zf = case
         .equal(value, N(0))
         .map(native_flag_fact)
@@ -2520,7 +3292,7 @@ fn native_pc(offsets: &[usize], offset: usize) -> Answer<usize> {
     })
 }
 
-fn canonical_native_writes(effect: &Effect) -> Vec<NativeWriteWitness> {
+fn canonical_native_writes(effect: &Effect) -> Vec<NativeWriteWitness<Term>> {
     effect
         .writes
         .iter()
@@ -2533,26 +3305,18 @@ fn canonical_native_writes(effect: &Effect) -> Vec<NativeWriteWitness> {
 }
 
 fn finish_native_witness(
-    case: Case,
-    entry_pc: usize,
-    entry_offset: usize,
-    steps: Vec<NativeStepWitness>,
-    terminal: NativeTerminalWitness,
+    steps: Vec<NativeStepWitness<Term>>,
+    terminal: NativeTerminalWitness<Term>,
     effect: &Effect,
-) -> NativeTransitionWitness {
+) -> SymbolicNativeTransitionWitness {
     NativeTransitionWitness {
-        role: case.role,
-        lemma: case.lemma(),
-        case: case.mask,
-        entry_pc,
-        entry_offset,
         steps,
         terminal,
         writes: canonical_native_writes(effect),
     }
 }
 
-fn native_frame_shape(frame: &Frame) -> NativeFrameShapeWitness {
+fn native_frame_shape(frame: &Frame) -> NativeFrameShapeWitness<Term> {
     NativeFrameShapeWitness {
         sp: frame.sp,
         slots: frame
@@ -2567,7 +3331,7 @@ fn native_frame_shape(frame: &Frame) -> NativeFrameShapeWitness {
     }
 }
 
-fn native_callee_saved(regs: &[Term; 12]) -> Vec<NativeRegisterValueWitness> {
+fn native_callee_saved(regs: &[Term; 12]) -> Vec<NativeRegisterValueWitness<Term>> {
     SAVED
         .into_iter()
         .map(|reg| NativeRegisterValueWitness {
@@ -2577,7 +3341,7 @@ fn native_callee_saved(regs: &[Term; 12]) -> Vec<NativeRegisterValueWitness> {
         .collect()
 }
 
-fn native_loop_registers(regs: &[Term; 12]) -> Vec<NativeRegisterValueWitness> {
+fn native_loop_registers(regs: &[Term; 12]) -> Vec<NativeRegisterValueWitness<Term>> {
     [RBX, R12, R13, R14, R15]
         .into_iter()
         .map(|reg| NativeRegisterValueWitness {
@@ -2587,7 +3351,7 @@ fn native_loop_registers(regs: &[Term; 12]) -> Vec<NativeRegisterValueWitness> {
         .collect()
 }
 
-fn validate_native_register_writes(writes: &[NativeRegisterWriteWitness]) -> Answer<()> {
+fn validate_native_register_writes(writes: &[NativeRegisterWriteWitness<Term>]) -> Answer<()> {
     require(
         writes
             .windows(2)
@@ -2602,7 +3366,7 @@ fn validate_native_register_writes(writes: &[NativeRegisterWriteWitness]) -> Ans
     )
 }
 
-fn validate_native_register_values(values: &[NativeRegisterValueWitness]) -> Answer<()> {
+fn validate_native_register_values(values: &[NativeRegisterValueWitness<Term>]) -> Answer<()> {
     require(
         values
             .windows(2)
@@ -2611,7 +3375,7 @@ fn validate_native_register_values(values: &[NativeRegisterValueWitness]) -> Ans
     )
 }
 
-fn validate_native_frame_shape(shape: &NativeFrameShapeWitness) -> Answer<()> {
+fn validate_native_frame_shape(shape: &NativeFrameShapeWitness<Term>) -> Answer<()> {
     require(
         shape
             .slots
@@ -2673,6 +3437,14 @@ enum CommitStackEntry {
     Value(CommitValue),
 }
 
+#[derive(Debug, Copy, Clone, Eq, PartialEq)]
+struct NativeNestedCall {
+    role: Role,
+    call_offset: usize,
+    entry_offset: usize,
+    return_offset: usize,
+}
+
 /// Exact inline executor for the length-1 scalar `up_commit` chain. This is
 /// intentionally not a general x86 interpreter: only the instructions on the
 /// admitted chain are modeled, every executed data store must be the one
@@ -2686,7 +3458,7 @@ struct NativeCommitMachine<'a> {
     zero: Option<bool>,
     sp_mod16: u8,
     stack: Vec<CommitStackEntry>,
-    calls: Vec<NativeNestedCallWitness>,
+    calls: Vec<NativeNestedCall>,
     writes: Vec<(Role, Term, CommitValue)>,
     max_private_bytes: usize,
     finished: bool,
@@ -2913,7 +3685,7 @@ impl<'a> NativeCommitMachine<'a> {
                 });
                 self.sp_mod16 = (self.sp_mod16 + 8) % 16;
                 self.note_stack()?;
-                self.calls.push(NativeNestedCallWitness {
+                self.calls.push(NativeNestedCall {
                     role: expected_role,
                     call_offset: at,
                     entry_offset: entry,
@@ -2993,8 +3765,8 @@ fn check_native_commit_composition(
     entries: NativeCommitEntries<'_>,
     args: &[Term; 4],
     caller_sp: i32,
-    callee_saved: Vec<NativeRegisterValueWitness>,
-) -> Answer<NativeCommitCompositionWitness> {
+    callee_saved: Vec<NativeRegisterValueWitness<Term>>,
+) -> Answer<NativeCommitCompositionWitness<Term>> {
     require(
         (8 + caller_sp) % 16 == 0,
         "up_commit composition lacks SysV call alignment",
@@ -3036,13 +3808,12 @@ fn check_native_commit_composition(
         "up_commit composition does not have the exact 32-byte private nested footprint",
     )?;
     Ok(NativeCommitCompositionWitness {
-        entry_offset: entries
-            .up_commit
-            .first_key_value()
-            .map(|(&offset, _)| offset)
-            .ok_or("decoded up_commit entry is empty")?,
         writes,
-        nested_calls: machine.calls,
+        nested_calls: machine
+            .calls
+            .iter()
+            .map(|call| NativeNestedCallWitness { role: call.role })
+            .collect(),
         stack: NativeCommitStackWitness {
             caller_sp,
             max_private_bytes: u8::try_from(machine.max_private_bytes)
@@ -3057,11 +3828,11 @@ fn check_native_commit_composition(
 struct NativeInstructionOutcome {
     next_offset: Option<usize>,
     branch: Option<NativeBranchWitness>,
-    registers: Vec<NativeRegisterWriteWitness>,
-    flags: Option<NativeFlagsWitness>,
-    memory: Option<NativeMemoryWitness>,
-    frame: Option<NativeFrameWitness>,
-    callee: Option<NativeCommitCompositionWitness>,
+    registers: Vec<NativeRegisterWriteWitness<Term>>,
+    flags: Option<NativeFlagsWitness<Term>>,
+    memory: Option<NativeMemoryWitness<Term>>,
+    frame: Option<NativeFrameWitness<Term>>,
+    callee: Option<NativeCommitCompositionWitness<Term>>,
     returned: Option<Term>,
 }
 
@@ -3491,12 +4262,8 @@ fn check_native_branch(
         },
         NativeBranchCondition::Always => true,
     };
-    outcome.branch = Some(NativeBranchWitness {
-        condition,
-        taken,
-        target_pc: native_pc(offsets, target)?,
-        target_offset: target,
-    });
+    native_pc(offsets, target)?;
+    outcome.branch = Some(NativeBranchWitness { condition, taken });
     if taken {
         outcome.next_offset = Some(target);
     }
@@ -3625,7 +4392,10 @@ fn check_native_instruction(
     Ok(outcome)
 }
 
-fn validate_native_writes(witness: &NativeTransitionWitness, effect: &Effect) -> Answer<()> {
+fn validate_native_writes(
+    witness: &SymbolicNativeTransitionWitness,
+    effect: &Effect,
+) -> Answer<()> {
     require(
         witness
             .writes
@@ -3656,7 +4426,7 @@ fn run_native_witnessed(
         *body.first_key_value().unwrap().0
     };
     let offsets: Vec<usize> = body.keys().copied().collect();
-    let entry_pc = native_pc(&offsets, entry).map_err(|reason| Fault {
+    native_pc(&offsets, entry).map_err(|reason| Fault {
         at: entry,
         reason,
         exhausted: false,
@@ -3665,7 +4435,7 @@ fn run_native_witnessed(
     let mut witness_steps = Vec::new();
     for tick in 0..fuel {
         let here = state.pc;
-        let generated = (|| -> Answer<(Option<NativeStepWitness>, Option<Stop>)> {
+        let generated = (|| -> Answer<(Option<NativeStepWitness<Term>>, Option<Stop>)> {
             if Some(state.pc) == header && (!case.loop_body || tick > 0) {
                 validate_native_header_state(case, &state)?;
                 return Ok((None, Some(Stop::Header)));
@@ -3683,12 +4453,6 @@ fn run_native_witnessed(
                 commit_entries,
             )?;
             let step = NativeStepWitness {
-                pc: native_pc(&offsets, state.pc)?,
-                offset: state.pc,
-                next_pc: outcome
-                    .next_offset
-                    .map(|next| native_pc(&offsets, next))
-                    .transpose()?,
                 branch: outcome.branch,
                 registers: outcome.registers,
                 flags: outcome.flags,
@@ -3713,34 +4477,18 @@ fn run_native_witnessed(
             witness_steps.push(step);
         }
         if let Some(stop) = generated.1 {
-            let terminal_pc = native_pc(&offsets, here).map_err(|reason| Fault {
-                at: here,
-                reason: reason.clone(),
-                exhausted: false,
-            })?;
             let terminal = match stop {
                 Stop::Returned(result) => NativeTerminalWitness::Returned {
-                    pc: terminal_pc,
-                    offset: here,
                     result,
                     frame: native_frame_shape(&state.frame),
                     callee_saved: native_callee_saved(&state.regs),
                 },
                 Stop::Header => NativeTerminalWitness::LoopHeader {
-                    pc: terminal_pc,
-                    offset: here,
                     frame: native_frame_shape(&state.frame),
                     registers: native_loop_registers(&state.regs),
                 },
             };
-            let witness = finish_native_witness(
-                case,
-                entry_pc,
-                entry,
-                witness_steps,
-                terminal,
-                &state.effect,
-            );
+            let witness = finish_native_witness(witness_steps, terminal, &state.effect);
             return Ok(Path {
                 stop,
                 effect: state.effect,
@@ -3764,7 +4512,7 @@ fn validate_native_path(
     body: &native::Code,
     header: Option<usize>,
     case: Case,
-    witness: &NativeTransitionWitness,
+    witness: &SymbolicNativeTransitionWitness,
     commit_entries: Option<NativeCommitEntries<'_>>,
 ) -> Answer<ValidatedNativeTransition> {
     let entry = if case.loop_body {
@@ -3776,31 +4524,20 @@ fn validate_native_path(
             .0
     };
     let offsets: Vec<usize> = body.keys().copied().collect();
-    let entry_pc = native_pc(&offsets, entry)?;
-    require(
-        witness.entry_pc == entry_pc && witness.entry_offset == entry,
-        "witness entry does not match the independently decoded artifact",
-    )?;
+    native_pc(&offsets, entry)?;
     let mut state = initial_native_validation_state(case, entry);
     let mut returned = None;
     for (index, step) in witness.steps.iter().enumerate() {
         if Some(state.pc) == header && (!case.loop_body || index > 0) {
             return Err("witness continues after reaching the terminal loop header".into());
         }
-        let pc = native_pc(&offsets, state.pc)?;
-        require(
-            step.pc == pc,
-            format!("witness step {index} has the wrong program counter"),
-        )?;
-        require(
-            step.offset == state.pc,
-            format!("witness step {index} has the wrong artifact byte offset"),
-        )?;
+        native_pc(&offsets, state.pc)?;
         validate_native_register_writes(&step.registers)
             .map_err(|reason| format!("witness step {index}: {reason}"))?;
         let Some((op, sequential)) = body.get(&state.pc) else {
             return Err("witness program counter is outside the decoded instruction vector".into());
         };
+        let instruction_offset = state.pc;
         let outcome = check_native_instruction(
             state.pc,
             op,
@@ -3810,15 +4547,7 @@ fn validate_native_path(
             &offsets,
             commit_entries,
         )
-        .map_err(|reason| format!("witness step {index} at byte {}: {reason}", step.offset))?;
-        let next_pc = outcome
-            .next_offset
-            .map(|next| native_pc(&offsets, next))
-            .transpose()?;
-        require(
-            step.next_pc == next_pc,
-            format!("witness step {index} has the wrong successor program counter"),
-        )?;
+        .map_err(|reason| format!("witness step {index} at byte {instruction_offset}: {reason}"))?;
         require(
             step.branch == outcome.branch,
             format!("witness step {index} has the wrong branch outcome"),
@@ -3848,7 +4577,7 @@ fn validate_native_path(
                 index + 1 == witness.steps.len(),
                 "witness has instructions after terminal return",
             )?;
-            returned = Some((result, step.pc, step.offset));
+            returned = Some((result, instruction_offset));
         } else {
             state.pc = outcome
                 .next_offset
@@ -3858,21 +4587,15 @@ fn validate_native_path(
 
     let (stop, terminal_offset) = match &witness.terminal {
         NativeTerminalWitness::Returned {
-            pc,
-            offset,
             result,
             frame,
             callee_saved,
         } => {
-            let Some((actual, actual_pc, actual_offset)) = returned else {
+            let Some((actual, actual_offset)) = returned else {
                 return Err(
                     "witness terminal claims a return that the path does not execute".into(),
                 );
             };
-            require(
-                *pc == actual_pc && *offset == actual_offset,
-                "return terminal does not match the executed artifact instruction",
-            )?;
             require(
                 *result == actual,
                 "terminal result packing differs from the validated return value",
@@ -3887,14 +4610,9 @@ fn validate_native_path(
                 callee_saved == &native_callee_saved(&state.regs),
                 "return terminal callee-saved registers differ from the validated restoration",
             )?;
-            (Stop::Returned(actual), *offset)
+            (Stop::Returned(actual), actual_offset)
         }
-        NativeTerminalWitness::LoopHeader {
-            pc,
-            offset,
-            frame,
-            registers,
-        } => {
+        NativeTerminalWitness::LoopHeader { frame, registers } => {
             require(
                 returned.is_none(),
                 "loop-header terminal follows an executed return",
@@ -3904,12 +4622,8 @@ fn validate_native_path(
                 "loop-body witness stops at its entry without executing an iteration",
             )?;
             require(
-                Some(state.pc) == header && *pc == native_pc(&offsets, state.pc)?,
+                Some(state.pc) == header,
                 "witness path does not end at the decoded loop header",
-            )?;
-            require(
-                *offset == state.pc,
-                "loop-header terminal has the wrong artifact byte offset",
             )?;
             validate_native_header_state(case, &state)?;
             validate_native_frame_shape(frame)?;
@@ -3922,7 +4636,7 @@ fn validate_native_path(
                 registers == &native_loop_registers(&state.regs),
                 "loop-header terminal registers differ from the inductive machine state",
             )?;
-            (Stop::Header, *offset)
+            (Stop::Header, state.pc)
         }
     };
     validate_native_writes(witness, &state.effect)?;
@@ -3946,7 +4660,8 @@ pub fn validate_native_transition(
     role: Role,
     lemma: Lemma,
     case_bits: u16,
-    witness: &NativeTransitionWitness,
+    terms: &[Term],
+    compact_witness: &CompactNativeTransitionWitness,
 ) -> Answer<ValidatedNativeTransition> {
     let Program::Native(entries) = program else {
         return Err("checked native transition witness applied to a non-native artifact".into());
@@ -3955,10 +4670,6 @@ pub fn validate_native_transition(
     require(
         machine_checked_native_goal(program, goal),
         format!("{lemma:?} case {case_bits} is outside the machine-checked scalar native slice"),
-    )?;
-    require(
-        witness.role == role && witness.lemma == lemma && witness.case == case_bits,
-        "witness role, lemma or case does not match the stream obligation",
     )?;
     let GoalShape::Transition {
         loop_body,
@@ -3977,6 +4688,7 @@ pub fn validate_native_transition(
         entry.header_pc.is_some() == (role == Role::UpStep),
         "decoded stream entry shape is inconsistent with its role",
     )?;
+    let witness = resolve_native_witness(compact_witness, terms)?;
     let body = entries
         .get(&role)
         .ok_or("decoded artifact lacks the witness stream entry")?;
@@ -3984,7 +4696,7 @@ pub fn validate_native_transition(
         body,
         entry.header_pc,
         case,
-        witness,
+        &witness,
         native_commit_entries(entries),
     )
 }

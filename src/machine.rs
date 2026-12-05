@@ -1154,7 +1154,7 @@ fn arguments(role: Role, len: usize) -> Vec<Value> {
         _ => unreachable!("no proof execution for stream entries"),
     }
 }
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub enum Program {
     Native(BTreeMap<Role, native::Code>),
     Wasm(BTreeMap<Role, wasm::Code>),
@@ -2643,20 +2643,10 @@ impl Program {
             if let Some(witness) = &path.witness {
                 match witness {
                     crate::stream_proof::GeneratedStreamWitness::Wasm(witness) => {
-                        stream_witnesses
-                            .wasm
-                            .push(crate::stream_proof::WasmTransitionHint {
-                                obligation: id.clone(),
-                                witness: witness.clone(),
-                            });
+                        stream_witnesses.push_wasm(id.clone(), witness);
                     }
                     crate::stream_proof::GeneratedStreamWitness::Native(witness) => {
-                        stream_witnesses
-                            .native
-                            .push(crate::stream_proof::NativeTransitionHint {
-                                obligation: id.clone(),
-                                witness: witness.clone(),
-                            });
+                        stream_witnesses.push_native(id.clone(), witness);
                     }
                 }
             }

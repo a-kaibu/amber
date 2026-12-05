@@ -25,7 +25,7 @@ use std::{
 };
 
 const LAYOUT_SCHEMA: &str = "amber-machine-layout-v1";
-const PROOF_SCHEMA: &str = "amber-machine-proof-v16";
+const PROOF_SCHEMA: &str = "amber-machine-proof-v17";
 const REPLAY_SCHEMA: &str = "amber-machine-replay-v6";
 
 #[derive(Debug, Clone, Eq, PartialEq, Serialize, Deserialize)]
@@ -520,6 +520,8 @@ struct Evidence {
     binding: Binding,
     generator: String,
     bitvectors: Vec<Bv>,
+    stream_terms: Vec<stream_proof::Term>,
+    stream_witnesses: Vec<stream_proof::StreamWitnessBody>,
     obligations: Vec<Step>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     attestation: Option<Attestation>,
@@ -858,11 +860,20 @@ fn verify(
         Decision::Evidence {
             format,
             bitvectors,
+            stream_terms,
+            stream_witnesses,
             steps,
         } => {
             evidence::check_format(&format)?;
             let checking = Span::start();
-            evidence::check(&c.program, problems, &bitvectors, &steps)?;
+            evidence::check_with_stream_tables(
+                &c.program,
+                problems,
+                &bitvectors,
+                &stream_terms,
+                &stream_witnesses,
+                &steps,
+            )?;
             let proof_check = checking.finish();
             // Bitwise and shared nonlinear evidence can contain hundreds of
             // thousands of canonical atoms or DAG nodes. Keep proof files
@@ -875,6 +886,8 @@ fn verify(
                 binding: c.binding.clone(),
                 generator: generator_hash,
                 bitvectors,
+                stream_terms,
+                stream_witnesses,
                 obligations: steps,
                 attestation: None,
             };
@@ -923,10 +936,12 @@ fn audit(c: &Candidate, proof: &Path, trust: Option<&TrustStore>) -> Answer<usiz
         "invalid generator provenance",
     )?;
     let derived = c.program.derive(FUEL).map_err(|d| d.message)?;
-    evidence::check(
+    evidence::check_with_stream_tables(
         &c.program,
         &derived.obligations,
         &proof.bitvectors,
+        &proof.stream_terms,
+        &proof.stream_witnesses,
         &proof.obligations,
     )?;
     Ok(derived.obligations.len())
