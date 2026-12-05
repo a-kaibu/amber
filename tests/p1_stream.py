@@ -293,6 +293,29 @@ def negatives(tool, prover, work, source, p1_release, policy_path, simd):
 
     bad_proof = work / "N06-transition.proof.json"
     document = json.loads(proof.read_bytes())
+
+    def stream_rule_counts(record):
+        kinds = {"checked_wasm_transition", "checked_native_transition",
+                 "checked_stream_rank", "assumed_transition"}
+        rules = [v["rule"]["rule"] for v in record["obligations"]
+                 if v["obligation"].startswith(("up_requirements.", "up_init.", "up_reset.", "up_step."))
+                 and v["rule"]["rule"] in kinds]
+        return {
+            "total": len(rules),
+            "checked_wasm_transition": rules.count("checked_wasm_transition"),
+            "checked_native_transition": rules.count("checked_native_transition"),
+            "checked_stream_rank": rules.count("checked_stream_rank"),
+            "assumed_transition": rules.count("assumed_transition"),
+        }
+
+    wasm_counts = stream_rule_counts(document)
+    assert wasm_counts == {
+        "total": 79,
+        "checked_wasm_transition": 78,
+        "checked_native_transition": 0,
+        "checked_stream_rank": 1,
+        "assumed_transition": 0,
+    }, wasm_counts
     step = next(v for v in document["obligations"] if v["rule"]["rule"] == "checked_wasm_transition")
     step["rule"]["case"] = 100
     frozen(bad_proof, document)
@@ -304,16 +327,27 @@ def negatives(tool, prover, work, source, p1_release, policy_path, simd):
     native_layout = sidecar(native_file, ".layout.json")
     native_proof = sidecar(native_file, ".proof.json")
     document = json.loads(native_proof.read_bytes())
+    native_counts = stream_rule_counts(document)
     if simd:
         # The SSE2 control-flow shape is intentionally outside the scalar
         # native witness slice: every vector stream transition and rank fact
         # remains an explicit assumption rather than silently becoming a
         # checked scalar proof.
-        stream_rules = [v["rule"]["rule"] for v in document["obligations"]
-                        if v["obligation"].startswith(("up_requirements.", "up_init.", "up_reset.", "up_step."))]
-        assert "checked_native_transition" not in stream_rules
-        assert len([rule for rule in stream_rules if rule == "assumed_transition"]) == 1039
+        assert native_counts == {
+            "total": 1039,
+            "checked_wasm_transition": 0,
+            "checked_native_transition": 0,
+            "checked_stream_rank": 0,
+            "assumed_transition": 1039,
+        }, native_counts
     else:
+        assert native_counts == {
+            "total": 79,
+            "checked_wasm_transition": 0,
+            "checked_native_transition": 78,
+            "checked_stream_rank": 1,
+            "assumed_transition": 0,
+        }, native_counts
         bad_native_proof = work / "N06-native-transition.proof.json"
         step = next(v for v in document["obligations"] if v["rule"]["rule"] == "checked_native_transition")
         step["rule"]["case"] = 100

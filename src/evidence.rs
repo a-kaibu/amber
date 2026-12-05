@@ -9,14 +9,16 @@ use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
 
 /// Version of the machine-checkable evidence representation. This is distinct
 /// from the outer proof-document schema, which also binds the artifact and model.
-pub const EVIDENCE_FORMAT: &str = "amber-machine-evidence-v14";
+pub const EVIDENCE_FORMAT: &str = "amber-machine-evidence-v15";
 /// Versioned external-prover request shape. Requests were unversioned inline
 /// obligation arrays before evidence v9. Schema v1 introduced the compact
 /// table encoding; schema v2 adds explicit WASI errno-case claims. Schema v3
 /// carries untrusted scalar-Wasm stream-transition witness hints separately
 /// from the regenerated obligations they may help the generator prove. Schema
 /// v5 adds the corresponding untrusted scalar-native transition witness hints.
-pub const PROVER_REQUEST_SCHEMA: &str = "amber-machine-prover-request-v5";
+/// Schema v6 keeps that wire shape but requires rank generation to use the
+/// structural scalar span inventory rather than the presence of Wasm hints.
+pub const PROVER_REQUEST_SCHEMA: &str = "amber-machine-prover-request-v6";
 const CALLEE_WITNESS_DOMAIN: &[u8] = b"amber-callee-contract-v1\0";
 
 /// Compact commitment to the contiguous block of callee-contract obligations
@@ -303,7 +305,7 @@ pub struct ProverRequest {
     pub obligations: Vec<CompactObligation>,
     /// Untrusted generation hints, canonicalized in obligation order. They are
     /// not part of the trusted claim expansion and are never sufficient as
-    /// evidence; a v14 checked transition must be independently validated.
+    /// evidence; a v15 checked transition must be independently validated.
     pub stream_witnesses: Vec<crate::stream_proof::WasmTransitionHint>,
     /// Native hints are likewise untrusted generation input. They are kept in
     /// target-specific canonical order and never expand the trusted claims.
@@ -1036,51 +1038,114 @@ fn bv_counterexample(role: Role, actual: &Bv, expected: &Bv, len: usize) -> Answ
     Err("could not construct nonlinear bitvector counterexample".into())
 }
 
-fn stream_rank_dependencies() -> Vec<String> {
-    [
-        "up_step.StepEntry.0",
-        "up_step.StepBackedge.0",
-        "up_step.StepBackedge.2",
-        "up_step.StepBackedge.4",
-        "up_step.StepBackedge.6",
-        "up_step.StepBackedge.32",
-        "up_step.StepBackedge.34",
-        "up_step.StepBackedge.36",
-        "up_step.StepBackedge.38",
-    ]
-    .into_iter()
-    .map(str::to_string)
-    .collect()
+/// Structural rank-application inventory recovered from regenerated
+/// obligations. `dependencies` names StepEntry.0 followed by every scalar
+/// (span-1) StepBackedge in proof order. `spans` is the complete backedge
+/// callee-span inventory, including any vector span. These facts never come
+/// from prover hints: generation receives the regenerated obligation stream,
+/// and audit independently regenerates that stream from the decoded artifact.
+#[derive(Debug, Clone, Eq, PartialEq)]
+struct StreamRankInventory {
+    dependencies: Vec<String>,
+    spans: Vec<u8>,
 }
 
-fn stream_rank_spans(obligations: &[Obligation]) -> Answer<Vec<u8>> {
-    let spans: BTreeSet<u8> = obligations
-        .iter()
-        .filter(|obligation| {
-            obligation.entry == Role::UpStep
-                && obligation.id.starts_with("up_step.StepBackedge.")
-                && obligation.id.ends_with(".callee")
-                && matches!(
-                    obligation.claim,
-                    Claim::Callee {
-                        role: Role::UpCommit
-                    }
-                )
-        })
-        .map(|obligation| {
-            obligation
-                .length
-                .and_then(|length| u8::try_from(length).ok())
-                .ok_or_else(|| {
-                    "stream backedge callee length is outside the rank span encoding".to_string()
-                })
-        })
-        .collect::<Result<_, _>>()?;
+fn stream_rank_inventory(obligations: &[Obligation]) -> Answer<StreamRankInventory> {
+    let mut dependencies = Vec::new();
+    let mut spans = BTreeSet::new();
+    let mut step_entry = false;
+    let mut scalar_backedges = 0usize;
+    for (index, obligation) in obligations.iter().enumerate() {
+        if obligation.entry != Role::UpStep {
+            continue;
+        }
+        let Claim::Transition { lemma, case } = obligation.claim else {
+            continue;
+        };
+        match lemma {
+            crate::stream_proof::Lemma::StepEntry if case == 0 => {
+                require(
+                    obligation.id == "up_step.StepEntry.0",
+                    "structural stream rank step-entry dependency does not match its case",
+                )?;
+                require(
+                    !step_entry,
+                    "duplicate structural stream rank step-entry dependency",
+                )?;
+                step_entry = true;
+                dependencies.push(obligation.id.clone());
+            }
+            crate::stream_proof::Lemma::StepBackedge => {
+                require(
+                    obligation.id == format!("up_step.StepBackedge.{case}"),
+                    "structural stream rank backedge dependency does not match its case",
+                )?;
+                require(
+                    index > 0,
+                    "structural stream rank backedge lacks its callee obligation",
+                )?;
+                let callee = &obligations[index - 1];
+                require(
+                    callee.id == format!("{}.callee", obligation.id)
+                        && callee.entry == Role::UpStep
+                        && matches!(
+                            callee.claim,
+                            Claim::Callee {
+                                role: Role::UpCommit
+                            }
+                        ),
+                    "structural stream rank backedge is not paired with its up_commit callee obligation",
+                )?;
+                let span = callee
+                    .length
+                    .and_then(|length| u8::try_from(length).ok())
+                    .ok_or_else(|| {
+                        "stream backedge callee length is outside the rank span encoding"
+                            .to_string()
+                    })?;
+                require(
+                    matches!(span, 1 | 16),
+                    "stream backedge callee length is outside the admitted rank span rules",
+                )?;
+                require(
+                    span == crate::stream_proof::backedge_span_case_bits(case),
+                    "stream backedge callee length does not match its structural span case",
+                )?;
+                spans.insert(span);
+                if span == 1 {
+                    scalar_backedges += 1;
+                    dependencies.push(obligation.id.clone());
+                }
+            }
+            _ => {}
+        }
+    }
     require(
-        !spans.is_empty(),
-        "stream rank lacks structural backedge callee spans",
+        step_entry,
+        "stream rank lacks its structural StepEntry.0 dependency",
     )?;
-    Ok(spans.into_iter().collect())
+    require(
+        scalar_backedges != 0,
+        "stream rank lacks structural scalar StepBackedge dependencies",
+    )?;
+    require(
+        dependencies
+            .first()
+            .is_some_and(|id| id == "up_step.StepEntry.0"),
+        "stream rank dependencies are not in structural proof order",
+    )?;
+    Ok(StreamRankInventory {
+        dependencies,
+        spans: spans.into_iter().collect(),
+    })
+}
+
+/// The target-independent arithmetic rank is machine-checkable precisely for
+/// the uniform scalar span inventory. A mixed scalar/vector inventory remains
+/// outside the checked slice even though its span-1 dependencies are still
+/// named explicitly.
+fn machine_checked_stream_rank_inventory(inventory: &StreamRankInventory) -> bool {
+    inventory.spans == [1]
 }
 
 pub fn produce(obligations: &[Obligation]) -> Answer<Decision> {
@@ -1104,6 +1169,19 @@ pub fn produce_with_stream_hints(
             .iter()
             .map(|hint| (hint.obligation.as_str(), &hint.witness))
             .collect();
+    let rank_inventory = if obligations.iter().any(|obligation| {
+        matches!(
+            obligation.claim,
+            Claim::Transition {
+                lemma: crate::stream_proof::Lemma::StepRank,
+                ..
+            }
+        )
+    }) {
+        Some(stream_rank_inventory(obligations)?)
+    } else {
+        None
+    };
     let mut steps = Vec::new();
     let mut bitvectors = BvInterner::default();
     for (index, obligation) in obligations.iter().enumerate() {
@@ -1325,10 +1403,14 @@ pub fn produce_with_stream_hints(
             }
             Claim::VectorDispatch { blocks } => Rule::CheckedDispatch { blocks: *blocks },
             Claim::Transition { lemma, case } => {
-                if *lemma == crate::stream_proof::Lemma::StepRank && !witness_hints.is_empty() {
+                if *lemma == crate::stream_proof::Lemma::StepRank
+                    && rank_inventory
+                        .as_ref()
+                        .is_some_and(machine_checked_stream_rank_inventory)
+                {
                     Rule::CheckedStreamRank {
                         case: *case,
-                        witness: crate::stream_proof::scalar_wasm_rank_certificate(),
+                        witness: crate::stream_proof::scalar_stream_rank_certificate(),
                     }
                 } else if let Some(witness) = native_witness_hints.get(obligation.id.as_str()) {
                     Rule::CheckedNativeTransition {
@@ -1369,7 +1451,11 @@ pub fn produce_with_stream_hints(
                 ..
             }
         ) {
-            stream_rank_dependencies()
+            rank_inventory
+                .as_ref()
+                .expect("rank inventory is constructed whenever a rank obligation exists")
+                .dependencies
+                .clone()
         } else if index > 0
             && matches!(
                 obligation.claim,
@@ -1418,6 +1504,19 @@ pub fn check(
     )?;
     validate_bv_table(bitvectors, step_bv_references(steps))?;
     validate_dependencies(steps)?;
+    let rank_inventory = if obligations.iter().any(|obligation| {
+        matches!(
+            obligation.claim,
+            Claim::Transition {
+                lemma: crate::stream_proof::Lemma::StepRank,
+                ..
+            }
+        )
+    }) {
+        Some(stream_rank_inventory(obligations)?)
+    } else {
+        None
+    };
     for (index, (obligation, step)) in obligations.iter().zip(steps).enumerate() {
         let expected_dependencies = if matches!(
             obligation.claim,
@@ -1426,7 +1525,11 @@ pub fn check(
                 ..
             }
         ) {
-            stream_rank_dependencies()
+            rank_inventory
+                .as_ref()
+                .expect("rank inventory is constructed whenever a rank obligation exists")
+                .dependencies
+                .clone()
         } else if matches!(
             obligation.claim,
             Claim::Transition {
@@ -1517,8 +1620,10 @@ pub fn check(
                     && transition_kind
                         == Some(crate::stream_proof::TransitionEvidenceKind::CheckedStreamRank)
                 {
-                    let expected_spans = stream_rank_spans(obligations)?;
-                    crate::stream_proof::validate_stream_rank(witness, &expected_spans).map_err(
+                    let inventory = rank_inventory
+                        .as_ref()
+                        .expect("rank inventory is constructed whenever a rank obligation exists");
+                    crate::stream_proof::validate_stream_rank(witness, &inventory.spans).map_err(
                         |reason| format!("invalid proof step for {}: {reason}", obligation.id),
                     )?;
                     true
@@ -2026,6 +2131,22 @@ mod tests {
             .unwrap();
         let Rule::CheckedWasmTransition { witness, .. } = &mut step.rule else {
             panic!("{obligation} uses a checked Wasm transition witness");
+        };
+        witness
+    }
+
+    fn rank_step_mut<'a>(steps: &'a mut [Step]) -> &'a mut Step {
+        steps
+            .iter_mut()
+            .find(|step| step.obligation == "up_step.StepRank.0")
+            .unwrap()
+    }
+
+    fn checked_rank_witness_mut<'a>(
+        steps: &'a mut [Step],
+    ) -> &'a mut crate::stream_proof::StreamRankWitness {
+        let Rule::CheckedStreamRank { witness, .. } = &mut rank_step_mut(steps).rule else {
+            panic!("rank fact uses a checked stream rank witness");
         };
         witness
     }
@@ -2742,7 +2863,7 @@ mod tests {
     }
 
     #[test]
-    fn scalar_native_stream_witnesses_cover_transitions_and_leave_rank_assumed() {
+    fn scalar_native_stream_witnesses_cover_transitions_and_rank() {
         let (_program, _obligations, _bitvectors, steps) = scalar_native_stream_evidence();
         let checked: Vec<_> = steps
             .iter()
@@ -2766,25 +2887,41 @@ mod tests {
                 "{prefix}"
             );
         }
-        let assumed: Vec<_> = steps
-            .iter()
-            .filter_map(|step| match &step.rule {
-                Rule::AssumedTransition { lemma, reason, .. } => Some((*lemma, *reason)),
-                _ => None,
-            })
-            .collect();
-        assert_eq!(assumed.len(), 1);
-        assert_eq!(
-            assumed
-                .iter()
-                .filter(|(lemma, _)| *lemma == crate::stream_proof::Lemma::StepRank)
-                .count(),
-            1
-        );
         assert!(
             steps
                 .iter()
-                .all(|step| !matches!(step.rule, Rule::CheckedStreamRank { .. }))
+                .all(|step| !matches!(step.rule, Rule::AssumedTransition { .. }))
+        );
+        let rank: Vec<_> = steps
+            .iter()
+            .filter(|step| matches!(step.rule, Rule::CheckedStreamRank { .. }))
+            .collect();
+        assert_eq!(rank.len(), 1);
+        let rank = rank[0];
+        assert_eq!(rank.obligation, "up_step.StepRank.0");
+        assert_eq!(
+            rank.depends_on,
+            [
+                "up_step.StepEntry.0",
+                "up_step.StepBackedge.0",
+                "up_step.StepBackedge.2",
+                "up_step.StepBackedge.4",
+                "up_step.StepBackedge.6",
+                "up_step.StepBackedge.32",
+                "up_step.StepBackedge.34",
+                "up_step.StepBackedge.36",
+                "up_step.StepBackedge.38",
+            ]
+            .into_iter()
+            .map(str::to_string)
+            .collect::<Vec<_>>()
+        );
+        let Rule::CheckedStreamRank { witness, .. } = &rank.rule else {
+            unreachable!("filtered rank rule")
+        };
+        assert_eq!(
+            witness,
+            &crate::stream_proof::scalar_stream_rank_certificate()
         );
     }
 
@@ -2851,7 +2988,97 @@ mod tests {
     }
 
     #[test]
-    fn scalar_wasm_stream_witnesses_cover_terminal_facts_and_leave_explicit_assumptions() {
+    fn stream_rank_generation_uses_structural_inventory_not_hint_presence() {
+        for program in [scalar_wasm_stream_program(), scalar_native_stream_program()] {
+            let derived = program.derive(FUEL).unwrap();
+            let Decision::Evidence { steps, .. } = produce_with_stream_hints(
+                &derived.obligations,
+                &crate::stream_proof::StreamWitnessHints::default(),
+            )
+            .unwrap() else {
+                panic!("scalar stream obligations produce evidence")
+            };
+            let rank = steps
+                .iter()
+                .find(|step| step.obligation == "up_step.StepRank.0")
+                .unwrap();
+            assert!(matches!(rank.rule, Rule::CheckedStreamRank { .. }));
+            assert_eq!(
+                steps
+                    .iter()
+                    .filter(|step| matches!(step.rule, Rule::AssumedTransition { .. }))
+                    .count(),
+                78,
+                "without generation hints the transitions are explicit assumptions, but rank availability is structural"
+            );
+        }
+
+        // A mixed scalar/vector span inventory is structurally visible in the
+        // regenerated obligations. It must not be classified as a checked
+        // scalar rank merely because some span-1 backedges exist.
+        let transition = |id: &str, lemma, case| Obligation {
+            id: id.into(),
+            entry: Role::UpStep,
+            offset: 0,
+            length: None,
+            claim: Claim::Transition { lemma, case },
+        };
+        let callee = |id: &str, span| Obligation {
+            id: id.into(),
+            entry: Role::UpStep,
+            offset: 0,
+            length: Some(span),
+            claim: Claim::Callee {
+                role: Role::UpCommit,
+            },
+        };
+        let obligations = vec![
+            transition(
+                "up_step.StepEntry.0",
+                crate::stream_proof::Lemma::StepEntry,
+                0,
+            ),
+            callee("up_step.StepBackedge.0.callee", 1),
+            transition(
+                "up_step.StepBackedge.0",
+                crate::stream_proof::Lemma::StepBackedge,
+                0,
+            ),
+            callee("up_step.StepBackedge.960.callee", 16),
+            transition(
+                "up_step.StepBackedge.960",
+                crate::stream_proof::Lemma::StepBackedge,
+                960,
+            ),
+            transition(
+                "up_step.StepRank.0",
+                crate::stream_proof::Lemma::StepRank,
+                0,
+            ),
+        ];
+        let inventory = stream_rank_inventory(&obligations).unwrap();
+        assert_eq!(inventory.spans, [1, 16]);
+        assert!(!machine_checked_stream_rank_inventory(&inventory));
+        let Decision::Evidence { steps, .. } = produce(&obligations).unwrap() else {
+            panic!("synthetic mixed-span stream obligations produce explicit evidence")
+        };
+        let rank = steps
+            .iter()
+            .find(|step| step.obligation == "up_step.StepRank.0")
+            .unwrap();
+        assert!(matches!(
+            rank.rule,
+            Rule::AssumedTransition {
+                lemma: crate::stream_proof::Lemma::StepRank,
+                reason:
+                    crate::stream_proof::LegacyTransitionReason::StepRankOutsideMachineCheckedSlice,
+                ..
+            }
+        ));
+    }
+
+    #[test]
+    fn scalar_wasm_stream_witnesses_cover_transitions_and_rank() {
         let (_program, _obligations, _bitvectors, steps) = scalar_wasm_stream_evidence();
         let checked: Vec<_> = steps
             .iter()
@@ -2883,10 +3110,12 @@ mod tests {
             })
             .collect();
         assert!(assumed.is_empty());
-        assert!(
+        assert_eq!(
             steps
                 .iter()
-                .any(|step| matches!(step.rule, Rule::CheckedStreamRank { .. }))
+                .filter(|step| matches!(step.rule, Rule::CheckedStreamRank { .. }))
+                .count(),
+            1
         );
     }
 
@@ -3541,6 +3770,126 @@ mod tests {
     }
 
     #[test]
+    fn scalar_native_stream_rank_certificate_dependency_and_inventory_tampering_is_rejected() {
+        let (program, obligations, bitvectors, steps) = scalar_native_stream_evidence();
+        check(&program, &obligations, &bitvectors, &steps).unwrap();
+
+        // Scalar native uses the same target-independent arithmetic certificate
+        // as scalar Wasm; only the machine-path witnesses are target-specific.
+        let (_, wasm_obligations, wasm_bitvectors, wasm_steps) = scalar_wasm_stream_evidence();
+        let rank_witness = |steps: &[Step]| {
+            let step = steps
+                .iter()
+                .find(|step| step.obligation == "up_step.StepRank.0")
+                .unwrap();
+            let Rule::CheckedStreamRank { witness, .. } = &step.rule else {
+                panic!("scalar rank starts checked")
+            };
+            witness.clone()
+        };
+        assert_eq!(rank_witness(&steps), rank_witness(&wasm_steps));
+
+        // A missing, reordered or wrong structural dependency is rejected even
+        // though every replacement edge is acyclic and names an earlier step.
+        let mut forged = steps.clone();
+        let removed = rank_step_mut(&mut forged).depends_on.remove(1);
+        assert_eq!(removed, "up_step.StepBackedge.0");
+        let error = check(&program, &obligations, &bitvectors, &forged).unwrap_err();
+        assert!(error.contains("invalid proof step"), "{error}");
+
+        let mut forged = steps.clone();
+        rank_step_mut(&mut forged).depends_on.swap(0, 1);
+        let error = check(&program, &obligations, &bitvectors, &forged).unwrap_err();
+        assert!(error.contains("invalid proof step"), "{error}");
+
+        let mut forged = steps.clone();
+        rank_step_mut(&mut forged).depends_on[0] = "up_step.StepEntry.1".into();
+        let error = check(&program, &obligations, &bitvectors, &forged).unwrap_err();
+        assert!(error.contains("invalid proof step"), "{error}");
+
+        // The rank fact is inside the scalar native machine-checked slice, so
+        // downgrading it to the formerly correct explicit assumption is now a
+        // proof mutation rather than an equivalent encoding.
+        let mut forged = steps.clone();
+        rank_step_mut(&mut forged).rule = Rule::AssumedTransition {
+            lemma: crate::stream_proof::Lemma::StepRank,
+            case: 0,
+            reason: crate::stream_proof::LegacyTransitionReason::StepRankOutsideMachineCheckedSlice,
+        };
+        let error = check(&program, &obligations, &bitvectors, &forged).unwrap_err();
+        assert!(error.contains("invalid proof step"), "{error}");
+
+        // Every field of the arithmetic certificate is evidence, not a hint:
+        // changing the capacity, span, measure, invariant, guards, recurrence
+        // or frame must fail closed.
+        for mutate in [
+            (|witness: &mut crate::stream_proof::StreamRankWitness| witness.capacity = 0)
+                as fn(&mut crate::stream_proof::StreamRankWitness),
+            |witness| witness.span = 2,
+            |witness| witness.measure_length = crate::stream_proof::Var::OutputLen,
+            |witness| {
+                witness.invariant.pop();
+            },
+            |witness| {
+                witness.backedge_guard.pop();
+            },
+            |witness| {
+                witness.recurrence.total = crate::stream_proof::RankUpdate::AddNoWrap {
+                    value: crate::stream_proof::Var::Total,
+                    amount: 16,
+                };
+            },
+            |witness| {
+                witness.frame.pop();
+            },
+        ] {
+            let mut forged = steps.clone();
+            mutate(checked_rank_witness_mut(&mut forged));
+            let error = check(&program, &obligations, &bitvectors, &forged).unwrap_err();
+            assert!(error.contains("invalid proof step"), "{error}");
+        }
+
+        // The artifact-specific application is the structural span inventory
+        // regenerated with the obligations. A widened or unknown inventory is
+        // rejected independently of the certificate's own span field.
+        let mut widened = obligations.clone();
+        let callee_index = widened
+            .iter()
+            .position(|item| item.id == "up_step.StepBackedge.0.callee")
+            .unwrap();
+        widened[callee_index].length = Some(16);
+        assert!(stream_rank_inventory(&widened).is_err());
+        assert!(
+            crate::stream_proof::validate_stream_rank(
+                &crate::stream_proof::scalar_stream_rank_certificate(),
+                &[1, 16],
+            )
+            .is_err()
+        );
+        let mut forged = steps.clone();
+        forged[callee_index].length = Some(16);
+        assert!(check(&program, &widened, &bitvectors, &forged).is_err());
+
+        let mut unknown = obligations.clone();
+        unknown[callee_index].length = Some(2);
+        assert!(stream_rank_inventory(&unknown).is_err());
+
+        // Although the arithmetic certificate is target-independent, the whole
+        // proof is not substitutable across artifacts: native path witnesses do
+        // not prove the scalar Wasm artifact and vice versa.
+        assert!(
+            check(
+                &scalar_wasm_stream_program(),
+                &obligations,
+                &bitvectors,
+                &steps
+            )
+            .is_err()
+        );
+        assert!(check(&program, &wasm_obligations, &wasm_bitvectors, &wasm_steps).is_err());
+    }
+
+    #[test]
     fn scalar_wasm_stream_witness_tampering_is_rejected() {
         let (program, obligations, bitvectors, steps) = scalar_wasm_stream_evidence();
         let reject = |obligation: &str,
@@ -3723,9 +4072,17 @@ mod tests {
             assert!(check(&program, &obligations, &bitvectors, &forged).is_err());
         }
 
-        // The same checked rule is not evidence for a native artifact: native
-        // stream facts in this slice must remain explicitly assumed.
-        assert!(check(&native_stream_shell(), &obligations, &bitvectors, &steps).is_err());
+        // The arithmetic rank certificate is target-independent, but the Wasm
+        // path witnesses are not evidence for the scalar native artifact.
+        assert!(
+            check(
+                &scalar_native_stream_program(),
+                &obligations,
+                &bitvectors,
+                &steps
+            )
+            .is_err()
+        );
     }
 
     #[test]

@@ -187,8 +187,8 @@ def positive(tool, prover, node, work):
     assert guarantees["max_buffer"] == 0 and guarantees["representation"] is None
 
     record = json.loads(proof.read_bytes())
-    assert record["schema"] == "amber-machine-proof-v14"
-    assert record["evidence_format"] == "amber-machine-evidence-v14"
+    assert record["schema"] == "amber-machine-proof-v15"
+    assert record["evidence_format"] == "amber-machine-evidence-v15"
     assert record["bitvectors"] == []
     assert len(record["obligations"]) == 77
     steps = record["obligations"]

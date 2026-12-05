@@ -214,6 +214,18 @@ fn add(left: Term, right: Term, bits: u32) -> Answer<Term> {
     }
 }
 
+/// Span encoded by the closed vector loop-case bits. Bits 6 through 9 are the
+/// four remaining-at-least-16 comparisons; a vector backedge is wide exactly
+/// when all four are set. Scalar inventories never set those bits, so this
+/// pure case-bit function also yields their uniform span-1 rule.
+pub fn backedge_span_case_bits(case: u16) -> u8 {
+    if case & (0b1111 << 6) == (0b1111 << 6) {
+        LANES as u8
+    } else {
+        1
+    }
+}
+
 #[derive(Debug, Copy, Clone)]
 struct Case {
     mask: u16,
@@ -232,8 +244,8 @@ impl Case {
     }
 
     fn span(self) -> i8 {
-        if self.vector && (6..10).all(|bit| self.bit(bit)) {
-            LANES as i8
+        if self.vector {
+            backedge_span_case_bits(self.mask) as i8
         } else {
             1
         }
@@ -772,10 +784,12 @@ pub struct RankRecurrence {
     pub column: RankUpdate,
 }
 
-/// Explicit scalar rank certificate: measure, invariant, backedge guards,
-/// recurrence, frame, finite capacity and scalar span. Validation requires
-/// exactly the canonical certificate below and then independently checks the
-/// finite bounded arithmetic cases.
+/// Explicit target-independent rank certificate: measure, invariant,
+/// backedge guards, recurrence, frame, finite capacity and uniform span. The
+/// certificate deliberately contains no machine state, program counter,
+/// opcode or target identity. Validation requires exactly the canonical
+/// certificate for its declared span and then independently checks the finite
+/// bounded arithmetic cases.
 #[derive(Debug, Clone, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct StreamRankWitness {
@@ -789,13 +803,21 @@ pub struct StreamRankWitness {
     pub frame: Vec<Var>,
 }
 
-pub fn scalar_wasm_rank_certificate() -> StreamRankWitness {
+/// Canonical uniform-span arithmetic certificate. Spans 1 and 16 are the only
+/// span rules in the stream calculus. The current machine-checked application
+/// is the scalar span-1 inventory; the wider rule is parameterized here so the
+/// arithmetic checker is not a scalar-Wasm path witness in disguise.
+pub fn stream_rank_certificate(span: u8) -> Answer<StreamRankWitness> {
     use RankPredicate::*;
     use RankUpdate::*;
     use Var::*;
-    StreamRankWitness {
+    require(
+        matches!(span, 1 | 16),
+        "stream rank span is outside the admitted span rules",
+    )?;
+    Ok(StreamRankWitness {
         capacity: CAP as u8,
-        span: 1,
+        span,
         measure_length: InputLen,
         measure_index: Processed,
         invariant: vec![
@@ -847,20 +869,30 @@ pub fn scalar_wasm_rank_certificate() -> StreamRankWitness {
         recurrence: RankRecurrence {
             processed: AddNoWrap {
                 value: Processed,
-                amount: 1,
+                amount: span,
             },
             total: AddNoWrap {
                 value: Total,
-                amount: 1,
+                amount: span,
             },
             column: AddModulo {
                 value: Col,
                 modulus: Width,
-                amount: 1,
+                amount: span,
             },
         },
         frame: vec![InputLen, OutputLen, Width, Budget],
-    }
+    })
+}
+
+pub fn scalar_stream_rank_certificate() -> StreamRankWitness {
+    stream_rank_certificate(1).expect("span 1 is an admitted rank span rule")
+}
+
+/// Compatibility name for the original scalar-Wasm use of the same
+/// target-independent arithmetic certificate.
+pub fn scalar_wasm_rank_certificate() -> StreamRankWitness {
+    scalar_stream_rank_certificate()
 }
 
 /// Reason a stream transition remains outside the machine-checked evidence
@@ -3514,62 +3546,83 @@ fn check_path(expected: Lemma, case: Case, path: &Path) -> Answer<()> {
     }
 }
 
-/// Validate the explicit scalar stream rank certificate. The obligation is
-/// not a machine path: it is the arithmetic lemma that the scalar backedge
-/// consumes one byte, decreases `input_len - processed`, and restores the
-/// column modulo width. Validation first requires the canonical measure,
-/// invariant, guards, recurrence and frame to be stated explicitly in the
-/// evidence, then independently enumerates the finite bounded cases. The two
-/// non-finite arithmetic facts are primitive rules of this narrow calculus:
-/// strict u64 successor (`t <= b` and `t != b` imply `t + 1 <= b` without a
-/// carry) and successor modulo congruence (`c = t mod w` implies
-/// `(t + 1) mod w = (c + 1) mod w`). They are named by the certificate
-/// recurrence rather than being hidden in an unlabelled oracle.
+/// Validate the explicit target-independent stream rank certificate. The
+/// obligation is not a machine path: it is the arithmetic lemma that a uniform
+/// span backedge consumes the certificate span, decreases
+/// `input_len - processed`, and restores the column modulo width. Validation
+/// first requires the canonical measure, invariant, guards, recurrence and
+/// frame to be stated explicitly in the evidence, then independently
+/// enumerates the finite bounded cases. The artifact-specific span inventory
+/// is supplied separately from regenerated obligations; it must be exactly the
+/// one uniform span to which this certificate applies.
+///
+/// The two non-finite arithmetic facts are primitive rules of this narrow
+/// calculus: strict no-wrap u64 increment (when the applicable backedge guard
+/// leaves at least `span` remaining, `t <= b` implies `t + span <= b` without
+/// a carry) and successor modulo congruence (`c = t mod w` implies
+/// `(t + span) mod w = (c + span) mod w`). They are named by the certificate
+/// recurrence rather than being hidden in an unlabelled oracle. Termination
+/// arithmetic is kept out of the machine-transition witnesses.
 pub fn validate_stream_rank(witness: &StreamRankWitness, expected_spans: &[u8]) -> Answer<()> {
     require(
-        expected_spans == [1],
-        "scalar Wasm rank requires exactly the scalar backedge span inventory",
+        matches!(witness.span, 1 | 16),
+        "stream rank span is outside the admitted span rules",
     )?;
     require(
-        witness == &scalar_wasm_rank_certificate(),
-        "stream rank certificate differs from the canonical scalar measure, invariant, guards or recurrence",
+        expected_spans == [witness.span],
+        "stream rank requires exactly the uniform backedge span inventory named by its certificate",
+    )?;
+    require(
+        witness == &stream_rank_certificate(witness.span)?,
+        "stream rank certificate differs from the canonical measure, invariant, guards or recurrence for its span",
     )?;
 
+    let span = usize::from(witness.span);
     let mut strict_cases = 0usize;
     for input_len in 0..=CAP {
         for output_len in 0..=CAP {
             for processed in 0..=input_len.min(output_len) {
-                if processed != input_len && processed != output_len {
+                if processed + span <= input_len.min(output_len) {
                     strict_cases += 1;
                     require(
-                        processed + 1 <= input_len.min(output_len)
-                            && input_len - (processed + 1) < input_len - processed
-                            && output_len - (processed + 1) < output_len - processed,
-                        "scalar stream backedge does not decrease the bounded rank",
+                        input_len - (processed + span) < input_len - processed
+                            && output_len - (processed + span) < output_len - processed,
+                        "stream backedge does not decrease the bounded rank",
                     )?;
                 }
             }
         }
     }
+    let expected_strict_cases = match witness.span {
+        1 => 89_440,
+        16 => 40_425,
+        _ => unreachable!("admitted span rules are exhaustive"),
+    };
     require(
-        strict_cases == 89_440,
-        "wrong scalar rank finite case count",
+        strict_cases == expected_strict_cases,
+        "wrong stream rank finite case count",
     )?;
 
     let mut column_cases = 0usize;
     for width in 1..=CAP {
         for col in 0..width {
             column_cases += 1;
-            let next = if col + 1 == width { 0 } else { col + 1 };
+            // Iterate the primitive successor congruence rather than using
+            // one target-specific wrap rule. This also covers a 16-byte span
+            // when the row width is smaller than that span.
+            let mut next = col;
+            for _ in 0..span {
+                next = if next + 1 == width { 0 } else { next + 1 };
+            }
             require(
-                next < width && next == (col + 1) % width,
-                "scalar stream backedge does not preserve the column recurrence",
+                next < width && next == (col + span) % width,
+                "stream backedge does not preserve the column recurrence",
             )?;
         }
     }
     require(
         column_cases == 2_080,
-        "wrong scalar column finite case count",
+        "wrong stream column finite case count",
     )
 }
 
@@ -3714,10 +3767,11 @@ fn structural_goal_entry(
     Ok((goal, entry))
 }
 
-/// Classify a structurally existing stream fact for evidence v14. The
-/// machine-checked slices are scalar core-Wasm transitions and rank, plus
-/// scalar x86-64 native terminal and backedge transitions. Native rank and
-/// all vector facts remain explicitly assumed.
+/// Classify a structurally existing stream fact for evidence v15. The
+/// machine-checked slices are scalar core-Wasm and scalar x86-64 native
+/// transitions, plus the target-independent arithmetic rank for the scalar
+/// span-1 stream inventory. All vector facts, including vector rank, remain
+/// explicitly assumed.
 pub fn transition_evidence_kind(
     program: &Program,
     role: Role,
@@ -3726,9 +3780,7 @@ pub fn transition_evidence_kind(
 ) -> Answer<TransitionEvidenceKind> {
     let (goal, _) = structural_goal_entry(program, role, lemma, case)?;
     Ok(match goal.shape {
-        GoalShape::Rank if matches!(program, Program::Wasm(_)) => {
-            TransitionEvidenceKind::CheckedStreamRank
-        }
+        GoalShape::Rank if !vector_stream(program) => TransitionEvidenceKind::CheckedStreamRank,
         GoalShape::Rank => TransitionEvidenceKind::Assumed(
             LegacyTransitionReason::StepRankOutsideMachineCheckedSlice,
         ),
@@ -4278,6 +4330,41 @@ mod tests {
                 goal.lemma() == Lemma::StepBackedge
             );
         }
+    }
+
+    #[test]
+    fn rank_arithmetic_is_target_independent_and_span_parameterized() {
+        for span in [1, 16] {
+            let witness = stream_rank_certificate(span).unwrap();
+            validate_stream_rank(&witness, &[span]).unwrap();
+            assert_eq!(witness.span, span);
+            assert_eq!(witness.capacity, CAP as u8);
+            assert_eq!(
+                witness.recurrence.processed,
+                RankUpdate::AddNoWrap {
+                    value: Var::Processed,
+                    amount: span,
+                }
+            );
+            let mut wrong_inventory = vec![span];
+            if span == 1 {
+                wrong_inventory.push(16);
+            } else {
+                wrong_inventory.insert(0, 1);
+            }
+            assert!(validate_stream_rank(&witness, &wrong_inventory).is_err());
+        }
+
+        assert!(stream_rank_certificate(2).is_err());
+        let scalar = scalar_stream_rank_certificate();
+        assert!(validate_stream_rank(&scalar, &[16]).is_err());
+        assert!(validate_stream_rank(&scalar, &[1, 16]).is_err());
+        let mut wrong = scalar.clone();
+        wrong.recurrence.total = RankUpdate::AddNoWrap {
+            value: Var::Total,
+            amount: 2,
+        };
+        assert!(validate_stream_rank(&wrong, &[1]).is_err());
     }
 
     #[test]
