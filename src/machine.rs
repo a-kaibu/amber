@@ -381,7 +381,9 @@ enum Value {
 }
 
 fn pointer_arithmetic_limit(role: Role, len: usize) -> usize {
-    if role.is_png_zlib_split() {
+    if role.is_png_zlib3() {
+        len.max(PNG_ZLIB3_OUTPUT_BYTES)
+    } else if role.is_png_zlib_split() {
         len.max(PNG_ZLIB_SPLIT_OUTPUT_BYTES)
     } else if role.is_png_zlib2() {
         len.max(PNG_ZLIB2_OUTPUT_BYTES)
@@ -741,6 +743,7 @@ impl Diagnostic {
                     | Role::PngZlibSpan
                     | Role::PngZlib2Span
                     | Role::PngZlibSplitSpan
+                    | Role::PngZlib3Span
                     | Role::UpSpan
                     | Role::UpCommit
             )
@@ -843,6 +846,7 @@ impl Memory {
                     | Role::PngZlibSpan
                     | Role::PngZlib2Span
                     | Role::PngZlibSplitSpan
+                    | Role::PngZlib3Span
                     | Role::UpSpan,
                     true,
                     Region::Output,
@@ -863,6 +867,7 @@ impl Memory {
                     | Role::PngZlibSpan
                     | Role::PngZlib2Span
                     | Role::PngZlibSplitSpan
+                    | Role::PngZlib3Span
                     | Role::UpSpan,
                     false,
                     Region::Input,
@@ -907,6 +912,8 @@ impl Memory {
                 PNG_ZLIB_OUTPUT_BYTES
             } else if role == Role::PngZlibSplitSpan && region == Region::Output {
                 PNG_ZLIB_SPLIT_OUTPUT_BYTES
+            } else if role == Role::PngZlib3Span && region == Region::Output {
+                PNG_ZLIB3_OUTPUT_BYTES
             } else if role == Role::PngZlib2Span && region == Region::Output {
                 PNG_ZLIB2_OUTPUT_BYTES
             } else if role == Role::Zlib2Span && region == Region::Output {
@@ -1180,6 +1187,8 @@ impl Memory {
             PNG_ZLIB_OUTPUT_BYTES
         } else if role == Role::PngZlibSplitSpan {
             PNG_ZLIB_SPLIT_OUTPUT_BYTES
+        } else if role == Role::PngZlib3Span {
+            PNG_ZLIB3_OUTPUT_BYTES
         } else if role == Role::PngZlib2Span {
             PNG_ZLIB2_OUTPUT_BYTES
         } else if role == Role::Zlib2Span {
@@ -1239,7 +1248,8 @@ fn arguments(role: Role, len: usize) -> Vec<Value> {
         | Role::PngIdatSpan
         | Role::PngZlibSpan
         | Role::PngZlib2Span
-        | Role::PngZlibSplitSpan => vec![
+        | Role::PngZlibSplitSpan
+        | Role::PngZlib3Span => vec![
             Pointer(Output, 0),
             Pointer(Input, 0),
             Value::number(len as u64),
@@ -2441,6 +2451,7 @@ impl Program {
                     || code.contains_key(&Role::PngZlibSpan)
                     || code.contains_key(&Role::PngZlib2Span)
                     || code.contains_key(&Role::PngZlibSplitSpan)
+                    || code.contains_key(&Role::PngZlib3Span)
             }
             Self::Wasm(code) => {
                 code.contains_key(&Role::UpCommit)
@@ -2459,6 +2470,7 @@ impl Program {
                     || code.contains_key(&Role::PngZlibSpan)
                     || code.contains_key(&Role::PngZlib2Span)
                     || code.contains_key(&Role::PngZlibSplitSpan)
+                    || code.contains_key(&Role::PngZlib3Span)
             }
         };
         if composite { CAP } else { Stage::P0.capacity() }
@@ -2618,11 +2630,17 @@ impl Program {
                     PNG_ZLIB2_MAX_LEN,
                     "png_zlib2_span is defined only for len in 36..=44",
                 )
-            } else {
+            } else if role == Role::PngZlibSplitSpan {
                 (
                     PNG_ZLIB_SPLIT_MIN_LEN,
                     PNG_ZLIB_SPLIT_MAX_LEN,
                     "png_zlib_split_span is defined only for len in 36..=51",
+                )
+            } else {
+                (
+                    PNG_ZLIB3_MIN_LEN,
+                    PNG_ZLIB3_MAX_LEN,
+                    "png_zlib3_span is defined only for len in 47..=63",
                 )
             };
             if !(min..=max).contains(&len) {
@@ -2634,8 +2652,10 @@ impl Program {
                 PNG_ZLIB_OUTPUT_BYTES
             } else if role == Role::PngZlib2Span {
                 PNG_ZLIB2_OUTPUT_BYTES
-            } else {
+            } else if role == Role::PngZlibSplitSpan {
                 PNG_ZLIB_SPLIT_OUTPUT_BYTES
+            } else {
+                PNG_ZLIB3_OUTPUT_BYTES
             };
             for at in 0..CAP {
                 let expected = if at < output_bytes {
@@ -2643,8 +2663,10 @@ impl Program {
                         crate::bits::png_zlib_output(len - min, at)
                     } else if role == Role::PngZlib2Span {
                         crate::bits::png_zlib2_output(len - min, at)
-                    } else {
+                    } else if role == Role::PngZlibSplitSpan {
                         crate::bits::png_zlib_split_output(len - min + 1, at)
+                    } else {
+                        crate::bits::png_zlib3_output(len - min, at)
                     }
                 } else {
                     Bv::atom8(Region::Output, at)
@@ -2947,6 +2969,7 @@ impl Program {
             Role::PngZlibSpan,
             Role::PngZlib2Span,
             Role::PngZlibSplitSpan,
+            Role::PngZlib3Span,
             Role::UpCommit,
         ] {
             if has_role(role) {
@@ -2989,6 +3012,11 @@ impl Program {
                 }
                 if role == Role::PngZlibSplitSpan
                     && !(PNG_ZLIB_SPLIT_MIN_LEN..=PNG_ZLIB_SPLIT_MAX_LEN).contains(&n)
+                {
+                    continue;
+                }
+                if role == Role::PngZlib3Span
+                    && !(PNG_ZLIB3_MIN_LEN..=PNG_ZLIB3_MAX_LEN).contains(&n)
                 {
                     continue;
                 }
@@ -3300,6 +3328,20 @@ impl Program {
                 )?;
                 shape(*len, &[source, prior_output])?;
                 concrete(Role::PngZlibSplitSpan, *len, source, &[], prior_output)
+                    .map(|value| json!({"output":stored_bytes(&value.memory.output[..cap])}))
+            }
+            Input::PngZlib3 {
+                len,
+                source,
+                prior_output,
+            } => {
+                require(cap == CAP, "png zlib3 model requires the 64-byte profile")?;
+                require(
+                    (PNG_ZLIB3_MIN_LEN..=PNG_ZLIB3_MAX_LEN).contains(len),
+                    "png zlib3 total length must be in 47..=63",
+                )?;
+                shape(*len, &[source, prior_output])?;
+                concrete(Role::PngZlib3Span, *len, source, &[], prior_output)
                     .map(|value| json!({"output":stored_bytes(&value.memory.output[..cap])}))
             }
             Input::Up {
