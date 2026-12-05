@@ -22,9 +22,9 @@ cargo +1.100.0-x86_64-pc-windows-gnullvm build --release --locked
 
 ```sh
 cargo build --release --locked
-python3 tests/p0.py \
-  --tool target/release/amber-machine \
-  --prover target/release/amber-prover \
+python3 tests/p0.py \\
+  --tool target/release/amber-machine \\
+  --prover target/release/amber-prover \\
   --node "$(command -v node)" --out target/p0
 ```
 
@@ -90,9 +90,9 @@ amber-machine trust OUTPUT PUBLIC_KEY...
 P0 と同じ引数で専用テストを実行できる。
 
 ```sh
-python3 tests/p1_parts.py \
-  --tool target/release/amber-machine \
-  --prover target/release/amber-prover \
+python3 tests/p1_parts.py \\
+  --tool target/release/amber-machine \\
+  --prover target/release/amber-prover \\
   --node "$(command -v node)" --out target/p1-parts
 ```
 
@@ -111,10 +111,27 @@ P1 の配布ゲートには、状態付きストリームの `requirements`、`i
 `crc32_chunk_span(output,input,len)` は同じ `(output,input,len)` ABIで、`len` を type+data の総長 4〜64 に固定する。`input[0..4]` は PNG 風の4バイトtype、`input[4..len]` はdataであり、CRC は区切りをまたいで `type||data` 全体に進む。出力は同じ little-endian `output[0..4]`、`output[4..64]` 保存である。len 0〜3 は証明義務を持たず、モデル入力も拒否する。実装は新しい命令符号化を増やさず、4個のtypeバイト step を unroll して各stepで総長を decrement し、残り `len-4` を通常のdata loopで処理する。type文字の正当性検査、chunk長フィールドや複数chunkのparse、streaming、CRC結合・分割、完全なPNG構文は非目標である。bpp=4 Average/Paeth は上記の行スパンに限定し、ストリーム状態、完全なchunk構文、一般のフィルター連結、外部リンクも範囲外である。
 
 ```sh
-python3 tests/p3_sub.py \
+python3 tests/p3_sub.py \\
+  --tool target/release/amber-machine \\
+  --prover target/release/amber-prover \\
+  --node "$(command -v node)" --out target/p3-sub
+```
+
+## zlib final stored-block/Adler32 スライス
+
+`examples/zlib-stored.amber` は、zlib 全体や inflate ではなく、final bit を持つ1個の stored block とその Adler32 だけを対象にした bounded slice を検証する。ABI は `zlib_stored_span(output, input, len)`、パッケージ `amber-zlib-stored`、契約 `zlib.stored-final16.v1`、プロファイルは `amd64-zlib-stored-v1` / `wasm-core-zlib-stored-v1` である。`len` は 11〜27 に限定し、payload 長 `n=len-11` は 0〜16、入出力は重ならない64バイト領域とする。
+
+入力レイアウトは `[0]=0x78`、`[1]=0x01`、`[2]=0x01`、`[3]=n`、`[4]=0`、`[5]=0xff-n`、`[6]=0xff`、payload が `[7..7+n)`、Adler32 の big-endian バイトが `[7+n..11+n)` に `high(b), low(b), high(a), low(a)` の順で並ぶ。`a=1,b=0` から各 payload バイトで `a+=x; b+=a` とするが、この閉じた長さ域では `a<=4081` かつ `b<=34696` なので 32ビット wrap も Adler の mod 65521 も発生しない。証明DAGは modulo を wrapping 演算としてごまかさず、この数学的な上限の下で ordinary symbolic width-32 addition を使う。
+
+出力は `i<n` かつ11個の入力バイト等式がすべて真なら `output[i]=input[7+i]`、それ以外の `i<16` では0、`output[16]` は valid を表すちょうど0または1、`output[17..64]` は以前の出力を保存する。LEN/NLEN と checksum はループ制御に使わず、scalar の `len` だけが長さの根拠である。入力バイトや checksum による分岐はなく、両ターゲットとも等式を unsigned `<=` の両方向比較と dataflow select/cmov で左から右へ畳む。`len` 以降の入力は読まず、出力byte 0〜16以外へは書かない。実装は Adler の low/high バイトを output[0..3] に一時 spill して比較し、後続の固定16バイト出力で全経路上書きする。この transient scratch は `zext(trunc(...))` として契約DAGそのものに表れ、外部から観測できる最終出力には残らない。
+
+証拠は P3 と同じ artifact-first 監査で、復号した x86-64/core Wasm から len 11〜27 の各出力64バイト義務を再生成し、正準 nonlinear bitvector DAG を構造照合する。現行の義務数は native 3170、Wasm 3169、共有表201 entries、proof は約812KiBで32MiB上限を大きく下回る。統合試験は valid/invalid の CMF・FLG・final byte・LEN/NLEN・Adler ケースを model と実行エンジンで照合し、validation constant、len越えread、出力17へのwrite、validity分岐、bitvector表 substitution、stale/cross-target proof の負例を監査する。zlibヘッダの一般値、複数ブロック、 deflate/inflate 全体、streaming、checksumを満たさない入力の復元、実際のファイル形式は非目標である。
+
+```sh
+python3 tests/zlib_stored.py \
   --tool target/release/amber-machine \
   --prover target/release/amber-prover \
-  --node "$(command -v node)" --out target/p3-sub
+  --node "$(command -v node)" --out target/zlib-stored
 ```
 
 ## WASI Preview1 fd_write errno guard
@@ -130,9 +147,9 @@ python3 tests/p3_sub.py \
 ホスト側の前提は証拠 binding に列挙する。Preview1 のスカラー ABI、errno 結果がゼロ拡張された有効タグ 0〜76 であること、固定メモリ画像、`_start` 前に外部がメモリを変更しないこと、ホストのゲストメモリ書込みがこの呼出しの nwritten セル（オフセット8の4バイト）だけに収まること、`fd_write` がゲストへちょうど1回だけ戻り再入しないことである。`tests/wasi-runner.mjs` は Node で singleton import だけを供給し、iovec テーブルと payload の境界・重なりを検査する。制御 errno は 0〜76 に限り、errno 0 では nwritten セルだけを更新して return、1〜76 ではそのセルへ書かず trap を期待する。契約セットの release 実行器 ID は `node-wasi-stdout-errno-guard`。stdout バイトの実際の配送はこの実行器でも主張しない。統合試験は77ケースすべてを model と Node で実行し、digest 付き receipt を書いて `gate` まで通す。非ストリーム receipt は実行内容そのものではなく承認済み runner の成功記録を束ねるものであり、発行側の信頼前提はほかの release と同じである。
 
 ```sh
-python3 tests/wasi_stdout.py \
-  --tool target/release/amber-machine \
-  --prover target/release/amber-prover \
+python3 tests/wasi_stdout.py \\
+  --tool target/release/amber-machine \\
+  --prover target/release/amber-prover \\
   --node "$(command -v node)" --out target/wasi-stdout
 ```
 

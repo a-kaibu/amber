@@ -44,6 +44,12 @@ jobs:
             --tool target/release/amber-machine \
             --prover target/release/amber-prover \
             --node "$(command -v node)" --out target/p3-sub-linux
+      - name: Prove and exercise the zlib stored-block slice
+        run: |
+          python3 tests/zlib_stored.py \
+            --tool target/release/amber-machine \
+            --prover target/release/amber-prover \
+            --node "$(command -v node)" --out target/zlib-stored-linux
       - name: Prove and execute the fixed WASI stdout request
         run: |
           python3 tests/wasi_stdout.py \
@@ -58,6 +64,9 @@ jobs:
             target/p0-linux/measurements-and-status.json
             target/p0-linux/negative-results.json
             target/p0-linux/n01.*
+            target/zlib-stored-linux/artifacts
+            target/zlib-stored-linux/measurements-and-status.json
+            target/zlib-stored-linux/negative-results.json
             target/attestation
             examples/contract-set.json
             examples/corpus.json

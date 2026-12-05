@@ -394,6 +394,12 @@ pub enum Input {
         source: Vec<u8>,
         prior_output: Vec<u8>,
     },
+    #[serde(rename = "zlib_stored")]
+    ZlibStored {
+        len: usize,
+        source: Vec<u8>,
+        prior_output: Vec<u8>,
+    },
     Up {
         len: usize,
         filtered: Vec<u8>,
@@ -421,6 +427,7 @@ impl Input {
             Self::Png2 { len, .. } => (Role::Png2Span, Some(len)),
             Self::Crc32 { len, .. } => (Role::Crc32Span, Some(len)),
             Self::Crc32Chunk { len, .. } => (Role::Crc32ChunkSpan, Some(len)),
+            Self::ZlibStored { len, .. } => (Role::ZlibStoredSpan, Some(len)),
             Self::Up { len, commit, .. } => (
                 if commit { Role::UpCommit } else { Role::UpSpan },
                 Some(len),
@@ -1073,13 +1080,59 @@ fn bv_input(
             source,
             prior_output,
         }),
+        Role::ZlibStoredSpan => Ok(Input::ZlibStored {
+            len,
+            source,
+            prior_output,
+        }),
         _ => Err("unexpected nonlinear bitvector contract".into()),
     }
+}
+
+fn zlib_valid_source(len: usize, payload: impl Fn(usize) -> u8) -> Vec<u8> {
+    let n = len - ZLIB_STORED_MIN_LEN;
+    let mut source = vec![0; CAP];
+    source[..7].copy_from_slice(&[0x78, 1, 1, n as u8, 0, 0xff - n as u8, 0xff]);
+    let mut a = 1usize;
+    let mut b = 0usize;
+    for index in 0..n {
+        let byte = payload(index);
+        source[7 + index] = byte;
+        a += usize::from(byte);
+        b += a;
+    }
+    source[7 + n..11 + n].copy_from_slice(&[(b >> 8) as u8, b as u8, (a >> 8) as u8, a as u8]);
+    source
 }
 
 fn bv_counterexample(role: Role, actual: &Bv, expected: &Bv, len: usize) -> Answer<Input> {
     let atoms: BTreeSet<_> = actual.atoms().chain(expected.atoms()).collect();
     let zero = || -> [Vec<u8>; 3] { std::array::from_fn(|_| vec![0; CAP]) };
+    if role.is_zlib_stored() {
+        // Validation dependencies are conjunctive, so isolated one-hot input
+        // bytes almost never expose a validation mutation. Start with exact
+        // in-domain well-formed stored blocks (including their Adler bytes),
+        // then vary only the payload. These are ordinary model inputs: the
+        // contract deliberately specifies both valid and invalid messages.
+        let patterns: [fn(usize) -> u8; 4] = [
+            |_| 0,
+            |_| 255,
+            |index| index as u8,
+            |index| (index as u8).wrapping_mul(73).wrapping_add(41),
+        ];
+        for pattern in patterns {
+            let mut trial = zero();
+            trial[0] = zlib_valid_source(len, pattern);
+            if bv_differs(actual, expected, &trial) {
+                let [source, _, prior_output] = trial;
+                return Ok(Input::ZlibStored {
+                    len,
+                    source,
+                    prior_output,
+                });
+            }
+        }
+    }
     let inputs = zero();
     if bv_differs(actual, expected, &inputs) {
         let [source, previous, prior_output] = inputs;
@@ -1450,7 +1503,9 @@ pub fn produce_with_stream_hints(
             Claim::BvByte { actual, expected } => {
                 if actual != expected {
                     let len = obligation.length.ok_or("buffer length missing")?;
-                    if !(obligation.entry.is_png_nonlinear() || obligation.entry == Role::Png2Span)
+                    if !(obligation.entry.is_png_nonlinear()
+                        || obligation.entry == Role::Png2Span
+                        || obligation.entry.is_zlib_stored())
                     {
                         return Err("unexpected nonlinear bitvector contract".into());
                     }
@@ -2020,6 +2075,19 @@ pub fn counterexample(obligations: &[Obligation], id: &str, input: &Input) -> An
                     prior_output,
                 },
             ) if Some(*len) == condition.length && *len == PNG2_ROW_WIDTH => {
+                bv_byte_values(actual, expected, source, &[], prior_output)?
+            }
+            (
+                Role::ZlibStoredSpan,
+                Claim::BvByte { actual, expected },
+                Input::ZlibStored {
+                    len,
+                    source,
+                    prior_output,
+                },
+            ) if Some(*len) == condition.length
+                && (ZLIB_STORED_MIN_LEN..=ZLIB_STORED_MAX_LEN).contains(len) =>
+            {
                 bv_byte_values(actual, expected, source, &[], prior_output)?
             }
             (

@@ -66,6 +66,11 @@ crc32_chunk = (
     if "crc32_chunk_span" in layout
     else None
 )
+zlib_stored = (
+    C.CFUNCTYPE(None, C.c_void_p, C.c_void_p, C.c_uint64)(address + layout["zlib_stored_span"][0])
+    if "zlib_stored_span" in layout
+    else None
+)
 
 
 def guarded(n, content, end):
@@ -96,6 +101,7 @@ def run_buffer(case):
     is_sub4 = case["input"] == "sub4"
     is_crc32 = case["input"] == "crc32"
     is_crc32_chunk = case["input"] == "crc32_chunk"
+    is_zlib_stored = case["input"] == "zlib_stored"
     is_avg = case["input"] == "avg"
     is_paeth = case["input"] == "paeth"
     is_avg4 = case["input"] == "avg4"
@@ -146,6 +152,9 @@ def run_buffer(case):
             result = {}
         elif is_crc32_chunk:
             crc32_chunk(dst, src, n)
+            result = {}
+        elif is_zlib_stored:
+            zlib_stored(dst, src, n)
             result = {}
         else:
             copy(dst, src, n)

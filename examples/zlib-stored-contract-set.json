@@ -1,0 +1,25 @@
+{
+  "schema": "amber-machine-contract-set-v1",
+  "package": "amber-zlib-stored",
+  "add": "add.u64.v1",
+  "copy": "copy.bytes64.v1",
+  "copy_max": 64,
+  "startup_status": 1,
+  "test_corpus": "75b5fbd51a15588c306eef8830825f7ad1795efff5bfaf242fa832ade15dba33",
+  "targets": {
+    "x86-64-linux": {
+      "machine": "amd64-zlib-stored-v1",
+      "abi": "sysv-amd64-linux-entry-v1",
+      "loader": "elf64-fixed-rx-v1"
+    },
+    "wasm32-core": {
+      "machine": "wasm-core-zlib-stored-v1",
+      "abi": "wasm32-zlib-stored-signatures-v1",
+      "loader": "wasm-module-zlib-stored-v1"
+    }
+  },
+  "stage": "zlib_stored",
+  "zlib_stored_span": "zlib.stored-final16.v1",
+  "zlib_stored_min_len": 11,
+  "zlib_stored_max_len": 27
+}

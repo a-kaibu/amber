@@ -16,11 +16,15 @@ pub const PAETH4_SPAN: &str = "paeth4.span.v1";
 pub const PNG2_SPAN: &str = "png2.sub-paeth-width16.v1";
 pub const CRC32_SPAN: &str = "crc32.span.v1";
 pub const CRC32_CHUNK_SPAN: &str = "crc32.chunk4.span.v1";
+pub const ZLIB_STORED_SPAN: &str = "zlib.stored-final16.v1";
 pub const CRC32_OUTPUT_BYTES: usize = 4;
 pub const CRC32_CHUNK_TYPE_BYTES: usize = 4;
 pub const SUB4_BPP: usize = 4;
 pub const PNG2_ROW_WIDTH: usize = 16;
 pub const PNG2_OUTPUT_BYTES: usize = 2 * PNG2_ROW_WIDTH;
+pub const ZLIB_STORED_OUTPUT_BYTES: usize = 17;
+pub const ZLIB_STORED_MIN_LEN: usize = 11;
+pub const ZLIB_STORED_MAX_LEN: usize = 27;
 pub const UP_REQUIREMENTS: &str = "up.requirements.v1";
 pub const UP_INIT: &str = "up.init.v1";
 pub const UP_STEP: &str = "up.step.v1";
@@ -45,6 +49,8 @@ pub enum Stage {
     P2Stream,
     #[serde(rename = "p3_sub")]
     P3Sub,
+    #[serde(rename = "zlib_stored")]
+    ZlibStored,
     #[serde(rename = "wasi_stdout")]
     WasiStdout,
 }
@@ -58,6 +64,7 @@ impl Stage {
             "amber-p2-parts" => Ok(Self::P2Parts),
             "amber-p2-stream" => Ok(Self::P2Stream),
             "amber-p3-sub" => Ok(Self::P3Sub),
+            "amber-zlib-stored" => Ok(Self::ZlibStored),
             "amber-wasi-stdout" => Ok(Self::WasiStdout),
             _ => Err("unsupported package profile".into()),
         }
@@ -73,6 +80,7 @@ impl Stage {
             Self::P2Parts => "amber-p2-parts",
             Self::P2Stream => "amber-p2-stream",
             Self::P3Sub => "amber-p3-sub",
+            Self::ZlibStored => "amber-zlib-stored",
             Self::WasiStdout => "amber-wasi-stdout",
         }
     }
@@ -90,6 +98,7 @@ impl Stage {
             | Self::P2Parts
             | Self::P2Stream
             | Self::P3Sub
+            | Self::ZlibStored
             | Self::WasiStdout => COPY64,
         }
     }
@@ -97,7 +106,12 @@ impl Stage {
         match self {
             Self::P0 => 8,
             Self::WasiStdout => 0,
-            Self::P1 | Self::P1Stream | Self::P2Parts | Self::P2Stream | Self::P3Sub => CAP,
+            Self::P1
+            | Self::P1Stream
+            | Self::P2Parts
+            | Self::P2Stream
+            | Self::P3Sub
+            | Self::ZlibStored => CAP,
         }
     }
     pub fn has_sse2(self) -> bool {
@@ -126,6 +140,9 @@ impl Stage {
         roles.extend([Role::Add, Role::Copy]);
         if self.has_up() {
             roles.extend([Role::UpSpan, Role::UpCommit]);
+        }
+        if self == Self::ZlibStored {
+            roles.push(Role::ZlibStoredSpan);
         }
         if self == Self::P3Sub {
             roles.extend([
@@ -192,6 +209,7 @@ pub enum Role {
     Paeth4Span,
     Png2Span,
     Crc32ChunkSpan,
+    ZlibStoredSpan,
     UpSpan,
     UpCommit,
     UpRequirements,
@@ -216,6 +234,7 @@ impl Role {
             "png2_span" => Ok(Self::Png2Span),
             "crc32_span" => Ok(Self::Crc32Span),
             "crc32_chunk_span" => Ok(Self::Crc32ChunkSpan),
+            "zlib_stored_span" => Ok(Self::ZlibStoredSpan),
             "up_span" => Ok(Self::UpSpan),
             "up_requirements" => Ok(Self::UpRequirements),
             "up_init" => Ok(Self::UpInit),
@@ -240,6 +259,7 @@ impl Role {
             Self::Png2Span => Some(PNG2_SPAN),
             Self::Crc32Span => Some(CRC32_SPAN),
             Self::Crc32ChunkSpan => Some(CRC32_CHUNK_SPAN),
+            Self::ZlibStoredSpan => Some(ZLIB_STORED_SPAN),
             Self::UpSpan => Some(SPAN),
             Self::UpRequirements => Some(UP_REQUIREMENTS),
             Self::UpInit => Some(UP_INIT),
@@ -275,6 +295,16 @@ impl Role {
     pub fn is_crc32(self) -> bool {
         matches!(self, Self::Crc32Span | Self::Crc32ChunkSpan)
     }
+
+    pub fn is_zlib_stored(self) -> bool {
+        self == Self::ZlibStoredSpan
+    }
+
+    /// Roles whose byte arithmetic is represented in the nonlinear width-32
+    /// bitvector fragment before explicit byte truncation.
+    pub fn uses_nonlinear_bv(self) -> bool {
+        self.is_png_nonlinear() || self.is_zlib_stored()
+    }
     pub fn name(self) -> &'static str {
         match self {
             Self::Start => "start",
@@ -289,6 +319,7 @@ impl Role {
             Self::Png2Span => "png2_span",
             Self::Crc32Span => "crc32_span",
             Self::Crc32ChunkSpan => "crc32_chunk_span",
+            Self::ZlibStoredSpan => "zlib_stored_span",
             Self::UpSpan => "up_span",
             Self::UpRequirements => "up_requirements",
             Self::UpInit => "up_init",
@@ -384,6 +415,20 @@ pub fn machine_profiles(stage: Stage) -> Vec<(Target, &'static str, &'static str
                 "wasm-core-p3-sub-v9",
                 "wasm32-p3-sub-signatures-v9",
                 "wasm-module-p3-sub-v9",
+            ),
+        ],
+        Stage::ZlibStored => vec![
+            (
+                Target::Native,
+                "amd64-zlib-stored-v1",
+                "sysv-amd64-linux-entry-v1",
+                "elf64-fixed-rx-v1",
+            ),
+            (
+                Target::Wasm,
+                "wasm-core-zlib-stored-v1",
+                "wasm32-zlib-stored-signatures-v1",
+                "wasm-module-zlib-stored-v1",
             ),
         ],
         Stage::WasiStdout => vec![(

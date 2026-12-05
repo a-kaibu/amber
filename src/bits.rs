@@ -1348,6 +1348,121 @@ pub fn png2_sub_paeth_output(index: usize) -> Bv {
     OUTPUTS.get_or_init(png2_sub_paeth_outputs)[index].clone()
 }
 
+/// Width-32 equality as unsigned comparison in both directions, combined by
+/// dataflow selection rather than control flow. The shape is deliberately
+/// fixed so verifier regeneration and machine execution construct the same
+/// canonical DAG deterministically.
+fn zlib_eq32(left: &Bv, right: &Bv) -> Bv {
+    let left_le_right = Bv::ule32(left, right).expect("zlib equality operands have width 32");
+    let right_le_left = Bv::ule32(right, left).expect("zlib equality operands have width 32");
+    Bv::select32(&left_le_right, &right_le_left, &Bv::const32(0))
+        .expect("zlib equality select operands have width 32")
+}
+
+fn zlib_input32(index: usize) -> Bv {
+    Bv::atom8(Region::Input, index)
+        .zext32()
+        .expect("zlib input byte has width 8")
+}
+
+fn zlib_fold_eq(valid: &Bv, input_index: usize, expected: &Bv) -> Bv {
+    let equality = zlib_eq32(&zlib_input32(input_index), expected);
+    Bv::select32(valid, &equality, &Bv::const32(0))
+        .expect("zlib validation fold operands have width 32")
+}
+
+/// Canonical output expressions for the bounded final zlib stored-block slice.
+/// `payload_len` is `len - 11` and therefore lies in 0..=16. The mathematical
+/// Adler recurrence is evaluated with width-32 DAG addition, but its maximum
+/// values in this bounded domain are small enough that no wrap or Adler modulo
+/// step can occur: a<=1+16*255=4081 and b<=16+255*136=34696. The extracted low
+/// and high bytes intentionally use the same `zext(trunc(...))` shape as the
+/// implementations' documented transient output-byte spills; because both
+/// recurrences are below 2^16 those extractions are exactly the mathematical
+/// low and high bytes. Validation is a left-to-right dataflow fold of the
+/// eleven byte equalities, never a branch on input data.
+fn zlib_stored_outputs() -> Vec<Vec<Bv>> {
+    let mut rows = Vec::with_capacity(17);
+    for payload_len in 0..=16usize {
+        let mut a = Bv::const32(1);
+        let mut b = Bv::const32(0);
+        for index in 0..payload_len {
+            let byte = zlib_input32(7 + index);
+            a = Bv::add32(&a, &byte).expect("zlib Adler a operands have width 32");
+            b = Bv::add32(&b, &a).expect("zlib Adler b operands have width 32");
+        }
+
+        let mut valid = Bv::const32(1);
+        let scalar = |value: usize| Bv::const32(value as u32);
+        let fixed = [
+            (0usize, 0x78usize),
+            (1, 0x01),
+            (2, 0x01),
+            (3, payload_len),
+            (4, 0),
+            (5, 0xff - payload_len),
+            (6, 0xff),
+        ];
+        for (index, expected) in fixed {
+            valid = zlib_fold_eq(&valid, index, &scalar(expected));
+        }
+
+        let low = |value: &Bv| {
+            value
+                .trunc8()
+                .expect("zlib Adler value has width 32")
+                .zext32()
+                .expect("truncated zlib Adler byte has width 8")
+        };
+        let high = |value: &Bv| {
+            value
+                .shr32(8)
+                .expect("zlib Adler value has width 32")
+                .trunc8()
+                .expect("shifted zlib Adler value has width 32")
+                .zext32()
+                .expect("truncated zlib Adler high byte has width 8")
+        };
+        let checksum = [high(&b), low(&b), high(&a), low(&a)];
+        for (offset, expected) in checksum.into_iter().enumerate() {
+            valid = zlib_fold_eq(&valid, 7 + payload_len + offset, &expected);
+        }
+
+        let mut row = Vec::with_capacity(17);
+        for index in 0..16 {
+            if index < payload_len {
+                let byte = zlib_input32(7 + index);
+                row.push(
+                    Bv::select32(&valid, &byte, &Bv::const32(0))
+                        .expect("zlib payload select operands have width 32")
+                        .trunc8()
+                        .expect("zlib payload select has width 32"),
+                );
+            } else {
+                row.push(Bv::const8(0));
+            }
+        }
+        row.push(valid.trunc8().expect("zlib validity flag has width 32"));
+        rows.push(row);
+    }
+    rows
+}
+
+/// Canonical nonlinear expression for output byte `index` of the bounded
+/// final stored-block slice. Indexes 0..15 are conditional payload-or-zero,
+/// index 16 is the zero/one validity flag, and indexes 17..64 are outside the
+/// written prefix and are handled as physical output preservation atoms by the
+/// obligation generator.
+pub fn zlib_stored_output(payload_len: usize, index: usize) -> Bv {
+    assert!(
+        payload_len <= 16,
+        "zlib stored payload length outside 0..=16"
+    );
+    assert!(index < 17, "zlib stored output index outside bytes 0..16");
+    static OUTPUTS: OnceLock<Vec<Vec<Bv>>> = OnceLock::new();
+    OUTPUTS.get_or_init(zlib_stored_outputs)[payload_len][index].clone()
+}
+
 /// Structural GF(2) obligation for the PNG/IEEE reflected CRC32 of the first
 /// `len` input bytes. The polynomial is 0xEDB88320, the initial state is
 /// 0xffffffff, the final state is XORed with 0xffffffff, and the result lanes
@@ -1659,6 +1774,85 @@ mod tests {
                 Some(u64::from(left))
             );
         }
+    }
+
+    fn zlib_source(payload_len: usize, payload: &[u8], valid: bool) -> Vec<u8> {
+        let mut source = vec![0; CAP];
+        source[..7].copy_from_slice(&[
+            0x78,
+            1,
+            1,
+            payload_len as u8,
+            0,
+            0xff - payload_len as u8,
+            0xff,
+        ]);
+        source[7..7 + payload_len].copy_from_slice(payload);
+        let mut a = 1usize;
+        let mut b = 0usize;
+        for byte in payload {
+            a += usize::from(*byte);
+            b += a;
+        }
+        source[7 + payload_len..11 + payload_len].copy_from_slice(&[
+            (b >> 8) as u8,
+            b as u8,
+            (a >> 8) as u8,
+            a as u8,
+        ]);
+        if !valid {
+            source[0] ^= 1;
+        }
+        source
+    }
+
+    #[test]
+    fn zlib_stored_bitvectors_evaluate_valid_invalid_and_boundary_rows() {
+        let empty = vec![0; CAP];
+        for (payload_len, payload) in [
+            (0, vec![]),
+            (1, vec![32]),
+            (
+                16,
+                (0..16)
+                    .map(|index| (index * 37 + 19) as u8)
+                    .collect::<Vec<_>>(),
+            ),
+        ] {
+            let source = zlib_source(payload_len, &payload, true);
+            for index in 0..17 {
+                let expression = zlib_stored_output(payload_len, index);
+                let encoded = serde_json::to_vec(&expression).unwrap();
+                assert_eq!(serde_json::from_slice::<Bv>(&encoded).unwrap(), expression);
+                let expected = if index < payload_len {
+                    payload[index]
+                } else if index < 16 {
+                    0
+                } else {
+                    1
+                };
+                assert_eq!(
+                    expression.eval(&source, &empty, &empty),
+                    Some(u64::from(expected)),
+                    "payload_len {payload_len}, output {index}"
+                );
+            }
+
+            let invalid = zlib_source(payload_len, &payload, false);
+            assert_eq!(
+                zlib_stored_output(payload_len, 16).eval(&invalid, &empty, &empty),
+                Some(0)
+            );
+            for index in 0..16 {
+                assert_eq!(
+                    zlib_stored_output(payload_len, index).eval(&invalid, &empty, &empty),
+                    Some(0)
+                );
+            }
+        }
+        // The closed payload bound keeps every Adler value below 2^16, so the
+        // implementation's byte extraction is exact without any modulo node.
+        assert!(zlib_stored_output(16, 16).node_count() < 2048);
     }
 
     #[test]

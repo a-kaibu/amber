@@ -380,6 +380,14 @@ enum Value {
     Unspecified,
 }
 
+fn pointer_arithmetic_limit(role: Role, len: usize) -> usize {
+    if role.is_zlib_stored() {
+        len.max(ZLIB_STORED_OUTPUT_BYTES)
+    } else {
+        len
+    }
+}
+
 const INVALID_VALUE: &str = "instruction observes an unmodeled or unspecified machine value";
 const NONLINEAR_AND: &str =
     "bitwise AND of two input-dependent vectors is nonlinear and unsupported";
@@ -691,6 +699,7 @@ impl Diagnostic {
                     | Role::Png2Span
                     | Role::Crc32Span
                     | Role::Crc32ChunkSpan
+                    | Role::ZlibStoredSpan
                     | Role::UpSpan
                     | Role::UpCommit
             )
@@ -787,6 +796,7 @@ impl Memory {
                     | Role::Paeth4Span
                     | Role::Crc32Span
                     | Role::Crc32ChunkSpan
+                    | Role::ZlibStoredSpan
                     | Role::UpSpan,
                     true,
                     Region::Output,
@@ -801,6 +811,7 @@ impl Memory {
                     | Role::Paeth4Span
                     | Role::Crc32Span
                     | Role::Crc32ChunkSpan
+                    | Role::ZlibStoredSpan
                     | Role::UpSpan,
                     false,
                     Region::Input,
@@ -813,7 +824,8 @@ impl Memory {
                     | Role::Avg4Span
                     | Role::Paeth4Span
                     | Role::Crc32Span
-                    | Role::Crc32ChunkSpan,
+                    | Role::Crc32ChunkSpan
+                    | Role::ZlibStoredSpan,
                     false,
                     Region::Output,
                 ) => true,
@@ -833,6 +845,8 @@ impl Memory {
             // `len` as their physical prefix extent.
             let extent = if role.is_crc32() && region == Region::Output {
                 CRC32_OUTPUT_BYTES
+            } else if role.is_zlib_stored() && region == Region::Output {
+                ZLIB_STORED_OUTPUT_BYTES
             } else {
                 self.len
             };
@@ -1094,6 +1108,8 @@ impl Memory {
             CRC32_OUTPUT_BYTES
         } else if role == Role::Png2Span {
             PNG2_OUTPUT_BYTES
+        } else if role.is_zlib_stored() {
+            ZLIB_STORED_OUTPUT_BYTES
         } else {
             self.len
         };
@@ -1109,6 +1125,7 @@ impl Memory {
                 | Role::Png2Span
                 | Role::Crc32Span
                 | Role::Crc32ChunkSpan
+                | Role::ZlibStoredSpan
                 | Role::UpSpan
                 | Role::UpCommit
         ) && !self.initialized[..output_prefix].iter().all(|value| *value)
@@ -1135,7 +1152,8 @@ fn arguments(role: Role, len: usize) -> Vec<Value> {
         | Role::Sub4Span
         | Role::Png2Span
         | Role::Crc32Span
-        | Role::Crc32ChunkSpan => vec![
+        | Role::Crc32ChunkSpan
+        | Role::ZlibStoredSpan => vec![
             Pointer(Output, 0),
             Pointer(Input, 0),
             Value::number(len as u64),
@@ -1446,7 +1464,12 @@ fn native_run(
             }
             Add | Sub => {
                 regs[a] = regs[a]
-                    .arithmetic(&regs[s], matches!(op, Sub), u64::MAX, len)
+                    .arithmetic(
+                        &regs[s],
+                        matches!(op, Sub),
+                        u64::MAX,
+                        pointer_arithmetic_limit(role, len),
+                    )
                     .map_err(unsupported)?;
                 call_result[a] = false;
                 zero = regs[a].constant().ok().map(|value| value == 0);
@@ -1455,7 +1478,12 @@ fn native_run(
             Inc(reg) => {
                 let index = reg as usize;
                 regs[index] = regs[index]
-                    .arithmetic(&Value::number(1), false, u64::MAX, len)
+                    .arithmetic(
+                        &Value::number(1),
+                        false,
+                        u64::MAX,
+                        pointer_arithmetic_limit(role, len),
+                    )
                     .map_err(unsupported)?;
                 call_result[index] = false;
                 // Valid regions do not wrap. For abstract bases, the zero flag
@@ -1470,7 +1498,12 @@ fn native_run(
             Dec(reg) => {
                 let at = reg as usize;
                 regs[at] = regs[at]
-                    .arithmetic(&Value::number(1), true, u64::MAX, len)
+                    .arithmetic(
+                        &Value::number(1),
+                        true,
+                        u64::MAX,
+                        pointer_arithmetic_limit(role, len),
+                    )
                     .map_err(unsupported)?;
                 call_result[at] = false;
                 zero = regs[at].constant().ok().map(|value| value == 0);
@@ -1480,7 +1513,7 @@ fn native_run(
             }
             Load => {
                 let value = memory.load(&regs[s], 0, role, pc)?;
-                regs[a] = if role.is_png_nonlinear() {
+                regs[a] = if role.uses_nonlinear_bv() {
                     value.zero_extend_byte().map_err(unsupported)?
                 } else {
                     value
@@ -1518,8 +1551,10 @@ fn native_run(
                 base,
                 displacement,
             } => {
-                if !role.is_png_paeth() {
-                    return Err(unsupported("Paeth byte load outside paeth spans"));
+                if !(role.is_png_paeth() || role.is_zlib_stored()) {
+                    return Err(unsupported(
+                        "zero-extending byte load outside paeth/zlib spans",
+                    ));
                 }
                 let value = memory.load(&regs[base as usize], displacement.into(), role, pc)?;
                 regs[to as usize] = value.zero_extend_byte().map_err(unsupported)?;
@@ -1553,11 +1588,11 @@ fn native_run(
                 zero = None;
             }
             Shr32(reg, shift) => {
-                if !(role.is_crc32() || role.is_png_average()) {
-                    return Err(unsupported("bitwise shift outside crc32_span or avg_span"));
+                if !(role.is_crc32() || role.is_png_average() || role.is_zlib_stored()) {
+                    return Err(unsupported("bitwise shift outside crc32/avg/zlib spans"));
                 }
                 let index = reg as usize;
-                regs[index] = if role.is_png_average() {
+                regs[index] = if role.is_png_average() || role.is_zlib_stored() {
                     regs[index]
                         .bitvector_shift_right(&Value::number(shift.into()))
                         .map_err(unsupported)?
@@ -1588,9 +1623,9 @@ fn native_run(
                 zero = None;
             }
             Add32(to, from) => {
-                if !role.is_png_nonlinear() {
+                if !role.uses_nonlinear_bv() {
                     return Err(unsupported(
-                        "nonlinear 32-bit addition outside avg_span or paeth_span",
+                        "nonlinear 32-bit addition outside avg/paeth/zlib spans",
                     ));
                 }
                 let (to, from) = (to as usize, from as usize);
@@ -1614,11 +1649,20 @@ fn native_run(
                 let left = regs[left as usize].bitvector32().map_err(unsupported)?;
                 let right = regs[right as usize].bitvector32().map_err(unsupported)?;
                 cmov_above_equal = Some(Bv::ule32(&right, &left).map_err(unsupported)?);
+                zero = if left == right {
+                    Some(true)
+                } else {
+                    match (left.constant_value(), right.constant_value()) {
+                        (Some(left), Some(right)) => Some(left == right),
+                        _ => None,
+                    }
+                };
             }
             Test32(reg) => {
                 let value = regs[reg as usize].bitvector32().map_err(unsupported)?;
                 cmov_sign = Some(value.signbit32().map_err(unsupported)?);
                 cmov_nonzero = Some(value.nonzero32().map_err(unsupported)?);
+                zero = value.constant_value().map(|value| value == 0);
             }
             Cmov32(condition, to, from) => {
                 let condition = match condition {
@@ -1862,7 +1906,7 @@ fn native_run(
                         &Value::number(native::VECTOR_BYTES),
                         reg == Reg::C,
                         u64::MAX,
-                        len,
+                        pointer_arithmetic_limit(role, len),
                     )
                     .map_err(unsupported)?;
                 zero = regs[i].constant().ok().map(|value| value == 0);
@@ -1915,6 +1959,9 @@ fn wasm_run(
     if root.is_png_paeth() {
         locals.resize(11, Value::number(0));
     }
+    if root.is_zlib_stored() {
+        locals.resize(15, Value::number(0));
+    }
     for _ in 0..fuel {
         let insn = &code[pc];
         let at = insn.offset;
@@ -1950,24 +1997,29 @@ fn wasm_run(
                     .flatten();
                 let v = if let Some(value) = replicated {
                     value
-                } else if root.is_png_nonlinear()
+                } else if root.uses_nonlinear_bv()
                     && matches!(insn.op, I32Add)
                     && (matches!(lhs, Value::BitVector(_)) || matches!(rhs, Value::BitVector(_)))
                 {
                     lhs.bitvector_add32(&rhs).map_err(unsupported)?
-                } else if root.is_png_paeth()
+                } else if (root.is_png_paeth() || root.is_zlib_stored())
                     && matches!(insn.op, I32Sub)
                     && (matches!(lhs, Value::BitVector(_)) || matches!(rhs, Value::BitVector(_)))
                 {
                     lhs.bitvector_sub32(&rhs).map_err(unsupported)?
                 } else {
-                    lhs.arithmetic(&rhs, matches!(insn.op, I32Sub | I64Sub), mask, len)
-                        .map_err(unsupported)?
+                    lhs.arithmetic(
+                        &rhs,
+                        matches!(insn.op, I32Sub | I64Sub),
+                        mask,
+                        pointer_arithmetic_limit(root, len),
+                    )
+                    .map_err(unsupported)?
                 };
                 stack.push(v);
             }
             I32And | I32Xor | I32ShrU => {
-                if root.is_png_average() && matches!(insn.op, I32ShrU) {
+                if (root.is_png_average() || root.is_zlib_stored()) && matches!(insn.op, I32ShrU) {
                     let rhs = pop(&mut stack)?;
                     let lhs = pop(&mut stack)?;
                     let value = lhs.bitvector_shift_right(&rhs).map_err(unsupported)?;
@@ -1990,8 +2042,8 @@ fn wasm_run(
                 }
             }
             I32LeU => {
-                if !root.is_png_paeth() {
-                    return Err(unsupported("unsigned comparison outside paeth spans"));
+                if !(root.is_png_paeth() || root.is_zlib_stored()) {
+                    return Err(unsupported("unsigned comparison outside paeth/zlib spans"));
                 }
                 let rhs = pop(&mut stack)?;
                 let lhs = pop(&mut stack)?;
@@ -2002,8 +2054,8 @@ fn wasm_run(
                 )));
             }
             Select => {
-                if !root.is_png_paeth() {
-                    return Err(unsupported("dataflow select outside paeth spans"));
+                if !(root.is_png_paeth() || root.is_zlib_stored()) {
+                    return Err(unsupported("dataflow select outside paeth/zlib spans"));
                 }
                 let condition = pop(&mut stack)?;
                 let otherwise = pop(&mut stack)?;
@@ -2021,7 +2073,7 @@ fn wasm_run(
             Load8(disp) => {
                 let addr = pop(&mut stack)?;
                 let value = memory.load(&addr, disp, root, at)?;
-                stack.push(if root.is_png_nonlinear() {
+                stack.push(if root.uses_nonlinear_bv() {
                     value.zero_extend_byte().map_err(unsupported)?
                 } else {
                     value
@@ -2245,6 +2297,7 @@ impl Program {
                     || code.contains_key(&Role::Png2Span)
                     || code.contains_key(&Role::Crc32Span)
                     || code.contains_key(&Role::Crc32ChunkSpan)
+                    || code.contains_key(&Role::ZlibStoredSpan)
             }
             Self::Wasm(code) => {
                 code.contains_key(&Role::UpCommit)
@@ -2257,6 +2310,7 @@ impl Program {
                     || code.contains_key(&Role::Png2Span)
                     || code.contains_key(&Role::Crc32Span)
                     || code.contains_key(&Role::Crc32ChunkSpan)
+                    || code.contains_key(&Role::ZlibStoredSpan)
             }
         };
         if composite { CAP } else { Stage::P0.capacity() }
@@ -2364,6 +2418,42 @@ impl Program {
                     offset: site.offset,
                     length: Some(len),
                     claim: Claim::Callee { role: site.callee },
+                });
+            }
+            return Ok((value, result));
+        }
+        if role.is_zlib_stored() {
+            if !(ZLIB_STORED_MIN_LEN..=ZLIB_STORED_MAX_LEN).contains(&len) {
+                return Err(value.memory.fault(
+                    "length-domain",
+                    role,
+                    value.offset,
+                    "zlib_stored_span is defined only for len in 11..=27",
+                ));
+            }
+            let payload_len = len - ZLIB_STORED_MIN_LEN;
+            for at in 0..CAP {
+                let expected = if at < ZLIB_STORED_OUTPUT_BYTES {
+                    crate::bits::zlib_stored_output(payload_len, at)
+                } else {
+                    Bv::atom8(Region::Output, at)
+                };
+                let actual = value.memory.output[at].bitvector().map_err(|error| {
+                    Diagnostic::machine(
+                        Status::Unsupported,
+                        "bitvector-value",
+                        role,
+                        value.offset,
+                        len,
+                        error,
+                    )
+                })?;
+                result.push(Obligation {
+                    id: format!("{}.length-{len}.bv-byte-{at}", role.name()),
+                    entry: role,
+                    offset: value.offset,
+                    length: Some(len),
+                    claim: Claim::BvByte { actual, expected },
                 });
             }
             return Ok((value, result));
@@ -2585,6 +2675,7 @@ impl Program {
             Role::Png2Span,
             Role::Crc32Span,
             Role::Crc32ChunkSpan,
+            Role::ZlibStoredSpan,
             Role::UpCommit,
         ] {
             if has_role(role) {
@@ -2602,6 +2693,11 @@ impl Program {
                     continue;
                 }
                 if role == Role::Crc32ChunkSpan && n < CRC32_CHUNK_TYPE_BYTES {
+                    continue;
+                }
+                if role.is_zlib_stored()
+                    && !(ZLIB_STORED_MIN_LEN..=ZLIB_STORED_MAX_LEN).contains(&n)
+                {
                     continue;
                 }
                 if (role == Role::Sub4Span || role.is_png_bpp4()) && n % SUB4_BPP != 0 {
@@ -2825,6 +2921,20 @@ impl Program {
                 )?;
                 shape(*len, &[source, prior_output])?;
                 concrete(Role::Crc32ChunkSpan, *len, source, &[], prior_output)
+                    .map(|value| json!({"output":stored_bytes(&value.memory.output[..cap])}))
+            }
+            Input::ZlibStored {
+                len,
+                source,
+                prior_output,
+            } => {
+                require(cap == CAP, "zlib stored model requires the 64-byte profile")?;
+                require(
+                    (ZLIB_STORED_MIN_LEN..=ZLIB_STORED_MAX_LEN).contains(len),
+                    "zlib stored total length must be in 11..=27",
+                )?;
+                shape(*len, &[source, prior_output])?;
+                concrete(Role::ZlibStoredSpan, *len, source, &[], prior_output)
                     .map(|value| json!({"output":stored_bytes(&value.memory.output[..cap])}))
             }
             Input::Up {

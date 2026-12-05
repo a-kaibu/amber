@@ -1,0 +1,21 @@
+{
+  "schema": "amber-zlib-stored-corpus-v1",
+  "seed": 20260311,
+  "lengths": [
+    11,
+    12,
+    13,
+    26,
+    27
+  ],
+  "random_cases": 8,
+  "invalid_offsets": [
+    0,
+    1,
+    2,
+    3,
+    5,
+    "adler"
+  ],
+  "case_count": 24
+}

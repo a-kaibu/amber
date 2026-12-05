@@ -346,6 +346,265 @@ const PAETH_INSTRUCTIONS: &[(&str, &[u8], Op)] = &[
     ("add eax, r9d", b"\x44\x01\xc8", Op::Add32(Reg::A, Reg::R9)),
 ];
 
+const ZLIB_INSTRUCTIONS: &[(&str, &[u8], Op)] = &[
+    ("mov r8, rcx", &[0x49, 0x89, 0xc8], Op::Mov(Reg::R8, Reg::C)),
+    ("mov r9, rsi", &[0x49, 0x89, 0xf1], Op::Mov(Reg::R9, Reg::S)),
+    (
+        "mov r10, rdi",
+        &[0x49, 0x89, 0xfa],
+        Op::Mov(Reg::R10, Reg::D),
+    ),
+    ("mov rcx, r8", &[0x4c, 0x89, 0xc1], Op::Mov(Reg::C, Reg::R8)),
+    (
+        "mov rdi, r10",
+        &[0x4c, 0x89, 0xd7],
+        Op::Mov(Reg::D, Reg::R10),
+    ),
+    ("inc r9", &[0x49, 0xff, 0xc1], Op::Inc(Reg::R9)),
+    (
+        "movzx r10d, byte [rsi]",
+        &[0x44, 0x0f, 0xb6, 0x16],
+        Op::LoadByte {
+            to: Reg::R10,
+            base: Reg::S,
+            displacement: 0,
+        },
+    ),
+    (
+        "movzx r10d, byte [rsi+1]",
+        &[0x44, 0x0f, 0xb6, 0x56, 0x01],
+        Op::LoadByte {
+            to: Reg::R10,
+            base: Reg::S,
+            displacement: 1,
+        },
+    ),
+    (
+        "movzx r10d, byte [rsi+2]",
+        &[0x44, 0x0f, 0xb6, 0x56, 0x02],
+        Op::LoadByte {
+            to: Reg::R10,
+            base: Reg::S,
+            displacement: 2,
+        },
+    ),
+    (
+        "movzx r10d, byte [rsi+3]",
+        &[0x44, 0x0f, 0xb6, 0x56, 0x03],
+        Op::LoadByte {
+            to: Reg::R10,
+            base: Reg::S,
+            displacement: 3,
+        },
+    ),
+    (
+        "movzx r10d, byte [rsi+4]",
+        &[0x44, 0x0f, 0xb6, 0x56, 0x04],
+        Op::LoadByte {
+            to: Reg::R10,
+            base: Reg::S,
+            displacement: 4,
+        },
+    ),
+    (
+        "movzx r10d, byte [rsi+5]",
+        &[0x44, 0x0f, 0xb6, 0x56, 0x05],
+        Op::LoadByte {
+            to: Reg::R10,
+            base: Reg::S,
+            displacement: 5,
+        },
+    ),
+    (
+        "movzx r10d, byte [rsi+6]",
+        &[0x44, 0x0f, 0xb6, 0x56, 0x06],
+        Op::LoadByte {
+            to: Reg::R10,
+            base: Reg::S,
+            displacement: 6,
+        },
+    ),
+    (
+        "movzx r10d, byte [r9]",
+        &[0x45, 0x0f, 0xb6, 0x11],
+        Op::LoadByte {
+            to: Reg::R10,
+            base: Reg::R9,
+            displacement: 0,
+        },
+    ),
+    (
+        "movzx r10d, byte [r9+1]",
+        &[0x45, 0x0f, 0xb6, 0x51, 0x01],
+        Op::LoadByte {
+            to: Reg::R10,
+            base: Reg::R9,
+            displacement: 1,
+        },
+    ),
+    (
+        "movzx r10d, byte [r9+2]",
+        &[0x45, 0x0f, 0xb6, 0x51, 0x02],
+        Op::LoadByte {
+            to: Reg::R10,
+            base: Reg::R9,
+            displacement: 2,
+        },
+    ),
+    (
+        "movzx r10d, byte [r9+3]",
+        &[0x45, 0x0f, 0xb6, 0x51, 0x03],
+        Op::LoadByte {
+            to: Reg::R10,
+            base: Reg::R9,
+            displacement: 3,
+        },
+    ),
+    (
+        "movzx r10d, byte [r9+4]",
+        &[0x45, 0x0f, 0xb6, 0x51, 0x04],
+        Op::LoadByte {
+            to: Reg::R10,
+            base: Reg::R9,
+            displacement: 4,
+        },
+    ),
+    (
+        "movzx eax, byte [r9]",
+        &[0x41, 0x0f, 0xb6, 0x01],
+        Op::LoadByte {
+            to: Reg::A,
+            base: Reg::R9,
+            displacement: 0,
+        },
+    ),
+    (
+        "movzx edx, byte [rdi]",
+        &[0x0f, 0xb6, 0x17],
+        Op::LoadByte {
+            to: Reg::N,
+            base: Reg::D,
+            displacement: 0,
+        },
+    ),
+    (
+        "movzx edx, byte [rdi+1]",
+        &[0x0f, 0xb6, 0x57, 0x01],
+        Op::LoadByte {
+            to: Reg::N,
+            base: Reg::D,
+            displacement: 1,
+        },
+    ),
+    (
+        "movzx edx, byte [rdi+2]",
+        &[0x0f, 0xb6, 0x57, 0x02],
+        Op::LoadByte {
+            to: Reg::N,
+            base: Reg::D,
+            displacement: 2,
+        },
+    ),
+    (
+        "movzx edx, byte [rdi+3]",
+        &[0x0f, 0xb6, 0x57, 0x03],
+        Op::LoadByte {
+            to: Reg::N,
+            base: Reg::D,
+            displacement: 3,
+        },
+    ),
+    (
+        "mov edx, r8d",
+        &[0x44, 0x89, 0xc2],
+        Op::Mov32(Reg::N, Reg::R8),
+    ),
+    (
+        "sub edx, r8d",
+        &[0x44, 0x29, 0xc2],
+        Op::Sub32(Reg::N, Reg::R8),
+    ),
+    (
+        "sub ecx, r8d",
+        &[0x44, 0x29, 0xc1],
+        Op::Sub32(Reg::C, Reg::R8),
+    ),
+    (
+        "cmp r10d, edx",
+        &[0x41, 0x39, 0xd2],
+        Op::Cmp32(Reg::R10, Reg::N),
+    ),
+    (
+        "cmp edx, r10d",
+        &[0x44, 0x39, 0xd2],
+        Op::Cmp32(Reg::N, Reg::R10),
+    ),
+    (
+        "cmovae eax, ecx",
+        &[0x0f, 0x43, 0xc1],
+        Op::Cmov32(CmovCondition::AboveEqual, Reg::A, Reg::C),
+    ),
+    (
+        "cmovae ecx, eax",
+        &[0x0f, 0x43, 0xc8],
+        Op::Cmov32(CmovCondition::AboveEqual, Reg::C, Reg::A),
+    ),
+    ("test r11d, r11d", &[0x45, 0x85, 0xdb], Op::Test32(Reg::R11)),
+    (
+        "cmovnz r11d, ecx",
+        &[0x44, 0x0f, 0x45, 0xd9],
+        Op::Cmov32(CmovCondition::Nonzero, Reg::R11, Reg::C),
+    ),
+    (
+        "cmovnz edx, eax",
+        &[0x0f, 0x45, 0xd0],
+        Op::Cmov32(CmovCondition::Nonzero, Reg::N, Reg::A),
+    ),
+    ("add edx, eax", &[0x01, 0xc2], Op::Add32(Reg::N, Reg::A)),
+    (
+        "add r10d, edx",
+        &[0x41, 0x01, 0xd2],
+        Op::Add32(Reg::R10, Reg::N),
+    ),
+    (
+        "mov eax, r10d",
+        &[0x44, 0x89, 0xd0],
+        Op::Mov32(Reg::A, Reg::R10),
+    ),
+    ("mov eax, edx", &[0x89, 0xd0], Op::Mov32(Reg::A, Reg::N)),
+    (
+        "mov eax, r11d",
+        &[0x44, 0x89, 0xd8],
+        Op::Mov32(Reg::A, Reg::R11),
+    ),
+    (
+        "mov byte [rdi+1], al",
+        &[0x88, 0x47, 0x01],
+        Op::StoreDisp(1),
+    ),
+    (
+        "mov byte [rdi+2], al",
+        &[0x88, 0x47, 0x02],
+        Op::StoreDisp(2),
+    ),
+    (
+        "mov byte [rdi+3], al",
+        &[0x88, 0x47, 0x03],
+        Op::StoreDisp(3),
+    ),
+    (
+        "mov byte [rdi+16], al",
+        &[0x88, 0x47, 0x10],
+        Op::StoreDisp(16),
+    ),
+    (
+        "mov byte [rdi+17], al",
+        &[0x88, 0x47, 0x11],
+        Op::StoreDisp(17),
+    ),
+    ("shr eax, 8", &[0xc1, 0xe8, 0x08], Op::Shr32(Reg::A, 8)),
+];
+
 pub type Code = BTreeMap<usize, (Op, usize)>;
 
 fn target(next: usize, displacement: i64) -> Answer<usize> {
@@ -439,7 +698,7 @@ fn decode(bytes: &[u8], start: usize, end: usize, role: Role, sse2: bool) -> Ans
                 Op::Call(target(at + 5, i32::from_le_bytes([*a, *b, *c, *d]) as i64)?),
                 5,
             ),
-            [0xb8 | 0xbe | 0xbf, a, c, d, e, ..] => {
+            [0xb8 | 0xbe | 0xbf, a, c, d, e, ..] if !role.is_zlib_stored() => {
                 let reg = match b[0] {
                     0xb8 => Reg::A,
                     0xbe => Reg::S,
@@ -457,6 +716,29 @@ fn decode(bytes: &[u8], start: usize, end: usize, role: Role, sse2: bool) -> Ans
                 },
                 2,
             ),
+            [opcode @ (0xb8 | 0xb9 | 0xba), a, x, c, d, ..] if role.is_zlib_stored() => (
+                Op::Imm(
+                    match opcode {
+                        0xb8 => Reg::A,
+                        0xb9 => Reg::C,
+                        _ => Reg::N,
+                    },
+                    u32::from_le_bytes([*a, *x, *c, *d]),
+                ),
+                5,
+            ),
+            [0x41, opcode @ (0xba | 0xbb), a, x, c, d, ..] if role.is_zlib_stored() => (
+                Op::Imm(
+                    if *opcode == 0xba { Reg::R10 } else { Reg::R11 },
+                    u32::from_le_bytes([*a, *x, *c, *d]),
+                ),
+                6,
+            ),
+            _ if role.is_zlib_stored() => ZLIB_INSTRUCTIONS
+                .iter()
+                .find(|(_, prefix, _)| b.starts_with(prefix))
+                .map(|(_, prefix, op)| (op.clone(), prefix.len()))
+                .ok_or_else(|| format!("unsupported zlib instruction at file byte {at}"))?,
             _ if role.is_png_paeth() => PAETH_INSTRUCTIONS
                 .iter()
                 .find(|(_, prefix, _)| b.starts_with(prefix))
@@ -530,7 +812,31 @@ impl Encoded<'_> {
     }
 }
 
+fn zlib_imm(text: &str) -> Option<Vec<u8>> {
+    let (register, value) = text.strip_prefix("mov ")?.split_once(", ")?;
+    let value = value.parse::<u32>().ok()?;
+    let mut out = match register {
+        "eax" => vec![0xb8],
+        "ecx" => vec![0xb9],
+        "edx" => vec![0xba],
+        "r10d" => vec![0x41, 0xba],
+        "r11d" => vec![0x41, 0xbb],
+        _ => return None,
+    };
+    out.extend(value.to_le_bytes());
+    Some(out)
+}
+
 fn instruction(text: &str, role: Role, sse2: bool) -> Answer<Encoded<'_>> {
+    if role.is_zlib_stored() {
+        if let Some(bytes) = zlib_imm(text) {
+            return Ok(Encoded::Bytes(bytes));
+        }
+        if let Some((_, encoding, _)) = ZLIB_INSTRUCTIONS.iter().find(|(name, _, _)| text == *name)
+        {
+            return Ok(Encoded::Bytes(encoding.to_vec()));
+        }
+    }
     if role.is_png_paeth()
         && let Some((_, encoding, _)) = PAETH_INSTRUCTIONS.iter().find(|(name, _, _)| text == *name)
     {

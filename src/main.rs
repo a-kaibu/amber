@@ -90,6 +90,12 @@ struct Expect {
     #[serde(default)]
     crc32_chunk4_type_bytes: Option<usize>,
     #[serde(default)]
+    zlib_stored_span: Option<String>,
+    #[serde(default)]
+    zlib_stored_min_len: Option<usize>,
+    #[serde(default)]
+    zlib_stored_max_len: Option<usize>,
+    #[serde(default)]
     sub4_len_multiple: Option<usize>,
     #[serde(default)]
     avg4_len_multiple: Option<usize>,
@@ -203,7 +209,15 @@ fn expect(bytes: &[u8]) -> Answer<Expect> {
                     stream.ffi_trace.is_none()
                 }
         }
-        (None, Stage::P0 | Stage::P1 | Stage::P2Parts | Stage::P3Sub | Stage::WasiStdout) => true,
+        (
+            None,
+            Stage::P0
+            | Stage::P1
+            | Stage::P2Parts
+            | Stage::P3Sub
+            | Stage::ZlibStored
+            | Stage::WasiStdout,
+        ) => true,
         _ => false,
     };
     let is_wasi = lock.stage == Stage::WasiStdout;
@@ -255,6 +269,12 @@ fn expect(bytes: &[u8]) -> Answer<Expect> {
             && lock.avg4_len_multiple == (lock.stage == Stage::P3Sub).then_some(SUB4_BPP)
             && lock.paeth4_len_multiple == (lock.stage == Stage::P3Sub).then_some(SUB4_BPP)
             && lock.png2_len == (lock.stage == Stage::P3Sub).then_some(PNG2_ROW_WIDTH)
+            && lock.zlib_stored_span.as_deref()
+                == (lock.stage == Stage::ZlibStored).then_some(ZLIB_STORED_SPAN)
+            && lock.zlib_stored_min_len
+                == (lock.stage == Stage::ZlibStored).then_some(ZLIB_STORED_MIN_LEN)
+            && lock.zlib_stored_max_len
+                == (lock.stage == Stage::ZlibStored).then_some(ZLIB_STORED_MAX_LEN)
             && stream_valid
             && match (&lock.workspace, &lock.workspace_tests) {
                 (Some(workspace), Some(plan)) => [workspace, plan].into_iter().all(|digest| {
@@ -816,6 +836,11 @@ fn verify(
                         source: vec![0; CAP],
                         prior_output: vec![0; CAP],
                     }),
+                    Some(Role::ZlibStoredSpan) => d.length.map(|len| Input::ZlibStored {
+                        len,
+                        source: vec![0; CAP],
+                        prior_output: vec![0; CAP],
+                    }),
                     Some(role @ (Role::UpSpan | Role::UpCommit)) => d.length.map(|len| Input::Up {
                         len,
                         filtered: vec![0; CAP],
@@ -1082,6 +1107,8 @@ fn artifact_filename(stage: Stage, target: Target) -> &'static str {
         (Stage::P1Stream | Stage::P2Stream, Target::Native) => "up-stream.elf",
         (Stage::P1Stream | Stage::P2Stream, Target::Wasm) => "up-stream.wasm",
         (Stage::WasiStdout, Target::Wasm) => "wasi-stdout.wasm",
+        (Stage::ZlibStored, Target::Native) => "zlib-stored.elf",
+        (Stage::ZlibStored, Target::Wasm) => "zlib-stored.wasm",
         _ => target.filename(),
     }
 }
@@ -1101,7 +1128,7 @@ fn gate(
     require(
         matches!(
             policy.stage,
-            Stage::P0 | Stage::P1Stream | Stage::P2Stream | Stage::WasiStdout
+            Stage::P0 | Stage::P1Stream | Stage::P2Stream | Stage::ZlibStored | Stage::WasiStdout
         ),
         "release requires verified entry points and execution receipts",
     )?;

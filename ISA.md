@@ -139,6 +139,12 @@
 
 証拠 DAG は `Sub32`(7)、`Ult32`(8)、`Ule32`(9)、`Select32`(10) を追加する。比較は数値 0/1、select は nonzero condition で then を選ぶ width-32 演算であり、定数 folding、自己比較、zero/one が構造的に分かる条件の `select(c,1,0)` 正準化だけを行う。絶対差は小さい非負入力（バイトまたは2バイト和）に限定した `backward=0-forward; select(signbit(forward),backward,forward)` として表し、任意の wrapping u32 への一般化はしない。出力は input と predictor の width-32 加算を最後に trunc8 し、`i>=len` は元の output atom を保存する。
 
+### zlib stored-block の分岐なし32ビット符号化
+
+`zlib_stored_span(output,input,len)` は copy と同じ3引数 ABI を使うが、許可長は11〜27だけである。x86-64 では r8 に `len-11`、r9 に入力カーソル、r10/r11 と eax/ecx/edx を作業レジスタとして使い、入力のvalidation比較では `cmp` の unsigned above-equal 条件と `cmovae`、validity の畳込みでは `test` と `cmovnz` を使う。分岐は `len` 由来の concrete な回数だけで、入力バイトや checksum、validity の値による `jz/jnz` はない。`movzx` は入力バイトと初期化済み output scratch を32ビットへゼロ拡張し、`add` は Adler recurrence の width-32 加算、`shr eax, 8` は上位バイト抽出、store は最後に低8ビットを書く。output[0..3] は transient scratch として使われ、最終的に payload/zero で必ず上書きされる。core Wasm でも `i32.le_u` と `select` は Paeth に加えてこの entry に限定され、同じ dataflow 畳込みを行う。LEN/NLEN/checksum はデータでありループ制御ではない。`len` 以降の入力load、output byte 17以降のstore、input-dependent branch は artifact profile または region/machine-state 検査で拒否する。
+
+主な追加 x86-64 符号化は `mov r8,rcx` (`49 89 c8`)、`mov r9,rsi` (`49 89 f1`)、`mov r10,rdi` (`49 89 fa`)、`mov rcx,r8` (`4c 89 c1`)、`mov rdi,r10` (`4c 89 d7`)、`inc r9` (`49 ff c1`)、`mov` r32 imm32（eax/ecx/edx/r10d/r11d）、`movzx` byte `[rsi+0..6]`/`[r9+0..4]`/`[rdi+0..3]`、指定の 32ビット `mov/add/sub/cmp/test/cmov`、および `mov byte [rdi+1/2/3/16/17], al` である。17バイト目の符号化を復号できるのは、範囲外writeを unsupported encoding ではなく region-access 反証として正確に報告するためであり、許可を意味しない。
+
 ### CRC32 の狭い32ビット符号化
 
 これらは `crc32_span` と `crc32_chunk_span` だけで検査する。`crc32_chunk_span` でも符号化集合は同じで、固定4バイトtypeを unroll し、各typeバイト後に総長を decrement してから残りのdata loopへ進む。32ビット書込みが上位32ビットをゼロにするx86-64の通常意味を使い、xor、定数マスク、論理シフト、ゼロ/1マスクのnegによる複製だけをGF(2)線形としてモデルする。変数依存どうしのANDや一般のnegは対応外である。
