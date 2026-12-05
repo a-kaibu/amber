@@ -15,9 +15,10 @@ CORPUS = EXAMPLES / "png-zlib-corpus.json"
 SOURCE = EXAMPLES / "png-zlib.amber"
 SOURCE_LOCK = ROOT / "tests" / "png-zlib.amber.lock"
 CAP = 64
-EXPECTED_OBLIGATIONS = {"x86-64-linux": 3746, "wasm32-core": 3745}
-EXPECTED_BITVECTORS = 318
-EXPECTED_VALID_NODES = 1777
+EXPECTED_OBLIGATIONS = {"x86-64-linux": 4770, "wasm32-core": 4769}
+EXPECTED_BITVECTORS = 470
+EXPECTED_ZLIB2_VALID_NODES = 1777
+EXPECTED_SPLIT_VALID_NODES = 1812
 EXPECTED_VALID_OPCODES = [1, 2, 3, 4, 5, 6, 7, 9, 10, 11, 12]
 
 
@@ -159,6 +160,72 @@ def png2_row(rng, length, mutate=None):
     return {"input":"png_zlib2","len":length,"src":1024,"dst":2048,"source":source,"prior_output":prior}
 
 
+def pngsplit_row(rng, length, mutate=None):
+    n = length - 35
+    second_len = 3 + n
+    source = list(rng.randbytes(CAP))
+    prior = list(rng.randbytes(CAP))
+    payload = list(rng.randbytes(n))
+    stream = [0x78, 1, 1, n, 0, 0xff - n, 0xff] + payload
+    a = 1
+    b = 0
+    for byte in payload:
+        a += byte
+        b += a
+    stream += [(b >> 8) & 255, b & 255, (a >> 8) & 255, a & 255]
+    assert len(stream) == 11 + n
+    source[:4] = [0, 0, 0, 8]
+    source[4:8] = [0x49, 0x44, 0x41, 0x54]
+    source[8:16] = stream[:8]
+    source[20:24] = [0, 0, 0, second_len]
+    source[24:28] = [0x49, 0x44, 0x41, 0x54]
+    source[28:28 + second_len] = stream[8:]
+
+    def refresh_crc1():
+        crc = zlib.crc32(bytes(source[4:16])) & 0xffffffff
+        source[16:20] = list(crc.to_bytes(4, "big"))
+
+    def refresh_crc2():
+        crc = zlib.crc32(bytes(source[24:31 + n])) & 0xffffffff
+        source[31 + n:35 + n] = list(crc.to_bytes(4, "big"))
+
+    def refresh_crcs():
+        refresh_crc1()
+        refresh_crc2()
+
+    refresh_crcs()
+    if mutate is not None:
+        positions = {
+            "length1-high": 0, "length1-mid": 1, "length1-low": 3,
+            "type1-I": 4, "type1-D": 5, "type1-A": 6, "type1-T": 7,
+            "crc1-0": 16, "crc1-1": 17, "crc1-2": 18, "crc1-3": 19,
+            "length2-high": 20, "length2-mid": 21, "length2-low": 23,
+            "type2-I": 24, "type2-D": 25, "type2-A": 26, "type2-T": 27,
+            "crc2-0": 31 + n, "crc2-1": 32 + n, "crc2-2": 33 + n, "crc2-3": 34 + n,
+            "zlib-cmf": 8, "zlib-flg": 9, "stored-final": 10, "stored-len": 11,
+            "stored-len-zero": 12, "stored-nlen": 13, "stored-nlen-high": 14,
+            "payload-first": 15, "payload-second": 28,
+            "adler-0": 27 + n, "adler-1": 28 + n,
+            "adler-2": 29 + n, "adler-3": 30 + n,
+        }
+        if mutate == "length1-relation":
+            source[3] = 7
+        elif mutate == "length2-relation":
+            source[23] = n
+        elif mutate == "length-zlib-relation":
+            source[11] = (n + 1) & 255
+            source[13] = 0xff - source[11]
+        elif mutate in positions:
+            if mutate == "payload-second" and n < 2:
+                raise AssertionError("payload-second requires at least two payload bytes")
+            source[positions[mutate]] ^= 1
+        else:
+            raise AssertionError(mutate)
+        if not mutate.startswith("crc"):
+            refresh_crcs()
+    return {"input":"png_zlib_split","len":length,"src":1024,"dst":2048,"source":source,"prior_output":prior}
+
+
 def cases():
     corpus = json.loads(CORPUS.read_bytes())
     rng = random.Random(corpus["seed"])
@@ -184,6 +251,12 @@ def cases():
         rows.append(png2_row(rng, rng.randrange(36, 45)))
     for spec in corpus["invalid2_cases"]:
         rows.append(png2_row(rng, spec["len"], spec["mutation"]))
+    for length in corpus["lengths_split"]:
+        rows.append(pngsplit_row(rng, length))
+    for _ in range(corpus["random_split_cases"]):
+        rows.append(pngsplit_row(rng, rng.randrange(36, 52)))
+    for spec in corpus["invalid_split_cases"]:
+        rows.append(pngsplit_row(rng, spec["len"], spec["mutation"]))
     assert len(rows) == corpus["case_count"]
     return rows
 
@@ -193,6 +266,27 @@ def oracle(row):
         return {"value": str((int(row["a"]) + int(row["b"])) % (1 << 64))}
     if row["input"] == "copy":
         return {"output": row["source"][:row["len"]] + row["prior_output"][row["len"]:]}
+    if row["input"] == "png_zlib_split":
+        n = row["len"] - 35
+        second_len = 3 + n
+        source = row["source"]
+        crc1 = zlib.crc32(bytes(source[4:16])) & 0xffffffff
+        crc2 = zlib.crc32(bytes(source[24:31 + n])) & 0xffffffff
+        payload = [source[15]] + source[28:28 + n - 1]
+        a = 1
+        b = 0
+        for byte in payload:
+            a += byte
+            b += a
+        adler = [(b >> 8) & 255, b & 255, (a >> 8) & 255, a & 255]
+        valid = (source[:4] == [0,0,0,8] and source[4:8] == [0x49,0x44,0x41,0x54]
+            and source[16:20] == list(crc1.to_bytes(4,"big"))
+            and source[20:24] == [0,0,0,second_len] and source[24:28] == [0x49,0x44,0x41,0x54]
+            and source[31+n:35+n] == list(crc2.to_bytes(4,"big"))
+            and source[8:15] == [0x78,1,1,n,0,0xff-n,0xff]
+            and source[27+n:31+n] == adler)
+        prefix = (payload + [0] * (16-n)) if valid else [0] * 16
+        return {"output": prefix + [1 if valid else 0] + row["prior_output"][17:]}
     if row["input"] == "png_zlib2":
         n = row["len"] - 36
         stream_len = 24 + n
@@ -298,8 +392,16 @@ def positive(tool, prover, node, work):
         assert steps[-1]["obligation"] == "png_zlib_span.length-39.bv-byte-63"
         valid_step = next(row for row in steps2 if row["obligation"] == "png_zlib2_span.length-44.bv-byte-16")
         valid_dag = evidence["bitvectors"][valid_step["rule"]["bitvector"]]
-        assert valid_dag["width"] == 8 and len(valid_dag["nodes"]) == EXPECTED_VALID_NODES
+        assert valid_dag["width"] == 8 and len(valid_dag["nodes"]) == EXPECTED_ZLIB2_VALID_NODES
         assert sorted({node[0] for node in valid_dag["nodes"]}) == EXPECTED_VALID_OPCODES
+        split_steps = [row for row in evidence["obligations"] if row["entry"] == "png_zlib_split_span"]
+        assert len(split_steps) == 16 * 64
+        assert split_steps[0]["obligation"] == "png_zlib_split_span.length-36.bv-byte-0"
+        assert split_steps[-1]["obligation"] == "png_zlib_split_span.length-51.bv-byte-63"
+        split_valid_step = next(row for row in split_steps if row["obligation"] == "png_zlib_split_span.length-51.bv-byte-16")
+        split_valid_dag = evidence["bitvectors"][split_valid_step["rule"]["bitvector"]]
+        assert split_valid_dag["width"] == 8 and len(split_valid_dag["nodes"]) == EXPECTED_SPLIT_VALID_NODES
+        assert sorted({node[0] for node in split_valid_dag["nodes"]}) == EXPECTED_VALID_OPCODES
         for row, answer in zip(rows, expected, strict=True):
             case = work / "model-input.json"
             model_row = {k: v for k, v in row.items() if k not in ("src", "dst")}
@@ -506,6 +608,41 @@ def negatives(tool, prover, node, work, artifacts):
                  Path(outcome["detail"]["replay"]))
     assert replay["detail"]["model_replayed"]
     assert replay["detail"]["input"]["input"] == "png_zlib2"
+
+    # The split-chunk composition has its own role/domain and replay input. The
+    # third type-constant occurrence is the first envelope equality inside
+    # png_zlib_split_span (single, two-block, then split).
+    for suffix, artifact, before, after in [
+        ("elf", elf, bytes.fromhex("ba49000000"), bytes.fromhex("ba4a000000")),
+        ("wasm", wasm, bytes.fromhex("41c900"), bytes.fromhex("41ca00")),
+    ]:
+        mutant = work / f"n16-split-type.{suffix}"
+        change_nth(artifact, mutant, before, after, 2)
+        outcome = verify(mutant, artifact, "refuted", f"N16-split-type-{suffix}")
+        assert outcome["diagnostic"]["entry"] == "png_zlib_split_span"
+        assert outcome["diagnostic"]["obligation"].startswith("png_zlib_split_span.length-")
+        replay = cli(tool, "replay", mutant, sidecar(artifact, ".layout.json"), LOCK,
+                     Path(outcome["detail"]["replay"]))
+        assert replay["detail"]["model_replayed"]
+        assert replay["detail"]["input"]["input"] == "png_zlib_split"
+
+    # The split zlib CMF equality is the third occurrence of that immediate.
+    split_cmf = work / "n17-split-zlib-cmf.wasm"
+    change_nth(wasm, split_cmf, bytes.fromhex("41f800"), bytes.fromhex("41f900"), 2)
+    outcome = verify(split_cmf, wasm, "refuted", "N17-split-zlib-cmf-wasm")
+    assert outcome["diagnostic"]["entry"] == "png_zlib_split_span"
+    replay = cli(tool, "replay", split_cmf, sidecar(wasm, ".layout.json"), LOCK,
+                 Path(outcome["detail"]["replay"]))
+    assert replay["detail"]["model_replayed"]
+    assert replay["detail"]["input"]["input"] == "png_zlib_split"
+
+    # The exact local declaration is part of the validated module shape. A body
+    # that uses locals while declaring none must not be type-checked against a
+    # logically assumed local frame that the bytes do not declare.
+    missing_locals = work / "n18-split-missing-locals.wasm"
+    change_first(wasm, missing_locals, bytes.fromhex("010c7f200241236b"), bytes.fromhex("01007f200241236b"))
+    outcome = verify(missing_locals, wasm, "unsupported", "N18-split-missing-locals")
+    assert "locals" in outcome["diagnostic"]["message"]
 
     # Artifact-first audit rejects substitution inside the shared nonlinear bitvector table.
     proof = sidecar(elf, ".proof.json")

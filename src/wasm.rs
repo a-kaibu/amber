@@ -79,8 +79,8 @@ fn profile(stage: Stage) -> ModuleProfile {
         ),
         Stage::PngZlib => core(
             TYPES,
-            b"\x04\x00\x01\x01\x01",
-            b"\x05\x03add\x00\x00\x04copy\x00\x01\x06memory\x02\x00\x0dpng_zlib_span\x00\x02\x0epng_zlib2_span\x00\x03",
+            b"\x05\x00\x01\x01\x01\x01",
+            b"\x06\x03add\x00\x00\x04copy\x00\x01\x06memory\x02\x00\x0dpng_zlib_span\x00\x02\x0epng_zlib2_span\x00\x03\x13png_zlib_split_span\x00\x04",
         ),
         Stage::P1Stream | Stage::P2Stream => core(
             b"\x07\
@@ -552,7 +552,8 @@ fn local_declarations(role: Role) -> &'static [u8] {
         | Role::Zlib2Span
         | Role::PngIdatSpan
         | Role::PngZlibSpan
-        | Role::PngZlib2Span => b"\x01\x0c\x7f",
+        | Role::PngZlib2Span
+        | Role::PngZlibSplitSpan => b"\x01\x0c\x7f",
         _ => b"\x00",
     }
 }

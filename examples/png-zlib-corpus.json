@@ -1,5 +1,5 @@
 {
-  "schema": "amber-png-zlib-corpus-v2",
+  "schema": "amber-png-zlib-corpus-v3",
   "seed": 20260312,
   "lengths": [
     23,
@@ -107,7 +107,7 @@
       "mutation": "length-zlib-relation"
     }
   ],
-  "case_count": 95,
+  "case_count": 133,
   "lengths2": [
     36,
     37,
@@ -243,6 +243,99 @@
     },
     {
       "len": 44,
+      "mutation": "length-zlib-relation"
+    }
+  ],
+  "lengths_split": [
+    36,
+    37,
+    38,
+    39,
+    40,
+    41,
+    42,
+    43,
+    44,
+    45,
+    46,
+    47,
+    48,
+    49,
+    50,
+    51
+  ],
+  "random_split_cases": 4,
+  "invalid_split_cases": [
+    {
+      "len": 36,
+      "mutation": "length1-high"
+    },
+    {
+      "len": 37,
+      "mutation": "length1-relation"
+    },
+    {
+      "len": 36,
+      "mutation": "type1-I"
+    },
+    {
+      "len": 36,
+      "mutation": "crc1-0"
+    },
+    {
+      "len": 36,
+      "mutation": "length2-low"
+    },
+    {
+      "len": 37,
+      "mutation": "length2-relation"
+    },
+    {
+      "len": 36,
+      "mutation": "type2-T"
+    },
+    {
+      "len": 51,
+      "mutation": "crc2-3"
+    },
+    {
+      "len": 36,
+      "mutation": "zlib-cmf"
+    },
+    {
+      "len": 37,
+      "mutation": "zlib-flg"
+    },
+    {
+      "len": 38,
+      "mutation": "stored-final"
+    },
+    {
+      "len": 39,
+      "mutation": "stored-len"
+    },
+    {
+      "len": 40,
+      "mutation": "stored-nlen"
+    },
+    {
+      "len": 36,
+      "mutation": "adler-0"
+    },
+    {
+      "len": 51,
+      "mutation": "adler-3"
+    },
+    {
+      "len": 36,
+      "mutation": "payload-first"
+    },
+    {
+      "len": 37,
+      "mutation": "payload-second"
+    },
+    {
+      "len": 38,
       "mutation": "length-zlib-relation"
     }
   ]

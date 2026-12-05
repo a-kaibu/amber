@@ -157,6 +157,8 @@
 
 `png_zlib2_span(output,input,len)` も同じ ABI と DAG alphabetを使い、長さ36〜44だけを許可する。outer envelope の stream length は `len-12` で、その値から two-block zlib overhead 24を引いた `n=len-36` がfinal payload長である。zlib入力cursorは envelope処理後に8バイト進め、non-final stored header `00 08 00 f7 ff`、固定8バイトpayload、final stored header `01 n 00 ff-n ff`、final payload、Adler32をこの順に検査する。Adler recurrenceは最初の8バイトを固定回数で処理し、5バイトのfinal headerをまたいでからfinal payloadだけ scalar loopを回す。loop counterは入力長だけに依存し、validationやchecksumには依存しない。payload copyは最初の8バイトとfinal payloadを出力byte0以降へ連結し、残りを0埋めする。validityは outer envelope、両 block header、LEN/NLEN、Adler32 byte equalityを同じ左から右 fold へ通す canonical nested select で、len以降の入力load、output byte17以降のstore、validation依存branchは拒否する。
 
+`png_zlib_split_span(output,input,len)` も同じ ABI と DAG alphabetを使い、長さ36〜51だけを許可する。非圧縮payload長は `n=len-35` の1〜16で、1つの final stored-block zlib stream を exactly 2つの IDAT chunk に分ける。first chunk は固定長8で stream byte0〜7（headerとpayload byte0）を持ち、second chunk は長さ `3+n` で stream byte8以降（残りpayloadとAdler32）を持つ。両chunkについて length/type/CRC32 equality を左から右へ畳み、first envelope、second envelope、zlib header、Adler32の順に同じ validity へ通す。CRC recurrenceは first chunkでは固定12バイト、second chunkでは `7+n` バイトである。Adler recurrenceは input15の payload byte0を処理してから、chunk boundaryをまたいで input28以降の残り `n-1` バイトを scalar loopで処理する。loop counterは入力長だけに依存し、validationやchecksumには依存しない。payload copyも同じ境界をまたいで連結し、残りを0埋めする。len以降の入力load、output byte17以降のstore、validation依存branchは拒否する。
+
 ### CRC32 の狭い32ビット符号化
 
 これらは `crc32_span` と `crc32_chunk_span` だけで検査する。`crc32_chunk_span` でも符号化集合は同じで、固定4バイトtypeを unroll し、各typeバイト後に総長を decrement してから残りのdata loopへ進む。32ビット書込みが上位32ビットをゼロにするx86-64の通常意味を使い、xor、定数マスク、論理シフト、ゼロ/1マスクのnegによる複製だけをGF(2)線形としてモデルする。変数依存どうしのANDや一般のnegは対応外である。

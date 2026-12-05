@@ -880,7 +880,8 @@ impl Memory {
                     | Role::Zlib2Span
                     | Role::PngIdatSpan
                     | Role::PngZlibSpan
-                    | Role::PngZlib2Span,
+                    | Role::PngZlib2Span
+                    | Role::PngZlibSplitSpan,
                     false,
                     Region::Output,
                 ) => true,
@@ -2643,7 +2644,7 @@ impl Program {
                     } else if role == Role::PngZlib2Span {
                         crate::bits::png_zlib2_output(len - min, at)
                     } else {
-                        crate::bits::png_zlib_split_output(len - min, at)
+                        crate::bits::png_zlib_split_output(len - min + 1, at)
                     }
                 } else {
                     Bv::atom8(Region::Output, at)

@@ -532,15 +532,15 @@ pub fn machine_profiles(stage: Stage) -> Vec<(Target, &'static str, &'static str
         Stage::PngZlib => vec![
             (
                 Target::Native,
-                "amd64-png-zlib-v2",
+                "amd64-png-zlib-v3",
                 "sysv-amd64-linux-entry-v1",
                 "elf64-fixed-rx-v1",
             ),
             (
                 Target::Wasm,
-                "wasm-core-png-zlib-v2",
-                "wasm32-png-zlib-signatures-v2",
-                "wasm-module-png-zlib-v2",
+                "wasm-core-png-zlib-v3",
+                "wasm32-png-zlib-signatures-v3",
+                "wasm-module-png-zlib-v3",
             ),
         ],
         Stage::WasiStdout => vec![(

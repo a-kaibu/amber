@@ -43,8 +43,8 @@ python3 tests/attestation.py --tool "$D/amber-machine" --prover "$D/amber-prover
 | zlib stored wasm32-core | `f2d2c65c59af10aed33620ceac764c747e9d68cf00df5af5d4ae8cbdf4bb2504` | `component` | 3745 | 42 ケース一致（model/Node） | — | 監査済み |
 | PNG IDAT x86-64-linux | `10bbc2b64b0ecc5015358d049f2d512a562d6399d242f6a6d436aa233208e1cf` | `component` | 3170 | 42 ケース一致（model、Linux実行は未実施） | — | 監査済み |
 | PNG IDAT wasm32-core | `5d7079ec6b08a6ca87ed89bdcd8663760add44b16ac5624c2d56a44419e80cae` | `component` | 3169 | 42 ケース一致（model/Node） | — | 監査済み |
-| PNG IDAT+zlib stored x86-64-linux | `30c0f165fb05b5095e46e92f8e7726fce52d0545b469cc1bb8684f2ed7dba5a8` | `component` | 3746 | 95 ケース一致（model、Linux実行は未実施） | — | 監査済み |
-| PNG IDAT+zlib stored wasm32-core | `7c085a8c9283b47285208c83d3f3c19edcca86f82f8f736864e7d04283e5efe3` | `component` | 3745 | 95 ケース一致（model/Node） | — | 監査済み |
+| PNG IDAT+zlib stored x86-64-linux | `f1fffde3c8f110ce48bbbe63ecfac8455c9ac233aca214cb2fc163b3f4e533e1` | `component` | 4770 | 133 ケース一致（model、Linux実行は未実施） | — | 監査済み |
+| PNG IDAT+zlib stored wasm32-core | `56ca39ed314c524eadd9fcc81e663e7257c6c1f3249ce1c807fdf669a7d668c5` | `component` | 4769 | 133 ケース一致（model/Node） | — | 監査済み |
 | WASI errno guard wasm32-core | `bc83c56dfae0a71ca1e8fdedf248edf551115156cb88655ff6ba48bd74ee52b0` | `whole_program` | 77 | 77 errno ケース一致 | — | 成功 |
 | P2 libamber_up.so | `b4b33597562d0a8b5ee946ac1f8495c6c44156008ea550fda89a2266f5c09c62` | `component` | 9683 | 監査済み | C++・Go・Python と guard page 付きネイティブ実行器 | 成功 |
 | P2 libamber_up.a | `43b4d914091dfb5a1622a6ca0fab824fdd573a72cf8c6623e2e3a881fd8f824e` | `component` | 9683 | 監査済み | 静的ホストにリンク | 成功 |
