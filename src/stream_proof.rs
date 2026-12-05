@@ -4979,7 +4979,7 @@ fn structural_goal_entry(
     Ok((goal, entry))
 }
 
-/// Classify a structurally existing stream fact for evidence v16. The
+/// Classify a structurally existing stream fact for evidence v17. The
 /// machine-checked slices are scalar core-Wasm and scalar x86-64 native
 /// transitions, plus the target-independent arithmetic rank for the scalar
 /// span-1 stream inventory. All vector facts, including vector rank, remain
