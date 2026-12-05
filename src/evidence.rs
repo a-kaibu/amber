@@ -9,7 +9,7 @@ use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
 
 /// Version of the machine-checkable evidence representation. This is distinct
 /// from the outer proof-document schema, which also binds the artifact and model.
-pub const EVIDENCE_FORMAT: &str = "amber-machine-evidence-v15";
+pub const EVIDENCE_FORMAT: &str = "amber-machine-evidence-v16";
 /// Versioned external-prover request shape. Requests were unversioned inline
 /// obligation arrays before evidence v9. Schema v1 introduced the compact
 /// table encoding; schema v2 adds explicit WASI errno-case claims. Schema v3
@@ -18,7 +18,9 @@ pub const EVIDENCE_FORMAT: &str = "amber-machine-evidence-v15";
 /// v5 adds the corresponding untrusted scalar-native transition witness hints.
 /// Schema v6 keeps that wire shape but requires rank generation to use the
 /// structural scalar span inventory rather than the presence of Wasm hints.
-pub const PROVER_REQUEST_SCHEMA: &str = "amber-machine-prover-request-v6";
+/// Schema v7 carries the explicit scalar native up_commit composition witness
+/// inline in otherwise unchanged untrusted native transition hints.
+pub const PROVER_REQUEST_SCHEMA: &str = "amber-machine-prover-request-v7";
 const CALLEE_WITNESS_DOMAIN: &[u8] = b"amber-callee-contract-v1\0";
 
 /// Compact commitment to the contiguous block of callee-contract obligations
@@ -305,7 +307,7 @@ pub struct ProverRequest {
     pub obligations: Vec<CompactObligation>,
     /// Untrusted generation hints, canonicalized in obligation order. They are
     /// not part of the trusted claim expansion and are never sufficient as
-    /// evidence; a v15 checked transition must be independently validated.
+    /// evidence; a v16 checked transition must be independently validated.
     pub stream_witnesses: Vec<crate::stream_proof::WasmTransitionHint>,
     /// Native hints are likewise untrusted generation input. They are kept in
     /// target-specific canonical order and never expand the trusted claims.
@@ -1983,6 +1985,7 @@ fn bit_byte_values(
 mod tests {
     use super::*;
     use serde_json::json;
+    use std::collections::BTreeMap;
 
     fn empty_program() -> Program {
         Program::Wasm(Default::default())
@@ -2119,6 +2122,15 @@ mod tests {
             .flat_map(|step| step.registers.iter_mut())
             .find(|write| write.register == register)
             .expect("scalar native backedge writes the requested call argument")
+    }
+
+    fn native_composition_mut<'a>(
+        witness: &'a mut crate::stream_proof::NativeTransitionWitness,
+    ) -> &'a mut crate::stream_proof::NativeCommitCompositionWitness {
+        native_call_step_mut(witness)
+            .callee
+            .as_mut()
+            .expect("scalar native backedge call carries inline composition evidence")
     }
 
     fn checked_witness_mut<'a>(
@@ -3767,6 +3779,214 @@ mod tests {
         wrong_obligations[callee_index].offset += 1;
         forged[callee_index].offset += 1;
         assert!(check(&program, &wrong_obligations, &bitvectors, &forged).is_err());
+    }
+
+    #[test]
+    fn scalar_native_commit_composition_witness_tampering_is_rejected() {
+        let (program, obligations, bitvectors, steps) = scalar_native_stream_evidence();
+        let backedge = "up_step.StepBackedge.0";
+        let reject = |mutate: fn(&mut crate::stream_proof::NativeTransitionWitness), name: &str| {
+            let mut forged = steps.clone();
+            mutate(checked_native_witness_mut(&mut forged, backedge));
+            let error = check(&program, &obligations, &bitvectors, &forged)
+                .err()
+                .unwrap_or_else(|| panic!("composition mutation unexpectedly accepted: {name}"));
+            assert!(
+                error.contains("wrong up_commit composition evidence"),
+                "{name}: {error}"
+            );
+        };
+
+        reject(
+            |witness| native_call_step_mut(witness).callee = None,
+            "composition removal",
+        );
+        reject(
+            |witness| {
+                native_composition_mut(witness).writes.pop();
+            },
+            "missing previous-row write",
+        );
+        reject(
+            |witness| native_composition_mut(witness).writes.reverse(),
+            "write order",
+        );
+        reject(
+            |witness| {
+                native_composition_mut(witness).writes[0].address = crate::stream_proof::Term::Ptr(
+                    crate::stream_proof::Address::Input,
+                    0,
+                    Some(crate::stream_proof::Var::Processed),
+                );
+            },
+            "output-write footprint",
+        );
+        reject(
+            |witness| {
+                native_composition_mut(witness).writes[0].value = crate::stream_proof::Term::N(0);
+            },
+            "restored-byte relation",
+        );
+        reject(
+            |witness| native_composition_mut(witness).nested_calls.reverse(),
+            "nested callee order",
+        );
+        reject(
+            |witness| native_composition_mut(witness).nested_calls[0].return_offset += 1,
+            "nested return offset",
+        );
+        reject(
+            |witness| native_composition_mut(witness).stack.caller_sp = 0,
+            "ABI frame",
+        );
+        reject(
+            |witness| native_composition_mut(witness).stack.max_private_bytes = 24,
+            "private frame footprint",
+        );
+        reject(
+            |witness| native_composition_mut(witness).stack.final_private_bytes = 8,
+            "stack balance",
+        );
+        reject(
+            |witness| {
+                native_composition_mut(witness).callee_saved[0].value =
+                    crate::stream_proof::Term::N(0);
+            },
+            "callee-saved closure",
+        );
+    }
+
+    #[test]
+    fn scalar_native_commit_chain_artifact_mutations_are_rejected() {
+        let (program, obligations, bitvectors, steps) = scalar_native_stream_evidence();
+        let Program::Native(entries) = &program else {
+            panic!("scalar native stream artifact")
+        };
+        let reject = |mutate: fn(&mut BTreeMap<Role, crate::native::Code>), expected: &str| {
+            let mut wrong_entries = entries.clone();
+            mutate(&mut wrong_entries);
+            let error = check(
+                &Program::Native(wrong_entries),
+                &obligations,
+                &bitvectors,
+                &steps,
+            )
+            .err()
+            .unwrap_or_else(|| panic!("artifact mutation unexpectedly accepted: {expected}"));
+            assert!(error.contains(expected), "{expected}: {error}");
+        };
+
+        // ABI/contract instantiation: the scalar span register must be exactly one.
+        reject(
+            |entries| {
+                for instruction in entries.get_mut(&Role::UpStep).unwrap().values_mut() {
+                    if matches!(instruction.0, crate::native::Op::Stream("mov ecx, 1")) {
+                        instruction.0 = crate::native::Op::Stream("mov ecx, 16");
+                    }
+                }
+            },
+            "mov ecx, 16",
+        );
+
+        reject(
+            |entries| {
+                let code = entries.get_mut(&Role::UpSpan).unwrap();
+                let (at, next) = code
+                    .iter()
+                    .find_map(|(&at, (op, next))| {
+                        matches!(op, crate::native::Op::Inc(crate::native::Reg::S))
+                            .then_some((at, *next))
+                    })
+                    .unwrap();
+                code.remove(&at);
+                code.insert(at, (crate::native::Op::Jump(true, at + 2), at + 2));
+                code.insert(at + 2, (crate::native::Op::Nop, next));
+            },
+            "branch uses unspecified flags",
+        );
+
+        // Footprint: removing up_span's only data store leaves fewer than the
+        // exact two ordered writes rather than silently inheriting a contract.
+        reject(
+            |entries| {
+                let store = entries[&Role::UpSpan]
+                    .iter()
+                    .find_map(|(&at, (op, _))| matches!(op, crate::native::Op::Store).then_some(at))
+                    .unwrap();
+                entries
+                    .get_mut(&Role::UpSpan)
+                    .unwrap()
+                    .get_mut(&store)
+                    .unwrap()
+                    .0 = crate::native::Op::Load;
+            },
+            "initialized byte footprint",
+        );
+
+        // Nested ordering: a copy-first chain is not the admitted composition.
+        reject(
+            |entries| {
+                let calls: Vec<_> = entries[&Role::UpCommit]
+                    .iter()
+                    .filter_map(|(&at, (op, _))| {
+                        matches!(op, crate::native::Op::Call(_)).then_some(at)
+                    })
+                    .collect();
+                assert_eq!(calls.len(), 2);
+                let targets: Vec<_> = calls
+                    .iter()
+                    .map(|at| match entries[&Role::UpCommit][at].0 {
+                        crate::native::Op::Call(target) => target,
+                        _ => unreachable!(),
+                    })
+                    .collect();
+                for (at, target) in calls.iter().zip(targets.iter().rev()) {
+                    entries
+                        .get_mut(&Role::UpCommit)
+                        .unwrap()
+                        .get_mut(at)
+                        .unwrap()
+                        .0 = crate::native::Op::Call(*target);
+                }
+            },
+            "exact ordered callee",
+        );
+
+        // Frame balance: replacing the final restore pop with another push is
+        // not erased by the outer callee-saved register rule.
+        reject(
+            |entries| {
+                let pop = entries[&Role::UpCommit]
+                    .iter()
+                    .filter_map(|(&at, (op, _))| {
+                        matches!(op, crate::native::Op::Pop(crate::native::Reg::S)).then_some(at)
+                    })
+                    .last()
+                    .unwrap();
+                entries
+                    .get_mut(&Role::UpCommit)
+                    .unwrap()
+                    .get_mut(&pop)
+                    .unwrap()
+                    .0 = crate::native::Op::Push(crate::native::Reg::S);
+            },
+            "modified or unbalanced stack",
+        );
+
+        // Callee-saved closure is an explicit property of the admitted nested
+        // instruction alphabet, not an accidental consequence of this fixture.
+        reject(
+            |entries| {
+                let first = *entries[&Role::UpCommit].first_key_value().unwrap().0;
+                entries
+                    .get_mut(&Role::UpCommit)
+                    .unwrap()
+                    .get_mut(&first)
+                    .unwrap()
+                    .0 = crate::native::Op::Stream("push rbx");
+            },
+            "composition alphabet",
+        );
     }
 
     #[test]

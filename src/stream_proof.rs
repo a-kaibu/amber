@@ -177,6 +177,13 @@ pub enum Term {
     Counts,
     Reply(u8),
     Remaining(Var),
+    /// Wrapping byte addition `(input[input_index] + previous[previous_index]) mod 256`.
+    /// The two indexes are separate stream variables because the native stream
+    /// backedge instantiates them as `processed` and `col`, respectively.
+    ByteSum {
+        input_index: Var,
+        previous_index: Var,
+    },
 }
 use Address::{Input, Output, Workspace};
 use Term::{N, Plus, Ptr, V};
@@ -629,6 +636,11 @@ pub struct NativeStepWitness {
     pub memory: Option<NativeMemoryWitness>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub frame: Option<NativeFrameWitness>,
+    /// Exact nested composition evidence present only on the scalar native
+    /// up_commit call step. It is checked against the decoded callee artifacts;
+    /// it is never a prover-supplied substitute for replaying them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub callee: Option<NativeCommitCompositionWitness>,
 }
 
 #[derive(Debug, Copy, Clone, Eq, PartialEq, Serialize, Deserialize)]
@@ -647,6 +659,58 @@ pub struct NativeFrameSlotWitness {
 pub struct NativeFrameShapeWitness {
     pub sp: i32,
     pub slots: Vec<NativeFrameSlotWitness>,
+}
+
+/// One byte write in the data memory footprint of the exact scalar
+/// `up_commit` composition. `role` identifies which nested callee performed
+/// the write; `address` and `value` are stream terms rather than witness-only
+/// numeric locations, so the output/input/workspace substitution is explicit.
+#[derive(Debug, Copy, Clone, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct NativeDataWriteWitness {
+    pub role: Role,
+    pub address: Term,
+    pub value: Term,
+}
+
+/// One direct nested call performed by `up_commit`. `return_offset` is the
+/// byte offset in `up_commit` at which execution must resume; validation
+/// derives it from the decoded call instruction rather than trusting this field.
+#[derive(Debug, Copy, Clone, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct NativeNestedCallWitness {
+    pub role: Role,
+    pub call_offset: usize,
+    pub entry_offset: usize,
+    pub return_offset: usize,
+}
+
+/// Stack facts of the exact scalar `up_commit` execution. `caller_sp` is the
+/// up_step frame pointer relative to the up_step entry at the outer call.
+/// Private bytes are measured below the `up_commit` entry stack pointer and
+/// exclude the return address at that entry. A complete composition always
+/// has zero final private bytes; the field is explicit so balance is evidence.
+#[derive(Debug, Copy, Clone, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct NativeCommitStackWitness {
+    pub caller_sp: i32,
+    pub max_private_bytes: u8,
+    pub final_private_bytes: u8,
+}
+
+/// Narrow machine-checked composition certificate for the exact length-1
+/// scalar native `up_commit`/`up_span`/`copy` chain. Presence of this value
+/// means the independent checker replayed the nested chain and found exactly
+/// the ordered writes and nested calls enumerated here, with a balanced
+/// private stack and no instruction capable of writing a callee-saved register.
+#[derive(Debug, Clone, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct NativeCommitCompositionWitness {
+    pub entry_offset: usize,
+    pub writes: Vec<NativeDataWriteWitness>,
+    pub nested_calls: Vec<NativeNestedCallWitness>,
+    pub stack: NativeCommitStackWitness,
+    pub callee_saved: Vec<NativeRegisterValueWitness>,
 }
 
 /// Terminal observation for a scalar native stream path. A return includes
@@ -983,9 +1047,11 @@ impl Effect {
                     ],
             "up_commit call lacks a proven input, output, budget or previous-row span",
         )?;
-        // The independently proved callee writes exactly output[k] and previous[col],
-        // initializing output[k] with their shared restored byte. No stream field
-        // overlaps the row array. The checker compares the event at each loop edge.
+        // This shared predicate establishes only the exact scalar call-site
+        // arguments and uniqueness of the event. Scalar native evidence goes
+        // further: its small-step checker inline-expands the decoded length-1
+        // up_commit/up_span/copy chain and independently exposes the two data
+        // writes, nested ordering, stack balance and callee-saved closure.
         self.call = Some(pc);
         Ok(())
     }
@@ -2454,16 +2520,6 @@ fn native_pc(offsets: &[usize], offset: usize) -> Answer<usize> {
     })
 }
 
-/// Independently decoded byte offset of the sole permitted stream callee.
-/// A call rule receives this as context rather than trusting the caller's
-/// relocation or a witness field to identify `up_commit`.
-fn native_up_commit_entry(entries: &BTreeMap<Role, native::Code>) -> Option<usize> {
-    entries
-        .get(&Role::UpCommit)
-        .and_then(|code| code.first_key_value())
-        .map(|(&offset, _)| offset)
-}
-
 fn canonical_native_writes(effect: &Effect) -> Vec<NativeWriteWitness> {
     effect
         .writes
@@ -2569,6 +2625,434 @@ fn validate_native_frame_shape(shape: &NativeFrameShapeWitness) -> Answer<()> {
     )
 }
 
+#[derive(Debug, Copy, Clone)]
+struct NativeCommitEntries<'a> {
+    up_commit: &'a native::Code,
+    up_span: &'a native::Code,
+    copy: &'a native::Code,
+}
+
+fn native_commit_entries(
+    entries: &BTreeMap<Role, native::Code>,
+) -> Option<NativeCommitEntries<'_>> {
+    Some(NativeCommitEntries {
+        up_commit: entries.get(&Role::UpCommit)?,
+        up_span: entries.get(&Role::UpSpan)?,
+        copy: entries.get(&Role::Copy)?,
+    })
+}
+
+fn scalar_commit_addresses() -> (Term, Term, Term) {
+    (
+        Ptr(Output, 0, Some(Processed)),
+        Ptr(Input, 0, Some(Processed)),
+        Ptr(Workspace, up::PREVIOUS as i64, Some(Col)),
+    )
+}
+
+fn scalar_commit_sum() -> Term {
+    Term::ByteSum {
+        input_index: Processed,
+        previous_index: Col,
+    }
+}
+
+#[derive(Debug, Copy, Clone, Eq, PartialEq)]
+enum CommitValue {
+    Unset,
+    Term(Term),
+    InputByte,
+    PreviousByte,
+    RestoredByte,
+}
+
+#[derive(Debug, Copy, Clone, Eq, PartialEq)]
+enum CommitStackEntry {
+    CallerReturn,
+    Return { role: Role, pc: usize },
+    Value(CommitValue),
+}
+
+/// Exact inline executor for the length-1 scalar `up_commit` chain. This is
+/// intentionally not a general x86 interpreter: only the instructions on the
+/// admitted chain are modeled, every executed data store must be the one
+/// canonical store of its nested callee, and the explicit continuation stack
+/// makes return-address balance part of the transition relation.
+struct NativeCommitMachine<'a> {
+    entries: NativeCommitEntries<'a>,
+    role: Role,
+    pc: usize,
+    regs: [CommitValue; 9],
+    zero: Option<bool>,
+    sp_mod16: u8,
+    stack: Vec<CommitStackEntry>,
+    calls: Vec<NativeNestedCallWitness>,
+    writes: Vec<(Role, Term, CommitValue)>,
+    max_private_bytes: usize,
+    finished: bool,
+}
+
+impl<'a> NativeCommitMachine<'a> {
+    fn new(entries: NativeCommitEntries<'a>, args: &[Term; 4]) -> Answer<Self> {
+        let (output, input, previous) = scalar_commit_addresses();
+        require(
+            args == &[output, input, previous, N(1)],
+            "up_commit composition does not start with the exact scalar arguments",
+        )?;
+        let entry = entries
+            .up_commit
+            .first_key_value()
+            .map(|(&offset, _)| offset)
+            .ok_or("decoded up_commit entry is empty")?;
+        let mut regs = [CommitValue::Unset; 9];
+        regs[native::Reg::D as usize] = CommitValue::Term(output);
+        regs[native::Reg::S as usize] = CommitValue::Term(input);
+        regs[native::Reg::N as usize] = CommitValue::Term(previous);
+        regs[native::Reg::C as usize] = CommitValue::Term(N(1));
+        Ok(Self {
+            entries,
+            role: Role::UpCommit,
+            pc: entry,
+            regs,
+            zero: None,
+            sp_mod16: 8,
+            stack: vec![CommitStackEntry::CallerReturn],
+            calls: Vec::new(),
+            writes: Vec::new(),
+            max_private_bytes: 0,
+            finished: false,
+        })
+    }
+
+    fn code(&self) -> &'a native::Code {
+        match self.role {
+            Role::UpCommit => self.entries.up_commit,
+            Role::UpSpan => self.entries.up_span,
+            Role::Copy => self.entries.copy,
+            _ => unreachable!("nested commit role"),
+        }
+    }
+
+    fn term(&self, register: native::Reg) -> Answer<Term> {
+        match self.regs[register as usize] {
+            CommitValue::Term(term) => Ok(term),
+            _ => Err("commit composition uses a non-address value as a pointer".into()),
+        }
+    }
+
+    fn note_stack(&mut self) -> Answer<()> {
+        let bytes = (self.stack.len().saturating_sub(1)) * 8;
+        require(
+            bytes <= 72,
+            "up_commit composition exceeds its private stack footprint",
+        )?;
+        self.max_private_bytes = self.max_private_bytes.max(bytes);
+        Ok(())
+    }
+
+    fn read_data(&self, address: Term) -> Answer<CommitValue> {
+        let (_, input, previous) = scalar_commit_addresses();
+        if let Some((_, _, value)) = self.writes.iter().rev().find(|(_, at, _)| *at == address) {
+            return Ok(*value);
+        }
+        if address == input {
+            return Ok(CommitValue::InputByte);
+        }
+        if address == previous {
+            return Ok(CommitValue::PreviousByte);
+        }
+        Err("up_commit composition reads outside the exact initialized byte footprint".into())
+    }
+
+    fn write_data(&mut self, address: Term, value: CommitValue) -> Answer<()> {
+        let (output, _, previous) = scalar_commit_addresses();
+        let expected = match self.role {
+            Role::UpSpan => output,
+            Role::Copy => previous,
+            _ => return Err("data byte store outside the nested scalar callees".into()),
+        };
+        require(
+            address == expected,
+            "up_commit composition writes outside the exact output/previous-byte footprint",
+        )?;
+        require(
+            value == CommitValue::RestoredByte,
+            "up_commit composition byte write is not the exact input-plus-previous sum",
+        )?;
+        require(
+            !self.writes.iter().any(|(role, _, _)| *role == self.role),
+            "nested scalar callee writes more than one data byte",
+        )?;
+        self.writes.push((self.role, address, value));
+        Ok(())
+    }
+
+    fn step(&mut self, at: usize, op: &native::Op, next: usize) -> Answer<()> {
+        use native::Op::*;
+        let mut advance = true;
+        match op {
+            Test(register) => {
+                let value = match self.regs[*register as usize] {
+                    CommitValue::Term(N(value)) => value,
+                    _ => {
+                        return Err(
+                            "commit length test does not use a concrete scalar length".into()
+                        );
+                    }
+                };
+                self.zero = Some(value == 0);
+            }
+            Jump(on_zero, target) => {
+                require(
+                    self.code().contains_key(target),
+                    "commit composition branch target is outside its decoded entry",
+                )?;
+                let zero = self
+                    .zero
+                    .ok_or("commit composition branch uses unspecified flags")?;
+                if zero == *on_zero {
+                    self.pc = *target;
+                    advance = false;
+                }
+            }
+            Load => {
+                let address = self.term(native::Reg::S)?;
+                self.regs[native::Reg::A as usize] = self.read_data(address)?;
+            }
+            AddByte => {
+                require(
+                    self.role == Role::UpSpan,
+                    "byte addition occurs outside the scalar up_span callee",
+                )?;
+                let left = self.regs[native::Reg::A as usize];
+                let right = self.read_data(self.term(native::Reg::N)?)?;
+                require(
+                    left == CommitValue::InputByte && right == CommitValue::PreviousByte,
+                    "up_span byte addition does not combine the exact input and previous bytes",
+                )?;
+                self.regs[native::Reg::A as usize] = CommitValue::RestoredByte;
+                self.zero = None;
+            }
+            Store => {
+                let address = self.term(native::Reg::D)?;
+                let value = self.regs[native::Reg::A as usize];
+                self.write_data(address, value)?;
+            }
+            Inc(register) => {
+                let index = *register as usize;
+                self.regs[index] = match self.regs[index] {
+                    CommitValue::Term(N(value)) => CommitValue::Term(N(value.wrapping_add(1))),
+                    _ => CommitValue::Unset,
+                };
+                self.zero = None;
+            }
+            Dec(register) => {
+                let index = *register as usize;
+                let value = match self.regs[index] {
+                    CommitValue::Term(N(value)) => value.wrapping_sub(1),
+                    _ => {
+                        return Err(
+                            "commit length decrement does not use a concrete scalar length".into(),
+                        );
+                    }
+                };
+                self.regs[index] = CommitValue::Term(N(value));
+                self.zero = Some(value == 0);
+            }
+            Push(register) => {
+                require(
+                    self.role == Role::UpCommit,
+                    "stack push outside the exact up_commit frame",
+                )?;
+                self.stack
+                    .push(CommitStackEntry::Value(self.regs[*register as usize]));
+                self.sp_mod16 = (self.sp_mod16 + 8) % 16;
+                self.note_stack()?;
+            }
+            Pop(register) => {
+                require(
+                    self.role == Role::UpCommit,
+                    "stack pop outside the exact up_commit frame",
+                )?;
+                let Some(CommitStackEntry::Value(value)) = self.stack.pop() else {
+                    return Err("up_commit pop reaches a return address or an empty frame".into());
+                };
+                self.regs[*register as usize] = value;
+                self.sp_mod16 = (self.sp_mod16 + 8) % 16;
+            }
+            Call(target) => {
+                require(
+                    self.role == Role::UpCommit,
+                    "nested scalar callee itself performs a call",
+                )?;
+                require(
+                    self.sp_mod16 == 0,
+                    "nested up_commit call does not have a 16-byte aligned stack",
+                )?;
+                let callee = match self.calls.len() {
+                    0 => Role::UpSpan,
+                    1 => Role::Copy,
+                    _ => return Err("up_commit composition contains a third nested call".into()),
+                };
+                let (entry_code, expected_role) = match callee {
+                    Role::UpSpan => (self.entries.up_span, Role::UpSpan),
+                    Role::Copy => (self.entries.copy, Role::Copy),
+                    _ => unreachable!("nested commit callee"),
+                };
+                let entry = entry_code
+                    .first_key_value()
+                    .map(|(&offset, _)| offset)
+                    .ok_or("nested scalar callee entry is empty")?;
+                require(
+                    *target == entry,
+                    "up_commit nested call does not target the exact ordered callee entry",
+                )?;
+                self.stack.push(CommitStackEntry::Return {
+                    role: self.role,
+                    pc: next,
+                });
+                self.sp_mod16 = (self.sp_mod16 + 8) % 16;
+                self.note_stack()?;
+                self.calls.push(NativeNestedCallWitness {
+                    role: expected_role,
+                    call_offset: at,
+                    entry_offset: entry,
+                    return_offset: next,
+                });
+                self.role = callee;
+                self.pc = entry;
+                advance = false;
+            }
+            Ret => match self.stack.pop() {
+                Some(CommitStackEntry::Return { role, pc }) if role == Role::UpCommit => {
+                    require(
+                        self.role != Role::UpCommit,
+                        "up_commit returns through a nested continuation",
+                    )?;
+                    require(
+                        self.sp_mod16 == 8,
+                        "nested scalar callee returns with an unbalanced stack pointer",
+                    )?;
+                    self.sp_mod16 = (self.sp_mod16 + 8) % 16;
+                    self.role = role;
+                    self.pc = pc;
+                    advance = false;
+                }
+                Some(CommitStackEntry::CallerReturn)
+                    if self.role == Role::UpCommit && self.stack.is_empty() =>
+                {
+                    require(
+                        self.sp_mod16 == 8,
+                        "up_commit returns with an unbalanced stack pointer",
+                    )?;
+                    self.sp_mod16 = (self.sp_mod16 + 8) % 16;
+                    self.finished = true;
+                    advance = false;
+                }
+                _ => {
+                    return Err(
+                        "up_commit composition returns through a modified or unbalanced stack"
+                            .into(),
+                    );
+                }
+            },
+            _ => {
+                return Err(
+                    "instruction outside the exact scalar up_commit composition alphabet".into(),
+                );
+            }
+        }
+        if advance {
+            self.pc = next;
+        }
+        Ok(())
+    }
+
+    fn run(mut self) -> Answer<Self> {
+        for _ in 0..256 {
+            if self.finished {
+                break;
+            }
+            let at = self.pc;
+            let Some((op, next)) = self.code().get(&at) else {
+                return Err(
+                    "up_commit composition program counter leaves its decoded entry".into(),
+                );
+            };
+            self.step(at, op, *next)?;
+        }
+        require(
+            self.finished,
+            "up_commit composition does not reach its balanced return",
+        )?;
+        Ok(self)
+    }
+}
+
+fn check_native_commit_composition(
+    entries: NativeCommitEntries<'_>,
+    args: &[Term; 4],
+    caller_sp: i32,
+    callee_saved: Vec<NativeRegisterValueWitness>,
+) -> Answer<NativeCommitCompositionWitness> {
+    require(
+        (8 + caller_sp) % 16 == 0,
+        "up_commit composition lacks SysV call alignment",
+    )?;
+    let machine = NativeCommitMachine::new(entries, args)?.run()?;
+    let (output, _, previous) = scalar_commit_addresses();
+    let sum = scalar_commit_sum();
+    let expected = [(Role::UpSpan, output), (Role::Copy, previous)];
+    require(
+        machine.writes.len() == expected.len(),
+        "up_commit composition does not contain exactly two data byte writes",
+    )?;
+    let mut writes = Vec::new();
+    for ((machine_role, address, value), (expected_role, expected_address)) in
+        machine.writes.iter().zip(expected)
+    {
+        require(
+            *machine_role == expected_role && *address == expected_address,
+            "up_commit composition data writes are out of order or outside the exact footprint",
+        )?;
+        require(
+            *value == CommitValue::RestoredByte,
+            "up_commit composition data write does not contain the restored byte",
+        )?;
+        writes.push(NativeDataWriteWitness {
+            role: expected_role,
+            address: expected_address,
+            value: sum,
+        });
+    }
+    require(
+        machine.calls.len() == 2
+            && machine.calls[0].role == Role::UpSpan
+            && machine.calls[1].role == Role::Copy,
+        "up_commit composition is not exactly up_span followed by copy",
+    )?;
+    require(
+        machine.max_private_bytes == 32,
+        "up_commit composition does not have the exact 32-byte private nested footprint",
+    )?;
+    Ok(NativeCommitCompositionWitness {
+        entry_offset: entries
+            .up_commit
+            .first_key_value()
+            .map(|(&offset, _)| offset)
+            .ok_or("decoded up_commit entry is empty")?,
+        writes,
+        nested_calls: machine.calls,
+        stack: NativeCommitStackWitness {
+            caller_sp,
+            max_private_bytes: u8::try_from(machine.max_private_bytes)
+                .map_err(|_| "up_commit private footprint does not fit in evidence".to_string())?,
+            final_private_bytes: 0,
+        },
+        callee_saved,
+    })
+}
+
 #[derive(Debug, Clone)]
 struct NativeInstructionOutcome {
     next_offset: Option<usize>,
@@ -2577,6 +3061,7 @@ struct NativeInstructionOutcome {
     flags: Option<NativeFlagsWitness>,
     memory: Option<NativeMemoryWitness>,
     frame: Option<NativeFrameWitness>,
+    callee: Option<NativeCommitCompositionWitness>,
     returned: Option<Term>,
 }
 
@@ -2589,6 +3074,7 @@ impl NativeInstructionOutcome {
             flags: None,
             memory: None,
             frame: None,
+            callee: None,
             returned: None,
         }
     }
@@ -3027,7 +3513,7 @@ fn check_native_instruction(
     state: &mut NativeValidationState,
     case: Case,
     offsets: &[usize],
-    up_commit_entry: Option<usize>,
+    commit_entries: Option<NativeCommitEntries<'_>>,
 ) -> Answer<NativeInstructionOutcome> {
     use native::Op::*;
     let mut outcome = NativeInstructionOutcome::sequential(sequential);
@@ -3070,7 +3556,12 @@ fn check_native_instruction(
                 case.role == Role::UpStep && case.loop_body && !case.vector,
                 "up_commit call outside the scalar native loop backedge",
             )?;
-            let expected_target = up_commit_entry
+            let entries = commit_entries
+                .ok_or("up_commit call lacks its independently decoded callee chain")?;
+            let expected_target = entries
+                .up_commit
+                .first_key_value()
+                .map(|(&offset, _)| offset)
                 .ok_or("up_commit call lacks its independently decoded callee entry")?;
             require(
                 target == expected_target,
@@ -3088,32 +3579,36 @@ fn check_native_instruction(
                 state.frame.canonical_loop(),
                 "up_commit call lacks the canonical private stream frame",
             )?;
-            let preserved = SAVED.map(|register| state.regs[register]);
-            state.effect.commit(
-                case,
-                at,
-                &[
-                    state.regs[RDI],
-                    state.regs[RSI],
-                    state.regs[RDX],
-                    state.regs[RCX],
-                ],
-            )?;
-            // The callee contract may use every volatile register and the
-            // flags. They are therefore absent from the post-call proof state,
-            // rather than merely being unknown witness values. Callee-saved
-            // registers are part of the composition contract and must be
-            // bit-for-bit the same symbolic values after the call.
+            let args = [
+                state.regs[RDI],
+                state.regs[RSI],
+                state.regs[RDX],
+                state.regs[RCX],
+            ];
+            state.effect.commit(case, at, &args)?;
+            let callee_saved = SAVED
+                .into_iter()
+                .map(|register| NativeRegisterValueWitness {
+                    register: native_register(register),
+                    value: state.regs[register],
+                })
+                .collect();
+            // Inline-expand the exact length-1 up_commit/up_span/copy chain
+            // from the independently decoded artifact. This is what makes the
+            // two data writes, nested ordering, bounded stack frame and
+            // callee-saved closure part of the transition relation. Volatile
+            // registers and flags remain unavailable after the call because
+            // the nested chain may use them arbitrarily within that proof.
+            outcome.callee = Some(check_native_commit_composition(
+                entries,
+                &args,
+                state.frame.sp,
+                callee_saved,
+            )?);
             for register in VOLATILE {
                 state.regs[register] = Term::Unset;
             }
             invalidate_native_flags(state, &mut outcome);
-            for (register, value) in SAVED.into_iter().zip(preserved) {
-                require(
-                    state.regs[register] == value,
-                    "up_commit call does not preserve a callee-saved register",
-                )?;
-            }
         }
         _ => {
             return Err("instruction outside the scalar native witness checker".into());
@@ -3153,7 +3648,7 @@ fn run_native_witnessed(
     header: Option<usize>,
     case: Case,
     fuel: usize,
-    up_commit_entry: Option<usize>,
+    commit_entries: Option<NativeCommitEntries<'_>>,
 ) -> Result<Path, Fault> {
     let entry = if case.loop_body {
         header.unwrap()
@@ -3185,7 +3680,7 @@ fn run_native_witnessed(
                 &mut state,
                 case,
                 &offsets,
-                up_commit_entry,
+                commit_entries,
             )?;
             let step = NativeStepWitness {
                 pc: native_pc(&offsets, state.pc)?,
@@ -3199,6 +3694,7 @@ fn run_native_witnessed(
                 flags: outcome.flags,
                 memory: outcome.memory,
                 frame: outcome.frame,
+                callee: outcome.callee.clone(),
             };
             if let Some(result) = outcome.returned {
                 return Ok((Some(step), Some(Stop::Returned(result))));
@@ -3269,7 +3765,7 @@ fn validate_native_path(
     header: Option<usize>,
     case: Case,
     witness: &NativeTransitionWitness,
-    up_commit_entry: Option<usize>,
+    commit_entries: Option<NativeCommitEntries<'_>>,
 ) -> Answer<ValidatedNativeTransition> {
     let entry = if case.loop_body {
         header.ok_or("loop-body witness lacks its decoded loop header")?
@@ -3312,7 +3808,7 @@ fn validate_native_path(
             &mut state,
             case,
             &offsets,
-            up_commit_entry,
+            commit_entries,
         )
         .map_err(|reason| format!("witness step {index} at byte {}: {reason}", step.offset))?;
         let next_pc = outcome
@@ -3342,6 +3838,10 @@ fn validate_native_path(
         require(
             step.frame == outcome.frame,
             format!("witness step {index} has the wrong stack frame transition"),
+        )?;
+        require(
+            step.callee == outcome.callee,
+            format!("witness step {index} has the wrong up_commit composition evidence"),
         )?;
         if let Some(result) = outcome.returned {
             require(
@@ -3485,7 +3985,7 @@ pub fn validate_native_transition(
         entry.header_pc,
         case,
         witness,
-        native_up_commit_entry(entries),
+        native_commit_entries(entries),
     )
 }
 
@@ -3707,7 +4207,7 @@ fn run_case(
             header,
             case,
             fuel,
-            native_up_commit_entry(entries),
+            native_commit_entries(entries),
         ),
         Program::Native(entries) => run_native(&entries[&role], header, case, fuel),
         Program::Wasm(entries) => run_wasm(&entries[&role], header, case, fuel, collect_witness),
@@ -3767,7 +4267,7 @@ fn structural_goal_entry(
     Ok((goal, entry))
 }
 
-/// Classify a structurally existing stream fact for evidence v15. The
+/// Classify a structurally existing stream fact for evidence v16. The
 /// machine-checked slices are scalar core-Wasm and scalar x86-64 native
 /// transitions, plus the target-independent arithmetic rank for the scalar
 /// span-1 stream inventory. All vector facts, including vector rank, remain
