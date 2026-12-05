@@ -209,6 +209,10 @@ pub(crate) fn contract_definition(id: &str, definition: &str) -> bool {
                 PNG_IMAGE_SUB_UP_ROWS2_ZLIB_SPAN,
                 "png-image-gray8-sub-up-rows2-zlib-stored8-signature-ihdr-idat-crc32be-adler32-sub-up-reconstruct-two-rows-branchless-preserve-17-to-64"
             )
+            | (
+                PNG_IMAGE_SUB_AVG_ROWS2_ZLIB_SPAN,
+                "png-image-gray8-sub-avg-rows2-zlib-stored8-signature-ihdr-idat-crc32be-adler32-sub-average-reconstruct-two-rows-branchless-preserve-17-to-64"
+            )
             | (COMMIT, "up-add-and-save-0-to-64")
             | (UP_REQUIREMENTS, "up-workspace-requirements")
             | (UP_INIT, "up-initialize")

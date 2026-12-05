@@ -79,8 +79,8 @@ fn profile(stage: Stage) -> ModuleProfile {
         ),
         Stage::PngZlib => core(
             TYPES,
-            b"\x0c\x00\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01",
-            b"\x0d\x03add\x00\x00\x04copy\x00\x01\x06memory\x02\x00\x0dpng_zlib_span\x00\x02\x0epng_zlib2_span\x00\x03\x13png_zlib_split_span\x00\x04\x0epng_zlib3_span\x00\x05\x0epng_zlib4_span\x00\x06\x13png_image_zlib_span\x00\x07\x1bpng_image_filter1_zlib_span\x00\x08\x1bpng_image_filter3_zlib_span\x00\x09\x21png_image_filter2_rows2_zlib_span\x00\x0a\x20png_image_sub_up_rows2_zlib_span\x00\x0b",
+            b"\x0d\x00\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01",
+            b"\x0e\x03add\x00\x00\x04copy\x00\x01\x06memory\x02\x00\x0dpng_zlib_span\x00\x02\x0epng_zlib2_span\x00\x03\x13png_zlib_split_span\x00\x04\x0epng_zlib3_span\x00\x05\x0epng_zlib4_span\x00\x06\x13png_image_zlib_span\x00\x07\x1bpng_image_filter1_zlib_span\x00\x08\x1bpng_image_filter3_zlib_span\x00\x09\x21png_image_filter2_rows2_zlib_span\x00\x0a\x20png_image_sub_up_rows2_zlib_span\x00\x0b\x21png_image_sub_avg_rows2_zlib_span\x00\x0c",
         ),
         Stage::P1Stream | Stage::P2Stream => core(
             b"\x07\
@@ -560,7 +560,8 @@ fn local_declarations(role: Role) -> &'static [u8] {
         | Role::PngImageFilter1ZlibSpan
         | Role::PngImageFilter3ZlibSpan
         | Role::PngImageFilter2Rows2ZlibSpan
-        | Role::PngImageSubUpRows2ZlibSpan => b"\x01\x0c\x7f",
+        | Role::PngImageSubUpRows2ZlibSpan
+        | Role::PngImageSubAvgRows2ZlibSpan => b"\x01\x0c\x7f",
         _ => b"\x00",
     }
 }
@@ -711,7 +712,8 @@ fn signature(role: Role) -> (&'static [Type], &'static [Type]) {
         | Role::PngImageFilter1ZlibSpan
         | Role::PngImageFilter3ZlibSpan
         | Role::PngImageFilter2Rows2ZlibSpan
-        | Role::PngImageSubUpRows2ZlibSpan => (&[Type::I32; 3], &[]),
+        | Role::PngImageSubUpRows2ZlibSpan
+        | Role::PngImageSubAvgRows2ZlibSpan => (&[Type::I32; 3], &[]),
         Role::AvgSpan
         | Role::PaethSpan
         | Role::Avg4Span
