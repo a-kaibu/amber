@@ -887,6 +887,34 @@ def negatives(tool, prover, node, work, artifacts):
     assert replay["detail"]["model_replayed"]
     assert replay["detail"]["input"]["input"] == "png_zlib4"
 
+    # The fixed-image container is the final role. Its copy loop reads the
+    # scanline through a zero-offset load; moving that load by one byte makes
+    # even a valid scanline copy the first pixel into byte 0. The final
+    # zero-offset load occurrence is inside png_image_zlib_span.
+    image_copy_load = work / "n23-image-copy-load.wasm"
+    change_nth(wasm, image_copy_load, bytes.fromhex("2d0000"), bytes.fromhex("2d0001"), -1)
+    outcome = verify(image_copy_load, wasm, "refuted", "N23-image-copy-load-wasm")
+    assert outcome["diagnostic"]["entry"] == "png_image_zlib_span"
+    assert outcome["diagnostic"]["obligation"] == "png_image_zlib_span.length-58.bv-byte-0"
+    replay = cli(tool, "replay", image_copy_load, sidecar(wasm, ".layout.json"), LOCK,
+                 Path(outcome["detail"]["replay"]))
+    assert replay["detail"]["model_replayed"]
+    assert replay["detail"]["input"]["input"] == "png_image_zlib"
+
+    # Advancing the copy input cursor by zero rather than one leaves byte 0
+    # correct but duplicates it into byte 1. This reaches the image role's
+    # nonlinear byte obligations rather than merely its memory-shape checks.
+    image_copy_advance = work / "n24-image-copy-advance.wasm"
+    change_nth(wasm, image_copy_advance,
+               bytes.fromhex("200b41016a210b"), bytes.fromhex("200b41006a210b"), -1)
+    outcome = verify(image_copy_advance, wasm, "refuted", "N24-image-copy-advance-wasm")
+    assert outcome["diagnostic"]["entry"] == "png_image_zlib_span"
+    assert outcome["diagnostic"]["obligation"] == "png_image_zlib_span.length-58.bv-byte-1"
+    replay = cli(tool, "replay", image_copy_advance, sidecar(wasm, ".layout.json"), LOCK,
+                 Path(outcome["detail"]["replay"]))
+    assert replay["detail"]["model_replayed"]
+    assert replay["detail"]["input"]["input"] == "png_image_zlib"
+
     # Artifact-first audit rejects substitution inside the shared nonlinear bitvector table.
     proof = sidecar(elf, ".proof.json")
     evidence = json.loads(proof.read_bytes())
