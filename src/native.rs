@@ -570,6 +570,11 @@ const ZLIB_INSTRUCTIONS: &[(&str, &[u8], Op)] = &[
         &[0x0f, 0x45, 0xd0],
         Op::Cmov32(CmovCondition::Nonzero, Reg::N, Reg::A),
     ),
+    (
+        "cmovnz eax, edx",
+        &[0x0f, 0x45, 0xc2],
+        Op::Cmov32(CmovCondition::Nonzero, Reg::A, Reg::N),
+    ),
     ("add edx, eax", &[0x01, 0xc2], Op::Add32(Reg::N, Reg::A)),
     (
         "add r10d, edx",
