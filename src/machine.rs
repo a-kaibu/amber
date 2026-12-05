@@ -886,7 +886,8 @@ impl Memory {
                     | Role::PngIdatSpan
                     | Role::PngZlibSpan
                     | Role::PngZlib2Span
-                    | Role::PngZlibSplitSpan,
+                    | Role::PngZlibSplitSpan
+                    | Role::PngZlib3Span,
                     false,
                     Region::Output,
                 ) => true,
@@ -1216,6 +1217,7 @@ impl Memory {
                 | Role::PngZlibSpan
                 | Role::PngZlib2Span
                 | Role::PngZlibSplitSpan
+                | Role::PngZlib3Span
                 | Role::UpSpan
                 | Role::UpCommit
         ) && !self.initialized[..output_prefix].iter().all(|value| *value)
