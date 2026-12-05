@@ -114,6 +114,12 @@ struct Expect {
     #[serde(default)]
     png_zlib_max_len: Option<usize>,
     #[serde(default)]
+    png_zlib2_span: Option<String>,
+    #[serde(default)]
+    png_zlib2_min_len: Option<usize>,
+    #[serde(default)]
+    png_zlib2_max_len: Option<usize>,
+    #[serde(default)]
     sub4_len_multiple: Option<usize>,
     #[serde(default)]
     avg4_len_multiple: Option<usize>,
@@ -307,6 +313,12 @@ fn expect(bytes: &[u8]) -> Answer<Expect> {
                 == (lock.stage == Stage::PngZlib).then_some(PNG_ZLIB_SPAN)
             && lock.png_zlib_min_len == (lock.stage == Stage::PngZlib).then_some(PNG_ZLIB_MIN_LEN)
             && lock.png_zlib_max_len == (lock.stage == Stage::PngZlib).then_some(PNG_ZLIB_MAX_LEN)
+            && lock.png_zlib2_span.as_deref()
+                == (lock.stage == Stage::PngZlib).then_some(PNG_ZLIB2_SPAN)
+            && lock.png_zlib2_min_len
+                == (lock.stage == Stage::PngZlib).then_some(PNG_ZLIB2_MIN_LEN)
+            && lock.png_zlib2_max_len
+                == (lock.stage == Stage::PngZlib).then_some(PNG_ZLIB2_MAX_LEN)
             && stream_valid
             && match (&lock.workspace, &lock.workspace_tests) {
                 (Some(workspace), Some(plan)) => [workspace, plan].into_iter().all(|digest| {

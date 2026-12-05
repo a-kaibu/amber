@@ -848,27 +848,6 @@ impl Bv {
         }
     }
 
-    fn shifted_input_atoms(&self, delta: usize) -> Self {
-        let nodes = self
-            .nodes
-            .iter()
-            .map(|node| match node {
-                BvNode::Atom8(atom) if atom.region == Region::Input => {
-                    assert!(
-                        atom.index + delta < CAP,
-                        "shifted input atom outside the model"
-                    );
-                    BvNode::Atom8(Atom {
-                        region: Region::Input,
-                        index: atom.index + delta,
-                    })
-                }
-                _ => *node,
-            })
-            .collect();
-        Self { nodes }
-    }
-
     pub fn atom8(region: Region, index: usize) -> Self {
         assert!(index < CAP, "bitvector atom outside the memory model");
         Self {
@@ -1930,12 +1909,57 @@ fn png_zlib2_outputs() -> Vec<Vec<Bv>> {
             envelope_valid =
                 zlib_fold_eq(&envelope_valid, 8 + stream_len + offset, &extracted(shift));
         }
-        let inner_valid = zlib2_output(final_len, 16)
-            .shifted_input_atoms(8)
-            .zext32()
-            .expect("png zlib2 inner validity has width 8");
-        let valid = Bv::select32(&envelope_valid, &inner_valid, &Bv::const32(0))
-            .expect("png zlib2 validity operands have width 32");
+        let mut a = Bv::const32(1);
+        let mut b = Bv::const32(0);
+        for index in 0..8 {
+            let byte = zlib_input32(15 + index);
+            a = Bv::add32(&a, &byte).expect("png zlib2 Adler a operands have width 32");
+            b = Bv::add32(&b, &a).expect("png zlib2 Adler b operands have width 32");
+        }
+        for index in 0..final_len {
+            let byte = zlib_input32(28 + index);
+            a = Bv::add32(&a, &byte).expect("png zlib2 Adler a operands have width 32");
+            b = Bv::add32(&b, &a).expect("png zlib2 Adler b operands have width 32");
+        }
+        let mut valid = envelope_valid;
+        for (index, expected) in [
+            (8usize, 0x78usize),
+            (9, 0x01),
+            (10, 0x00),
+            (11, 0x08),
+            (12, 0x00),
+            (13, 0xf7),
+            (14, 0xff),
+            (23, 0x01),
+            (24, final_len),
+            (25, 0x00),
+            (26, 0xff - final_len),
+            (27, 0xff),
+        ] {
+            valid = zlib_fold_eq(&valid, index, &scalar(expected));
+        }
+        let low = |value: &Bv| {
+            value
+                .trunc8()
+                .expect("png zlib2 Adler value has width 32")
+                .zext32()
+                .expect("truncated png zlib2 Adler byte has width 8")
+        };
+        let high = |value: &Bv| {
+            value
+                .shr32(8)
+                .expect("png zlib2 Adler value has width 32")
+                .trunc8()
+                .expect("shifted png zlib2 Adler value has width 32")
+                .zext32()
+                .expect("truncated png zlib2 Adler high byte has width 8")
+        };
+        for (offset, expected) in [high(&b), low(&b), high(&a), low(&a)]
+            .into_iter()
+            .enumerate()
+        {
+            valid = zlib_fold_eq(&valid, 28 + final_len + offset, &expected);
+        }
         let mut row = Vec::with_capacity(17);
         for index in 0..16 {
             let payload_index = if index < 8 {

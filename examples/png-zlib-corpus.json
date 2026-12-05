@@ -1,5 +1,5 @@
 {
-  "schema": "amber-png-zlib-corpus-v1",
+  "schema": "amber-png-zlib-corpus-v2",
   "seed": 20260312,
   "lengths": [
     23,
@@ -107,5 +107,143 @@
       "mutation": "length-zlib-relation"
     }
   ],
-  "case_count": 51
+  "case_count": 95,
+  "lengths2": [
+    36,
+    37,
+    38,
+    39,
+    40,
+    41,
+    42,
+    43,
+    44
+  ],
+  "random2_cases": 4,
+  "invalid2_cases": [
+    {
+      "len": 36,
+      "mutation": "length-high"
+    },
+    {
+      "len": 36,
+      "mutation": "length-mid"
+    },
+    {
+      "len": 36,
+      "mutation": "length-low"
+    },
+    {
+      "len": 36,
+      "mutation": "length-relation"
+    },
+    {
+      "len": 37,
+      "mutation": "type-I"
+    },
+    {
+      "len": 37,
+      "mutation": "type-D"
+    },
+    {
+      "len": 37,
+      "mutation": "type-A"
+    },
+    {
+      "len": 37,
+      "mutation": "type-T"
+    },
+    {
+      "len": 38,
+      "mutation": "crc-0"
+    },
+    {
+      "len": 38,
+      "mutation": "crc-1"
+    },
+    {
+      "len": 38,
+      "mutation": "crc-2"
+    },
+    {
+      "len": 38,
+      "mutation": "crc-3"
+    },
+    {
+      "len": 39,
+      "mutation": "zlib-cmf"
+    },
+    {
+      "len": 39,
+      "mutation": "zlib-flg"
+    },
+    {
+      "len": 40,
+      "mutation": "first-final"
+    },
+    {
+      "len": 40,
+      "mutation": "first-len-low"
+    },
+    {
+      "len": 40,
+      "mutation": "first-len-high"
+    },
+    {
+      "len": 40,
+      "mutation": "first-nlen-low"
+    },
+    {
+      "len": 40,
+      "mutation": "first-nlen-high"
+    },
+    {
+      "len": 41,
+      "mutation": "second-final"
+    },
+    {
+      "len": 41,
+      "mutation": "second-len"
+    },
+    {
+      "len": 41,
+      "mutation": "second-len-zero"
+    },
+    {
+      "len": 41,
+      "mutation": "second-nlen-low"
+    },
+    {
+      "len": 41,
+      "mutation": "second-nlen-high"
+    },
+    {
+      "len": 42,
+      "mutation": "adler-0"
+    },
+    {
+      "len": 42,
+      "mutation": "adler-1"
+    },
+    {
+      "len": 42,
+      "mutation": "adler-2"
+    },
+    {
+      "len": 42,
+      "mutation": "adler-3"
+    },
+    {
+      "len": 43,
+      "mutation": "payload-first"
+    },
+    {
+      "len": 44,
+      "mutation": "payload-second"
+    },
+    {
+      "len": 44,
+      "mutation": "length-zlib-relation"
+    }
+  ]
 }

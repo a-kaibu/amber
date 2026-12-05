@@ -79,8 +79,8 @@ fn profile(stage: Stage) -> ModuleProfile {
         ),
         Stage::PngZlib => core(
             TYPES,
-            b"\x03\x00\x01\x01",
-            b"\x04\x03add\x00\x00\x04copy\x00\x01\x06memory\x02\x00\x0dpng_zlib_span\x00\x02",
+            b"\x04\x00\x01\x01\x01",
+            b"\x05\x03add\x00\x00\x04copy\x00\x01\x06memory\x02\x00\x0dpng_zlib_span\x00\x02\x0epng_zlib2_span\x00\x03",
         ),
         Stage::P1Stream | Stage::P2Stream => core(
             b"\x07\
@@ -322,27 +322,31 @@ fn encode_line(
         "i32.add" => &[0x6a],
         "i32.sub" => &[0x6b],
         "i32.eqz" => &[0x45],
-        "i32.and" if role.is_crc32() || (role.is_png_idat() || role.is_png_zlib()) => &[0x71],
-        "i32.xor" if role.is_crc32() || (role.is_png_idat() || role.is_png_zlib()) => &[0x73],
+        "i32.and" if role.is_crc32() || (role.is_png_idat() || role.is_png_zlib_family()) => {
+            &[0x71]
+        }
+        "i32.xor" if role.is_crc32() || (role.is_png_idat() || role.is_png_zlib_family()) => {
+            &[0x73]
+        }
         "i32.shr_u"
             if role.is_crc32()
                 || role.is_png_average()
                 || role.is_zlib_stored()
-                || (role.is_png_idat() || role.is_png_zlib()) =>
+                || (role.is_png_idat() || role.is_png_zlib_family()) =>
         {
             &[0x76]
         }
         "i32.le_u"
             if role.is_png_paeth()
                 || role.is_zlib_stored()
-                || (role.is_png_idat() || role.is_png_zlib()) =>
+                || (role.is_png_idat() || role.is_png_zlib_family()) =>
         {
             &[0x4d]
         }
         "select"
             if role.is_png_paeth()
                 || role.is_zlib_stored()
-                || (role.is_png_idat() || role.is_png_zlib()) =>
+                || (role.is_png_idat() || role.is_png_zlib_family()) =>
         {
             &[0x1b]
         }
@@ -544,9 +548,11 @@ fn local_declarations(role: Role) -> &'static [u8] {
         // pa, temporary, pb, pc, b_or_c, cond2, and choose_a locals.
         Role::PaethSpan | Role::Paeth4Span => b"\x01\x07\x7f",
         // n, count, byte, a/crc, b/mask, valid, equality temporaries, input/output cursors.
-        Role::ZlibStoredSpan | Role::Zlib2Span | Role::PngIdatSpan | Role::PngZlibSpan => {
-            b"\x01\x0c\x7f"
-        }
+        Role::ZlibStoredSpan
+        | Role::Zlib2Span
+        | Role::PngIdatSpan
+        | Role::PngZlibSpan
+        | Role::PngZlib2Span => b"\x01\x0c\x7f",
         _ => b"\x00",
     }
 }
@@ -671,7 +677,8 @@ fn signature(role: Role) -> (&'static [Type], &'static [Type]) {
         | Role::ZlibStoredSpan
         | Role::Zlib2Span
         | Role::PngIdatSpan
-        | Role::PngZlibSpan => (&[Type::I32; 3], &[]),
+        | Role::PngZlibSpan
+        | Role::PngZlib2Span => (&[Type::I32; 3], &[]),
         Role::AvgSpan
         | Role::PaethSpan
         | Role::Avg4Span
@@ -708,7 +715,7 @@ fn body(
     if role.is_png_paeth() {
         locals.extend([I32; 7]);
     }
-    if role.is_zlib_stored() || (role.is_png_idat() || role.is_png_zlib()) {
+    if role.is_zlib_stored() || (role.is_png_idat() || role.is_png_zlib_family()) {
         locals.extend([I32; 12]);
     }
     let mut validation = ValidationStack::new();
@@ -767,7 +774,7 @@ fn body(
                 validation.push(Type::I32);
                 Op::I32Eqz
             }
-            0x71 | 0x73 if role.is_crc32() || (role.is_png_idat() || role.is_png_zlib()) => {
+            0x71 | 0x73 if role.is_crc32() || (role.is_png_idat() || role.is_png_zlib_family()) => {
                 validation.pop(Type::I32, offset)?;
                 validation.pop(Type::I32, offset)?;
                 validation.push(Type::I32);
@@ -780,7 +787,7 @@ fn body(
             0x76 if role.is_crc32()
                 || role.is_png_average()
                 || role.is_zlib_stored()
-                || (role.is_png_idat() || role.is_png_zlib()) =>
+                || (role.is_png_idat() || role.is_png_zlib_family()) =>
             {
                 validation.pop(Type::I32, offset)?;
                 validation.pop(Type::I32, offset)?;
@@ -789,7 +796,7 @@ fn body(
             }
             0x4d if role.is_png_paeth()
                 || role.is_zlib_stored()
-                || (role.is_png_idat() || role.is_png_zlib()) =>
+                || (role.is_png_idat() || role.is_png_zlib_family()) =>
             {
                 validation.pop(Type::I32, offset)?;
                 validation.pop(Type::I32, offset)?;
@@ -798,7 +805,7 @@ fn body(
             }
             0x1b if role.is_png_paeth()
                 || role.is_zlib_stored()
-                || (role.is_png_idat() || role.is_png_zlib()) =>
+                || (role.is_png_idat() || role.is_png_zlib_family()) =>
             {
                 validation.pop(Type::I32, offset)?;
                 validation.pop(Type::I32, offset)?;

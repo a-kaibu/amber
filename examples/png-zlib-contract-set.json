@@ -5,21 +5,24 @@
   "copy": "copy.bytes64.v1",
   "copy_max": 64,
   "startup_status": 1,
-  "test_corpus": "af5071224244fe50d056d4cfe4fa20ea9ecac750d95f503e9ac6d5ab73c5ac24",
+  "test_corpus": "7adf1bc428a8b8194241f835ce1338b6e4ac74e581f553a90c8e75da5d746586",
   "targets": {
     "x86-64-linux": {
-      "machine": "amd64-png-zlib-v1",
+      "machine": "amd64-png-zlib-v2",
       "abi": "sysv-amd64-linux-entry-v1",
       "loader": "elf64-fixed-rx-v1"
     },
     "wasm32-core": {
-      "machine": "wasm-core-png-zlib-v1",
-      "abi": "wasm32-png-zlib-signatures-v1",
-      "loader": "wasm-module-png-zlib-v1"
+      "machine": "wasm-core-png-zlib-v2",
+      "abi": "wasm32-png-zlib-signatures-v2",
+      "loader": "wasm-module-png-zlib-v2"
     }
   },
   "stage": "png_zlib",
   "png_zlib_span": "png.zlib-idat-stored16.v1",
   "png_zlib_min_len": 23,
-  "png_zlib_max_len": 39
+  "png_zlib_max_len": 39,
+  "png_zlib2_span": "png.zlib2-idat-stored16.v1",
+  "png_zlib2_min_len": 36,
+  "png_zlib2_max_len": 44
 }

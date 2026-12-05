@@ -419,6 +419,12 @@ pub enum Input {
         source: Vec<u8>,
         prior_output: Vec<u8>,
     },
+    #[serde(rename = "png_zlib2")]
+    PngZlib2 {
+        len: usize,
+        source: Vec<u8>,
+        prior_output: Vec<u8>,
+    },
     Up {
         len: usize,
         filtered: Vec<u8>,
@@ -450,6 +456,7 @@ impl Input {
             Self::Zlib2 { len, .. } => (Role::Zlib2Span, Some(len)),
             Self::PngIdat { len, .. } => (Role::PngIdatSpan, Some(len)),
             Self::PngZlib { len, .. } => (Role::PngZlibSpan, Some(len)),
+            Self::PngZlib2 { len, .. } => (Role::PngZlib2Span, Some(len)),
             Self::Up { len, commit, .. } => (
                 if commit { Role::UpCommit } else { Role::UpSpan },
                 Some(len),
@@ -1122,6 +1129,11 @@ fn bv_input(
             source,
             prior_output,
         }),
+        Role::PngZlib2Span => Ok(Input::PngZlib2 {
+            len,
+            source,
+            prior_output,
+        }),
         _ => Err("unexpected nonlinear bitvector contract".into()),
     }
 }
@@ -1210,10 +1222,45 @@ fn png_zlib_valid_source(len: usize, payload: impl Fn(usize) -> u8) -> Vec<u8> {
     source
 }
 
+fn png_zlib2_valid_source(len: usize, payload: impl Fn(usize) -> u8) -> Vec<u8> {
+    let n = len - PNG_ZLIB2_MIN_LEN;
+    let stream_len = 24 + n;
+    let mut source = vec![0; CAP];
+    source[..4].copy_from_slice(&[0, 0, 0, stream_len as u8]);
+    source[4..8].copy_from_slice(b"IDAT");
+    source[8..15].copy_from_slice(&[0x78, 1, 0, 8, 0, 0xf7, 0xff]);
+    source[23..28].copy_from_slice(&[1, n as u8, 0, 0xff - n as u8, 0xff]);
+    let mut a = 1usize;
+    let mut b = 0usize;
+    for index in 0..8 + n {
+        let byte = payload(index);
+        let at = if index < 8 {
+            15 + index
+        } else {
+            28 + index - 8
+        };
+        source[at] = byte;
+        a += usize::from(byte);
+        b += a;
+    }
+    source[28 + n..32 + n].copy_from_slice(&[(b >> 8) as u8, b as u8, (a >> 8) as u8, a as u8]);
+    let mut crc = 0xffff_ffffu32;
+    for byte in &source[4..8 + stream_len] {
+        crc ^= u32::from(*byte);
+        for _ in 0..8 {
+            let mask = 0u32.wrapping_sub(crc & 1);
+            crc = (crc >> 1) ^ (0xedb8_8320 & mask);
+        }
+    }
+    crc ^= 0xffff_ffff;
+    source[8 + stream_len..12 + stream_len].copy_from_slice(&crc.to_be_bytes());
+    source
+}
+
 fn bv_counterexample(role: Role, actual: &Bv, expected: &Bv, len: usize) -> Answer<Input> {
     let atoms: BTreeSet<_> = actual.atoms().chain(expected.atoms()).collect();
     let zero = || -> [Vec<u8>; 3] { std::array::from_fn(|_| vec![0; CAP]) };
-    if role.is_zlib_stored() || role.is_png_idat() || role.is_png_zlib() {
+    if role.is_zlib_stored() || role.is_png_idat() || role.is_png_zlib_family() {
         // Validation dependencies are conjunctive, so isolated one-hot input
         // bytes almost never expose a validation mutation. Start with exact
         // in-domain well-formed stored blocks (including their Adler bytes),
@@ -1232,8 +1279,10 @@ fn bv_counterexample(role: Role, actual: &Bv, expected: &Bv, len: usize) -> Answ
                 zlib2_valid_source(len, pattern)
             } else if role == Role::PngIdatSpan {
                 png_idat_valid_source(len, pattern)
-            } else {
+            } else if role == Role::PngZlibSpan {
                 png_zlib_valid_source(len, pattern)
+            } else {
+                png_zlib2_valid_source(len, pattern)
             };
             let mut trial = zero();
             trial[0] = valid_source.clone();
@@ -1633,7 +1682,7 @@ pub fn produce_with_stream_hints(
                         || obligation.entry == Role::Png2Span
                         || obligation.entry.is_zlib_stored()
                         || obligation.entry.is_png_idat()
-                        || obligation.entry.is_png_zlib())
+                        || obligation.entry.is_png_zlib_family())
                     {
                         return Err("unexpected nonlinear bitvector contract".into());
                     }
@@ -2232,6 +2281,19 @@ pub fn counterexample_value_pair(
             },
         ) if Some(*len) == condition.length
             && (PNG_ZLIB_MIN_LEN..=PNG_ZLIB_MAX_LEN).contains(len) =>
+        {
+            bv_byte_values(actual, expected, source, &[], prior_output)?
+        }
+        (
+            Role::PngZlib2Span,
+            Claim::BvByte { actual, expected },
+            Input::PngZlib2 {
+                len,
+                source,
+                prior_output,
+            },
+        ) if Some(*len) == condition.length
+            && (PNG_ZLIB2_MIN_LEN..=PNG_ZLIB2_MAX_LEN).contains(len) =>
         {
             bv_byte_values(actual, expected, source, &[], prior_output)?
         }

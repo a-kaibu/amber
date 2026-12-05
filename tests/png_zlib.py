@@ -15,9 +15,9 @@ CORPUS = EXAMPLES / "png-zlib-corpus.json"
 SOURCE = EXAMPLES / "png-zlib.amber"
 SOURCE_LOCK = ROOT / "tests" / "png-zlib.amber.lock"
 CAP = 64
-EXPECTED_OBLIGATIONS = {"x86-64-linux": 3170, "wasm32-core": 3169}
-EXPECTED_BITVECTORS = 201
-EXPECTED_VALID_NODES = 1542
+EXPECTED_OBLIGATIONS = {"x86-64-linux": 3746, "wasm32-core": 3745}
+EXPECTED_BITVECTORS = 318
+EXPECTED_VALID_NODES = 1777
 EXPECTED_VALID_OPCODES = [1, 2, 3, 4, 5, 6, 7, 9, 10, 11, 12]
 
 
@@ -106,6 +106,59 @@ def png_row(rng, length, mutate=None):
     }
 
 
+def png2_row(rng, length, mutate=None):
+    n = length - 36
+    stream_len = 24 + n
+    source = list(rng.randbytes(CAP))
+    prior = list(rng.randbytes(CAP))
+    payload = list(rng.randbytes(8 + n))
+    source[:4] = [0, 0, 0, stream_len]
+    source[4:8] = [0x49, 0x44, 0x41, 0x54]
+    source[8:15] = [0x78, 1, 0, 8, 0, 0xf7, 0xff]
+    source[15:23] = payload[:8]
+    source[23:28] = [1, n, 0, 0xff - n, 0xff]
+    source[28:28 + n] = payload[8:]
+    a = 1
+    b = 0
+    for byte in payload:
+        a += byte
+        b += a
+    source[28 + n:32 + n] = [(b >> 8) & 255, b & 255, (a >> 8) & 255, a & 255]
+    def refresh_crc():
+        crc = zlib.crc32(bytes(source[4:8 + stream_len])) & 0xffffffff
+        source[8 + stream_len:12 + stream_len] = list(crc.to_bytes(4, "big"))
+    refresh_crc()
+    if mutate is not None:
+        positions = {
+            "length-high": 0, "length-mid": 1, "length-low": 3,
+            "type-I": 4, "type-D": 5, "type-A": 6, "type-T": 7,
+            "crc-0": 8 + stream_len, "crc-1": 9 + stream_len,
+            "crc-2": 10 + stream_len, "crc-3": 11 + stream_len,
+            "zlib-cmf": 8, "zlib-flg": 9,
+            "first-final": 10, "first-len-low": 11, "first-len-high": 12,
+            "first-nlen-low": 13, "first-nlen-high": 14,
+            "second-final": 23, "second-len": 24, "second-len-zero": 25,
+            "second-nlen-low": 26, "second-nlen-high": 27,
+            "adler-0": 28 + n, "adler-1": 29 + n,
+            "adler-2": 30 + n, "adler-3": 31 + n,
+            "payload-first": 15, "payload-second": 28,
+        }
+        if mutate == "length-relation":
+            source[3] = n
+        elif mutate == "length-zlib-relation":
+            source[24] = (n + 1) & 255
+            source[26] = 0xff - source[24]
+        elif mutate in positions:
+            if mutate == "payload-second" and n == 0:
+                raise AssertionError("payload-second requires a nonempty final block")
+            source[positions[mutate]] ^= 1
+        else:
+            raise AssertionError(mutate)
+        if not mutate.startswith("crc-"):
+            refresh_crc()
+    return {"input":"png_zlib2","len":length,"src":1024,"dst":2048,"source":source,"prior_output":prior}
+
+
 def cases():
     corpus = json.loads(CORPUS.read_bytes())
     rng = random.Random(corpus["seed"])
@@ -125,6 +178,12 @@ def cases():
         rows.append(png_row(rng, rng.randrange(23, 40)))
     for spec in corpus["invalid_cases"]:
         rows.append(png_row(rng, spec["len"], spec["mutation"]))
+    for length in corpus["lengths2"]:
+        rows.append(png2_row(rng, length))
+    for _ in range(corpus["random2_cases"]):
+        rows.append(png2_row(rng, rng.randrange(36, 45)))
+    for spec in corpus["invalid2_cases"]:
+        rows.append(png2_row(rng, spec["len"], spec["mutation"]))
     assert len(rows) == corpus["case_count"]
     return rows
 
@@ -134,6 +193,25 @@ def oracle(row):
         return {"value": str((int(row["a"]) + int(row["b"])) % (1 << 64))}
     if row["input"] == "copy":
         return {"output": row["source"][:row["len"]] + row["prior_output"][row["len"]:]}
+    if row["input"] == "png_zlib2":
+        n = row["len"] - 36
+        stream_len = 24 + n
+        source = row["source"]
+        crc = zlib.crc32(bytes(source[4:8 + stream_len])) & 0xffffffff
+        payload = source[15:23] + source[28:28 + n]
+        a = 1
+        b = 0
+        for byte in payload:
+            a += byte
+            b += a
+        adler = [(b >> 8) & 255, b & 255, (a >> 8) & 255, a & 255]
+        valid = (source[:4] == [0,0,0,stream_len] and source[4:8] == [0x49,0x44,0x41,0x54]
+            and source[8:15] == [0x78,1,0,8,0,0xf7,0xff]
+            and source[23:28] == [1,n,0,0xff-n,0xff]
+            and source[28+n:32+n] == adler
+            and source[8+stream_len:12+stream_len] == list(crc.to_bytes(4,"big")))
+        prefix = (payload + [0] * (8-n)) if valid else [0] * 16
+        return {"output": prefix + [1 if valid else 0] + row["prior_output"][17:]}
     n = row["len"] - 23
     stream_len = 11 + n
     source = row["source"]
@@ -214,9 +292,11 @@ def positive(tool, prover, node, work):
         assert evidence["bitvectors"][0] == {"width": 8, "nodes": [[0, 0]]}
         steps = [row for row in evidence["obligations"] if row["entry"] == "png_zlib_span"]
         assert len(steps) == 17 * 64
+        steps2 = [row for row in evidence["obligations"] if row["entry"] == "png_zlib2_span"]
+        assert len(steps2) == 9 * 64
         assert steps[0]["obligation"] == "png_zlib_span.length-23.bv-byte-0"
         assert steps[-1]["obligation"] == "png_zlib_span.length-39.bv-byte-63"
-        valid_step = next(row for row in steps if row["obligation"] == "png_zlib_span.length-39.bv-byte-16")
+        valid_step = next(row for row in steps2 if row["obligation"] == "png_zlib2_span.length-44.bv-byte-16")
         valid_dag = evidence["bitvectors"][valid_step["rule"]["bitvector"]]
         assert valid_dag["width"] == 8 and len(valid_dag["nodes"]) == EXPECTED_VALID_NODES
         assert sorted({node[0] for node in valid_dag["nodes"]}) == EXPECTED_VALID_OPCODES
@@ -380,11 +460,52 @@ def negatives(tool, prover, node, work, artifacts):
         i32.store8 0
       end
 """
-    assert text.count(selected) == 1
+    assert text.count(selected) >= 1
     branched_source.write_bytes(text.replace(selected, branched, 1).encode())
     branch_wasm = work / "n10-branch.wasm"
     assert cli(tool, "build", branched_source, "wasm32-core", branch_wasm)["proof"] == "unknown"
     verify(branch_wasm, wasm, "unsupported", "N10-branch-on-validity")
+
+    # The two-block composition has its own role/domain and replay input. Mutate
+    # inside png_zlib2 rather than relying on incidental byte-pattern overlap
+    # with the single-block implementation.
+    for suffix, artifact, before, after in [
+        ("elf", elf, bytes.fromhex("ba49000000"), bytes.fromhex("ba4a000000")),
+        ("wasm", wasm, bytes.fromhex("41c900"), bytes.fromhex("41ca00")),
+    ]:
+        mutant = work / f"n13-zlib2-type.{suffix}"
+        change_nth(artifact, mutant, before, after, 1)
+        outcome = verify(mutant, artifact, "refuted", f"N13-zlib2-type-{suffix}")
+        assert outcome["diagnostic"]["entry"] == "png_zlib2_span"
+        assert outcome["diagnostic"]["obligation"].startswith("png_zlib2_span.length-")
+        replay = cli(tool, "replay", mutant, sidecar(artifact, ".layout.json"), LOCK,
+                     Path(outcome["detail"]["replay"]))
+        assert replay["detail"]["model_replayed"]
+        assert replay["detail"]["input"]["input"] == "png_zlib2"
+
+    # The non-final block NLEN byte is unique to the two-block x86 body.
+    first_nlen = work / "n14-zlib2-first-nlen.elf"
+    change_first(elf, first_nlen, bytes.fromhex("baf7000000"), bytes.fromhex("baf8000000"))
+    outcome = verify(first_nlen, elf, "refuted", "N14-zlib2-first-nlen-elf")
+    assert outcome["diagnostic"]["entry"] == "png_zlib2_span"
+    replay = cli(tool, "replay", first_nlen, sidecar(elf, ".layout.json"), LOCK,
+                 Path(outcome["detail"]["replay"]))
+    assert replay["detail"]["model_replayed"]
+    assert replay["detail"]["input"]["input"] == "png_zlib2"
+
+    # The second stored block's final-bit equality is part of validation. In
+    # the Wasm body the load at inner offset 15 followed by constant 1 is
+    # unique, so changing that constant cannot hit the single-block role.
+    second_final = work / "n15-zlib2-second-final.wasm"
+    change_first(wasm, second_final,
+                 bytes.fromhex("20012d000f21054101"), bytes.fromhex("20012d000f21054100"))
+    outcome = verify(second_final, wasm, "refuted", "N15-zlib2-second-final-wasm")
+    assert outcome["diagnostic"]["entry"] == "png_zlib2_span"
+    assert outcome["diagnostic"]["obligation"].startswith("png_zlib2_span.length-")
+    replay = cli(tool, "replay", second_final, sidecar(wasm, ".layout.json"), LOCK,
+                 Path(outcome["detail"]["replay"]))
+    assert replay["detail"]["model_replayed"]
+    assert replay["detail"]["input"]["input"] == "png_zlib2"
 
     # Artifact-first audit rejects substitution inside the shared nonlinear bitvector table.
     proof = sidecar(elf, ".proof.json")

@@ -3,7 +3,7 @@ import { readFileSync } from "node:fs";
 const [file, corpus] = process.argv.slice(2);
 const { cases } = JSON.parse(readFileSync(corpus, "utf8"));
 const instance = await WebAssembly.instantiate(readFileSync(file), {});
-const { add, copy, memory, sub_span, sub4_span, avg_span, paeth_span, avg4_span, paeth4_span, png2_span, crc32_span, crc32_chunk_span, zlib_stored_span, zlib2_span, png_idat_span, png_zlib_span, up_span, up_commit } = instance.instance.exports;
+const { add, copy, memory, sub_span, sub4_span, avg_span, paeth_span, avg4_span, paeth4_span, png2_span, crc32_span, crc32_chunk_span, zlib_stored_span, zlib2_span, png_idat_span, png_zlib_span, png_zlib2_span, up_span, up_commit } = instance.instance.exports;
 const result = [];
 for (const c of cases) {
   if (c.input === "add") {
@@ -20,6 +20,7 @@ for (const c of cases) {
   const isZlib2 = c.input === "zlib2";
   const isPngIdat = c.input === "png_idat";
   const isPngZlib = c.input === "png_zlib";
+  const isPngZlib2 = c.input === "png_zlib2";
   const isAvg = c.input === "avg";
   const isPaeth = c.input === "paeth";
   const isAvg4 = c.input === "avg4";
@@ -164,6 +165,39 @@ for (const c of cases) {
       for (let index = 0; index < n; index += 1) prefix[index] = source[15 + index];
     }
     prefix.push(valid ? 1 : 0);
+  } else if (isPngZlib2) {
+    const n = c.len - 36;
+    const streamLength = 24 + n;
+    let crc = 0xffffffff;
+    for (const byte of source.slice(4, 8 + streamLength)) {
+      crc ^= byte;
+      for (let bit = 0; bit < 8; bit += 1) crc = (crc >>> 1) ^ (0xedb88320 & -(crc & 1));
+    }
+    crc = (crc ^ 0xffffffff) >>> 0;
+    const pngChecksum = [(crc >>> 24) & 255, (crc >>> 16) & 255, (crc >>> 8) & 255, crc & 255];
+    const payload = source.slice(15, 23).concat(source.slice(28, 28 + n));
+    let a = 1;
+    let b = 0;
+    for (const byte of payload) {
+      a += byte;
+      b += a;
+    }
+    const adler = [(b >>> 8) & 255, b & 255, (a >>> 8) & 255, a & 255];
+    let valid = source[0] === 0 && source[1] === 0 && source[2] === 0 && source[3] === streamLength &&
+      source[4] === 0x49 && source[5] === 0x44 && source[6] === 0x41 && source[7] === 0x54 &&
+      source[8] === 0x78 && source[9] === 1 && source[10] === 0 &&
+      source[11] === 8 && source[12] === 0 && source[13] === 0xf7 && source[14] === 0xff &&
+      source[23] === 1 && source[24] === n && source[25] === 0 &&
+      source[26] === 0xff - n && source[27] === 0xff;
+    for (let index = 0; index < 4; index += 1) {
+      valid &&= source[8 + streamLength + index] === pngChecksum[index];
+      valid &&= source[28 + n + index] === adler[index];
+    }
+    prefix = Array(16).fill(0);
+    if (valid) {
+      for (let index = 0; index < payload.length; index += 1) prefix[index] = payload[index];
+    }
+    prefix.push(valid ? 1 : 0);
   } else if (isZlibStored) {
     const n = c.len - 11;
     let a = 1;
@@ -243,6 +277,8 @@ for (const c of cases) {
     png_idat_span(c.dst, c.src, c.len);
   } else if (isPngZlib) {
     png_zlib_span(c.dst, c.src, c.len);
+  } else if (isPngZlib2) {
+    png_zlib2_span(c.dst, c.src, c.len);
   } else {
     copy(c.dst, c.src, c.len);
   }

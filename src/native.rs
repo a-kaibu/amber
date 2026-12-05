@@ -655,43 +655,49 @@ fn decode(bytes: &[u8], start: usize, end: usize, role: Role, sse2: bool) -> Ans
             [0x02, 0x02, ..] => (Op::AddByte, 2),
             [0x44, 0x01, 0xc0, ..] if role.is_png_average() => (Op::Add32(Reg::A, Reg::R8), 3),
             [0x83, 0xe1, mask, ..]
-                if role.is_crc32() || (role.is_png_idat() || role.is_png_zlib()) =>
+                if role.is_crc32() || (role.is_png_idat() || role.is_png_zlib_family()) =>
             {
                 (Op::And32Imm(Reg::C, u32::from(*mask)), 3)
             }
             [0x81, 0xe1, a, b, c, d, ..]
-                if role.is_crc32() || (role.is_png_idat() || role.is_png_zlib()) =>
+                if role.is_crc32() || (role.is_png_idat() || role.is_png_zlib_family()) =>
             {
                 (
                     Op::And32Imm(Reg::C, u32::from_le_bytes([*a, *b, *c, *d])),
                     6,
                 )
             }
-            [0xf7, 0xd9, ..] if role.is_crc32() || (role.is_png_idat() || role.is_png_zlib()) => {
+            [0xf7, 0xd9, ..]
+                if role.is_crc32() || (role.is_png_idat() || role.is_png_zlib_family()) =>
+            {
                 (Op::Neg32(Reg::C), 2)
             }
             [0xd1, 0xe8, ..]
                 if role.is_crc32()
                     || role.is_png_average()
-                    || (role.is_png_idat() || role.is_png_zlib()) =>
+                    || (role.is_png_idat() || role.is_png_zlib_family()) =>
             {
                 (Op::Shr32(Reg::A, 1), 2)
             }
             [0xc1, 0xe8, shift, ..]
-                if role.is_crc32() || (role.is_png_idat() || role.is_png_zlib()) =>
+                if role.is_crc32() || (role.is_png_idat() || role.is_png_zlib_family()) =>
             {
                 (Op::Shr32(Reg::A, *shift), 3)
             }
-            [0x31, 0xc8, ..] if role.is_crc32() || (role.is_png_idat() || role.is_png_zlib()) => {
+            [0x31, 0xc8, ..]
+                if role.is_crc32() || (role.is_png_idat() || role.is_png_zlib_family()) =>
+            {
                 (Op::Xor32(Reg::A, Reg::C), 2)
             }
-            [0xf7, 0xd0, ..] if role.is_crc32() || (role.is_png_idat() || role.is_png_zlib()) => {
+            [0xf7, 0xd0, ..]
+                if role.is_crc32() || (role.is_png_idat() || role.is_png_zlib_family()) =>
+            {
                 (Op::Not32(Reg::A), 2)
             }
             [0x0f, opcode @ (0x84 | 0x85), a, b, c, d, ..]
                 if role.is_crc32()
                     || role.is_png_nonlinear()
-                    || (role.is_png_idat() || role.is_png_zlib()) =>
+                    || (role.is_png_idat() || role.is_png_zlib_family()) =>
             {
                 (
                     Op::NearJump(
@@ -730,7 +736,8 @@ fn decode(bytes: &[u8], start: usize, end: usize, role: Role, sse2: bool) -> Ans
                 5,
             ),
             [0xb8 | 0xbe | 0xbf, a, c, d, e, ..]
-                if !(role.is_zlib_stored() || (role.is_png_idat() || role.is_png_zlib())) =>
+                if !(role.is_zlib_stored()
+                    || (role.is_png_idat() || role.is_png_zlib_family())) =>
             {
                 let reg = match b[0] {
                     0xb8 => Reg::A,
@@ -750,7 +757,7 @@ fn decode(bytes: &[u8], start: usize, end: usize, role: Role, sse2: bool) -> Ans
                 2,
             ),
             [opcode @ (0xb8 | 0xb9 | 0xba), a, x, c, d, ..]
-                if role.is_zlib_stored() || (role.is_png_idat() || role.is_png_zlib()) =>
+                if role.is_zlib_stored() || (role.is_png_idat() || role.is_png_zlib_family()) =>
             {
                 (
                     Op::Imm(
@@ -765,7 +772,7 @@ fn decode(bytes: &[u8], start: usize, end: usize, role: Role, sse2: bool) -> Ans
                 )
             }
             [0x41, opcode @ (0xba | 0xbb), a, x, c, d, ..]
-                if role.is_zlib_stored() || (role.is_png_idat() || role.is_png_zlib()) =>
+                if role.is_zlib_stored() || (role.is_png_idat() || role.is_png_zlib_family()) =>
             {
                 (
                     Op::Imm(
@@ -775,7 +782,7 @@ fn decode(bytes: &[u8], start: usize, end: usize, role: Role, sse2: bool) -> Ans
                     6,
                 )
             }
-            _ if role.is_zlib_stored() || (role.is_png_idat() || role.is_png_zlib()) => {
+            _ if role.is_zlib_stored() || (role.is_png_idat() || role.is_png_zlib_family()) => {
                 ZLIB_INSTRUCTIONS
                     .iter()
                     .find(|(_, prefix, _)| b.starts_with(prefix))
@@ -871,7 +878,7 @@ fn zlib_imm(text: &str) -> Option<Vec<u8>> {
 }
 
 fn instruction(text: &str, role: Role, sse2: bool) -> Answer<Encoded<'_>> {
-    if role.is_zlib_stored() || (role.is_png_idat() || role.is_png_zlib()) {
+    if role.is_zlib_stored() || (role.is_png_idat() || role.is_png_zlib_family()) {
         if let Some(bytes) = zlib_imm(text) {
             return Ok(Encoded::Bytes(bytes));
         }
@@ -896,7 +903,10 @@ fn instruction(text: &str, role: Role, sse2: bool) -> Answer<Encoded<'_>> {
             return Ok(Encoded::Jump(0xeb, label));
         }
     }
-    if role.is_crc32() || role.is_png_nonlinear() || (role.is_png_idat() || role.is_png_zlib()) {
+    if role.is_crc32()
+        || role.is_png_nonlinear()
+        || (role.is_png_idat() || role.is_png_zlib_family())
+    {
         if let Some(label) = text.strip_prefix("jz near ") {
             return Ok(Encoded::NearJump(Branch::Zero, label));
         }
@@ -937,21 +947,25 @@ fn instruction(text: &str, role: Role, sse2: bool) -> Answer<Encoded<'_>> {
         "mov byte [rdi], al" => &[0x88, 0x07],
         "add al, byte [rdx]" => &[0x02, 0x02],
         "add eax, r8d" if role.is_png_average() => &[0x44, 0x01, 0xc0],
-        "and ecx, 1" if role.is_crc32() || (role.is_png_idat() || role.is_png_zlib()) => {
+        "and ecx, 1" if role.is_crc32() || (role.is_png_idat() || role.is_png_zlib_family()) => {
             &[0x83, 0xe1, 0x01]
         }
-        "neg ecx" if role.is_crc32() || (role.is_png_idat() || role.is_png_zlib()) => &[0xf7, 0xd9],
+        "neg ecx" if role.is_crc32() || (role.is_png_idat() || role.is_png_zlib_family()) => {
+            &[0xf7, 0xd9]
+        }
         "shr eax, 1"
             if role.is_crc32()
                 || role.is_png_average()
-                || (role.is_png_idat() || role.is_png_zlib()) =>
+                || (role.is_png_idat() || role.is_png_zlib_family()) =>
         {
             &[0xd1, 0xe8]
         }
-        "xor eax, ecx" if role.is_crc32() || (role.is_png_idat() || role.is_png_zlib()) => {
+        "xor eax, ecx" if role.is_crc32() || (role.is_png_idat() || role.is_png_zlib_family()) => {
             &[0x31, 0xc8]
         }
-        "not eax" if role.is_crc32() || (role.is_png_idat() || role.is_png_zlib()) => &[0xf7, 0xd0],
+        "not eax" if role.is_crc32() || (role.is_png_idat() || role.is_png_zlib_family()) => {
+            &[0xf7, 0xd0]
+        }
         "mov byte [rdi+1], al"
             if matches!(
                 role,
@@ -983,7 +997,7 @@ fn instruction(text: &str, role: Role, sse2: bool) -> Answer<Encoded<'_>> {
             if let Some(role) = text.strip_prefix("call ") {
                 return Ok(Encoded::Call(Role::parse(role)?));
             }
-            if role.is_crc32() || (role.is_png_idat() || role.is_png_zlib()) {
+            if role.is_crc32() || (role.is_png_idat() || role.is_png_zlib_family()) {
                 if let Some(value) = text.strip_prefix("and ecx, ") {
                     let value = value
                         .parse::<u32>()
