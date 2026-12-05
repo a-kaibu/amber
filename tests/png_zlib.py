@@ -1,0 +1,425 @@
+import argparse
+import json
+import platform
+import random
+import sys
+import zlib
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from p0 import ROOT, cli, execute, sidecar, write
+
+EXAMPLES = ROOT / "examples"
+LOCK = EXAMPLES / "png-zlib-contract-set.json"
+CORPUS = EXAMPLES / "png-zlib-corpus.json"
+SOURCE = EXAMPLES / "png-zlib.amber"
+SOURCE_LOCK = ROOT / "tests" / "png-zlib.amber.lock"
+CAP = 64
+EXPECTED_OBLIGATIONS = {"x86-64-linux": 3170, "wasm32-core": 3169}
+EXPECTED_BITVECTORS = 201
+EXPECTED_VALID_NODES = 1542
+EXPECTED_VALID_OPCODES = [1, 2, 3, 4, 5, 6, 7, 9, 10, 11, 12]
+
+
+def checksum(path):
+    import hashlib
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def png_row(rng, length, mutate=None):
+    n = length - 23
+    stream_len = 11 + n
+    source = list(rng.randbytes(CAP))
+    prior = list(rng.randbytes(CAP))
+    payload = list(rng.randbytes(n))
+    source[:4] = [0, 0, 0, stream_len]
+    source[4:8] = [0x49, 0x44, 0x41, 0x54]
+    source[8:15] = [0x78, 1, 1, n, 0, 0xff - n, 0xff]
+    source[15:15 + n] = payload
+    a = 1 + sum(payload)
+    b = sum((1 + sum(payload[:index + 1])) for index in range(n))
+    source[15 + n:19 + n] = [(b >> 8) & 255, b & 255, (a >> 8) & 255, a & 255]
+
+    def refresh_crc():
+        crc = zlib.crc32(bytes(source[4:8 + stream_len])) & 0xffffffff
+        source[8 + stream_len:12 + stream_len] = list(crc.to_bytes(4, "big"))
+
+    refresh_crc()
+    if mutate is not None:
+        if mutate == "length-high":
+            source[0] ^= 1
+        elif mutate == "length-mid":
+            source[1] ^= 1
+        elif mutate == "length-low":
+            source[3] ^= 1
+        elif mutate == "length-relation":
+            source[3] = n
+        elif mutate == "type-I":
+            source[4] ^= 1
+        elif mutate == "type-D":
+            source[5] ^= 1
+        elif mutate == "type-A":
+            source[6] ^= 1
+        elif mutate == "type-T":
+            source[7] ^= 1
+        elif mutate == "crc-0":
+            source[8 + stream_len] ^= 1
+        elif mutate == "crc-1":
+            source[9 + stream_len] ^= 1
+        elif mutate == "crc-2":
+            source[10 + stream_len] ^= 1
+        elif mutate == "crc-3":
+            source[11 + stream_len] ^= 1
+        elif mutate == "zlib-cmf":
+            source[8] ^= 1
+            refresh_crc()
+        elif mutate == "zlib-flg":
+            source[9] ^= 1
+            refresh_crc()
+        elif mutate == "stored-final":
+            source[10] ^= 1
+            refresh_crc()
+        elif mutate == "stored-len":
+            source[11] ^= 1
+            refresh_crc()
+        elif mutate == "stored-nlen":
+            source[13] ^= 1
+            refresh_crc()
+        elif mutate == "adler-0":
+            source[15 + n] ^= 1
+            refresh_crc()
+        elif mutate == "adler-3":
+            source[18 + n] ^= 1
+            refresh_crc()
+        elif mutate == "payload-zlib":
+            source[15] ^= 1
+            refresh_crc()
+        elif mutate == "length-zlib-relation":
+            source[11] = (n + 1) & 255
+            source[13] = 0xff - source[11]
+            refresh_crc()
+        else:
+            raise AssertionError(mutate)
+    return {
+        "input": "png_zlib", "len": length, "src": 1024, "dst": 2048,
+        "source": source, "prior_output": prior,
+    }
+
+
+def cases():
+    corpus = json.loads(CORPUS.read_bytes())
+    rng = random.Random(corpus["seed"])
+    rows = [
+        {"input": "add", "a": "0", "b": "0"},
+        {"input": "add", "a": "255", "b": "2"},
+        {"input": "add", "a": str((1 << 64) - 1), "b": "1"},
+    ]
+    for n in (0, CAP):
+        rows.append({
+            "input": "copy", "len": n, "src": 1024, "dst": 2048,
+            "source": list(rng.randbytes(CAP)), "prior_output": list(rng.randbytes(CAP)),
+        })
+    for length in corpus["lengths"]:
+        rows.append(png_row(rng, length))
+    for _ in range(corpus["random_cases"]):
+        rows.append(png_row(rng, rng.randrange(23, 40)))
+    for spec in corpus["invalid_cases"]:
+        rows.append(png_row(rng, spec["len"], spec["mutation"]))
+    assert len(rows) == corpus["case_count"]
+    return rows
+
+
+def oracle(row):
+    if row["input"] == "add":
+        return {"value": str((int(row["a"]) + int(row["b"])) % (1 << 64))}
+    if row["input"] == "copy":
+        return {"output": row["source"][:row["len"]] + row["prior_output"][row["len"]:]}
+    n = row["len"] - 23
+    stream_len = 11 + n
+    source = row["source"]
+    crc = zlib.crc32(bytes(source[4:8 + stream_len])) & 0xffffffff
+    a = 1
+    b = 0
+    for byte in source[15:15 + n]:
+        a += byte
+        b += a
+    adler = [(b >> 8) & 255, b & 255, (a >> 8) & 255, a & 255]
+    valid = (
+        source[:4] == [0, 0, 0, stream_len]
+        and source[4:8] == [0x49, 0x44, 0x41, 0x54]
+        and source[8:15] == [0x78, 1, 1, n, 0, 0xff - n, 0xff]
+        and source[15 + n:19 + n] == adler
+        and source[8 + stream_len:12 + stream_len] == list(crc.to_bytes(4, "big"))
+    )
+    prefix = (source[15:15 + n] + [0] * (16 - n)) if valid else [0] * 16
+    return {"output": prefix + [1 if valid else 0] + row["prior_output"][17:]}
+
+
+def receipt(path, layout, target, tag, runner, environment, count):
+    write(sidecar(path, f".{tag}.json"), {
+        "schema": "amber-machine-test-v2",
+        "artifact": checksum(path), "layout": checksum(layout), "target": target,
+        "expected_contract_set": checksum(LOCK),
+        "runner": runner, "environment": environment,
+        "corpus": checksum(CORPUS), "test": "passed", "cases": count,
+    })
+
+
+def change_first(source, destination, before, after):
+    data = source.read_bytes()
+    assert len(before) == len(after) and before in data
+    destination.write_bytes(data.replace(before, after, 1))
+
+
+def change_nth(source, destination, before, after, index):
+    data = source.read_bytes()
+    assert len(before) == len(after)
+    positions = []
+    at = 0
+    while True:
+        found = data.find(before, at)
+        if found < 0:
+            break
+        positions.append(found)
+        at = found + 1
+    assert index < len(positions)
+    at = positions[index]
+    destination.write_bytes(data[:at] + after + data[at + len(before):])
+
+
+def positive(tool, prover, node, work):
+    assert SOURCE.read_bytes() == SOURCE_LOCK.read_bytes()
+    artifacts = work / "artifacts"
+    artifacts.mkdir(exist_ok=True)
+    rows = cases()
+    expected = [oracle(row) for row in rows]
+    inputs = work / "runtime-inputs.json"
+    write(inputs, {"cases": rows})
+    linux = sys.platform.startswith("linux") and platform.machine() in ("x86_64", "AMD64")
+    details = []
+    for target, artifact in [("x86-64-linux", artifacts / "png-zlib.elf"), ("wasm32-core", artifacts / "png-zlib.wasm")]:
+        assert cli(tool, "build", SOURCE, target, artifact)["proof"] == "unknown"
+        layout = sidecar(artifact, ".layout.json")
+        proof = sidecar(artifact, ".proof.json")
+        verify = cli(tool, "verify", artifact, layout, LOCK, prover, proof, timeout=30)
+        assert verify["proof"] == "verified"
+        want_obligations = EXPECTED_OBLIGATIONS[target]
+        assert verify["detail"]["obligations"] == want_obligations
+        audit = cli(tool, "audit", artifact, layout, LOCK, proof)
+        assert audit["proof"] == "verified" and audit["detail"]["obligations"] == want_obligations
+        evidence = json.loads(proof.read_bytes())
+        assert evidence["schema"] == "amber-machine-proof-v19"
+        assert evidence["evidence_format"] == "amber-machine-evidence-v19"
+        assert len(evidence["bitvectors"]) == EXPECTED_BITVECTORS
+        assert evidence["bitvectors"][0] == {"width": 8, "nodes": [[0, 0]]}
+        steps = [row for row in evidence["obligations"] if row["entry"] == "png_zlib_span"]
+        assert len(steps) == 17 * 64
+        assert steps[0]["obligation"] == "png_zlib_span.length-23.bv-byte-0"
+        assert steps[-1]["obligation"] == "png_zlib_span.length-39.bv-byte-63"
+        valid_step = next(row for row in steps if row["obligation"] == "png_zlib_span.length-39.bv-byte-16")
+        valid_dag = evidence["bitvectors"][valid_step["rule"]["bitvector"]]
+        assert valid_dag["width"] == 8 and len(valid_dag["nodes"]) == EXPECTED_VALID_NODES
+        assert sorted({node[0] for node in valid_dag["nodes"]}) == EXPECTED_VALID_OPCODES
+        for row, answer in zip(rows, expected, strict=True):
+            case = work / "model-input.json"
+            model_row = {k: v for k, v in row.items() if k not in ("src", "dst")}
+            if row["input"] == "add":
+                model_row["a"] = int(model_row["a"])
+                model_row["b"] = int(model_row["b"])
+            write(case, model_row)
+            assert cli(tool, "model", artifact, layout, LOCK, case)["detail"] == answer
+        receipt(artifact, layout, target, "model", "amber-model", platform.platform(), len(rows))
+        engine = "not_run"
+        if target == "wasm32-core":
+            engine_rows = json.loads(execute([node, ROOT / "tests/wasm-runner.mjs", artifact, inputs], timeout=30))
+            assert engine_rows == expected
+            info = execute([node, "--version"]).decode().strip()
+            receipt(artifact, layout, target, "engine", "node-webassembly", info, len(rows))
+            engine = "passed"
+        elif linux:
+            engine_rows = json.loads(execute([sys.executable, ROOT / "tests/linux-runner.py", artifact, layout, inputs], timeout=30))
+            assert engine_rows == expected
+            execute([artifact], expected=1)
+            receipt(artifact, layout, target, "engine", "linux-x86-64", platform.platform(), len(rows))
+            engine = "passed"
+        details.append({
+            "target": target, "verify": verify["detail"], "audit": audit["detail"],
+            "proof_size": proof.stat().st_size, "engine": engine,
+        })
+    write(work / "measurements-and-status.json", details)
+    gate = cli(tool, "gate", artifacts, LOCK, CORPUS, code=(0 if linux else 1))
+    assert gate["test"] == ("passed" if linux else "not_run")
+    return artifacts, linux
+
+
+def negatives(tool, prover, node, work, artifacts):
+    elf = artifacts / "png-zlib.elf"
+    wasm = artifacts / "png-zlib.wasm"
+    results = {}
+
+    def verify(mutant, original, status, name):
+        outcome = cli(tool, "verify", mutant, sidecar(original, ".layout.json"), LOCK, prover,
+                      work / f"{name}.proof.json", code=1, timeout=30)
+        assert outcome["proof"] == status, outcome
+        results[name] = outcome["diagnostic"]
+        return outcome
+
+    # Changing the ASCII type constant refutes the validity flag with a replayable witness.
+    for suffix, artifact, before, after in [
+        ("elf", elf, bytes.fromhex("ba49000000"), bytes.fromhex("ba4a000000")),
+        ("wasm", wasm, bytes.fromhex("41c900"), bytes.fromhex("41ca00")),
+    ]:
+        mutant = work / f"n01-type.{suffix}"
+        change_first(artifact, mutant, before, after)
+        outcome = verify(mutant, artifact, "refuted", f"N01-type-{suffix}")
+        assert outcome["diagnostic"]["obligation"].endswith("bv-byte-16")
+        replay = cli(tool, "replay", mutant, sidecar(artifact, ".layout.json"), LOCK,
+                     Path(outcome["detail"]["replay"]))
+        assert replay["detail"]["model_replayed"]
+        assert replay["detail"]["input"]["input"] == "png_zlib"
+
+    # Forcing validity to zero must not expose payload bytes for a valid chunk.
+    for suffix, artifact, before, after in [
+        ("elf", elf, bytes.fromhex("41bb01000000"), bytes.fromhex("41bb00000000")),
+        ("wasm", wasm, bytes.fromhex("41012108"), bytes.fromhex("41002108")),
+    ]:
+        mutant = work / f"n02-validity-zero.{suffix}"
+        change_first(artifact, mutant, before, after)
+        outcome = verify(mutant, artifact, "refuted", f"N02-validity-zero-{suffix}")
+        replay = cli(tool, "replay", mutant, sidecar(artifact, ".layout.json"), LOCK,
+                     Path(outcome["detail"]["replay"]))
+        assert replay["detail"]["model_replayed"]
+        assert replay["detail"]["input"]["input"] == "png_zlib"
+
+    # Corrupting one CRC polynomial step breaks the supplied-CRC relation even
+    # though the artifact remains internally branchless and initialized.
+    for suffix, artifact, before, after in [
+        ("elf", elf, bytes.fromhex("81e12083b8ed"), bytes.fromhex("81e12183b8ed")),
+        ("wasm", wasm, bytes.fromhex("41a086e2ed7e"), bytes.fromhex("41a186e2ed7e")),
+    ]:
+        mutant = work / f"n03-crc-polynomial.{suffix}"
+        change_first(artifact, mutant, before, after)
+        outcome = verify(mutant, artifact, "refuted", f"N03-crc-polynomial-{suffix}")
+        assert outcome["diagnostic"]["obligation"].endswith("bv-byte-16")
+
+    # Treating the IDAT length as the payload length rather than the enclosed
+    # zlib stream length breaks the outer length relation for every input.
+    length_wasm = work / "n04-length-relation.wasm"
+    change_first(wasm, length_wasm, bytes.fromhex("20012d000321052003210e"), bytes.fromhex("20012d000321054100210e"))
+    outcome = verify(length_wasm, wasm, "refuted", "N04-length-relation-wasm")
+    assert outcome["diagnostic"]["obligation"].endswith("bv-byte-16")
+
+    # The zlib header is part of the composed validity conjunction, not an
+    # unchecked payload prefix.
+    for suffix, artifact, before, after in [
+        ("elf", elf, bytes.fromhex("ba78000000"), bytes.fromhex("ba79000000")),
+        ("wasm", wasm, bytes.fromhex("41f800"), bytes.fromhex("41f900")),
+    ]:
+        mutant = work / f"n05-zlib-cmf.{suffix}"
+        change_first(artifact, mutant, before, after)
+        outcome = verify(mutant, artifact, "refuted", f"N05-zlib-cmf-{suffix}")
+        assert outcome["diagnostic"]["obligation"].endswith("bv-byte-16")
+
+    # Comparing the Adler high byte with the wrong transient scratch byte
+    # breaks the Adler trailer relation while leaving the CRC relation intact.
+    adler_elf = work / "n06-adler-order.elf"
+    change_first(elf, adler_elf, bytes.fromhex("450fb6110fb65701"), bytes.fromhex("450fb6110fb65702"))
+    outcome = verify(adler_elf, elf, "refuted", "N06-adler-order-elf")
+    assert outcome["diagnostic"]["obligation"].endswith("bv-byte-16")
+    adler_wasm = work / "n06-adler-order.wasm"
+    change_nth(wasm, adler_wasm, bytes.fromhex("20002d0001"), bytes.fromhex("20002d0002"), 1)
+    outcome = verify(adler_wasm, wasm, "refuted", "N06-adler-order-wasm")
+    assert outcome["diagnostic"]["obligation"].endswith("bv-byte-16")
+
+    # Moving the final supplied-CRC comparison one byte forward reads at len, outside input 0..len.
+    for suffix, artifact, before, after in [
+        ("elf", elf, bytes.fromhex("450fb65103"), bytes.fromhex("450fb65104")),
+        ("wasm", wasm, bytes.fromhex("200b2d0003"), bytes.fromhex("200b2d0004")),
+    ]:
+        mutant = work / f"n07-read-past-len.{suffix}"
+        change_first(artifact, mutant, before, after)
+        verify(mutant, artifact, "refuted", f"N07-read-past-len-{suffix}")
+
+    # The scratch CRC byte must be initialized before the big-endian comparison reads it.
+    for suffix, artifact, before, after in [
+        ("elf", elf, bytes.fromhex("884703"), bytes.fromhex("884702")),
+        ("wasm", wasm, bytes.fromhex("3a0003"), bytes.fromhex("3a0002")),
+    ]:
+        mutant = work / f"n08-uninitialized-scratch.{suffix}"
+        change_first(artifact, mutant, before, after)
+        outcome = verify(mutant, artifact, "refuted", f"N08-uninitialized-scratch-{suffix}")
+        assert outcome["diagnostic"]["obligation"] == "initialization"
+
+    # Byte 17 and bytes after it are preservation obligations, not output slots.
+    for suffix, artifact, before, after in [
+        ("elf", elf, bytes.fromhex("884710"), bytes.fromhex("884711")),
+        ("wasm", wasm, bytes.fromhex("3a0010"), bytes.fromhex("3a0011")),
+    ]:
+        mutant = work / f"n09-output17.{suffix}"
+        change_first(artifact, mutant, before, after)
+        verify(mutant, artifact, "refuted", f"N09-output17-{suffix}")
+
+    # Input-dependent control flow is not a substitute for dataflow selection.
+    branched_source = work / "branched.amber"
+    text = SOURCE.read_text(encoding="utf-8")
+    selected = """      local.get 12
+      local.get 11
+      i32.load8_u 0
+      local.set 5
+      local.get 5
+      i32.const 0
+      local.get 8
+      select
+      i32.store8 0
+"""
+    branched = """      local.get 8
+      if
+        local.get 12
+        local.get 11
+        i32.load8_u 0
+        i32.store8 0
+      end
+"""
+    assert text.count(selected) == 1
+    branched_source.write_bytes(text.replace(selected, branched, 1).encode())
+    branch_wasm = work / "n10-branch.wasm"
+    assert cli(tool, "build", branched_source, "wasm32-core", branch_wasm)["proof"] == "unknown"
+    verify(branch_wasm, wasm, "unsupported", "N10-branch-on-validity")
+
+    # Artifact-first audit rejects substitution inside the shared nonlinear bitvector table.
+    proof = sidecar(elf, ".proof.json")
+    evidence = json.loads(proof.read_bytes())
+    assert evidence["bitvectors"][1] != evidence["bitvectors"][2]
+    evidence["bitvectors"][1], evidence["bitvectors"][2] = evidence["bitvectors"][2], evidence["bitvectors"][1]
+    tampered = work / "n11-bitvector-substitution.proof.json"
+    write(tampered, evidence)
+    outcome = cli(tool, "audit", elf, sidecar(elf, ".layout.json"), LOCK, tampered, code=1)
+    assert outcome["proof"] != "verified"
+    results["N11-bitvector-substitution"] = outcome["diagnostic"]
+
+    # Proofs are artifact/layout/target/model bindings, not reusable witnesses.
+    stale = cli(tool, "audit", work / "n01-type.elf", sidecar(elf, ".layout.json"), LOCK, proof, code=1)
+    assert "binding" in stale["diagnostic"]["message"]
+    results["N12-stale-proof"] = stale["diagnostic"]
+    wrong_target = cli(tool, "audit", elf, sidecar(elf, ".layout.json"), LOCK, sidecar(wasm, ".proof.json"), code=1)
+    assert "binding" in wrong_target["diagnostic"]["message"]
+    results["N12-wrong-target-proof"] = wrong_target["diagnostic"]
+
+    write(work / "negative-results.json", results)
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    for name in ("tool", "prover", "node", "out"):
+        parser.add_argument(f"--{name}", required=True, type=Path)
+    args = parser.parse_args()
+    tool, prover, node, work = (path.resolve() for path in (args.tool, args.prover, args.node, args.out))
+    work.mkdir(parents=True, exist_ok=True)
+    artifacts, linux = positive(tool, prover, node, work)
+    negatives(tool, prover, node, work, artifacts)
+    print("png zlib ELF/Wasm proofs, audits, model tests, Wasm engine, gate and mutations passed")
+    print("Linux ELF execution " + ("passed" if linux else "not_run"))
+
+
+if __name__ == "__main__":
+    main()

@@ -1818,7 +1818,13 @@ fn png_zlib_outputs() -> Vec<Vec<Bv>> {
             a = Bv::add32(&a, &byte).expect("png zlib Adler a operands have width 32");
             b = Bv::add32(&b, &a).expect("png zlib Adler b operands have width 32");
         }
-        let mut zlib_valid = Bv::const32(1);
+        // The implementation does not build an independent zlib validator and
+        // then multiply/select it against the envelope validator. It threads
+        // the already-computed envelope validity through exactly the same
+        // left-to-right equality fold. Use that canonical conjunction shape;
+        // it is equivalent to a logical AND but structurally matches the
+        // branchless artifact dataflow.
+        let mut valid = envelope_valid;
         let fixed_zlib = [
             (8usize, 0x78usize),
             (9, 0x01),
@@ -1829,7 +1835,7 @@ fn png_zlib_outputs() -> Vec<Vec<Bv>> {
             (14, 0xff),
         ];
         for (index, expected) in fixed_zlib {
-            zlib_valid = zlib_fold_eq(&zlib_valid, index, &scalar(expected));
+            valid = zlib_fold_eq(&valid, index, &scalar(expected));
         }
         let low = |value: &Bv| {
             value
@@ -1849,11 +1855,9 @@ fn png_zlib_outputs() -> Vec<Vec<Bv>> {
         };
         let checksum = [high(&b), low(&b), high(&a), low(&a)];
         for (offset, expected) in checksum.into_iter().enumerate() {
-            zlib_valid = zlib_fold_eq(&zlib_valid, 15 + payload_len + offset, &expected);
+            valid = zlib_fold_eq(&valid, 15 + payload_len + offset, &expected);
         }
 
-        let valid = Bv::select32(&envelope_valid, &zlib_valid, &Bv::const32(0))
-            .expect("png zlib validity operands have width 32");
         let mut row = Vec::with_capacity(17);
         for index in 0..16 {
             if index < payload_len {

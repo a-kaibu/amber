@@ -144,6 +144,17 @@ python3 tests/png_idat.py \
   --node "$(command -v node)" --out target/png-idat
 ```
 
+## PNG IDAT + zlib stored 合成スライス
+
+`examples/png-zlib.amber` は、1個の IDAT chunk envelope と、その payload としての1個の final stored-block zlib stream をつなぐ bounded slice `png_zlib_span(output,input,len)` を検証する。総長 `len` は23〜39、非圧縮payload長 `n=len-23` は0〜16だけである。入力は big-endian chunk length `00 00 00 (11+n)`、ASCII `IDAT`、zlib header `78 01`、final stored header `01 n 00 ff-n ff`、payload、Adler32、そして `type || zlib-stream` に対する big-endian CRC32 である。envelope と zlib validation の両方が valid なら byte0〜15 に payload/zero-fill、byte16 に1を置き、どちらかが invalid なら byte0〜16 を0にする。byte17〜63は保存する。length/type/CRC、zlib header、LEN/NLEN、Adler32 の結果による分岐はなく、outer equality fold に inner equality fold を同じ dataflow 上へ接続する。x86-64/core Wasm の現行義務数は3170/3169、proofサイズは約2.87/2.87 MB、共有 nonlinear bitvector 表は201 entries、len 39 の validity DAG は1542 nodesである。複数chunk、任意chunk列、streaming、non-finalまたは複数stored block、fixed/dynamic Huffmanを含む一般inflate、一般PNG構文、長さ39超は範囲外である。
+
+```sh
+python3 tests/png_zlib.py \
+  --tool target/release/amber-machine \
+  --prover target/release/amber-prover \
+  --node "$(command -v node)" --out target/png-zlib
+```
+
 ## WASI Preview1 fd_write errno guard
 
 `examples/wasi-stdout.amber` は、WASI を一般的に対応付けるのではなく、1つの固定コマンド形と errno 失敗時の明示 trap だけを検査する縦断例である。対象は wasm32-core だけで、パッケージ `amber-wasi-stdout`、入口 `wasi_start`、契約 `wasi.stdout-fd-write-2iov-errno-guard.v1` を持つ。プロファイルは `wasm-core-wasi-2iov-errno-guard-v1`、`wasi-preview1-fd-write-2iov-errno-guard-v1`、`wasm-module-wasi-2iov-errno-guard-v1` に固定する。

@@ -1,0 +1,111 @@
+{
+  "schema": "amber-png-zlib-corpus-v1",
+  "seed": 20260312,
+  "lengths": [
+    23,
+    24,
+    25,
+    26,
+    27,
+    28,
+    29,
+    30,
+    31,
+    32,
+    33,
+    34,
+    35,
+    36,
+    37,
+    38,
+    39
+  ],
+  "random_cases": 8,
+  "invalid_cases": [
+    {
+      "len": 23,
+      "mutation": "length-high"
+    },
+    {
+      "len": 24,
+      "mutation": "length-mid"
+    },
+    {
+      "len": 25,
+      "mutation": "length-low"
+    },
+    {
+      "len": 26,
+      "mutation": "length-relation"
+    },
+    {
+      "len": 27,
+      "mutation": "type-I"
+    },
+    {
+      "len": 28,
+      "mutation": "type-D"
+    },
+    {
+      "len": 29,
+      "mutation": "type-A"
+    },
+    {
+      "len": 30,
+      "mutation": "type-T"
+    },
+    {
+      "len": 31,
+      "mutation": "crc-0"
+    },
+    {
+      "len": 32,
+      "mutation": "crc-1"
+    },
+    {
+      "len": 33,
+      "mutation": "crc-3"
+    },
+    {
+      "len": 34,
+      "mutation": "crc-2"
+    },
+    {
+      "len": 34,
+      "mutation": "zlib-cmf"
+    },
+    {
+      "len": 35,
+      "mutation": "zlib-flg"
+    },
+    {
+      "len": 36,
+      "mutation": "stored-final"
+    },
+    {
+      "len": 37,
+      "mutation": "stored-len"
+    },
+    {
+      "len": 38,
+      "mutation": "stored-nlen"
+    },
+    {
+      "len": 39,
+      "mutation": "adler-0"
+    },
+    {
+      "len": 23,
+      "mutation": "adler-3"
+    },
+    {
+      "len": 24,
+      "mutation": "payload-zlib"
+    },
+    {
+      "len": 25,
+      "mutation": "length-zlib-relation"
+    }
+  ],
+  "case_count": 51
+}

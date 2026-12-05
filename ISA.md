@@ -151,6 +151,10 @@
 
 `png_idat_span(output,input,len)` は copy と同じ3引数 ABI を使い、長さ12〜28だけを許可する。r8/local3には `len-12` を入れ、type4バイトとpayloadを reflected CRC32 recurrence `(crc>>1) ^ (0xedb88320 & (0-(crc&1)))` で処理し、最後に `^0xffffffff` する。比較対象のCRCは length field を含まず、供給値はbig-endianなので、内部のlittle-endian抽出では byte3,2,1,0 の順で比較する。length/type/CRC等式は `Ule32` 両方向と `Select32`、x86では `cmp`/`cmovae`/`test`/`cmovnz`、Wasmでは `i32.le_u`/`select` で左から右へ畳む。`Xor32`(11)と変数・定数マスク限定の `And32`(12)だけを追加し、変数どうしのANDや一般PNG/inflateは対象外である。len以降の入力load、output byte17以降のstore、validation依存branchは拒否する。
 
+### PNG IDAT + zlib stored 合成の分岐なし32ビット符号化
+
+`png_zlib_span(output,input,len)` も同じ3引数 ABI と同じ nonlinear width-32 DAG alphabet を使い、長さ23〜39だけを許可する。最初に outer envelope を `png_idat_span` と同じ手順で検査し、その validity を独立な inner validator へ掛けるのではなく、そのまま zlib header `78 01`、final stored header、LEN/NLEN、Adler32 byte equality の左から右 fold へ通す。これは logical AND と同じ値を持つ canonical nested select である。zlib入力cursorは envelope処理後に8バイト進め、payload長は `len-23` として scalar loopを回す。loop counterは入力長だけに依存し、validationやchecksumには依存しない。Adler recurrence、payload copy、zero-fill、validity byte、保存領域の意味は zlib stored slice と同じで、len以降の入力load、output byte17以降のstore、validation依存branchは拒否する。
+
 ### CRC32 の狭い32ビット符号化
 
 これらは `crc32_span` と `crc32_chunk_span` だけで検査する。`crc32_chunk_span` でも符号化集合は同じで、固定4バイトtypeを unroll し、各typeバイト後に総長を decrement してから残りのdata loopへ進む。32ビット書込みが上位32ビットをゼロにするx86-64の通常意味を使い、xor、定数マスク、論理シフト、ゼロ/1マスクのnegによる複製だけをGF(2)線形としてモデルする。変数依存どうしのANDや一般のnegは対応外である。

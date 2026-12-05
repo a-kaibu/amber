@@ -108,6 +108,12 @@ struct Expect {
     #[serde(default)]
     png_idat_max_len: Option<usize>,
     #[serde(default)]
+    png_zlib_span: Option<String>,
+    #[serde(default)]
+    png_zlib_min_len: Option<usize>,
+    #[serde(default)]
+    png_zlib_max_len: Option<usize>,
+    #[serde(default)]
     sub4_len_multiple: Option<usize>,
     #[serde(default)]
     avg4_len_multiple: Option<usize>,
@@ -229,6 +235,7 @@ fn expect(bytes: &[u8]) -> Answer<Expect> {
             | Stage::P3Sub
             | Stage::ZlibStored
             | Stage::PngIdat
+            | Stage::PngZlib
             | Stage::WasiStdout,
         ) => true,
         _ => false,
@@ -296,6 +303,10 @@ fn expect(bytes: &[u8]) -> Answer<Expect> {
                 == (lock.stage == Stage::PngIdat).then_some(PNG_IDAT_SPAN)
             && lock.png_idat_min_len == (lock.stage == Stage::PngIdat).then_some(PNG_IDAT_MIN_LEN)
             && lock.png_idat_max_len == (lock.stage == Stage::PngIdat).then_some(PNG_IDAT_MAX_LEN)
+            && lock.png_zlib_span.as_deref()
+                == (lock.stage == Stage::PngZlib).then_some(PNG_ZLIB_SPAN)
+            && lock.png_zlib_min_len == (lock.stage == Stage::PngZlib).then_some(PNG_ZLIB_MIN_LEN)
+            && lock.png_zlib_max_len == (lock.stage == Stage::PngZlib).then_some(PNG_ZLIB_MAX_LEN)
             && stream_valid
             && match (&lock.workspace, &lock.workspace_tests) {
                 (Some(workspace), Some(plan)) => [workspace, plan].into_iter().all(|digest| {
@@ -1142,6 +1153,8 @@ fn artifact_filename(stage: Stage, target: Target) -> &'static str {
         (Stage::ZlibStored, Target::Wasm) => "zlib-stored.wasm",
         (Stage::PngIdat, Target::Native) => "png-idat.elf",
         (Stage::PngIdat, Target::Wasm) => "png-idat.wasm",
+        (Stage::PngZlib, Target::Native) => "png-zlib.elf",
+        (Stage::PngZlib, Target::Wasm) => "png-zlib.wasm",
         _ => target.filename(),
     }
 }

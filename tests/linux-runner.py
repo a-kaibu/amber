@@ -81,6 +81,11 @@ png_idat = (
     if "png_idat_span" in layout
     else None
 )
+png_zlib = (
+    C.CFUNCTYPE(None, C.c_void_p, C.c_void_p, C.c_uint64)(address + layout["png_zlib_span"][0])
+    if "png_zlib_span" in layout
+    else None
+)
 
 
 def guarded(n, content, end):
@@ -114,6 +119,7 @@ def run_buffer(case):
     is_zlib_stored = case["input"] == "zlib_stored"
     is_zlib2 = case["input"] == "zlib2"
     is_png_idat = case["input"] == "png_idat"
+    is_png_zlib = case["input"] == "png_zlib"
     is_avg = case["input"] == "avg"
     is_paeth = case["input"] == "paeth"
     is_avg4 = case["input"] == "avg4"
@@ -173,6 +179,9 @@ def run_buffer(case):
             result = {}
         elif is_png_idat:
             png_idat(dst, src, n)
+            result = {}
+        elif is_png_zlib:
+            png_zlib(dst, src, n)
             result = {}
         else:
             copy(dst, src, n)
