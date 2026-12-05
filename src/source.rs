@@ -185,6 +185,10 @@ pub(crate) fn contract_definition(id: &str, definition: &str) -> bool {
                 PNG_ZLIB3_SPAN,
                 "png-zlib3-idat-stored16-length-type-crc32be-adler32-branchless-preserve-17-to-64"
             )
+            | (
+                PNG_ZLIB4_SPAN,
+                "png-zlib4-idat-stored16-length-type-crc32be-adler32-branchless-preserve-17-to-64"
+            )
             | (COMMIT, "up-add-and-save-0-to-64")
             | (UP_REQUIREMENTS, "up-workspace-requirements")
             | (UP_INIT, "up-initialize")
