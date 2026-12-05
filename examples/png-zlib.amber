@@ -12,6 +12,7 @@ contract png.image-gray8-avg-row-zlib-stored8.v1 = png-image-gray8-avg-row-zlib-
 contract png.image-gray8-up-rows2-zlib-stored8.v1 = png-image-gray8-up-rows2-zlib-stored8-signature-ihdr-idat-crc32be-adler32-up-reconstruct-two-rows-branchless-preserve-17-to-64
 contract png.image-gray8-sub-up-rows2-zlib-stored8.v1 = png-image-gray8-sub-up-rows2-zlib-stored8-signature-ihdr-idat-crc32be-adler32-sub-up-reconstruct-two-rows-branchless-preserve-17-to-64
 contract png.image-gray8-sub-avg-rows2-zlib-stored8.v1 = png-image-gray8-sub-avg-rows2-zlib-stored8-signature-ihdr-idat-crc32be-adler32-sub-average-reconstruct-two-rows-branchless-preserve-17-to-64
+contract png.image-gray8-up-paeth-rows2-zlib-stored8.v1 = png-image-gray8-up-paeth-rows2-zlib-stored8-signature-ihdr-idat-crc32be-adler32-up-paeth-reconstruct-two-rows-branchless-preserve-17-to-64
 require_target x86-64-linux
 require_target wasm32-core
 
@@ -27022,4 +27023,3047 @@ implementation wasm32-core png_image_sub_avg_rows2_zlib_span implements png.imag
   local.get 8
   i32.store8 0
   end
+}
+implementation wasm32-core png_image_up_paeth_rows2_zlib_span implements png.image-gray8-up-paeth-rows2-zlib-stored8.v1 {
+  local.get 2
+  i32.const 56
+  i32.sub
+  local.set 3
+  i32.const 1
+  local.set 8
+  local.get 3
+  i32.const 1
+  i32.and
+  if
+    i32.const 0
+    local.set 8
+  end
+  local.get 3
+  i32.const 2
+  i32.sub
+  local.set 4
+  i32.const 0
+  local.set 13
+  loop
+    local.get 4
+    i32.const 2
+    i32.sub
+    local.set 4
+    local.get 13
+    i32.const 1
+    i32.add
+    local.set 13
+    i32.const 2
+    local.get 4
+    i32.le_u
+    br_if 0
+  end
+  i32.const 17
+  local.set 4
+  i32.const -1
+  local.set 6
+  local.get 1
+  i32.const 12
+  i32.add
+  local.set 11
+  loop
+    local.get 6
+    local.get 11
+    i32.load8_u 0
+    i32.xor
+    local.set 6
+    i32.const 0
+    local.get 6
+    i32.const 1
+    i32.and
+    i32.sub
+    local.set 10
+    local.get 6
+    i32.const 1
+    i32.shr_u
+    i32.const -306674912
+    local.get 10
+    i32.and
+    i32.xor
+    local.set 6
+    i32.const 0
+    local.get 6
+    i32.const 1
+    i32.and
+    i32.sub
+    local.set 10
+    local.get 6
+    i32.const 1
+    i32.shr_u
+    i32.const -306674912
+    local.get 10
+    i32.and
+    i32.xor
+    local.set 6
+    i32.const 0
+    local.get 6
+    i32.const 1
+    i32.and
+    i32.sub
+    local.set 10
+    local.get 6
+    i32.const 1
+    i32.shr_u
+    i32.const -306674912
+    local.get 10
+    i32.and
+    i32.xor
+    local.set 6
+    i32.const 0
+    local.get 6
+    i32.const 1
+    i32.and
+    i32.sub
+    local.set 10
+    local.get 6
+    i32.const 1
+    i32.shr_u
+    i32.const -306674912
+    local.get 10
+    i32.and
+    i32.xor
+    local.set 6
+    i32.const 0
+    local.get 6
+    i32.const 1
+    i32.and
+    i32.sub
+    local.set 10
+    local.get 6
+    i32.const 1
+    i32.shr_u
+    i32.const -306674912
+    local.get 10
+    i32.and
+    i32.xor
+    local.set 6
+    i32.const 0
+    local.get 6
+    i32.const 1
+    i32.and
+    i32.sub
+    local.set 10
+    local.get 6
+    i32.const 1
+    i32.shr_u
+    i32.const -306674912
+    local.get 10
+    i32.and
+    i32.xor
+    local.set 6
+    i32.const 0
+    local.get 6
+    i32.const 1
+    i32.and
+    i32.sub
+    local.set 10
+    local.get 6
+    i32.const 1
+    i32.shr_u
+    i32.const -306674912
+    local.get 10
+    i32.and
+    i32.xor
+    local.set 6
+    i32.const 0
+    local.get 6
+    i32.const 1
+    i32.and
+    i32.sub
+    local.set 10
+    local.get 6
+    i32.const 1
+    i32.shr_u
+    i32.const -306674912
+    local.get 10
+    i32.and
+    i32.xor
+    local.set 6
+    local.get 11
+    i32.const 1
+    i32.add
+    local.set 11
+    local.get 4
+    i32.const 1
+    i32.sub
+    local.tee 4
+    br_if 0
+  end
+  local.get 6
+  i32.const -1
+  i32.xor
+  local.set 6
+  local.get 0
+  local.get 6
+  i32.store8 0
+  local.get 0
+  local.get 6
+  i32.const 8
+  i32.shr_u
+  i32.store8 1
+  local.get 0
+  local.get 6
+  i32.const 16
+  i32.shr_u
+  i32.store8 2
+  local.get 0
+  local.get 6
+  i32.const 24
+  i32.shr_u
+  i32.store8 3
+  local.get 1
+  i32.load8_u 0
+  local.set 5
+  i32.const 137
+  local.set 14
+  local.get 14
+  local.get 5
+  i32.le_u
+  local.get 5
+  local.get 14
+  i32.le_u
+  local.set 9
+  i32.const 0
+  local.get 9
+  select
+  local.set 9
+  local.get 9
+  i32.const 0
+  local.get 8
+  select
+  local.set 8
+  local.get 1
+  i32.load8_u 1
+  local.set 5
+  i32.const 80
+  local.set 14
+  local.get 14
+  local.get 5
+  i32.le_u
+  local.get 5
+  local.get 14
+  i32.le_u
+  local.set 9
+  i32.const 0
+  local.get 9
+  select
+  local.set 9
+  local.get 9
+  i32.const 0
+  local.get 8
+  select
+  local.set 8
+  local.get 1
+  i32.load8_u 2
+  local.set 5
+  i32.const 78
+  local.set 14
+  local.get 14
+  local.get 5
+  i32.le_u
+  local.get 5
+  local.get 14
+  i32.le_u
+  local.set 9
+  i32.const 0
+  local.get 9
+  select
+  local.set 9
+  local.get 9
+  i32.const 0
+  local.get 8
+  select
+  local.set 8
+  local.get 1
+  i32.load8_u 3
+  local.set 5
+  i32.const 71
+  local.set 14
+  local.get 14
+  local.get 5
+  i32.le_u
+  local.get 5
+  local.get 14
+  i32.le_u
+  local.set 9
+  i32.const 0
+  local.get 9
+  select
+  local.set 9
+  local.get 9
+  i32.const 0
+  local.get 8
+  select
+  local.set 8
+  local.get 1
+  i32.load8_u 4
+  local.set 5
+  i32.const 13
+  local.set 14
+  local.get 14
+  local.get 5
+  i32.le_u
+  local.get 5
+  local.get 14
+  i32.le_u
+  local.set 9
+  i32.const 0
+  local.get 9
+  select
+  local.set 9
+  local.get 9
+  i32.const 0
+  local.get 8
+  select
+  local.set 8
+  local.get 1
+  i32.load8_u 5
+  local.set 5
+  i32.const 10
+  local.set 14
+  local.get 14
+  local.get 5
+  i32.le_u
+  local.get 5
+  local.get 14
+  i32.le_u
+  local.set 9
+  i32.const 0
+  local.get 9
+  select
+  local.set 9
+  local.get 9
+  i32.const 0
+  local.get 8
+  select
+  local.set 8
+  local.get 1
+  i32.load8_u 6
+  local.set 5
+  i32.const 26
+  local.set 14
+  local.get 14
+  local.get 5
+  i32.le_u
+  local.get 5
+  local.get 14
+  i32.le_u
+  local.set 9
+  i32.const 0
+  local.get 9
+  select
+  local.set 9
+  local.get 9
+  i32.const 0
+  local.get 8
+  select
+  local.set 8
+  local.get 1
+  i32.load8_u 7
+  local.set 5
+  i32.const 10
+  local.set 14
+  local.get 14
+  local.get 5
+  i32.le_u
+  local.get 5
+  local.get 14
+  i32.le_u
+  local.set 9
+  i32.const 0
+  local.get 9
+  select
+  local.set 9
+  local.get 9
+  i32.const 0
+  local.get 8
+  select
+  local.set 8
+  local.get 1
+  i32.load8_u 8
+  local.set 5
+  i32.const 0
+  local.set 14
+  local.get 14
+  local.get 5
+  i32.le_u
+  local.get 5
+  local.get 14
+  i32.le_u
+  local.set 9
+  i32.const 0
+  local.get 9
+  select
+  local.set 9
+  local.get 9
+  i32.const 0
+  local.get 8
+  select
+  local.set 8
+  local.get 1
+  i32.load8_u 9
+  local.set 5
+  i32.const 0
+  local.set 14
+  local.get 14
+  local.get 5
+  i32.le_u
+  local.get 5
+  local.get 14
+  i32.le_u
+  local.set 9
+  i32.const 0
+  local.get 9
+  select
+  local.set 9
+  local.get 9
+  i32.const 0
+  local.get 8
+  select
+  local.set 8
+  local.get 1
+  i32.load8_u 10
+  local.set 5
+  i32.const 0
+  local.set 14
+  local.get 14
+  local.get 5
+  i32.le_u
+  local.get 5
+  local.get 14
+  i32.le_u
+  local.set 9
+  i32.const 0
+  local.get 9
+  select
+  local.set 9
+  local.get 9
+  i32.const 0
+  local.get 8
+  select
+  local.set 8
+  local.get 1
+  i32.load8_u 11
+  local.set 5
+  i32.const 13
+  local.set 14
+  local.get 14
+  local.get 5
+  i32.le_u
+  local.get 5
+  local.get 14
+  i32.le_u
+  local.set 9
+  i32.const 0
+  local.get 9
+  select
+  local.set 9
+  local.get 9
+  i32.const 0
+  local.get 8
+  select
+  local.set 8
+  local.get 1
+  i32.load8_u 12
+  local.set 5
+  i32.const 73
+  local.set 14
+  local.get 14
+  local.get 5
+  i32.le_u
+  local.get 5
+  local.get 14
+  i32.le_u
+  local.set 9
+  i32.const 0
+  local.get 9
+  select
+  local.set 9
+  local.get 9
+  i32.const 0
+  local.get 8
+  select
+  local.set 8
+  local.get 1
+  i32.load8_u 13
+  local.set 5
+  i32.const 72
+  local.set 14
+  local.get 14
+  local.get 5
+  i32.le_u
+  local.get 5
+  local.get 14
+  i32.le_u
+  local.set 9
+  i32.const 0
+  local.get 9
+  select
+  local.set 9
+  local.get 9
+  i32.const 0
+  local.get 8
+  select
+  local.set 8
+  local.get 1
+  i32.load8_u 14
+  local.set 5
+  i32.const 68
+  local.set 14
+  local.get 14
+  local.get 5
+  i32.le_u
+  local.get 5
+  local.get 14
+  i32.le_u
+  local.set 9
+  i32.const 0
+  local.get 9
+  select
+  local.set 9
+  local.get 9
+  i32.const 0
+  local.get 8
+  select
+  local.set 8
+  local.get 1
+  i32.load8_u 15
+  local.set 5
+  i32.const 82
+  local.set 14
+  local.get 14
+  local.get 5
+  i32.le_u
+  local.get 5
+  local.get 14
+  i32.le_u
+  local.set 9
+  i32.const 0
+  local.get 9
+  select
+  local.set 9
+  local.get 9
+  i32.const 0
+  local.get 8
+  select
+  local.set 8
+  local.get 1
+  i32.load8_u 16
+  local.set 5
+  i32.const 0
+  local.set 14
+  local.get 14
+  local.get 5
+  i32.le_u
+  local.get 5
+  local.get 14
+  i32.le_u
+  local.set 9
+  i32.const 0
+  local.get 9
+  select
+  local.set 9
+  local.get 9
+  i32.const 0
+  local.get 8
+  select
+  local.set 8
+  local.get 1
+  i32.load8_u 17
+  local.set 5
+  i32.const 0
+  local.set 14
+  local.get 14
+  local.get 5
+  i32.le_u
+  local.get 5
+  local.get 14
+  i32.le_u
+  local.set 9
+  i32.const 0
+  local.get 9
+  select
+  local.set 9
+  local.get 9
+  i32.const 0
+  local.get 8
+  select
+  local.set 8
+  local.get 1
+  i32.load8_u 18
+  local.set 5
+  i32.const 0
+  local.set 14
+  local.get 14
+  local.get 5
+  i32.le_u
+  local.get 5
+  local.get 14
+  i32.le_u
+  local.set 9
+  i32.const 0
+  local.get 9
+  select
+  local.set 9
+  local.get 9
+  i32.const 0
+  local.get 8
+  select
+  local.set 8
+  local.get 1
+  i32.load8_u 19
+  local.set 5
+  local.get 13
+  local.set 14
+  local.get 14
+  local.get 5
+  i32.le_u
+  local.get 5
+  local.get 14
+  i32.le_u
+  local.set 9
+  i32.const 0
+  local.get 9
+  select
+  local.set 9
+  local.get 9
+  i32.const 0
+  local.get 8
+  select
+  local.set 8
+  local.get 1
+  i32.load8_u 20
+  local.set 5
+  i32.const 0
+  local.set 14
+  local.get 14
+  local.get 5
+  i32.le_u
+  local.get 5
+  local.get 14
+  i32.le_u
+  local.set 9
+  i32.const 0
+  local.get 9
+  select
+  local.set 9
+  local.get 9
+  i32.const 0
+  local.get 8
+  select
+  local.set 8
+  local.get 1
+  i32.load8_u 21
+  local.set 5
+  i32.const 0
+  local.set 14
+  local.get 14
+  local.get 5
+  i32.le_u
+  local.get 5
+  local.get 14
+  i32.le_u
+  local.set 9
+  i32.const 0
+  local.get 9
+  select
+  local.set 9
+  local.get 9
+  i32.const 0
+  local.get 8
+  select
+  local.set 8
+  local.get 1
+  i32.load8_u 22
+  local.set 5
+  i32.const 0
+  local.set 14
+  local.get 14
+  local.get 5
+  i32.le_u
+  local.get 5
+  local.get 14
+  i32.le_u
+  local.set 9
+  i32.const 0
+  local.get 9
+  select
+  local.set 9
+  local.get 9
+  i32.const 0
+  local.get 8
+  select
+  local.set 8
+  local.get 1
+  i32.load8_u 23
+  local.set 5
+  i32.const 2
+  local.set 14
+  local.get 14
+  local.get 5
+  i32.le_u
+  local.get 5
+  local.get 14
+  i32.le_u
+  local.set 9
+  i32.const 0
+  local.get 9
+  select
+  local.set 9
+  local.get 9
+  i32.const 0
+  local.get 8
+  select
+  local.set 8
+  local.get 1
+  i32.load8_u 24
+  local.set 5
+  i32.const 8
+  local.set 14
+  local.get 14
+  local.get 5
+  i32.le_u
+  local.get 5
+  local.get 14
+  i32.le_u
+  local.set 9
+  i32.const 0
+  local.get 9
+  select
+  local.set 9
+  local.get 9
+  i32.const 0
+  local.get 8
+  select
+  local.set 8
+  local.get 1
+  i32.load8_u 25
+  local.set 5
+  i32.const 0
+  local.set 14
+  local.get 14
+  local.get 5
+  i32.le_u
+  local.get 5
+  local.get 14
+  i32.le_u
+  local.set 9
+  i32.const 0
+  local.get 9
+  select
+  local.set 9
+  local.get 9
+  i32.const 0
+  local.get 8
+  select
+  local.set 8
+  local.get 1
+  i32.load8_u 26
+  local.set 5
+  i32.const 0
+  local.set 14
+  local.get 14
+  local.get 5
+  i32.le_u
+  local.get 5
+  local.get 14
+  i32.le_u
+  local.set 9
+  i32.const 0
+  local.get 9
+  select
+  local.set 9
+  local.get 9
+  i32.const 0
+  local.get 8
+  select
+  local.set 8
+  local.get 1
+  i32.load8_u 27
+  local.set 5
+  i32.const 0
+  local.set 14
+  local.get 14
+  local.get 5
+  i32.le_u
+  local.get 5
+  local.get 14
+  i32.le_u
+  local.set 9
+  i32.const 0
+  local.get 9
+  select
+  local.set 9
+  local.get 9
+  i32.const 0
+  local.get 8
+  select
+  local.set 8
+  local.get 1
+  i32.load8_u 28
+  local.set 5
+  i32.const 0
+  local.set 14
+  local.get 14
+  local.get 5
+  i32.le_u
+  local.get 5
+  local.get 14
+  i32.le_u
+  local.set 9
+  i32.const 0
+  local.get 9
+  select
+  local.set 9
+  local.get 9
+  i32.const 0
+  local.get 8
+  select
+  local.set 8
+  local.get 1
+  i32.load8_u 29
+  local.set 5
+  local.get 0
+  i32.load8_u 3
+  local.set 14
+  local.get 14
+  local.get 5
+  i32.le_u
+  local.get 5
+  local.get 14
+  i32.le_u
+  local.set 9
+  i32.const 0
+  local.get 9
+  select
+  local.set 9
+  local.get 9
+  i32.const 0
+  local.get 8
+  select
+  local.set 8
+  local.get 1
+  i32.load8_u 30
+  local.set 5
+  local.get 0
+  i32.load8_u 2
+  local.set 14
+  local.get 14
+  local.get 5
+  i32.le_u
+  local.get 5
+  local.get 14
+  i32.le_u
+  local.set 9
+  i32.const 0
+  local.get 9
+  select
+  local.set 9
+  local.get 9
+  i32.const 0
+  local.get 8
+  select
+  local.set 8
+  local.get 1
+  i32.load8_u 31
+  local.set 5
+  local.get 0
+  i32.load8_u 1
+  local.set 14
+  local.get 14
+  local.get 5
+  i32.le_u
+  local.get 5
+  local.get 14
+  i32.le_u
+  local.set 9
+  i32.const 0
+  local.get 9
+  select
+  local.set 9
+  local.get 9
+  i32.const 0
+  local.get 8
+  select
+  local.set 8
+  local.get 1
+  i32.load8_u 32
+  local.set 5
+  local.get 0
+  i32.load8_u 0
+  local.set 14
+  local.get 14
+  local.get 5
+  i32.le_u
+  local.get 5
+  local.get 14
+  i32.le_u
+  local.set 9
+  i32.const 0
+  local.get 9
+  select
+  local.set 9
+  local.get 9
+  i32.const 0
+  local.get 8
+  select
+  local.set 8
+  local.get 1
+  i32.const 33
+  i32.add
+  local.set 1
+  local.get 3
+  i32.const 11
+  i32.add
+  local.set 3
+  local.get 3
+  i32.const 4
+  i32.add
+  local.set 4
+  i32.const -1
+  local.set 6
+  local.get 1
+  i32.const 4
+  i32.add
+  local.set 11
+  loop
+    local.get 6
+    local.get 11
+    i32.load8_u 0
+    i32.xor
+    local.set 6
+    i32.const 0
+    local.get 6
+    i32.const 1
+    i32.and
+    i32.sub
+    local.set 10
+    local.get 6
+    i32.const 1
+    i32.shr_u
+    i32.const -306674912
+    local.get 10
+    i32.and
+    i32.xor
+    local.set 6
+    i32.const 0
+    local.get 6
+    i32.const 1
+    i32.and
+    i32.sub
+    local.set 10
+    local.get 6
+    i32.const 1
+    i32.shr_u
+    i32.const -306674912
+    local.get 10
+    i32.and
+    i32.xor
+    local.set 6
+    i32.const 0
+    local.get 6
+    i32.const 1
+    i32.and
+    i32.sub
+    local.set 10
+    local.get 6
+    i32.const 1
+    i32.shr_u
+    i32.const -306674912
+    local.get 10
+    i32.and
+    i32.xor
+    local.set 6
+    i32.const 0
+    local.get 6
+    i32.const 1
+    i32.and
+    i32.sub
+    local.set 10
+    local.get 6
+    i32.const 1
+    i32.shr_u
+    i32.const -306674912
+    local.get 10
+    i32.and
+    i32.xor
+    local.set 6
+    i32.const 0
+    local.get 6
+    i32.const 1
+    i32.and
+    i32.sub
+    local.set 10
+    local.get 6
+    i32.const 1
+    i32.shr_u
+    i32.const -306674912
+    local.get 10
+    i32.and
+    i32.xor
+    local.set 6
+    i32.const 0
+    local.get 6
+    i32.const 1
+    i32.and
+    i32.sub
+    local.set 10
+    local.get 6
+    i32.const 1
+    i32.shr_u
+    i32.const -306674912
+    local.get 10
+    i32.and
+    i32.xor
+    local.set 6
+    i32.const 0
+    local.get 6
+    i32.const 1
+    i32.and
+    i32.sub
+    local.set 10
+    local.get 6
+    i32.const 1
+    i32.shr_u
+    i32.const -306674912
+    local.get 10
+    i32.and
+    i32.xor
+    local.set 6
+    i32.const 0
+    local.get 6
+    i32.const 1
+    i32.and
+    i32.sub
+    local.set 10
+    local.get 6
+    i32.const 1
+    i32.shr_u
+    i32.const -306674912
+    local.get 10
+    i32.and
+    i32.xor
+    local.set 6
+    local.get 11
+    i32.const 1
+    i32.add
+    local.set 11
+    local.get 4
+    i32.const 1
+    i32.sub
+    local.tee 4
+    br_if 0
+  end
+  local.get 6
+  i32.const -1
+  i32.xor
+  local.set 6
+  local.get 0
+  local.get 6
+  i32.store8 0
+  local.get 0
+  local.get 6
+  i32.const 8
+  i32.shr_u
+  i32.store8 1
+  local.get 0
+  local.get 6
+  i32.const 16
+  i32.shr_u
+  i32.store8 2
+  local.get 0
+  local.get 6
+  i32.const 24
+  i32.shr_u
+  i32.store8 3
+  local.get 1
+  i32.load8_u 0
+  local.set 5
+  i32.const 0
+  local.set 14
+  local.get 14
+  local.get 5
+  i32.le_u
+  local.get 5
+  local.get 14
+  i32.le_u
+  local.set 9
+  i32.const 0
+  local.get 9
+  select
+  local.set 9
+  local.get 9
+  i32.const 0
+  local.get 8
+  select
+  local.set 8
+  local.get 1
+  i32.load8_u 1
+  local.set 5
+  i32.const 0
+  local.set 14
+  local.get 14
+  local.get 5
+  i32.le_u
+  local.get 5
+  local.get 14
+  i32.le_u
+  local.set 9
+  i32.const 0
+  local.get 9
+  select
+  local.set 9
+  local.get 9
+  i32.const 0
+  local.get 8
+  select
+  local.set 8
+  local.get 1
+  i32.load8_u 2
+  local.set 5
+  i32.const 0
+  local.set 14
+  local.get 14
+  local.get 5
+  i32.le_u
+  local.get 5
+  local.get 14
+  i32.le_u
+  local.set 9
+  i32.const 0
+  local.get 9
+  select
+  local.set 9
+  local.get 9
+  i32.const 0
+  local.get 8
+  select
+  local.set 8
+  local.get 1
+  i32.load8_u 3
+  local.set 5
+  local.get 3
+  local.set 14
+  local.get 14
+  local.get 5
+  i32.le_u
+  local.get 5
+  local.get 14
+  i32.le_u
+  local.set 9
+  i32.const 0
+  local.get 9
+  select
+  local.set 9
+  local.get 9
+  i32.const 0
+  local.get 8
+  select
+  local.set 8
+  local.get 1
+  i32.load8_u 4
+  local.set 5
+  i32.const 73
+  local.set 14
+  local.get 14
+  local.get 5
+  i32.le_u
+  local.get 5
+  local.get 14
+  i32.le_u
+  local.set 9
+  i32.const 0
+  local.get 9
+  select
+  local.set 9
+  local.get 9
+  i32.const 0
+  local.get 8
+  select
+  local.set 8
+  local.get 1
+  i32.load8_u 5
+  local.set 5
+  i32.const 68
+  local.set 14
+  local.get 14
+  local.get 5
+  i32.le_u
+  local.get 5
+  local.get 14
+  i32.le_u
+  local.set 9
+  i32.const 0
+  local.get 9
+  select
+  local.set 9
+  local.get 9
+  i32.const 0
+  local.get 8
+  select
+  local.set 8
+  local.get 1
+  i32.load8_u 6
+  local.set 5
+  i32.const 65
+  local.set 14
+  local.get 14
+  local.get 5
+  i32.le_u
+  local.get 5
+  local.get 14
+  i32.le_u
+  local.set 9
+  i32.const 0
+  local.get 9
+  select
+  local.set 9
+  local.get 9
+  i32.const 0
+  local.get 8
+  select
+  local.set 8
+  local.get 1
+  i32.load8_u 7
+  local.set 5
+  i32.const 84
+  local.set 14
+  local.get 14
+  local.get 5
+  i32.le_u
+  local.get 5
+  local.get 14
+  i32.le_u
+  local.set 9
+  i32.const 0
+  local.get 9
+  select
+  local.set 9
+  local.get 9
+  i32.const 0
+  local.get 8
+  select
+  local.set 8
+  local.get 11
+  i32.load8_u 0
+  local.set 5
+  local.get 0
+  i32.load8_u 3
+  local.set 14
+  local.get 14
+  local.get 5
+  i32.le_u
+  local.get 5
+  local.get 14
+  i32.le_u
+  local.set 9
+  i32.const 0
+  local.get 9
+  select
+  local.set 9
+  local.get 9
+  i32.const 0
+  local.get 8
+  select
+  local.set 8
+  local.get 11
+  i32.load8_u 1
+  local.set 5
+  local.get 0
+  i32.load8_u 2
+  local.set 14
+  local.get 14
+  local.get 5
+  i32.le_u
+  local.get 5
+  local.get 14
+  i32.le_u
+  local.set 9
+  i32.const 0
+  local.get 9
+  select
+  local.set 9
+  local.get 9
+  i32.const 0
+  local.get 8
+  select
+  local.set 8
+  local.get 11
+  i32.load8_u 2
+  local.set 5
+  local.get 0
+  i32.load8_u 1
+  local.set 14
+  local.get 14
+  local.get 5
+  i32.le_u
+  local.get 5
+  local.get 14
+  i32.le_u
+  local.set 9
+  i32.const 0
+  local.get 9
+  select
+  local.set 9
+  local.get 9
+  i32.const 0
+  local.get 8
+  select
+  local.set 8
+  local.get 11
+  i32.load8_u 3
+  local.set 5
+  local.get 0
+  i32.load8_u 0
+  local.set 14
+  local.get 14
+  local.get 5
+  i32.le_u
+  local.get 5
+  local.get 14
+  i32.le_u
+  local.set 9
+  i32.const 0
+  local.get 9
+  select
+  local.set 9
+  local.get 9
+  i32.const 0
+  local.get 8
+  select
+  local.set 8
+  local.get 3
+  i32.const 11
+  i32.sub
+  local.set 3
+  local.get 1
+  i32.const 8
+  i32.add
+  local.set 1
+  local.get 1
+  i32.load8_u 0
+  local.set 5
+  i32.const 120
+  local.set 14
+  local.get 14
+  local.get 5
+  i32.le_u
+  local.get 5
+  local.get 14
+  i32.le_u
+  local.set 9
+  i32.const 0
+  local.get 9
+  select
+  local.set 9
+  local.get 9
+  i32.const 0
+  local.get 8
+  select
+  local.set 8
+  local.get 1
+  i32.load8_u 1
+  local.set 5
+  i32.const 1
+  local.set 14
+  local.get 14
+  local.get 5
+  i32.le_u
+  local.get 5
+  local.get 14
+  i32.le_u
+  local.set 9
+  i32.const 0
+  local.get 9
+  select
+  local.set 9
+  local.get 9
+  i32.const 0
+  local.get 8
+  select
+  local.set 8
+  local.get 1
+  i32.load8_u 2
+  local.set 5
+  i32.const 1
+  local.set 14
+  local.get 14
+  local.get 5
+  i32.le_u
+  local.get 5
+  local.get 14
+  i32.le_u
+  local.set 9
+  i32.const 0
+  local.get 9
+  select
+  local.set 9
+  local.get 9
+  i32.const 0
+  local.get 8
+  select
+  local.set 8
+  local.get 1
+  i32.load8_u 3
+  local.set 5
+  local.get 3
+  local.set 14
+  local.get 14
+  local.get 5
+  i32.le_u
+  local.get 5
+  local.get 14
+  i32.le_u
+  local.set 9
+  i32.const 0
+  local.get 9
+  select
+  local.set 9
+  local.get 9
+  i32.const 0
+  local.get 8
+  select
+  local.set 8
+  local.get 1
+  i32.load8_u 4
+  local.set 5
+  i32.const 0
+  local.set 14
+  local.get 14
+  local.get 5
+  i32.le_u
+  local.get 5
+  local.get 14
+  i32.le_u
+  local.set 9
+  i32.const 0
+  local.get 9
+  select
+  local.set 9
+  local.get 9
+  i32.const 0
+  local.get 8
+  select
+  local.set 8
+  local.get 1
+  i32.load8_u 5
+  local.set 5
+  i32.const 255
+  local.get 3
+  i32.sub
+  local.set 14
+  local.get 14
+  local.get 5
+  i32.le_u
+  local.get 5
+  local.get 14
+  i32.le_u
+  local.set 9
+  i32.const 0
+  local.get 9
+  select
+  local.set 9
+  local.get 9
+  i32.const 0
+  local.get 8
+  select
+  local.set 8
+  local.get 1
+  i32.load8_u 6
+  local.set 5
+  i32.const 255
+  local.set 14
+  local.get 14
+  local.get 5
+  i32.le_u
+  local.get 5
+  local.get 14
+  i32.le_u
+  local.set 9
+  i32.const 0
+  local.get 9
+  select
+  local.set 9
+  local.get 9
+  i32.const 0
+  local.get 8
+  select
+  local.set 8
+  local.get 1
+  i32.load8_u 7
+  local.set 5
+  i32.const 2
+  local.set 14
+  local.get 14
+  local.get 5
+  i32.le_u
+  local.get 5
+  local.get 14
+  i32.le_u
+  local.set 9
+  i32.const 0
+  local.get 9
+  select
+  local.set 9
+  local.get 9
+  i32.const 0
+  local.get 8
+  select
+  local.set 8
+  local.get 1
+  i32.const 8
+  i32.add
+  local.get 13
+  i32.add
+  i32.load8_u 0
+  local.set 5
+  i32.const 4
+  local.set 14
+  local.get 14
+  local.get 5
+  i32.le_u
+  local.get 5
+  local.get 14
+  i32.le_u
+  local.set 9
+  i32.const 0
+  local.get 9
+  select
+  local.set 9
+  local.get 9
+  i32.const 0
+  local.get 8
+  select
+  local.set 8
+  local.get 1
+  i32.const 7
+  i32.add
+  local.set 11
+  local.get 3
+  local.set 4
+  i32.const 1
+  local.set 6
+  i32.const 0
+  local.set 7
+  local.get 4
+  if
+    loop
+      local.get 11
+      i32.load8_u 0
+      local.set 5
+      local.get 6
+      local.get 5
+      i32.add
+      local.set 6
+      local.get 7
+      local.get 6
+      i32.add
+      local.set 7
+      local.get 11
+      i32.const 1
+      i32.add
+      local.set 11
+      local.get 4
+      i32.const 1
+      i32.sub
+      local.tee 4
+      br_if 0
+    end
+  end
+  local.get 0
+  local.get 7
+  i32.store8 0
+  local.get 0
+  local.get 7
+  i32.const 8
+  i32.shr_u
+  i32.store8 1
+  local.get 0
+  local.get 6
+  i32.store8 2
+  local.get 0
+  local.get 6
+  i32.const 8
+  i32.shr_u
+  i32.store8 3
+  local.get 11
+  i32.load8_u 0
+  local.set 5
+  local.get 0
+  i32.load8_u 1
+  local.set 14
+  local.get 14
+  local.get 5
+  i32.le_u
+  local.get 5
+  local.get 14
+  i32.le_u
+  local.set 9
+  i32.const 0
+  local.get 9
+  select
+  local.set 9
+  local.get 9
+  i32.const 0
+  local.get 8
+  select
+  local.set 8
+  local.get 11
+  i32.load8_u 1
+  local.set 5
+  local.get 0
+  i32.load8_u 0
+  local.set 14
+  local.get 14
+  local.get 5
+  i32.le_u
+  local.get 5
+  local.get 14
+  i32.le_u
+  local.set 9
+  i32.const 0
+  local.get 9
+  select
+  local.set 9
+  local.get 9
+  i32.const 0
+  local.get 8
+  select
+  local.set 8
+  local.get 11
+  i32.load8_u 2
+  local.set 5
+  local.get 0
+  i32.load8_u 3
+  local.set 14
+  local.get 14
+  local.get 5
+  i32.le_u
+  local.get 5
+  local.get 14
+  i32.le_u
+  local.set 9
+  i32.const 0
+  local.get 9
+  select
+  local.set 9
+  local.get 9
+  i32.const 0
+  local.get 8
+  select
+  local.set 8
+  local.get 11
+  i32.load8_u 3
+  local.set 5
+  local.get 0
+  i32.load8_u 2
+  local.set 14
+  local.get 14
+  local.get 5
+  i32.le_u
+  local.get 5
+  local.get 14
+  i32.le_u
+  local.set 9
+  i32.const 0
+  local.get 9
+  select
+  local.set 9
+  local.get 9
+  i32.const 0
+  local.get 8
+  select
+  local.set 8
+  local.get 1
+  i32.const 8
+  i32.add
+  local.set 11
+  local.get 11
+  local.set 10
+  local.get 1
+  i32.const 9
+  i32.add
+  local.get 13
+  i32.add
+  local.set 5
+  local.get 0
+  local.set 12
+  local.get 13
+  local.set 4
+  local.get 4
+  if
+    loop
+      local.get 12
+      local.get 11
+      i32.load8_u 0
+      i32.const 0
+      local.get 8
+      select
+      i32.store8 0
+      local.get 11
+      i32.const 1
+      i32.add
+      local.set 11
+      local.get 12
+      i32.const 1
+      i32.add
+      local.set 12
+      local.get 4
+      i32.const 1
+      i32.sub
+      local.tee 4
+      br_if 0
+    end
+  end
+  local.get 0
+  local.get 8
+  i32.store8 16
+  local.get 0
+  local.get 5
+  i32.load8_u 0
+  local.get 10
+  i32.load8_u 0
+  i32.add
+  i32.store8 6
+  local.get 12
+  local.get 0
+  i32.load8_u 6
+  i32.const 0
+  local.get 0
+  i32.load8_u 16
+  select
+  i32.store8 0
+  local.get 5
+  i32.const 1
+  i32.add
+  local.set 5
+  local.get 13
+  i32.const 1
+  i32.sub
+  local.set 4
+  local.get 4
+  if
+    loop
+      local.get 10
+      i32.load8_u 1
+      local.get 10
+      i32.load8_u 0
+      i32.sub
+      local.set 6
+      i32.const 0
+      local.get 6
+      i32.sub
+      local.set 7
+      local.get 7
+      local.get 6
+      i32.const -2147483648
+      local.get 6
+      i32.le_u
+      select
+      local.set 6
+      local.get 0
+      i32.load8_u 6
+      local.get 10
+      i32.load8_u 0
+      i32.sub
+      local.set 7
+      i32.const 0
+      local.get 7
+      i32.sub
+      local.set 11
+      local.get 11
+      local.get 7
+      i32.const -2147483648
+      local.get 7
+      i32.le_u
+      select
+      local.set 7
+      local.get 0
+      i32.load8_u 6
+      local.get 10
+      i32.load8_u 1
+      i32.add
+      local.get 10
+      i32.load8_u 0
+      local.get 10
+      i32.load8_u 0
+      i32.add
+      i32.sub
+      local.set 9
+      i32.const 0
+      local.get 9
+      i32.sub
+      local.set 11
+      local.get 11
+      local.get 9
+      i32.const -2147483648
+      local.get 9
+      i32.le_u
+      select
+      local.set 9
+      local.get 10
+      i32.load8_u 1
+      local.get 10
+      i32.load8_u 0
+      local.get 7
+      local.get 9
+      i32.le_u
+      select
+      local.set 11
+      local.get 6
+      local.get 9
+      i32.le_u
+      i32.const 0
+      local.get 6
+      local.get 7
+      i32.le_u
+      select
+      local.set 14
+      local.get 0
+      i32.load8_u 6
+      local.get 11
+      local.get 14
+      select
+      local.set 3
+      local.get 0
+      local.get 5
+      i32.load8_u 0
+      local.get 3
+      i32.add
+      i32.store8 6
+      local.get 12
+      local.get 0
+      i32.load8_u 6
+      i32.const 0
+      local.get 0
+      i32.load8_u 16
+      select
+      i32.store8 1
+      local.get 10
+      i32.const 1
+      i32.add
+      local.set 10
+      local.get 5
+      i32.const 1
+      i32.add
+      local.set 5
+      local.get 12
+      i32.const 1
+      i32.add
+      local.set 12
+      local.get 4
+      i32.const 1
+      i32.sub
+      local.tee 4
+      br_if 0
+    end
+  end
+  local.get 12
+  i32.const 1
+  i32.add
+  local.set 12
+  local.get 13
+  local.set 4
+  i32.const 16
+  local.get 13
+  local.get 13
+  i32.add
+  i32.sub
+  local.set 4
+  local.get 4
+  if
+    loop
+      local.get 12
+      i32.const 0
+      i32.store8 0
+      local.get 12
+      i32.const 1
+      i32.add
+      local.set 12
+      local.get 4
+      i32.const 1
+      i32.sub
+      local.tee 4
+      br_if 0
+    end
+  end
+  local.get 12
+  local.get 8
+  i32.store8 0
+  end
+}
+
+implementation x86-64-linux png_image_up_paeth_rows2_zlib_span implements png.image-gray8-up-paeth-rows2-zlib-stored8.v1 {
+  mov rcx, rdx
+  mov r8d, 56
+  sub ecx, r8d
+  mov r8, rcx
+  mov r11d, 1
+  mov rcx, r8
+  and ecx, 1
+  test rcx, rcx
+  jz scan_parity_even
+  mov r11d, 0
+scan_parity_even:
+  mov eax, 4294967295
+  mov r9, rsi
+  inc r9
+  inc r9
+  inc r9
+  inc r9
+  inc r9
+  inc r9
+  inc r9
+  inc r9
+  inc r9
+  inc r9
+  inc r9
+  inc r9
+  mov edx, 17
+ihdr_crc_bytes:
+  mov rcx, rax
+  movzx eax, byte [r9]
+  xor eax, ecx
+  inc r9
+  mov rcx, rax
+  and ecx, 1
+  neg ecx
+  shr eax, 1
+  and ecx, 3988292384
+  xor eax, ecx
+  mov rcx, rax
+  and ecx, 1
+  neg ecx
+  shr eax, 1
+  and ecx, 3988292384
+  xor eax, ecx
+  mov rcx, rax
+  and ecx, 1
+  neg ecx
+  shr eax, 1
+  and ecx, 3988292384
+  xor eax, ecx
+  mov rcx, rax
+  and ecx, 1
+  neg ecx
+  shr eax, 1
+  and ecx, 3988292384
+  xor eax, ecx
+  mov rcx, rax
+  and ecx, 1
+  neg ecx
+  shr eax, 1
+  and ecx, 3988292384
+  xor eax, ecx
+  mov rcx, rax
+  and ecx, 1
+  neg ecx
+  shr eax, 1
+  and ecx, 3988292384
+  xor eax, ecx
+  mov rcx, rax
+  and ecx, 1
+  neg ecx
+  shr eax, 1
+  and ecx, 3988292384
+  xor eax, ecx
+  mov rcx, rax
+  and ecx, 1
+  neg ecx
+  shr eax, 1
+  and ecx, 3988292384
+  xor eax, ecx
+  dec rdx
+  jnz near ihdr_crc_bytes
+  not eax
+  mov byte [rdi], al
+  shr eax, 8
+  mov byte [rdi+1], al
+  shr eax, 8
+  mov byte [rdi+2], al
+  shr eax, 8
+  mov byte [rdi+3], al
+  movzx r10d, byte [rsi]
+  mov edx, 137
+  xor eax, eax
+  mov ecx, 1
+  cmp r10d, edx
+  cmovae eax, ecx
+  xor ecx, ecx
+  cmp edx, r10d
+  cmovae ecx, eax
+  test r11d, r11d
+  mov r11d, 0
+  cmovnz r11d, ecx
+  movzx r10d, byte [rsi+1]
+  mov edx, 80
+  xor eax, eax
+  mov ecx, 1
+  cmp r10d, edx
+  cmovae eax, ecx
+  xor ecx, ecx
+  cmp edx, r10d
+  cmovae ecx, eax
+  test r11d, r11d
+  mov r11d, 0
+  cmovnz r11d, ecx
+  movzx r10d, byte [rsi+2]
+  mov edx, 78
+  xor eax, eax
+  mov ecx, 1
+  cmp r10d, edx
+  cmovae eax, ecx
+  xor ecx, ecx
+  cmp edx, r10d
+  cmovae ecx, eax
+  test r11d, r11d
+  mov r11d, 0
+  cmovnz r11d, ecx
+  movzx r10d, byte [rsi+3]
+  mov edx, 71
+  xor eax, eax
+  mov ecx, 1
+  cmp r10d, edx
+  cmovae eax, ecx
+  xor ecx, ecx
+  cmp edx, r10d
+  cmovae ecx, eax
+  test r11d, r11d
+  mov r11d, 0
+  cmovnz r11d, ecx
+  movzx r10d, byte [rsi+4]
+  mov edx, 13
+  xor eax, eax
+  mov ecx, 1
+  cmp r10d, edx
+  cmovae eax, ecx
+  xor ecx, ecx
+  cmp edx, r10d
+  cmovae ecx, eax
+  test r11d, r11d
+  mov r11d, 0
+  cmovnz r11d, ecx
+  movzx r10d, byte [rsi+5]
+  mov edx, 10
+  xor eax, eax
+  mov ecx, 1
+  cmp r10d, edx
+  cmovae eax, ecx
+  xor ecx, ecx
+  cmp edx, r10d
+  cmovae ecx, eax
+  test r11d, r11d
+  mov r11d, 0
+  cmovnz r11d, ecx
+  movzx r10d, byte [rsi+6]
+  mov edx, 26
+  xor eax, eax
+  mov ecx, 1
+  cmp r10d, edx
+  cmovae eax, ecx
+  xor ecx, ecx
+  cmp edx, r10d
+  cmovae ecx, eax
+  test r11d, r11d
+  mov r11d, 0
+  cmovnz r11d, ecx
+  movzx r10d, byte [rsi+7]
+  mov edx, 10
+  xor eax, eax
+  mov ecx, 1
+  cmp r10d, edx
+  cmovae eax, ecx
+  xor ecx, ecx
+  cmp edx, r10d
+  cmovae ecx, eax
+  test r11d, r11d
+  mov r11d, 0
+  cmovnz r11d, ecx
+  inc rsi
+  inc rsi
+  inc rsi
+  inc rsi
+  inc rsi
+  inc rsi
+  inc rsi
+  inc rsi
+  movzx r10d, byte [rsi]
+  mov edx, 0
+  xor eax, eax
+  mov ecx, 1
+  cmp r10d, edx
+  cmovae eax, ecx
+  xor ecx, ecx
+  cmp edx, r10d
+  cmovae ecx, eax
+  test r11d, r11d
+  mov r11d, 0
+  cmovnz r11d, ecx
+  movzx r10d, byte [rsi+1]
+  mov edx, 0
+  xor eax, eax
+  mov ecx, 1
+  cmp r10d, edx
+  cmovae eax, ecx
+  xor ecx, ecx
+  cmp edx, r10d
+  cmovae ecx, eax
+  test r11d, r11d
+  mov r11d, 0
+  cmovnz r11d, ecx
+  movzx r10d, byte [rsi+2]
+  mov edx, 0
+  xor eax, eax
+  mov ecx, 1
+  cmp r10d, edx
+  cmovae eax, ecx
+  xor ecx, ecx
+  cmp edx, r10d
+  cmovae ecx, eax
+  test r11d, r11d
+  mov r11d, 0
+  cmovnz r11d, ecx
+  movzx r10d, byte [rsi+3]
+  mov edx, 13
+  xor eax, eax
+  mov ecx, 1
+  cmp r10d, edx
+  cmovae eax, ecx
+  xor ecx, ecx
+  cmp edx, r10d
+  cmovae ecx, eax
+  test r11d, r11d
+  mov r11d, 0
+  cmovnz r11d, ecx
+  movzx r10d, byte [rsi+4]
+  mov edx, 73
+  xor eax, eax
+  mov ecx, 1
+  cmp r10d, edx
+  cmovae eax, ecx
+  xor ecx, ecx
+  cmp edx, r10d
+  cmovae ecx, eax
+  test r11d, r11d
+  mov r11d, 0
+  cmovnz r11d, ecx
+  movzx r10d, byte [rsi+5]
+  mov edx, 72
+  xor eax, eax
+  mov ecx, 1
+  cmp r10d, edx
+  cmovae eax, ecx
+  xor ecx, ecx
+  cmp edx, r10d
+  cmovae ecx, eax
+  test r11d, r11d
+  mov r11d, 0
+  cmovnz r11d, ecx
+  movzx r10d, byte [rsi+6]
+  mov edx, 68
+  xor eax, eax
+  mov ecx, 1
+  cmp r10d, edx
+  cmovae eax, ecx
+  xor ecx, ecx
+  cmp edx, r10d
+  cmovae ecx, eax
+  test r11d, r11d
+  mov r11d, 0
+  cmovnz r11d, ecx
+  movzx r10d, byte [rsi+7]
+  mov edx, 82
+  xor eax, eax
+  mov ecx, 1
+  cmp r10d, edx
+  cmovae eax, ecx
+  xor ecx, ecx
+  cmp edx, r10d
+  cmovae ecx, eax
+  test r11d, r11d
+  mov r11d, 0
+  cmovnz r11d, ecx
+  inc rsi
+  inc rsi
+  inc rsi
+  inc rsi
+  inc rsi
+  inc rsi
+  inc rsi
+  inc rsi
+  movzx r10d, byte [rsi]
+  mov edx, 0
+  xor eax, eax
+  mov ecx, 1
+  cmp r10d, edx
+  cmovae eax, ecx
+  xor ecx, ecx
+  cmp edx, r10d
+  cmovae ecx, eax
+  test r11d, r11d
+  mov r11d, 0
+  cmovnz r11d, ecx
+  movzx r10d, byte [rsi+1]
+  mov edx, 0
+  xor eax, eax
+  mov ecx, 1
+  cmp r10d, edx
+  cmovae eax, ecx
+  xor ecx, ecx
+  cmp edx, r10d
+  cmovae ecx, eax
+  test r11d, r11d
+  mov r11d, 0
+  cmovnz r11d, ecx
+  movzx r10d, byte [rsi+2]
+  mov edx, 0
+  xor eax, eax
+  mov ecx, 1
+  cmp r10d, edx
+  cmovae eax, ecx
+  xor ecx, ecx
+  cmp edx, r10d
+  cmovae ecx, eax
+  test r11d, r11d
+  mov r11d, 0
+  cmovnz r11d, ecx
+  movzx r10d, byte [rsi+3]
+  mov edx, r8d
+  dec rdx
+  dec rdx
+  shr edx, 1
+  xor eax, eax
+  mov ecx, 1
+  cmp r10d, edx
+  cmovae eax, ecx
+  xor ecx, ecx
+  cmp edx, r10d
+  cmovae ecx, eax
+  test r11d, r11d
+  mov r11d, 0
+  cmovnz r11d, ecx
+  movzx r10d, byte [rsi+4]
+  mov edx, 0
+  xor eax, eax
+  mov ecx, 1
+  cmp r10d, edx
+  cmovae eax, ecx
+  xor ecx, ecx
+  cmp edx, r10d
+  cmovae ecx, eax
+  test r11d, r11d
+  mov r11d, 0
+  cmovnz r11d, ecx
+  movzx r10d, byte [rsi+5]
+  mov edx, 0
+  xor eax, eax
+  mov ecx, 1
+  cmp r10d, edx
+  cmovae eax, ecx
+  xor ecx, ecx
+  cmp edx, r10d
+  cmovae ecx, eax
+  test r11d, r11d
+  mov r11d, 0
+  cmovnz r11d, ecx
+  movzx r10d, byte [rsi+6]
+  mov edx, 0
+  xor eax, eax
+  mov ecx, 1
+  cmp r10d, edx
+  cmovae eax, ecx
+  xor ecx, ecx
+  cmp edx, r10d
+  cmovae ecx, eax
+  test r11d, r11d
+  mov r11d, 0
+  cmovnz r11d, ecx
+  movzx r10d, byte [rsi+7]
+  mov edx, 2
+  xor eax, eax
+  mov ecx, 1
+  cmp r10d, edx
+  cmovae eax, ecx
+  xor ecx, ecx
+  cmp edx, r10d
+  cmovae ecx, eax
+  test r11d, r11d
+  mov r11d, 0
+  cmovnz r11d, ecx
+  inc rsi
+  inc rsi
+  inc rsi
+  inc rsi
+  inc rsi
+  inc rsi
+  inc rsi
+  inc rsi
+  movzx r10d, byte [rsi]
+  mov edx, 8
+  xor eax, eax
+  mov ecx, 1
+  cmp r10d, edx
+  cmovae eax, ecx
+  xor ecx, ecx
+  cmp edx, r10d
+  cmovae ecx, eax
+  test r11d, r11d
+  mov r11d, 0
+  cmovnz r11d, ecx
+  movzx r10d, byte [rsi+1]
+  mov edx, 0
+  xor eax, eax
+  mov ecx, 1
+  cmp r10d, edx
+  cmovae eax, ecx
+  xor ecx, ecx
+  cmp edx, r10d
+  cmovae ecx, eax
+  test r11d, r11d
+  mov r11d, 0
+  cmovnz r11d, ecx
+  movzx r10d, byte [rsi+2]
+  mov edx, 0
+  xor eax, eax
+  mov ecx, 1
+  cmp r10d, edx
+  cmovae eax, ecx
+  xor ecx, ecx
+  cmp edx, r10d
+  cmovae ecx, eax
+  test r11d, r11d
+  mov r11d, 0
+  cmovnz r11d, ecx
+  movzx r10d, byte [rsi+3]
+  mov edx, 0
+  xor eax, eax
+  mov ecx, 1
+  cmp r10d, edx
+  cmovae eax, ecx
+  xor ecx, ecx
+  cmp edx, r10d
+  cmovae ecx, eax
+  test r11d, r11d
+  mov r11d, 0
+  cmovnz r11d, ecx
+  movzx r10d, byte [rsi+4]
+  mov edx, 0
+  xor eax, eax
+  mov ecx, 1
+  cmp r10d, edx
+  cmovae eax, ecx
+  xor ecx, ecx
+  cmp edx, r10d
+  cmovae ecx, eax
+  test r11d, r11d
+  mov r11d, 0
+  cmovnz r11d, ecx
+  inc rsi
+  movzx r10d, byte [rsi+4]
+  movzx edx, byte [rdi+3]
+  xor eax, eax
+  mov ecx, 1
+  cmp r10d, edx
+  cmovae eax, ecx
+  xor ecx, ecx
+  cmp edx, r10d
+  cmovae ecx, eax
+  test r11d, r11d
+  mov r11d, 0
+  cmovnz r11d, ecx
+  movzx r10d, byte [rsi+5]
+  movzx edx, byte [rdi+2]
+  xor eax, eax
+  mov ecx, 1
+  cmp r10d, edx
+  cmovae eax, ecx
+  xor ecx, ecx
+  cmp edx, r10d
+  cmovae ecx, eax
+  test r11d, r11d
+  mov r11d, 0
+  cmovnz r11d, ecx
+  movzx r10d, byte [rsi+6]
+  movzx edx, byte [rdi+1]
+  xor eax, eax
+  mov ecx, 1
+  cmp r10d, edx
+  cmovae eax, ecx
+  xor ecx, ecx
+  cmp edx, r10d
+  cmovae ecx, eax
+  test r11d, r11d
+  mov r11d, 0
+  cmovnz r11d, ecx
+  movzx r10d, byte [rsi+7]
+  movzx edx, byte [rdi]
+  xor eax, eax
+  mov ecx, 1
+  cmp r10d, edx
+  cmovae eax, ecx
+  xor ecx, ecx
+  cmp edx, r10d
+  cmovae ecx, eax
+  test r11d, r11d
+  mov r11d, 0
+  cmovnz r11d, ecx
+  inc rsi
+  inc rsi
+  inc rsi
+  inc rsi
+  inc rsi
+  inc rsi
+  inc rsi
+  inc rsi
+  mov eax, 11
+  mov edx, r8d
+  add edx, eax
+  mov rcx, rdx
+  mov r8, rcx
+  mov edx, r8d
+  inc rdx
+  inc rdx
+  inc rdx
+  inc rdx
+  mov eax, 4294967295
+  mov r9, rsi
+  inc r9
+  inc r9
+  inc r9
+  inc r9
+crc_bytes:
+  mov rcx, rax
+  movzx eax, byte [r9]
+  xor eax, ecx
+  inc r9
+  mov rcx, rax
+  and ecx, 1
+  neg ecx
+  shr eax, 1
+  and ecx, 3988292384
+  xor eax, ecx
+  mov rcx, rax
+  and ecx, 1
+  neg ecx
+  shr eax, 1
+  and ecx, 3988292384
+  xor eax, ecx
+  mov rcx, rax
+  and ecx, 1
+  neg ecx
+  shr eax, 1
+  and ecx, 3988292384
+  xor eax, ecx
+  mov rcx, rax
+  and ecx, 1
+  neg ecx
+  shr eax, 1
+  and ecx, 3988292384
+  xor eax, ecx
+  mov rcx, rax
+  and ecx, 1
+  neg ecx
+  shr eax, 1
+  and ecx, 3988292384
+  xor eax, ecx
+  mov rcx, rax
+  and ecx, 1
+  neg ecx
+  shr eax, 1
+  and ecx, 3988292384
+  xor eax, ecx
+  mov rcx, rax
+  and ecx, 1
+  neg ecx
+  shr eax, 1
+  and ecx, 3988292384
+  xor eax, ecx
+  mov rcx, rax
+  and ecx, 1
+  neg ecx
+  shr eax, 1
+  and ecx, 3988292384
+  xor eax, ecx
+  dec rdx
+  jnz near crc_bytes
+  not eax
+  mov byte [rdi], al
+  shr eax, 8
+  mov byte [rdi+1], al
+  shr eax, 8
+  mov byte [rdi+2], al
+  shr eax, 8
+  mov byte [rdi+3], al
+  movzx r10d, byte [rsi]
+  mov edx, 0
+  xor eax, eax
+  mov ecx, 1
+  cmp r10d, edx
+  cmovae eax, ecx
+  xor ecx, ecx
+  cmp edx, r10d
+  cmovae ecx, eax
+  test r11d, r11d
+  mov r11d, 0
+  cmovnz r11d, ecx
+  movzx r10d, byte [rsi+1]
+  mov edx, 0
+  xor eax, eax
+  mov ecx, 1
+  cmp r10d, edx
+  cmovae eax, ecx
+  xor ecx, ecx
+  cmp edx, r10d
+  cmovae ecx, eax
+  test r11d, r11d
+  mov r11d, 0
+  cmovnz r11d, ecx
+  movzx r10d, byte [rsi+2]
+  mov edx, 0
+  xor eax, eax
+  mov ecx, 1
+  cmp r10d, edx
+  cmovae eax, ecx
+  xor ecx, ecx
+  cmp edx, r10d
+  cmovae ecx, eax
+  test r11d, r11d
+  mov r11d, 0
+  cmovnz r11d, ecx
+  movzx r10d, byte [rsi+3]
+  mov edx, r8d
+  xor eax, eax
+  mov ecx, 1
+  cmp r10d, edx
+  cmovae eax, ecx
+  xor ecx, ecx
+  cmp edx, r10d
+  cmovae ecx, eax
+  test r11d, r11d
+  mov r11d, 0
+  cmovnz r11d, ecx
+  movzx r10d, byte [rsi+4]
+  mov edx, 73
+  xor eax, eax
+  mov ecx, 1
+  cmp r10d, edx
+  cmovae eax, ecx
+  xor ecx, ecx
+  cmp edx, r10d
+  cmovae ecx, eax
+  test r11d, r11d
+  mov r11d, 0
+  cmovnz r11d, ecx
+  movzx r10d, byte [rsi+5]
+  mov edx, 68
+  xor eax, eax
+  mov ecx, 1
+  cmp r10d, edx
+  cmovae eax, ecx
+  xor ecx, ecx
+  cmp edx, r10d
+  cmovae ecx, eax
+  test r11d, r11d
+  mov r11d, 0
+  cmovnz r11d, ecx
+  movzx r10d, byte [rsi+6]
+  mov edx, 65
+  xor eax, eax
+  mov ecx, 1
+  cmp r10d, edx
+  cmovae eax, ecx
+  xor ecx, ecx
+  cmp edx, r10d
+  cmovae ecx, eax
+  test r11d, r11d
+  mov r11d, 0
+  cmovnz r11d, ecx
+  movzx r10d, byte [rsi+7]
+  mov edx, 84
+  xor eax, eax
+  mov ecx, 1
+  cmp r10d, edx
+  cmovae eax, ecx
+  xor ecx, ecx
+  cmp edx, r10d
+  cmovae ecx, eax
+  test r11d, r11d
+  mov r11d, 0
+  cmovnz r11d, ecx
+  movzx r10d, byte [r9]
+  movzx edx, byte [rdi+3]
+  xor eax, eax
+  mov ecx, 1
+  cmp r10d, edx
+  cmovae eax, ecx
+  xor ecx, ecx
+  cmp edx, r10d
+  cmovae ecx, eax
+  test r11d, r11d
+  mov r11d, 0
+  cmovnz r11d, ecx
+  movzx r10d, byte [r9+1]
+  movzx edx, byte [rdi+2]
+  xor eax, eax
+  mov ecx, 1
+  cmp r10d, edx
+  cmovae eax, ecx
+  xor ecx, ecx
+  cmp edx, r10d
+  cmovae ecx, eax
+  test r11d, r11d
+  mov r11d, 0
+  cmovnz r11d, ecx
+  movzx r10d, byte [r9+2]
+  movzx edx, byte [rdi+1]
+  xor eax, eax
+  mov ecx, 1
+  cmp r10d, edx
+  cmovae eax, ecx
+  xor ecx, ecx
+  cmp edx, r10d
+  cmovae ecx, eax
+  test r11d, r11d
+  mov r11d, 0
+  cmovnz r11d, ecx
+  movzx r10d, byte [r9+3]
+  movzx edx, byte [rdi]
+  xor eax, eax
+  mov ecx, 1
+  cmp r10d, edx
+  cmovae eax, ecx
+  xor ecx, ecx
+  cmp edx, r10d
+  cmovae ecx, eax
+  test r11d, r11d
+  mov r11d, 0
+  cmovnz r11d, ecx
+  mov rcx, r8
+  dec rcx
+  dec rcx
+  dec rcx
+  dec rcx
+  dec rcx
+  dec rcx
+  dec rcx
+  dec rcx
+  dec rcx
+  dec rcx
+  dec rcx
+  mov r8, rcx
+  inc rsi
+  inc rsi
+  inc rsi
+  inc rsi
+  inc rsi
+  inc rsi
+  inc rsi
+  inc rsi
+  movzx r10d, byte [rsi]
+  mov edx, 120
+  xor eax, eax
+  mov ecx, 1
+  cmp r10d, edx
+  cmovae eax, ecx
+  xor ecx, ecx
+  cmp edx, r10d
+  cmovae ecx, eax
+  test r11d, r11d
+  mov r11d, 0
+  cmovnz r11d, ecx
+  movzx r10d, byte [rsi+1]
+  mov edx, 1
+  xor eax, eax
+  mov ecx, 1
+  cmp r10d, edx
+  cmovae eax, ecx
+  xor ecx, ecx
+  cmp edx, r10d
+  cmovae ecx, eax
+  test r11d, r11d
+  mov r11d, 0
+  cmovnz r11d, ecx
+  movzx r10d, byte [rsi+2]
+  mov edx, 1
+  xor eax, eax
+  mov ecx, 1
+  cmp r10d, edx
+  cmovae eax, ecx
+  xor ecx, ecx
+  cmp edx, r10d
+  cmovae ecx, eax
+  test r11d, r11d
+  mov r11d, 0
+  cmovnz r11d, ecx
+  movzx r10d, byte [rsi+3]
+  mov edx, r8d
+  xor eax, eax
+  mov ecx, 1
+  cmp r10d, edx
+  cmovae eax, ecx
+  xor ecx, ecx
+  cmp edx, r10d
+  cmovae ecx, eax
+  test r11d, r11d
+  mov r11d, 0
+  cmovnz r11d, ecx
+  movzx r10d, byte [rsi+4]
+  mov edx, 0
+  xor eax, eax
+  mov ecx, 1
+  cmp r10d, edx
+  cmovae eax, ecx
+  xor ecx, ecx
+  cmp edx, r10d
+  cmovae ecx, eax
+  test r11d, r11d
+  mov r11d, 0
+  cmovnz r11d, ecx
+  movzx r10d, byte [rsi+5]
+  mov edx, 255
+  sub edx, r8d
+  xor eax, eax
+  mov ecx, 1
+  cmp r10d, edx
+  cmovae eax, ecx
+  xor ecx, ecx
+  cmp edx, r10d
+  cmovae ecx, eax
+  test r11d, r11d
+  mov r11d, 0
+  cmovnz r11d, ecx
+  movzx r10d, byte [rsi+6]
+  mov edx, 255
+  xor eax, eax
+  mov ecx, 1
+  cmp r10d, edx
+  cmovae eax, ecx
+  xor ecx, ecx
+  cmp edx, r10d
+  cmovae ecx, eax
+  test r11d, r11d
+  mov r11d, 0
+  cmovnz r11d, ecx
+  movzx r10d, byte [rsi+7]
+  mov edx, 2
+  xor eax, eax
+  mov ecx, 1
+  cmp r10d, edx
+  cmovae eax, ecx
+  xor ecx, ecx
+  cmp edx, r10d
+  cmovae ecx, eax
+  test r11d, r11d
+  mov r11d, 0
+  cmovnz r11d, ecx
+  mov r9, rsi
+  inc r9
+  inc r9
+  inc r9
+  inc r9
+  inc r9
+  inc r9
+  inc r9
+  inc r9
+  mov rcx, r8
+  dec rcx
+  dec rcx
+  shr ecx, 1
+  test rcx, rcx
+  jz row1_filter_ptr_done
+row1_filter_ptr:
+  inc r9
+  dec rcx
+  jnz row1_filter_ptr
+row1_filter_ptr_done:
+  movzx r10d, byte [r9]
+  mov edx, 4
+  xor eax, eax
+  mov ecx, 1
+  cmp r10d, edx
+  cmovae eax, ecx
+  xor ecx, ecx
+  cmp edx, r10d
+  cmovae ecx, eax
+  test r11d, r11d
+  mov r11d, 0
+  cmovnz r11d, ecx
+  mov r9, rsi
+  inc r9
+  inc r9
+  inc r9
+  inc r9
+  inc r9
+  inc r9
+  inc r9
+  mov rcx, r8
+  mov edx, 1
+  mov r10d, 0
+  test rcx, rcx
+  jz adler_done
+adler:
+  movzx eax, byte [r9]
+  add edx, eax
+  add r10d, edx
+  inc r9
+  dec rcx
+  jnz adler
+adler_done:
+  mov eax, r10d
+  mov byte [rdi], al
+  shr eax, 8
+  mov byte [rdi+1], al
+  mov eax, edx
+  mov byte [rdi+2], al
+  shr eax, 8
+  mov byte [rdi+3], al
+  movzx r10d, byte [r9]
+  movzx edx, byte [rdi+1]
+  xor eax, eax
+  mov ecx, 1
+  cmp r10d, edx
+  cmovae eax, ecx
+  xor ecx, ecx
+  cmp edx, r10d
+  cmovae ecx, eax
+  test r11d, r11d
+  mov r11d, 0
+  cmovnz r11d, ecx
+  movzx r10d, byte [r9+1]
+  movzx edx, byte [rdi]
+  xor eax, eax
+  mov ecx, 1
+  cmp r10d, edx
+  cmovae eax, ecx
+  xor ecx, ecx
+  cmp edx, r10d
+  cmovae ecx, eax
+  test r11d, r11d
+  mov r11d, 0
+  cmovnz r11d, ecx
+  movzx r10d, byte [r9+2]
+  movzx edx, byte [rdi+3]
+  xor eax, eax
+  mov ecx, 1
+  cmp r10d, edx
+  cmovae eax, ecx
+  xor ecx, ecx
+  cmp edx, r10d
+  cmovae ecx, eax
+  test r11d, r11d
+  mov r11d, 0
+  cmovnz r11d, ecx
+  movzx r10d, byte [r9+3]
+  movzx edx, byte [rdi+2]
+  xor eax, eax
+  mov ecx, 1
+  cmp r10d, edx
+  cmovae eax, ecx
+  xor ecx, ecx
+  cmp edx, r10d
+  cmovae ecx, eax
+  test r11d, r11d
+  mov r11d, 0
+  cmovnz r11d, ecx
+  mov r9, rsi
+  inc r9
+  inc r9
+  inc r9
+  inc r9
+  inc r9
+  inc r9
+  inc r9
+  inc r9
+  inc r9
+  mov rcx, r8
+  dec rcx
+  dec rcx
+  shr ecx, 1
+  test rcx, rcx
+  jz row1_cursor_done
+row1_cursor:
+  inc r9
+  dec rcx
+  jnz row1_cursor
+row1_cursor_done:
+  inc rsi
+  inc rsi
+  inc rsi
+  inc rsi
+  inc rsi
+  inc rsi
+  inc rsi
+  inc rsi
+  mov r10, rsi
+  mov eax, r11d
+  mov byte [rdi+16], al
+  mov byte [rdi+11], al
+  mov byte [rdi+13], al
+  mov byte [rdi+14], al
+  mov byte [rdi+15], al
+  mov rcx, r8
+  dec rcx
+  dec rcx
+  shr ecx, 1
+  test rcx, rcx
+  jz row0_copy_done
+row0_copy:
+  movzx edx, byte [r10]
+  xor eax, eax
+  test r11d, r11d
+  cmovnz eax, edx
+  mov byte [rdi], al
+  inc r10
+  inc rdi
+  dec rcx
+  jnz row0_copy
+row0_copy_done:
+  mov rdx, r9
+  movzx eax, byte [rdx]
+  movzx r9d, byte [rsi]
+  add eax, r9d
+  mov byte [rdi], al
+  inc rdx
+  mov rcx, r8
+  dec rcx
+  dec rcx
+  shr ecx, 1
+  dec rcx
+  test rcx, rcx
+  jz near row1_width1_done
+row1_paeth_first:
+  movzx eax, byte [rsi+1]
+  movzx r8d, byte [rsi]
+  sub eax, r8d
+  mov r9d, eax
+  neg r9d
+  test eax, eax
+  cmovs eax, r9d
+  movzx r11d, byte [rdi]
+  movzx r8d, byte [rsi]
+  sub r11d, r8d
+  mov r9d, r11d
+  neg r9d
+  test r11d, r11d
+  cmovs r11d, r9d
+  movzx r10d, byte [rdi]
+  movzx r8d, byte [rsi+1]
+  add r10d, r8d
+  movzx r9d, byte [rsi]
+  add r9d, r9d
+  sub r10d, r9d
+  mov r8d, r10d
+  neg r8d
+  test r10d, r10d
+  cmovs r10d, r8d
+  cmp r10d, r11d
+  movzx r8d, byte [rsi+1]
+  movzx r9d, byte [rsi]
+  cmovae r9d, r8d
+  cmp r10d, eax
+  mov r8d, 0
+  mov r10d, 1
+  cmovae r8d, r10d
+  cmp r11d, eax
+  mov eax, 0
+  cmovae eax, r8d
+  movzx r10d, byte [rdi]
+  test eax, eax
+  cmovnz r9d, r10d
+  movzx eax, byte [rdx]
+  add eax, r9d
+  mov byte [rdi+1], al
+  movzx r11d, byte [rdi+11]
+  movzx r10d, byte [rdi]
+  xor eax, eax
+  test r11d, r11d
+  cmovnz eax, r10d
+  mov byte [rdi], al
+  inc rsi
+  inc rdx
+  inc rdi
+  dec rcx
+  test rcx, rcx
+  jz near row1_width2_done
+row1_paeth_second:
+  movzx eax, byte [rsi+1]
+  movzx r8d, byte [rsi]
+  sub eax, r8d
+  mov r9d, eax
+  neg r9d
+  test eax, eax
+  cmovs eax, r9d
+  movzx r11d, byte [rdi]
+  movzx r8d, byte [rsi]
+  sub r11d, r8d
+  mov r9d, r11d
+  neg r9d
+  test r11d, r11d
+  cmovs r11d, r9d
+  movzx r10d, byte [rdi]
+  movzx r8d, byte [rsi+1]
+  add r10d, r8d
+  movzx r9d, byte [rsi]
+  add r9d, r9d
+  sub r10d, r9d
+  mov r8d, r10d
+  neg r8d
+  test r10d, r10d
+  cmovs r10d, r8d
+  cmp r10d, r11d
+  movzx r8d, byte [rsi+1]
+  movzx r9d, byte [rsi]
+  cmovae r9d, r8d
+  cmp r10d, eax
+  mov r8d, 0
+  mov r10d, 1
+  cmovae r8d, r10d
+  cmp r11d, eax
+  mov eax, 0
+  cmovae eax, r8d
+  movzx r10d, byte [rdi]
+  test eax, eax
+  cmovnz r9d, r10d
+  movzx eax, byte [rdx]
+  add eax, r9d
+  mov byte [rdi+1], al
+  movzx r11d, byte [rdi+11]
+  movzx r10d, byte [rdi]
+  xor eax, eax
+  test r11d, r11d
+  cmovnz eax, r10d
+  mov byte [rdi], al
+  inc rsi
+  inc rdx
+  inc rdi
+  mov ecx, 10
+  jmp near row1_paeth_done
+row1_width1_done:
+  mov ecx, 14
+  jmp near row1_paeth_done
+row1_width2_done:
+  mov ecx, 12
+row1_paeth_done:
+  movzx r11d, byte [rdi+10]
+  movzx r10d, byte [rdi]
+  xor eax, eax
+  test r11d, r11d
+  cmovnz eax, r10d
+  mov byte [rdi], al
+  inc rdi
+  test rcx, rcx
+  jz zero_done
+zero:
+  xor eax, eax
+  mov byte [rdi], al
+  inc rdi
+  dec rcx
+  jnz zero
+zero_done:
+  ret
 }

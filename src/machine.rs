@@ -1816,7 +1816,12 @@ fn native_run(
                     return Err(unsupported("bitwise XOR outside crc32/png-idat spans"));
                 }
                 let (to, from) = (to as usize, from as usize);
-                regs[to] = if role.is_png_idat() || role.is_png_zlib_family() {
+                regs[to] = if to == from {
+                    // Architectural zeroing idiom. Keeping the result scalar
+                    // also matches the zero immediate it replaces; the value
+                    // is input-independent before any bitvector use.
+                    Value::number(0)
+                } else if role.is_png_idat() || role.is_png_zlib_family() {
                     regs[to].bitvector_xor32(&regs[from]).map_err(unsupported)?
                 } else {
                     regs[to].bitwise_xor(&regs[from]).map_err(unsupported)?
@@ -2131,13 +2136,20 @@ fn native_run(
                 if !(role.is_crc32()
                     || role.is_png_nonlinear()
                     || (role.is_png_idat() || role.is_png_zlib_family()))
-                    || !matches!(branch, native::Branch::Zero | native::Branch::Nonzero)
                 {
                     return Err(unsupported("no proof semantics for this near branch"));
                 }
-                let zero = zero.ok_or_else(|| unsupported("undefined or symbolic ZF at branch"))?;
-                if zero == (branch == native::Branch::Zero) {
+                if branch == native::Branch::Always {
                     next = to;
+                } else {
+                    if !matches!(branch, native::Branch::Zero | native::Branch::Nonzero) {
+                        return Err(unsupported("no proof semantics for this near branch"));
+                    }
+                    let zero =
+                        zero.ok_or_else(|| unsupported("undefined or symbolic ZF at branch"))?;
+                    if zero == (branch == native::Branch::Zero) {
+                        next = to;
+                    }
                 }
             }
             Stream(_) => {

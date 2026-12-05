@@ -1085,6 +1085,12 @@ impl Bv {
                 BvNode::Const32(value) => value <= 1,
                 BvNode::Ult32(..) | BvNode::Ule32(..) => true,
                 BvNode::Select32(_, then, otherwise) => known[then] && known[otherwise],
+                // Width-changing value-preserving operations also preserve a
+                // zero/one range. In particular this recognizes the memory
+                // byte roundtrip zext32(trunc8(validity)) used by two-row PNG
+                // reconstructions, avoiding a spurious 0<value comparison in
+                // their canonical proof shape.
+                BvNode::Zext32(operand) | BvNode::Trunc8(operand) => known[operand],
                 BvNode::Xor32(left, right) => known[left] && known[right],
                 BvNode::And32(_, mask) => matches!(nodes[mask], BvNode::Const32(1)),
                 _ => false,

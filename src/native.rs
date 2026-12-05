@@ -356,6 +356,58 @@ const ZLIB_INSTRUCTIONS: &[(&str, &[u8], Op)] = &[
     ),
     ("mov rcx, r8", &[0x4c, 0x89, 0xc1], Op::Mov(Reg::C, Reg::R8)),
     (
+        "mov rdx, r10",
+        &[0x4c, 0x89, 0xd2],
+        Op::Mov(Reg::N, Reg::R10),
+    ),
+    ("mov rdx, r9", &[0x4c, 0x89, 0xca], Op::Mov(Reg::N, Reg::R9)),
+    (
+        "movzx eax, byte [rdx]",
+        &[0x0f, 0xb6, 0x02],
+        Op::LoadByte {
+            to: Reg::A,
+            base: Reg::N,
+            displacement: 0,
+        },
+    ),
+    (
+        "movzx eax, byte [rsi+1]",
+        &[0x0f, 0xb6, 0x46, 0x01],
+        Op::LoadByte {
+            to: Reg::A,
+            base: Reg::S,
+            displacement: 1,
+        },
+    ),
+    (
+        "movzx r8d, byte [rsi]",
+        &[0x44, 0x0f, 0xb6, 0x06],
+        Op::LoadByte {
+            to: Reg::R8,
+            base: Reg::S,
+            displacement: 0,
+        },
+    ),
+    (
+        "movzx r8d, byte [rsi+1]",
+        &[0x44, 0x0f, 0xb6, 0x46, 0x01],
+        Op::LoadByte {
+            to: Reg::R8,
+            base: Reg::S,
+            displacement: 1,
+        },
+    ),
+    (
+        "movzx r9d, byte [rsi]",
+        &[0x44, 0x0f, 0xb6, 0x0e],
+        Op::LoadByte {
+            to: Reg::R9,
+            base: Reg::S,
+            displacement: 0,
+        },
+    ),
+    ("mov rsi, r9", &[0x4c, 0x89, 0xce], Op::Mov(Reg::S, Reg::R9)),
+    (
         "mov rdi, r10",
         &[0x4c, 0x89, 0xd7],
         Op::Mov(Reg::D, Reg::R10),
@@ -637,6 +689,9 @@ const ZLIB_INSTRUCTIONS: &[(&str, &[u8], Op)] = &[
         Op::And32Imm(Reg::N, 255),
     ),
     ("add edx, eax", &[0x01, 0xc2], Op::Add32(Reg::N, Reg::A)),
+    ("add edx, edx", &[0x01, 0xd2], Op::Add32(Reg::N, Reg::N)),
+    ("xor eax, eax", &[0x31, 0xc0], Op::Xor32(Reg::A, Reg::A)),
+    ("xor ecx, ecx", &[0x31, 0xc9], Op::Xor32(Reg::C, Reg::C)),
     (
         "add r10d, edx",
         &[0x41, 0x01, 0xd2],
@@ -669,6 +724,31 @@ const ZLIB_INSTRUCTIONS: &[(&str, &[u8], Op)] = &[
         Op::StoreDisp(3),
     ),
     (
+        "mov byte [rdi+11], al",
+        &[0x88, 0x47, 0x0b],
+        Op::StoreDisp(11),
+    ),
+    (
+        "mov byte [rdi+12], al",
+        &[0x88, 0x47, 0x0c],
+        Op::StoreDisp(12),
+    ),
+    (
+        "mov byte [rdi+13], al",
+        &[0x88, 0x47, 0x0d],
+        Op::StoreDisp(13),
+    ),
+    (
+        "mov byte [rdi+14], al",
+        &[0x88, 0x47, 0x0e],
+        Op::StoreDisp(14),
+    ),
+    (
+        "mov byte [rdi+15], al",
+        &[0x88, 0x47, 0x0f],
+        Op::StoreDisp(15),
+    ),
+    (
         "mov byte [rdi+16], al",
         &[0x88, 0x47, 0x10],
         Op::StoreDisp(16),
@@ -677,6 +757,29 @@ const ZLIB_INSTRUCTIONS: &[(&str, &[u8], Op)] = &[
         "mov byte [rdi+17], al",
         &[0x88, 0x47, 0x11],
         Op::StoreDisp(17),
+    ),
+    (
+        "movzx r11d, byte [rdi+10]",
+        &[0x44, 0x0f, 0xb6, 0x5f, 0x0a],
+        Op::LoadByte {
+            to: Reg::R11,
+            base: Reg::D,
+            displacement: 10,
+        },
+    ),
+    (
+        "movzx r11d, byte [rdi+11]",
+        &[0x44, 0x0f, 0xb6, 0x5f, 0x0b],
+        Op::LoadByte {
+            to: Reg::R11,
+            base: Reg::D,
+            displacement: 11,
+        },
+    ),
+    (
+        "cmovnz eax, r10d",
+        &[0x41, 0x0f, 0x45, 0xc2],
+        Op::Cmov32(CmovCondition::Nonzero, Reg::A, Reg::R10),
     ),
     ("shr eax, 8", &[0xc1, 0xe8, 0x08], Op::Shr32(Reg::A, 8)),
 ];
@@ -779,6 +882,19 @@ fn decode(bytes: &[u8], start: usize, end: usize, role: Role, sse2: bool) -> Ans
                     6,
                 )
             }
+            [0xe9, a, b, c, d, ..]
+                if role.is_crc32()
+                    || role.is_png_nonlinear()
+                    || (role.is_png_idat() || role.is_png_zlib_family()) =>
+            {
+                (
+                    Op::NearJump(
+                        Branch::Always,
+                        target(at + 5, i32::from_le_bytes([*a, *b, *c, *d]) as i64)?,
+                    ),
+                    5,
+                )
+            }
             [0x51 | 0x52 | 0x56 | 0x57 | 0x59 | 0x5a | 0x5e | 0x5f, ..] => {
                 let reg = match b[0] & 7 {
                     1 => Reg::C,
@@ -854,11 +970,20 @@ fn decode(bytes: &[u8], start: usize, end: usize, role: Role, sse2: bool) -> Ans
                 )
             }
             _ if role.is_zlib_stored() || (role.is_png_idat() || role.is_png_zlib_family()) => {
-                ZLIB_INSTRUCTIONS
+                if let Some((_, prefix, op)) = ZLIB_INSTRUCTIONS
                     .iter()
                     .find(|(_, prefix, _)| b.starts_with(prefix))
-                    .map(|(_, prefix, op)| (op.clone(), prefix.len()))
-                    .ok_or_else(|| format!("unsupported zlib instruction at file byte {at}"))?
+                {
+                    (op.clone(), prefix.len())
+                } else if role.is_png_image_up_paeth_rows2_zlib()
+                    && let Some((_, prefix, op)) = PAETH_INSTRUCTIONS
+                        .iter()
+                        .find(|(_, prefix, _)| b.starts_with(prefix))
+                {
+                    (op.clone(), prefix.len())
+                } else {
+                    return Err(format!("unsupported zlib instruction at file byte {at}"));
+                }
             }
             _ if role.is_png_paeth() => PAETH_INSTRUCTIONS
                 .iter()
@@ -967,7 +1092,7 @@ fn instruction(text: &str, role: Role, sse2: bool) -> Answer<Encoded<'_>> {
             return Ok(Encoded::Bytes(encoding.to_vec()));
         }
     }
-    if role.is_png_paeth()
+    if (role.is_png_paeth() || role.is_png_image_up_paeth_rows2_zlib())
         && let Some((_, encoding, _)) = PAETH_INSTRUCTIONS.iter().find(|(name, _, _)| text == *name)
     {
         return Ok(Encoded::Bytes(encoding.to_vec()));
@@ -992,6 +1117,9 @@ fn instruction(text: &str, role: Role, sse2: bool) -> Answer<Encoded<'_>> {
         }
         if let Some(label) = text.strip_prefix("jnz near ") {
             return Ok(Encoded::NearJump(Branch::Nonzero, label));
+        }
+        if let Some(label) = text.strip_prefix("jmp near ") {
+            return Ok(Encoded::NearJump(Branch::Always, label));
         }
     }
     if role.is_stream() {
@@ -1153,10 +1281,17 @@ impl<'a> Body<'a> {
                 let op = instruction(&line.text, role, sse2)
                     .map_err(|e| format!("line {}: {e}", line.number))?;
                 body.size += op.len();
-                require(body.size <= 4096, "native entry exceeds 4096 bytes")?;
                 body.instructions.push((line, op));
             }
         }
+        require(
+            body.size <= 4096,
+            format!(
+                "native entry exceeds 4096 bytes: {} bytes in {}",
+                body.size,
+                role.name()
+            ),
+        )?;
         require(body.size > 0, "empty native entry")?;
         Ok(body)
     }
