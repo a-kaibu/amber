@@ -467,6 +467,12 @@ pub enum Input {
         source: Vec<u8>,
         prior_output: Vec<u8>,
     },
+    #[serde(rename = "png_image_sub_up_rows2_zlib")]
+    PngImageSubUpRows2Zlib {
+        len: usize,
+        source: Vec<u8>,
+        prior_output: Vec<u8>,
+    },
     Up {
         len: usize,
         filtered: Vec<u8>,
@@ -507,6 +513,9 @@ impl Input {
             Self::PngImageFilter3Zlib { len, .. } => (Role::PngImageFilter3ZlibSpan, Some(len)),
             Self::PngImageFilter2Rows2Zlib { len, .. } => {
                 (Role::PngImageFilter2Rows2ZlibSpan, Some(len))
+            }
+            Self::PngImageSubUpRows2Zlib { len, .. } => {
+                (Role::PngImageSubUpRows2ZlibSpan, Some(len))
             }
             Self::Up { len, commit, .. } => (
                 if commit { Role::UpCommit } else { Role::UpSpan },
@@ -1220,6 +1229,11 @@ fn bv_input(
             source,
             prior_output,
         }),
+        Role::PngImageSubUpRows2ZlibSpan => Ok(Input::PngImageSubUpRows2Zlib {
+            len,
+            source,
+            prior_output,
+        }),
         _ => Err("unexpected nonlinear bitvector contract".into()),
     }
 }
@@ -1586,6 +1600,53 @@ fn png_image_filter2_rows2_zlib_valid_source(len: usize, pixel: impl Fn(usize) -
     source
 }
 
+fn png_image_sub_up_rows2_zlib_valid_source(len: usize, pixel: impl Fn(usize) -> u8) -> Vec<u8> {
+    let n = len - PNG_IMAGE_SUB_UP_ROWS2_ZLIB_MIN_LEN + 4;
+    let width = (n - 2) / 2;
+    let crc32 = |bytes: &[u8]| {
+        let mut crc = 0xffff_ffffu32;
+        for byte in bytes {
+            crc ^= u32::from(*byte);
+            for _ in 0..8 {
+                crc = (crc >> 1) ^ (0xedb8_8320 & 0u32.wrapping_sub(crc & 1));
+            }
+        }
+        crc ^ 0xffff_ffff
+    };
+    let mut scanline = vec![1u8];
+    scanline.push(pixel(0));
+    for index in 1..width {
+        scanline.push(pixel(index).wrapping_sub(pixel(index - 1)));
+    }
+    scanline.push(2);
+    for index in 0..width {
+        scanline.push(pixel(width + index).wrapping_sub(pixel(index)));
+    }
+    while scanline.len() < n {
+        scanline.push(0);
+    }
+    let mut source = vec![0; CAP];
+    source[..8].copy_from_slice(&[0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+    source[8..12].copy_from_slice(&[0, 0, 0, 13]);
+    source[12..16].copy_from_slice(b"IHDR");
+    source[16..29].copy_from_slice(&[0, 0, 0, width as u8, 0, 0, 0, 2, 8, 0, 0, 0, 0]);
+    let ihdr_crc = crc32(&source[12..29]);
+    source[29..33].copy_from_slice(&ihdr_crc.to_be_bytes());
+    source[33..37].copy_from_slice(&[0, 0, 0, (11 + n) as u8]);
+    source[37..41].copy_from_slice(b"IDAT");
+    source[41..48].copy_from_slice(&[0x78, 1, 1, n as u8, 0, 0xff - n as u8, 0xff]);
+    source[48..48 + n].copy_from_slice(&scanline);
+    let (mut a, mut b) = (1usize, 0usize);
+    for byte in &scanline {
+        a += usize::from(*byte);
+        b += a;
+    }
+    source[48 + n..52 + n].copy_from_slice(&[(b >> 8) as u8, b as u8, (a >> 8) as u8, a as u8]);
+    let idat_crc = crc32(&source[37..52 + n]);
+    source[52 + n..56 + n].copy_from_slice(&idat_crc.to_be_bytes());
+    source
+}
+
 fn png_zlib4_valid_source(len: usize, payload: impl Fn(usize) -> u8) -> Vec<u8> {
     let n = len - PNG_ZLIB4_MIN_LEN + 1;
     let crc32 = |bytes: &[u8]| {
@@ -1668,8 +1729,10 @@ fn bv_counterexample(role: Role, actual: &Bv, expected: &Bv, len: usize) -> Answ
                 png_image_filter1_zlib_valid_source(len, pattern)
             } else if role == Role::PngImageFilter3ZlibSpan {
                 png_image_filter3_zlib_valid_source(len, pattern)
-            } else {
+            } else if role == Role::PngImageFilter2Rows2ZlibSpan {
                 png_image_filter2_rows2_zlib_valid_source(len, pattern)
+            } else {
+                png_image_sub_up_rows2_zlib_valid_source(len, pattern)
             };
             let mut trial = zero();
             trial[0] = valid_source.clone();
@@ -2772,6 +2835,20 @@ pub fn counterexample_value_pair(
             },
         ) if Some(*len) == condition.length
             && (PNG_IMAGE_FILTER2_ROWS2_ZLIB_MIN_LEN..=PNG_IMAGE_FILTER2_ROWS2_ZLIB_MAX_LEN)
+                .contains(len) =>
+        {
+            bv_byte_values(actual, expected, source, &[], prior_output)?
+        }
+        (
+            Role::PngImageSubUpRows2ZlibSpan,
+            Claim::BvByte { actual, expected },
+            Input::PngImageSubUpRows2Zlib {
+                len,
+                source,
+                prior_output,
+            },
+        ) if Some(*len) == condition.length
+            && (PNG_IMAGE_SUB_UP_ROWS2_ZLIB_MIN_LEN..=PNG_IMAGE_SUB_UP_ROWS2_ZLIB_MAX_LEN)
                 .contains(len) =>
         {
             bv_byte_values(actual, expected, source, &[], prior_output)?

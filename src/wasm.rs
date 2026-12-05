@@ -709,7 +709,8 @@ fn signature(role: Role) -> (&'static [Type], &'static [Type]) {
         | Role::PngImageZlibSpan
         | Role::PngImageFilter1ZlibSpan
         | Role::PngImageFilter3ZlibSpan
-        | Role::PngImageFilter2Rows2ZlibSpan => (&[Type::I32; 3], &[]),
+        | Role::PngImageFilter2Rows2ZlibSpan
+        | Role::PngImageSubUpRows2ZlibSpan => (&[Type::I32; 3], &[]),
         Role::AvgSpan
         | Role::PaethSpan
         | Role::Avg4Span
