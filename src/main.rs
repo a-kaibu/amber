@@ -92,9 +92,15 @@ struct Expect {
     #[serde(default)]
     zlib_stored_span: Option<String>,
     #[serde(default)]
+    zlib2_span: Option<String>,
+    #[serde(default)]
     zlib_stored_min_len: Option<usize>,
     #[serde(default)]
     zlib_stored_max_len: Option<usize>,
+    #[serde(default)]
+    zlib2_min_len: Option<usize>,
+    #[serde(default)]
+    zlib2_max_len: Option<usize>,
     #[serde(default)]
     sub4_len_multiple: Option<usize>,
     #[serde(default)]
@@ -275,6 +281,10 @@ fn expect(bytes: &[u8]) -> Answer<Expect> {
                 == (lock.stage == Stage::ZlibStored).then_some(ZLIB_STORED_MIN_LEN)
             && lock.zlib_stored_max_len
                 == (lock.stage == Stage::ZlibStored).then_some(ZLIB_STORED_MAX_LEN)
+            && lock.zlib2_span.as_deref()
+                == (lock.stage == Stage::ZlibStored).then_some(ZLIB2_SPAN)
+            && lock.zlib2_min_len == (lock.stage == Stage::ZlibStored).then_some(ZLIB2_MIN_LEN)
+            && lock.zlib2_max_len == (lock.stage == Stage::ZlibStored).then_some(ZLIB2_MAX_LEN)
             && stream_valid
             && match (&lock.workspace, &lock.workspace_tests) {
                 (Some(workspace), Some(plan)) => [workspace, plan].into_iter().all(|digest| {
@@ -837,6 +847,11 @@ fn verify(
                         prior_output: vec![0; CAP],
                     }),
                     Some(Role::ZlibStoredSpan) => d.length.map(|len| Input::ZlibStored {
+                        len,
+                        source: vec![0; CAP],
+                        prior_output: vec![0; CAP],
+                    }),
+                    Some(Role::Zlib2Span) => d.length.map(|len| Input::Zlib2 {
                         len,
                         source: vec![0; CAP],
                         prior_output: vec![0; CAP],

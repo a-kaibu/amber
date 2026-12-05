@@ -143,6 +143,8 @@
 
 `zlib_stored_span(output,input,len)` は copy と同じ3引数 ABI を使うが、許可長は11〜27だけである。x86-64 では r8 に `len-11`、r9 に入力カーソル、r10/r11 と eax/ecx/edx を作業レジスタとして使い、入力のvalidation比較では `cmp` の unsigned above-equal 条件と `cmovae`、validity の畳込みでは `test` と `cmovnz` を使う。分岐は `len` 由来の concrete な回数だけで、入力バイトや checksum、validity の値による `jz/jnz` はない。`movzx` は入力バイトと初期化済み output scratch を32ビットへゼロ拡張し、`add` は Adler recurrence の width-32 加算、`shr eax, 8` は上位バイト抽出、store は最後に低8ビットを書く。output[0..3] は transient scratch として使われ、最終的に payload/zero で必ず上書きされる。core Wasm でも `i32.le_u` と `select` は Paeth に加えてこの entry に限定され、同じ dataflow 畳込みを行う。LEN/NLEN/checksum はデータでありループ制御ではない。`len` 以降の入力load、output byte 17以降のstore、input-dependent branch は artifact profile または region/machine-state 検査で拒否する。
 
+`zlib2_span(output,input,len)` は同じ3引数ABIと符号化集合だけを使い、許可長を24〜32に限定する。r8には `len-24` を入れ、最初の8バイトを固定回数で処理した後、final block payload長だけ scalar loopを回す。loop counterを最初の8へ足した入力cursorは、block境界の後にfinal payload先頭 `input+20` を指すよう調整する。Adler recurrenceはこのcursor列に対して切れ目なく適用し、validationは先頭block header、final block header、checksumを同じ左から右のdataflow畳込みに追加する。出力byte0〜7はfirst payload、8〜15はfinal payloadまたは0、byte16はflagで、byte17以降は保存する。two-block側も `len` 以降の入力load、出力17以降のstore、validation/checksum依存のbranchは拒否する。
+
 主な追加 x86-64 符号化は `mov r8,rcx` (`49 89 c8`)、`mov r9,rsi` (`49 89 f1`)、`mov r10,rdi` (`49 89 fa`)、`mov rcx,r8` (`4c 89 c1`)、`mov rdi,r10` (`4c 89 d7`)、`inc r9` (`49 ff c1`)、`mov` r32 imm32（eax/ecx/edx/r10d/r11d）、`movzx` byte `[rsi+0..6]`/`[r9+0..4]`/`[rdi+0..3]`、指定の 32ビット `mov/add/sub/cmp/test/cmov`、および `mov byte [rdi+1/2/3/16/17], al` である。17バイト目の符号化を復号できるのは、範囲外writeを unsupported encoding ではなく region-access 反証として正確に報告するためであり、許可を意味しない。
 
 ### CRC32 の狭い32ビット符号化

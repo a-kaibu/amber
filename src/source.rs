@@ -161,6 +161,10 @@ pub(crate) fn contract_definition(id: &str, definition: &str) -> bool {
                 ZLIB_STORED_SPAN,
                 "zlib-stored-final16-branchless-adler32-preserve-17-to-64"
             )
+            | (
+                ZLIB2_SPAN,
+                "zlib-stored2-fixed8-final8-branchless-adler32-preserve-17-to-64"
+            )
             | (COMMIT, "up-add-and-save-0-to-64")
             | (UP_REQUIREMENTS, "up-workspace-requirements")
             | (UP_INIT, "up-initialize")

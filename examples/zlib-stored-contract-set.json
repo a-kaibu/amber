@@ -5,21 +5,24 @@
   "copy": "copy.bytes64.v1",
   "copy_max": 64,
   "startup_status": 1,
-  "test_corpus": "75b5fbd51a15588c306eef8830825f7ad1795efff5bfaf242fa832ade15dba33",
+  "test_corpus": "47c556f345d82d85a2155697b683b6be79b5ef1e378d02218839fc4c9e495530",
   "targets": {
     "x86-64-linux": {
-      "machine": "amd64-zlib-stored-v1",
+      "machine": "amd64-zlib-stored-v2",
       "abi": "sysv-amd64-linux-entry-v1",
       "loader": "elf64-fixed-rx-v1"
     },
     "wasm32-core": {
-      "machine": "wasm-core-zlib-stored-v1",
-      "abi": "wasm32-zlib-stored-signatures-v1",
-      "loader": "wasm-module-zlib-stored-v1"
+      "machine": "wasm-core-zlib-stored-v2",
+      "abi": "wasm32-zlib-stored-signatures-v2",
+      "loader": "wasm-module-zlib-stored-v2"
     }
   },
   "stage": "zlib_stored",
   "zlib_stored_span": "zlib.stored-final16.v1",
+  "zlib2_span": "zlib.stored2-final8.v1",
   "zlib_stored_min_len": 11,
-  "zlib_stored_max_len": 27
+  "zlib_stored_max_len": 27,
+  "zlib2_min_len": 24,
+  "zlib2_max_len": 32
 }

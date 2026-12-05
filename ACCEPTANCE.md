@@ -37,8 +37,8 @@ python3 tests/attestation.py --tool "$D/amber-machine" --prover "$D/amber-prover
 | P2 wasm32-core | `b71c56b27c7cd95ef55bb6a993fc5165012cde8280869a8d3c0d7fecf93b2328` | `component` | 8538 | 797 ケース一致 | — | 成功 |
 | P3 x86-64-linux | `5852e0cfecc207dc5ef4e92b39cfb574e52177a1833b1191e0889a2c3639aeec` | `component` | 25956 | 124 ケース一致 | — | 監査済み |
 | P3 wasm32-core | `4b5efd86f2b16fdaaae1599092571ae6c5a7842f268566d6d40fda3f355fd0db` | `component` | 25955 | 124 ケース一致 | — | 監査済み |
-| zlib stored x86-64-linux | `cd00517835caaf1dd2849206793689d652514de6f2b4ab62191d749d1ec892a5` | `component` | 3170 | 24 ケース一致（model、Linux実行は未実施） | — | 監査済み |
-| zlib stored wasm32-core | `71a78502f7f71487cb059fb5d15ebf70ebc7a34cbda8de338f9ae850536e665c` | `component` | 3169 | 24 ケース一致（model/Node） | — | 監査済み |
+| zlib stored x86-64-linux | `10bf643d8f111cfb4f0e26f7c77b93e73833391b59e6673918e84a8421c45f9d` | `component` | 3746 | 42 ケース一致（model、Linux実行は未実施） | — | 監査済み |
+| zlib stored wasm32-core | `f2d2c65c59af10aed33620ceac764c747e9d68cf00df5af5d4ae8cbdf4bb2504` | `component` | 3745 | 42 ケース一致（model/Node） | — | 監査済み |
 | WASI errno guard wasm32-core | `bc83c56dfae0a71ca1e8fdedf248edf551115156cb88655ff6ba48bd74ee52b0` | `whole_program` | 77 | 77 errno ケース一致 | — | 成功 |
 | P2 libamber_up.so | `b4b33597562d0a8b5ee946ac1f8495c6c44156008ea550fda89a2266f5c09c62` | `component` | 9683 | 監査済み | C++・Go・Python と guard page 付きネイティブ実行器 | 成功 |
 | P2 libamber_up.a | `43b4d914091dfb5a1622a6ca0fab824fdd573a72cf8c6623e2e3a881fd8f824e` | `component` | 9683 | 監査済み | 静的ホストにリンク | 成功 |

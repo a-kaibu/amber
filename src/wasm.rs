@@ -69,8 +69,8 @@ fn profile(stage: Stage) -> ModuleProfile {
         ),
         Stage::ZlibStored => core(
             TYPES,
-            b"\x03\x00\x01\x01",
-            b"\x04\x03add\x00\x00\x04copy\x00\x01\x06memory\x02\x00\x10zlib_stored_span\x00\x02",
+            b"\x04\x00\x01\x01\x01",
+            b"\x05\x03add\x00\x00\x04copy\x00\x01\x06memory\x02\x00\x10zlib_stored_span\x00\x02\x0azlib2_span\x00\x03",
         ),
         Stage::P1Stream | Stage::P2Stream => core(
             b"\x07\
@@ -515,7 +515,7 @@ fn local_declarations(role: Role) -> &'static [u8] {
         // pa, temporary, pb, pc, b_or_c, cond2, and choose_a locals.
         Role::PaethSpan | Role::Paeth4Span => b"\x01\x07\x7f",
         // n, count, byte, a, b, valid, equality temporaries, input/output cursors.
-        Role::ZlibStoredSpan => b"\x01\x0c\x7f",
+        Role::ZlibStoredSpan | Role::Zlib2Span => b"\x01\x0c\x7f",
         _ => b"\x00",
     }
 }
@@ -637,7 +637,8 @@ fn signature(role: Role) -> (&'static [Type], &'static [Type]) {
         | Role::Png2Span
         | Role::Crc32Span
         | Role::Crc32ChunkSpan
-        | Role::ZlibStoredSpan => (&[Type::I32; 3], &[]),
+        | Role::ZlibStoredSpan
+        | Role::Zlib2Span => (&[Type::I32; 3], &[]),
         Role::AvgSpan
         | Role::PaethSpan
         | Role::Avg4Span

@@ -700,6 +700,7 @@ impl Diagnostic {
                     | Role::Crc32Span
                     | Role::Crc32ChunkSpan
                     | Role::ZlibStoredSpan
+                    | Role::Zlib2Span
                     | Role::UpSpan
                     | Role::UpCommit
             )
@@ -797,6 +798,7 @@ impl Memory {
                     | Role::Crc32Span
                     | Role::Crc32ChunkSpan
                     | Role::ZlibStoredSpan
+                    | Role::Zlib2Span
                     | Role::UpSpan,
                     true,
                     Region::Output,
@@ -812,6 +814,7 @@ impl Memory {
                     | Role::Crc32Span
                     | Role::Crc32ChunkSpan
                     | Role::ZlibStoredSpan
+                    | Role::Zlib2Span
                     | Role::UpSpan,
                     false,
                     Region::Input,
@@ -825,7 +828,8 @@ impl Memory {
                     | Role::Paeth4Span
                     | Role::Crc32Span
                     | Role::Crc32ChunkSpan
-                    | Role::ZlibStoredSpan,
+                    | Role::ZlibStoredSpan
+                    | Role::Zlib2Span,
                     false,
                     Region::Output,
                 ) => true,
@@ -845,6 +849,8 @@ impl Memory {
             // `len` as their physical prefix extent.
             let extent = if role.is_crc32() && region == Region::Output {
                 CRC32_OUTPUT_BYTES
+            } else if role == Role::Zlib2Span && region == Region::Output {
+                ZLIB2_OUTPUT_BYTES
             } else if role.is_zlib_stored() && region == Region::Output {
                 ZLIB_STORED_OUTPUT_BYTES
             } else {
@@ -1108,6 +1114,8 @@ impl Memory {
             CRC32_OUTPUT_BYTES
         } else if role == Role::Png2Span {
             PNG2_OUTPUT_BYTES
+        } else if role == Role::Zlib2Span {
+            ZLIB2_OUTPUT_BYTES
         } else if role.is_zlib_stored() {
             ZLIB_STORED_OUTPUT_BYTES
         } else {
@@ -1126,6 +1134,7 @@ impl Memory {
                 | Role::Crc32Span
                 | Role::Crc32ChunkSpan
                 | Role::ZlibStoredSpan
+                | Role::Zlib2Span
                 | Role::UpSpan
                 | Role::UpCommit
         ) && !self.initialized[..output_prefix].iter().all(|value| *value)
@@ -1153,7 +1162,8 @@ fn arguments(role: Role, len: usize) -> Vec<Value> {
         | Role::Png2Span
         | Role::Crc32Span
         | Role::Crc32ChunkSpan
-        | Role::ZlibStoredSpan => vec![
+        | Role::ZlibStoredSpan
+        | Role::Zlib2Span => vec![
             Pointer(Output, 0),
             Pointer(Input, 0),
             Value::number(len as u64),
@@ -2298,6 +2308,7 @@ impl Program {
                     || code.contains_key(&Role::Crc32Span)
                     || code.contains_key(&Role::Crc32ChunkSpan)
                     || code.contains_key(&Role::ZlibStoredSpan)
+                    || code.contains_key(&Role::Zlib2Span)
             }
             Self::Wasm(code) => {
                 code.contains_key(&Role::UpCommit)
@@ -2311,6 +2322,7 @@ impl Program {
                     || code.contains_key(&Role::Crc32Span)
                     || code.contains_key(&Role::Crc32ChunkSpan)
                     || code.contains_key(&Role::ZlibStoredSpan)
+                    || code.contains_key(&Role::Zlib2Span)
             }
         };
         if composite { CAP } else { Stage::P0.capacity() }
@@ -2423,18 +2435,37 @@ impl Program {
             return Ok((value, result));
         }
         if role.is_zlib_stored() {
-            if !(ZLIB_STORED_MIN_LEN..=ZLIB_STORED_MAX_LEN).contains(&len) {
-                return Err(value.memory.fault(
-                    "length-domain",
-                    role,
-                    value.offset,
+            let single = role == Role::ZlibStoredSpan;
+            let (min, max, message) = if single {
+                (
+                    ZLIB_STORED_MIN_LEN,
+                    ZLIB_STORED_MAX_LEN,
                     "zlib_stored_span is defined only for len in 11..=27",
-                ));
+                )
+            } else {
+                (
+                    ZLIB2_MIN_LEN,
+                    ZLIB2_MAX_LEN,
+                    "zlib2_span is defined only for len in 24..=32",
+                )
+            };
+            if !(min..=max).contains(&len) {
+                return Err(value
+                    .memory
+                    .fault("length-domain", role, value.offset, message));
             }
-            let payload_len = len - ZLIB_STORED_MIN_LEN;
+            let output_bytes = if single {
+                ZLIB_STORED_OUTPUT_BYTES
+            } else {
+                ZLIB2_OUTPUT_BYTES
+            };
             for at in 0..CAP {
-                let expected = if at < ZLIB_STORED_OUTPUT_BYTES {
-                    crate::bits::zlib_stored_output(payload_len, at)
+                let expected = if at < output_bytes {
+                    if single {
+                        crate::bits::zlib_stored_output(len - ZLIB_STORED_MIN_LEN, at)
+                    } else {
+                        crate::bits::zlib2_output(len - ZLIB2_MIN_LEN, at)
+                    }
                 } else {
                     Bv::atom8(Region::Output, at)
                 };
@@ -2676,6 +2707,7 @@ impl Program {
             Role::Crc32Span,
             Role::Crc32ChunkSpan,
             Role::ZlibStoredSpan,
+            Role::Zlib2Span,
             Role::UpCommit,
         ] {
             if has_role(role) {
@@ -2695,9 +2727,12 @@ impl Program {
                 if role == Role::Crc32ChunkSpan && n < CRC32_CHUNK_TYPE_BYTES {
                     continue;
                 }
-                if role.is_zlib_stored()
+                if role == Role::ZlibStoredSpan
                     && !(ZLIB_STORED_MIN_LEN..=ZLIB_STORED_MAX_LEN).contains(&n)
                 {
+                    continue;
+                }
+                if role == Role::Zlib2Span && !(ZLIB2_MIN_LEN..=ZLIB2_MAX_LEN).contains(&n) {
                     continue;
                 }
                 if (role == Role::Sub4Span || role.is_png_bpp4()) && n % SUB4_BPP != 0 {
@@ -2935,6 +2970,20 @@ impl Program {
                 )?;
                 shape(*len, &[source, prior_output])?;
                 concrete(Role::ZlibStoredSpan, *len, source, &[], prior_output)
+                    .map(|value| json!({"output":stored_bytes(&value.memory.output[..cap])}))
+            }
+            Input::Zlib2 {
+                len,
+                source,
+                prior_output,
+            } => {
+                require(cap == CAP, "zlib2 model requires the 64-byte profile")?;
+                require(
+                    (ZLIB2_MIN_LEN..=ZLIB2_MAX_LEN).contains(len),
+                    "zlib2 total length must be in 24..=32",
+                )?;
+                shape(*len, &[source, prior_output])?;
+                concrete(Role::Zlib2Span, *len, source, &[], prior_output)
                     .map(|value| json!({"output":stored_bytes(&value.memory.output[..cap])}))
             }
             Input::Up {

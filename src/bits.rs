@@ -1463,6 +1463,110 @@ pub fn zlib_stored_output(payload_len: usize, index: usize) -> Bv {
     OUTPUTS.get_or_init(zlib_stored_outputs)[payload_len][index].clone()
 }
 
+/// Canonical output expressions for the bounded two-stored-block zlib slice.
+/// The first block always carries eight payload bytes; `final_len` is the
+/// second/final block payload length in 0..=8. Layout positions are fixed by
+/// the contract: first payload at 7..15, second header at 15..20, second
+/// payload at 20..20+final_len, followed by the four Adler bytes. As in the
+/// single-block slice, the bounded mathematical recurrence cannot wrap or hit
+/// the Adler modulus: at most sixteen payload bytes give a<=4081 and
+/// b<=34696. Validation remains a left-to-right dataflow fold; neither block
+/// header nor checksum bytes control a branch.
+fn zlib2_outputs() -> Vec<Vec<Bv>> {
+    let mut rows = Vec::with_capacity(9);
+    for final_len in 0..=8usize {
+        let mut a = Bv::const32(1);
+        let mut b = Bv::const32(0);
+        for index in 0..8 {
+            let byte = zlib_input32(7 + index);
+            a = Bv::add32(&a, &byte).expect("zlib2 Adler a operands have width 32");
+            b = Bv::add32(&b, &a).expect("zlib2 Adler b operands have width 32");
+        }
+        for index in 0..final_len {
+            let byte = zlib_input32(20 + index);
+            a = Bv::add32(&a, &byte).expect("zlib2 Adler a operands have width 32");
+            b = Bv::add32(&b, &a).expect("zlib2 Adler b operands have width 32");
+        }
+
+        let mut valid = Bv::const32(1);
+        let scalar = |value: usize| Bv::const32(value as u32);
+        let fixed = [
+            (0usize, 0x78usize),
+            (1, 0x01),
+            (2, 0x00),
+            (3, 0x08),
+            (4, 0x00),
+            (5, 0xf7),
+            (6, 0xff),
+            (15, 0x01),
+            (16, final_len),
+            (17, 0x00),
+            (18, 0xff - final_len),
+            (19, 0xff),
+        ];
+        for (index, expected) in fixed {
+            valid = zlib_fold_eq(&valid, index, &scalar(expected));
+        }
+
+        let low = |value: &Bv| {
+            value
+                .trunc8()
+                .expect("zlib2 Adler value has width 32")
+                .zext32()
+                .expect("truncated zlib2 Adler byte has width 8")
+        };
+        let high = |value: &Bv| {
+            value
+                .shr32(8)
+                .expect("zlib2 Adler value has width 32")
+                .trunc8()
+                .expect("shifted zlib2 Adler value has width 32")
+                .zext32()
+                .expect("truncated zlib2 Adler high byte has width 8")
+        };
+        let checksum = [high(&b), low(&b), high(&a), low(&a)];
+        for (offset, expected) in checksum.into_iter().enumerate() {
+            valid = zlib_fold_eq(&valid, 20 + final_len + offset, &expected);
+        }
+
+        let mut row = Vec::with_capacity(17);
+        for index in 0..16 {
+            let payload_index = if index < 8 {
+                Some(7 + index)
+            } else if index - 8 < final_len {
+                Some(20 + index - 8)
+            } else {
+                None
+            };
+            if let Some(input_index) = payload_index {
+                let byte = zlib_input32(input_index);
+                row.push(
+                    Bv::select32(&valid, &byte, &Bv::const32(0))
+                        .expect("zlib2 payload select operands have width 32")
+                        .trunc8()
+                        .expect("zlib2 payload select has width 32"),
+                );
+            } else {
+                row.push(Bv::const8(0));
+            }
+        }
+        row.push(valid.trunc8().expect("zlib2 validity flag has width 32"));
+        rows.push(row);
+    }
+    rows
+}
+
+/// Canonical nonlinear expression for output byte `index` of the bounded
+/// fixed-two-block zlib slice. Indexes 0..15 are conditional concatenated
+/// payload-or-zero, index 16 is the zero/one validity flag, and indexes 17..64
+/// remain physical output preservation atoms.
+pub fn zlib2_output(final_len: usize, index: usize) -> Bv {
+    assert!(final_len <= 8, "zlib2 final payload length outside 0..=8");
+    assert!(index < 17, "zlib2 output index outside bytes 0..16");
+    static OUTPUTS: OnceLock<Vec<Vec<Bv>>> = OnceLock::new();
+    OUTPUTS.get_or_init(zlib2_outputs)[final_len][index].clone()
+}
+
 /// Structural GF(2) obligation for the PNG/IEEE reflected CRC32 of the first
 /// `len` input bytes. The polynomial is 0xEDB88320, the initial state is
 /// 0xffffffff, the final state is XORed with 0xffffffff, and the result lanes
@@ -1853,6 +1957,88 @@ mod tests {
         // The closed payload bound keeps every Adler value below 2^16, so the
         // implementation's byte extraction is exact without any modulo node.
         assert!(zlib_stored_output(16, 16).node_count() < 2048);
+    }
+
+    fn zlib2_source(final_len: usize, payload: &[u8], valid: bool) -> Vec<u8> {
+        assert_eq!(payload.len(), 8 + final_len);
+        let mut source = vec![0; CAP];
+        source[..7].copy_from_slice(&[0x78, 1, 0, 8, 0, 0xf7, 0xff]);
+        source[15..20].copy_from_slice(&[1, final_len as u8, 0, 0xff - final_len as u8, 0xff]);
+        source[7..15].copy_from_slice(&payload[..8]);
+        source[20..20 + final_len].copy_from_slice(&payload[8..]);
+        let mut a = 1usize;
+        let mut b = 0usize;
+        for byte in payload {
+            a += usize::from(*byte);
+            b += a;
+        }
+        source[20 + final_len..24 + final_len].copy_from_slice(&[
+            (b >> 8) as u8,
+            b as u8,
+            (a >> 8) as u8,
+            a as u8,
+        ]);
+        if !valid {
+            source[2] = 1;
+        }
+        source
+    }
+
+    #[test]
+    fn zlib2_bitvectors_evaluate_block_boundary_valid_invalid_and_preservation() {
+        let empty = vec![0; CAP];
+        for (final_len, tail) in [
+            (0, vec![]),
+            (1, vec![97]),
+            (
+                8,
+                (0..8)
+                    .map(|index| (index * 31 + 7) as u8)
+                    .collect::<Vec<_>>(),
+            ),
+        ] {
+            let mut payload = (0..8)
+                .map(|index| (index * 17 + 23) as u8)
+                .collect::<Vec<_>>();
+            payload.extend(tail);
+            let source = zlib2_source(final_len, &payload, true);
+            for index in 0..17 {
+                let expression = zlib2_output(final_len, index);
+                let encoded = serde_json::to_vec(&expression).unwrap();
+                assert_eq!(serde_json::from_slice::<Bv>(&encoded).unwrap(), expression);
+                let expected = if index < payload.len() {
+                    payload[index]
+                } else if index < 16 {
+                    0
+                } else {
+                    1
+                };
+                assert_eq!(
+                    expression.eval(&source, &empty, &empty),
+                    Some(u64::from(expected)),
+                    "final_len {final_len}, output {index}"
+                );
+            }
+
+            let invalid = zlib2_source(final_len, &payload, false);
+            assert_eq!(
+                zlib2_output(final_len, 16).eval(&invalid, &empty, &empty),
+                Some(0)
+            );
+            for index in 0..16 {
+                assert_eq!(
+                    zlib2_output(final_len, index).eval(&invalid, &empty, &empty),
+                    Some(0)
+                );
+            }
+
+            // Bytes outside the written prefix are not part of this canonical
+            // row: the machine obligation generator represents them as output
+            // preservation atoms. This keeps the two-block payload result from
+            // overwriting prior output bytes 17..63 by construction.
+            assert_eq!(zlib2_output(final_len, 16).width(), 8);
+        }
+        assert!(zlib2_output(8, 16).node_count() < 2048);
     }
 
     #[test]

@@ -400,6 +400,12 @@ pub enum Input {
         source: Vec<u8>,
         prior_output: Vec<u8>,
     },
+    #[serde(rename = "zlib2")]
+    Zlib2 {
+        len: usize,
+        source: Vec<u8>,
+        prior_output: Vec<u8>,
+    },
     Up {
         len: usize,
         filtered: Vec<u8>,
@@ -428,6 +434,7 @@ impl Input {
             Self::Crc32 { len, .. } => (Role::Crc32Span, Some(len)),
             Self::Crc32Chunk { len, .. } => (Role::Crc32ChunkSpan, Some(len)),
             Self::ZlibStored { len, .. } => (Role::ZlibStoredSpan, Some(len)),
+            Self::Zlib2 { len, .. } => (Role::Zlib2Span, Some(len)),
             Self::Up { len, commit, .. } => (
                 if commit { Role::UpCommit } else { Role::UpSpan },
                 Some(len),
@@ -1085,6 +1092,11 @@ fn bv_input(
             source,
             prior_output,
         }),
+        Role::Zlib2Span => Ok(Input::Zlib2 {
+            len,
+            source,
+            prior_output,
+        }),
         _ => Err("unexpected nonlinear bitvector contract".into()),
     }
 }
@@ -1105,6 +1117,24 @@ fn zlib_valid_source(len: usize, payload: impl Fn(usize) -> u8) -> Vec<u8> {
     source
 }
 
+fn zlib2_valid_source(len: usize, payload: impl Fn(usize) -> u8) -> Vec<u8> {
+    let n = len - ZLIB2_MIN_LEN;
+    let mut source = vec![0; CAP];
+    source[..7].copy_from_slice(&[0x78, 1, 0, 8, 0, 0xf7, 0xff]);
+    source[15..20].copy_from_slice(&[1, n as u8, 0, 0xff - n as u8, 0xff]);
+    let mut a = 1usize;
+    let mut b = 0usize;
+    for index in 0..8 + n {
+        let byte = payload(index);
+        let at = if index < 8 { 7 + index } else { 20 + index - 8 };
+        source[at] = byte;
+        a += usize::from(byte);
+        b += a;
+    }
+    source[20 + n..24 + n].copy_from_slice(&[(b >> 8) as u8, b as u8, (a >> 8) as u8, a as u8]);
+    source
+}
+
 fn bv_counterexample(role: Role, actual: &Bv, expected: &Bv, len: usize) -> Answer<Input> {
     let atoms: BTreeSet<_> = actual.atoms().chain(expected.atoms()).collect();
     let zero = || -> [Vec<u8>; 3] { std::array::from_fn(|_| vec![0; CAP]) };
@@ -1122,14 +1152,26 @@ fn bv_counterexample(role: Role, actual: &Bv, expected: &Bv, len: usize) -> Answ
         ];
         for pattern in patterns {
             let mut trial = zero();
-            trial[0] = zlib_valid_source(len, pattern);
+            trial[0] = if role == Role::ZlibStoredSpan {
+                zlib_valid_source(len, pattern)
+            } else {
+                zlib2_valid_source(len, pattern)
+            };
             if bv_differs(actual, expected, &trial) {
                 let [source, _, prior_output] = trial;
-                return Ok(Input::ZlibStored {
-                    len,
-                    source,
-                    prior_output,
-                });
+                return if role == Role::ZlibStoredSpan {
+                    Ok(Input::ZlibStored {
+                        len,
+                        source,
+                        prior_output,
+                    })
+                } else {
+                    Ok(Input::Zlib2 {
+                        len,
+                        source,
+                        prior_output,
+                    })
+                };
             }
         }
     }
@@ -1976,162 +2018,174 @@ pub fn counterexample(obligations: &[Obligation], id: &str, input: &Input) -> An
             ),
         });
     }
-    let values =
-        match (condition.entry, &condition.claim, input) {
-            (Role::Add, Claim::Word { actual, expected }, Input::Add { a, b }) => {
-                (actual.evaluate(*a, *b), expected.evaluate(*a, *b))
-            }
-            (Role::Start, Claim::Word { actual, expected }, Input::ProcessEntry) => (
-                actual.constant().ok_or("symbolic process result")?,
-                expected.constant().ok_or("symbolic process contract")?,
-            ),
-            (
-                Role::Copy,
-                Claim::Byte { actual, expected },
-                Input::Copy {
-                    len,
-                    source,
-                    prior_output,
-                },
-            ) if Some(*len) == condition.length => {
-                byte_values(actual, expected, source, &[], prior_output)?
-            }
-            (
-                Role::SubSpan,
-                Claim::Byte { actual, expected },
-                Input::Sub {
-                    len,
-                    source,
-                    prior_output,
-                },
-            ) if Some(*len) == condition.length => {
-                byte_values(actual, expected, source, &[], prior_output)?
-            }
-            (
-                Role::Sub4Span,
-                Claim::Byte { actual, expected },
-                Input::Sub4 {
-                    len,
-                    source,
-                    prior_output,
-                },
-            ) if Some(*len) == condition.length => {
-                byte_values(actual, expected, source, &[], prior_output)?
-            }
-            (
-                Role::AvgSpan,
-                Claim::BvByte { actual, expected },
-                Input::Avg {
-                    len,
-                    source,
-                    previous,
-                    prior_output,
-                },
-            ) if Some(*len) == condition.length => {
-                bv_byte_values(actual, expected, source, previous, prior_output)?
-            }
-            (
-                Role::PaethSpan,
-                Claim::BvByte { actual, expected },
-                Input::Paeth {
-                    len,
-                    source,
-                    previous,
-                    prior_output,
-                },
-            ) if Some(*len) == condition.length => {
-                bv_byte_values(actual, expected, source, previous, prior_output)?
-            }
-            (
-                Role::Avg4Span,
-                Claim::BvByte { actual, expected },
-                Input::Avg4 {
-                    len,
-                    source,
-                    previous,
-                    prior_output,
-                },
-            ) if Some(*len) == condition.length && *len % SUB4_BPP == 0 => {
-                bv_byte_values(actual, expected, source, previous, prior_output)?
-            }
-            (
-                Role::Paeth4Span,
-                Claim::BvByte { actual, expected },
-                Input::Paeth4 {
-                    len,
-                    source,
-                    previous,
-                    prior_output,
-                },
-            ) if Some(*len) == condition.length && *len % SUB4_BPP == 0 => {
-                bv_byte_values(actual, expected, source, previous, prior_output)?
-            }
-            (
-                Role::Png2Span,
-                Claim::BvByte { actual, expected },
-                Input::Png2 {
-                    len,
-                    source,
-                    prior_output,
-                },
-            ) if Some(*len) == condition.length && *len == PNG2_ROW_WIDTH => {
-                bv_byte_values(actual, expected, source, &[], prior_output)?
-            }
-            (
-                Role::ZlibStoredSpan,
-                Claim::BvByte { actual, expected },
-                Input::ZlibStored {
-                    len,
-                    source,
-                    prior_output,
-                },
-            ) if Some(*len) == condition.length
-                && (ZLIB_STORED_MIN_LEN..=ZLIB_STORED_MAX_LEN).contains(len) =>
-            {
-                bv_byte_values(actual, expected, source, &[], prior_output)?
-            }
-            (
-                Role::Crc32Span,
-                Claim::BitByte { actual, expected },
-                Input::Crc32 {
-                    len,
-                    source,
-                    prior_output,
-                },
-            ) if Some(*len) == condition.length => {
-                bit_byte_values(actual, expected, source, prior_output)?
-            }
-            (
-                Role::Crc32ChunkSpan,
-                Claim::BitByte { actual, expected },
-                Input::Crc32Chunk {
-                    len,
-                    source,
-                    prior_output,
-                },
-            ) if Some(*len) == condition.length && *len >= CRC32_CHUNK_TYPE_BYTES => {
-                bit_byte_values(actual, expected, source, prior_output)?
-            }
-            (
-                role @ (Role::UpSpan | Role::UpCommit),
-                Claim::Byte { actual, expected },
-                Input::Up {
-                    len,
-                    filtered,
-                    previous,
-                    prior_output,
-                    commit,
-                },
-            ) if Some(*len) == condition.length && *commit == (role == Role::UpCommit) => {
-                byte_values(actual, expected, filtered, previous, prior_output)?
-            }
-            _ => return Err(format!(
+    let values = match (condition.entry, &condition.claim, input) {
+        (Role::Add, Claim::Word { actual, expected }, Input::Add { a, b }) => {
+            (actual.evaluate(*a, *b), expected.evaluate(*a, *b))
+        }
+        (Role::Start, Claim::Word { actual, expected }, Input::ProcessEntry) => (
+            actual.constant().ok_or("symbolic process result")?,
+            expected.constant().ok_or("symbolic process contract")?,
+        ),
+        (
+            Role::Copy,
+            Claim::Byte { actual, expected },
+            Input::Copy {
+                len,
+                source,
+                prior_output,
+            },
+        ) if Some(*len) == condition.length => {
+            byte_values(actual, expected, source, &[], prior_output)?
+        }
+        (
+            Role::SubSpan,
+            Claim::Byte { actual, expected },
+            Input::Sub {
+                len,
+                source,
+                prior_output,
+            },
+        ) if Some(*len) == condition.length => {
+            byte_values(actual, expected, source, &[], prior_output)?
+        }
+        (
+            Role::Sub4Span,
+            Claim::Byte { actual, expected },
+            Input::Sub4 {
+                len,
+                source,
+                prior_output,
+            },
+        ) if Some(*len) == condition.length => {
+            byte_values(actual, expected, source, &[], prior_output)?
+        }
+        (
+            Role::AvgSpan,
+            Claim::BvByte { actual, expected },
+            Input::Avg {
+                len,
+                source,
+                previous,
+                prior_output,
+            },
+        ) if Some(*len) == condition.length => {
+            bv_byte_values(actual, expected, source, previous, prior_output)?
+        }
+        (
+            Role::PaethSpan,
+            Claim::BvByte { actual, expected },
+            Input::Paeth {
+                len,
+                source,
+                previous,
+                prior_output,
+            },
+        ) if Some(*len) == condition.length => {
+            bv_byte_values(actual, expected, source, previous, prior_output)?
+        }
+        (
+            Role::Avg4Span,
+            Claim::BvByte { actual, expected },
+            Input::Avg4 {
+                len,
+                source,
+                previous,
+                prior_output,
+            },
+        ) if Some(*len) == condition.length && *len % SUB4_BPP == 0 => {
+            bv_byte_values(actual, expected, source, previous, prior_output)?
+        }
+        (
+            Role::Paeth4Span,
+            Claim::BvByte { actual, expected },
+            Input::Paeth4 {
+                len,
+                source,
+                previous,
+                prior_output,
+            },
+        ) if Some(*len) == condition.length && *len % SUB4_BPP == 0 => {
+            bv_byte_values(actual, expected, source, previous, prior_output)?
+        }
+        (
+            Role::Png2Span,
+            Claim::BvByte { actual, expected },
+            Input::Png2 {
+                len,
+                source,
+                prior_output,
+            },
+        ) if Some(*len) == condition.length && *len == PNG2_ROW_WIDTH => {
+            bv_byte_values(actual, expected, source, &[], prior_output)?
+        }
+        (
+            Role::ZlibStoredSpan,
+            Claim::BvByte { actual, expected },
+            Input::ZlibStored {
+                len,
+                source,
+                prior_output,
+            },
+        ) if Some(*len) == condition.length
+            && (ZLIB_STORED_MIN_LEN..=ZLIB_STORED_MAX_LEN).contains(len) =>
+        {
+            bv_byte_values(actual, expected, source, &[], prior_output)?
+        }
+        (
+            Role::Zlib2Span,
+            Claim::BvByte { actual, expected },
+            Input::Zlib2 {
+                len,
+                source,
+                prior_output,
+            },
+        ) if Some(*len) == condition.length && (ZLIB2_MIN_LEN..=ZLIB2_MAX_LEN).contains(len) => {
+            bv_byte_values(actual, expected, source, &[], prior_output)?
+        }
+        (
+            Role::Crc32Span,
+            Claim::BitByte { actual, expected },
+            Input::Crc32 {
+                len,
+                source,
+                prior_output,
+            },
+        ) if Some(*len) == condition.length => {
+            bit_byte_values(actual, expected, source, prior_output)?
+        }
+        (
+            Role::Crc32ChunkSpan,
+            Claim::BitByte { actual, expected },
+            Input::Crc32Chunk {
+                len,
+                source,
+                prior_output,
+            },
+        ) if Some(*len) == condition.length && *len >= CRC32_CHUNK_TYPE_BYTES => {
+            bit_byte_values(actual, expected, source, prior_output)?
+        }
+        (
+            role @ (Role::UpSpan | Role::UpCommit),
+            Claim::Byte { actual, expected },
+            Input::Up {
+                len,
+                filtered,
+                previous,
+                prior_output,
+                commit,
+            },
+        ) if Some(*len) == condition.length && *commit == (role == Role::UpCommit) => {
+            byte_values(actual, expected, filtered, previous, prior_output)?
+        }
+        _ => {
+            return Err(format!(
                 "counterexample input has the wrong shape for {id}: obligation {:?}, input {:?}",
                 condition.entry,
                 input.entry_length()
             )
-            .into()),
-        };
+            .into());
+        }
+    };
     require(
         values.0 != values.1,
         "claimed counterexample does not violate the obligation",

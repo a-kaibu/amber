@@ -3,7 +3,7 @@ import { readFileSync } from "node:fs";
 const [file, corpus] = process.argv.slice(2);
 const { cases } = JSON.parse(readFileSync(corpus, "utf8"));
 const instance = await WebAssembly.instantiate(readFileSync(file), {});
-const { add, copy, memory, sub_span, sub4_span, avg_span, paeth_span, avg4_span, paeth4_span, png2_span, crc32_span, crc32_chunk_span, zlib_stored_span, up_span, up_commit } = instance.instance.exports;
+const { add, copy, memory, sub_span, sub4_span, avg_span, paeth_span, avg4_span, paeth4_span, png2_span, crc32_span, crc32_chunk_span, zlib_stored_span, zlib2_span, up_span, up_commit } = instance.instance.exports;
 const result = [];
 for (const c of cases) {
   if (c.input === "add") {
@@ -17,6 +17,7 @@ for (const c of cases) {
   const isCrc32 = c.input === "crc32";
   const isCrc32Chunk = c.input === "crc32_chunk";
   const isZlibStored = c.input === "zlib_stored";
+  const isZlib2 = c.input === "zlib2";
   const isAvg = c.input === "avg";
   const isPaeth = c.input === "paeth";
   const isAvg4 = c.input === "avg4";
@@ -131,6 +132,26 @@ for (const c of cases) {
       for (let index = 0; index < n; index += 1) prefix[index] = source[7 + index];
     }
     prefix.push(valid ? 1 : 0);
+  } else if (isZlib2) {
+    const n = c.len - 24;
+    const payload = source.slice(7, 15).concat(source.slice(20, 20 + n));
+    let a = 1;
+    let b = 0;
+    for (const byte of payload) {
+      a += byte;
+      b += a;
+    }
+    const checksum = [(b >>> 8) & 255, b & 255, (a >>> 8) & 255, a & 255];
+    let valid = source[0] === 0x78 && source[1] === 1 && source[2] === 0 &&
+      source[3] === 8 && source[4] === 0 && source[5] === 0xf7 && source[6] === 0xff &&
+      source[15] === 1 && source[16] === n && source[17] === 0 &&
+      source[18] === 0xff - n && source[19] === 0xff;
+    for (let index = 0; index < 4; index += 1) valid &&= source[20 + n + index] === checksum[index];
+    prefix = Array(16).fill(0);
+    if (valid) {
+      for (let index = 0; index < payload.length; index += 1) prefix[index] = payload[index];
+    }
+    prefix.push(valid ? 1 : 0);
   } else if (isCrc32 || isCrc32Chunk) {
     let crc = 0xffffffff;
     for (const byte of source.slice(0, c.len)) {
@@ -167,6 +188,8 @@ for (const c of cases) {
     crc32_chunk_span(c.dst, c.src, c.len);
   } else if (isZlibStored) {
     zlib_stored_span(c.dst, c.src, c.len);
+  } else if (isZlib2) {
+    zlib2_span(c.dst, c.src, c.len);
   } else {
     copy(c.dst, c.src, c.len);
   }

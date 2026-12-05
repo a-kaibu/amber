@@ -17,6 +17,7 @@ pub const PNG2_SPAN: &str = "png2.sub-paeth-width16.v1";
 pub const CRC32_SPAN: &str = "crc32.span.v1";
 pub const CRC32_CHUNK_SPAN: &str = "crc32.chunk4.span.v1";
 pub const ZLIB_STORED_SPAN: &str = "zlib.stored-final16.v1";
+pub const ZLIB2_SPAN: &str = "zlib.stored2-final8.v1";
 pub const CRC32_OUTPUT_BYTES: usize = 4;
 pub const CRC32_CHUNK_TYPE_BYTES: usize = 4;
 pub const SUB4_BPP: usize = 4;
@@ -25,6 +26,10 @@ pub const PNG2_OUTPUT_BYTES: usize = 2 * PNG2_ROW_WIDTH;
 pub const ZLIB_STORED_OUTPUT_BYTES: usize = 17;
 pub const ZLIB_STORED_MIN_LEN: usize = 11;
 pub const ZLIB_STORED_MAX_LEN: usize = 27;
+pub const ZLIB2_OUTPUT_BYTES: usize = 17;
+pub const ZLIB2_FIRST_PAYLOAD_BYTES: usize = 8;
+pub const ZLIB2_MIN_LEN: usize = 24;
+pub const ZLIB2_MAX_LEN: usize = 32;
 pub const UP_REQUIREMENTS: &str = "up.requirements.v1";
 pub const UP_INIT: &str = "up.init.v1";
 pub const UP_STEP: &str = "up.step.v1";
@@ -142,7 +147,7 @@ impl Stage {
             roles.extend([Role::UpSpan, Role::UpCommit]);
         }
         if self == Self::ZlibStored {
-            roles.push(Role::ZlibStoredSpan);
+            roles.extend([Role::ZlibStoredSpan, Role::Zlib2Span]);
         }
         if self == Self::P3Sub {
             roles.extend([
@@ -210,6 +215,7 @@ pub enum Role {
     Png2Span,
     Crc32ChunkSpan,
     ZlibStoredSpan,
+    Zlib2Span,
     UpSpan,
     UpCommit,
     UpRequirements,
@@ -235,6 +241,7 @@ impl Role {
             "crc32_span" => Ok(Self::Crc32Span),
             "crc32_chunk_span" => Ok(Self::Crc32ChunkSpan),
             "zlib_stored_span" => Ok(Self::ZlibStoredSpan),
+            "zlib2_span" => Ok(Self::Zlib2Span),
             "up_span" => Ok(Self::UpSpan),
             "up_requirements" => Ok(Self::UpRequirements),
             "up_init" => Ok(Self::UpInit),
@@ -260,6 +267,7 @@ impl Role {
             Self::Crc32Span => Some(CRC32_SPAN),
             Self::Crc32ChunkSpan => Some(CRC32_CHUNK_SPAN),
             Self::ZlibStoredSpan => Some(ZLIB_STORED_SPAN),
+            Self::Zlib2Span => Some(ZLIB2_SPAN),
             Self::UpSpan => Some(SPAN),
             Self::UpRequirements => Some(UP_REQUIREMENTS),
             Self::UpInit => Some(UP_INIT),
@@ -297,7 +305,7 @@ impl Role {
     }
 
     pub fn is_zlib_stored(self) -> bool {
-        self == Self::ZlibStoredSpan
+        matches!(self, Self::ZlibStoredSpan | Self::Zlib2Span)
     }
 
     /// Roles whose byte arithmetic is represented in the nonlinear width-32
@@ -320,6 +328,7 @@ impl Role {
             Self::Crc32Span => "crc32_span",
             Self::Crc32ChunkSpan => "crc32_chunk_span",
             Self::ZlibStoredSpan => "zlib_stored_span",
+            Self::Zlib2Span => "zlib2_span",
             Self::UpSpan => "up_span",
             Self::UpRequirements => "up_requirements",
             Self::UpInit => "up_init",
@@ -420,15 +429,15 @@ pub fn machine_profiles(stage: Stage) -> Vec<(Target, &'static str, &'static str
         Stage::ZlibStored => vec![
             (
                 Target::Native,
-                "amd64-zlib-stored-v1",
+                "amd64-zlib-stored-v2",
                 "sysv-amd64-linux-entry-v1",
                 "elf64-fixed-rx-v1",
             ),
             (
                 Target::Wasm,
-                "wasm-core-zlib-stored-v1",
-                "wasm32-zlib-stored-signatures-v1",
-                "wasm-module-zlib-stored-v1",
+                "wasm-core-zlib-stored-v2",
+                "wasm32-zlib-stored-signatures-v2",
+                "wasm-module-zlib-stored-v2",
             ),
         ],
         Stage::WasiStdout => vec![(

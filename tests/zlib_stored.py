@@ -38,6 +38,31 @@ def zlib_row(rng, length, mutate=None):
     }
 
 
+def zlib2_row(rng, length, mutate=None):
+    n = length - 24
+    source = list(rng.randbytes(CAP))
+    prior = list(rng.randbytes(CAP))
+    payload = list(rng.randbytes(8 + n))
+    a, b = 1, 0
+    for byte in payload:
+        a += byte
+        b += a
+    source[:7] = [0x78, 1, 0, 8, 0, 0xF7, 0xFF]
+    source[7:15] = payload[:8]
+    source[15:20] = [1, n, 0, 0xFF - n, 0xFF]
+    source[20:20 + n] = payload[8:]
+    source[20 + n:24 + n] = [(b >> 8) & 255, b & 255, (a >> 8) & 255, a & 255]
+    if mutate is not None:
+        if mutate == "adler":
+            source[23 + n] ^= 1
+        else:
+            source[mutate] ^= 1
+    return {
+        "input": "zlib2", "len": length, "src": 1024, "dst": 2048,
+        "source": source, "prior_output": prior,
+    }
+
+
 def cases():
     corpus = json.loads(CORPUS.read_bytes())
     rng = random.Random(corpus["seed"])
@@ -58,6 +83,14 @@ def cases():
     # CMF, FLG, final-block byte, LEN, NLEN, and Adler byte negative oracle cases.
     for length, mutation in [(12, 0), (13, 1), (14, 2), (15, 3), (16, 5), (17, "adler")]:
         rows.append(zlib_row(rng, length, mutation))
+    for length in corpus["zlib2_lengths"]:
+        rows.append(zlib2_row(rng, length))
+    for _ in range(corpus["zlib2_random_cases"]):
+        rows.append(zlib2_row(rng, rng.randrange(24, 33)))
+    # Exercise both block-boundary header fields, the zlib header, and the
+    # checksummed trailer as ordinary invalid-message oracle cases.
+    for length, mutation in zip((24, 25, 26, 27, 28, 29, 30, 31), corpus["zlib2_invalid_offsets"], strict=True):
+        rows.append(zlib2_row(rng, length, mutation))
     assert len(rows) == corpus["case_count"]
     return rows
 
@@ -67,6 +100,21 @@ def oracle(row):
         return {"value": str((int(row["a"]) + int(row["b"])) % (1 << 64))}
     if row["input"] == "copy":
         return {"output": row["source"][:row["len"]] + row["prior_output"][row["len"]:]}
+    if row["input"] == "zlib2":
+        n = row["len"] - 24
+        source = row["source"]
+        payload = source[7:15] + source[20:20 + n]
+        a, b = 1, 0
+        for byte in payload:
+            a += byte
+            b += a
+        valid = (
+            source[:7] == [0x78, 1, 0, 8, 0, 0xF7, 0xFF]
+            and source[15:20] == [1, n, 0, 0xFF - n, 0xFF]
+            and source[20 + n:24 + n] == [(b >> 8) & 255, b & 255, (a >> 8) & 255, a & 255]
+        )
+        prefix = payload + [0] * (16 - len(payload)) if valid else [0] * 16
+        return {"output": prefix + [1 if valid else 0] + row["prior_output"][17:]}
     n = row["len"] - 11
     source = row["source"]
     a, b = 1, 0
@@ -92,6 +140,19 @@ def receipt(path, layout, target, tag, runner, environment, count):
     })
 
 
+def change_first(source, destination, before, after):
+    data = source.read_bytes()
+    assert len(before) == len(after) and before in data
+    destination.write_bytes(data.replace(before, after, 1))
+
+
+def change_last(source, destination, before, after):
+    data = source.read_bytes()
+    assert len(before) == len(after) and before in data
+    at = data.rfind(before)
+    destination.write_bytes(data[:at] + after + data[at + len(before):])
+
+
 def positive(tool, prover, node, work):
     artifacts = work / "artifacts"
     artifacts.mkdir(exist_ok=True)
@@ -107,12 +168,12 @@ def positive(tool, prover, node, work):
         proof = sidecar(artifact, ".proof.json")
         verify = cli(tool, "verify", artifact, layout, LOCK, prover, proof)
         assert verify["proof"] == "verified"
-        want_obligations = 3170 if target == "x86-64-linux" else 3169
+        want_obligations = 3746 if target == "x86-64-linux" else 3745
         assert verify["detail"]["obligations"] == want_obligations
         audit = cli(tool, "audit", artifact, layout, LOCK, proof)
         assert audit["proof"] == "verified" and audit["detail"]["obligations"] == want_obligations
         evidence = json.loads(proof.read_bytes())
-        assert len(evidence["bitvectors"]) == 201
+        assert len(evidence["bitvectors"]) == 318
         assert evidence["bitvectors"][0] == {"width": 8, "nodes": [[0, 0]]}
         zlib_steps = [row for row in evidence["obligations"] if row["entry"] == "zlib_stored_span"]
         assert len(zlib_steps) == 17 * 64
@@ -122,6 +183,14 @@ def positive(tool, prover, node, work):
         assert sorted({node[0] for node in valid_dag["nodes"]}) == [1, 2, 3, 4, 5, 6, 9, 10]
         assert zlib_steps[0]["obligation"] == "zlib_stored_span.length-11.bv-byte-0"
         assert zlib_steps[-1]["obligation"] == "zlib_stored_span.length-27.bv-byte-63"
+        zlib2_steps = [row for row in evidence["obligations"] if row["entry"] == "zlib2_span"]
+        assert len(zlib2_steps) == 9 * 64
+        assert zlib2_steps[0]["obligation"] == "zlib2_span.length-24.bv-byte-0"
+        assert zlib2_steps[-1]["obligation"] == "zlib2_span.length-32.bv-byte-63"
+        valid2_step = next(row for row in zlib2_steps if row["obligation"] == "zlib2_span.length-32.bv-byte-16")
+        valid2_dag = evidence["bitvectors"][valid2_step["rule"]["bitvector"]]
+        assert valid2_dag["width"] == 8 and len(valid2_dag["nodes"]) == 189
+        assert sorted({node[0] for node in valid2_dag["nodes"]}) == [1, 2, 3, 4, 5, 6, 9, 10]
         for row, answer in zip(rows, expected, strict=True):
             case = work / "model-input.json"
             model_row = {k: v for k, v in row.items() if k not in ("src", "dst")}
@@ -173,7 +242,7 @@ def negatives(tool, prover, node, work, artifacts):
         ("wasm", wasm, bytes.fromhex("41f800"), bytes.fromhex("41f900")),
     ]:
         mutant = work / f"n01-cmf.{suffix}"
-        change(artifact, mutant, before, after)
+        change_first(artifact, mutant, before, after)
         outcome = verify(mutant, artifact, "refuted", f"N01-cmf-{suffix}")
         assert outcome["diagnostic"]["obligation"].endswith("bv-byte-16")
         replay = cli(tool, "replay", mutant, sidecar(artifact, ".layout.json"), LOCK,
@@ -188,7 +257,7 @@ def negatives(tool, prover, node, work, artifacts):
         ("wasm", wasm, bytes.fromhex("41012108"), bytes.fromhex("41002108")),
     ]:
         mutant = work / f"n02-validity-zero.{suffix}"
-        change(artifact, mutant, before, after)
+        change_first(artifact, mutant, before, after)
         outcome = verify(mutant, artifact, "refuted", f"N02-validity-zero-{suffix}")
         replay = cli(tool, "replay", mutant, sidecar(artifact, ".layout.json"), LOCK,
                      Path(outcome["detail"]["replay"]))
@@ -201,7 +270,7 @@ def negatives(tool, prover, node, work, artifacts):
         ("wasm", wasm, bytes.fromhex("200b2d0003"), bytes.fromhex("200b2d0004")),
     ]:
         mutant = work / f"n03-read-past-len.{suffix}"
-        change(artifact, mutant, before, after)
+        change_first(artifact, mutant, before, after)
         verify(mutant, artifact, "refuted", f"N03-read-past-len-{suffix}")
 
     # The only approved output writes are bytes 0..16. Moving the validity flag
@@ -211,8 +280,56 @@ def negatives(tool, prover, node, work, artifacts):
         ("wasm", wasm, bytes.fromhex("3a0010"), bytes.fromhex("3a0011")),
     ]:
         mutant = work / f"n04-output17.{suffix}"
-        change(artifact, mutant, before, after)
+        change_first(artifact, mutant, before, after)
         verify(mutant, artifact, "refuted", f"N04-output17-{suffix}")
+
+    # The same semantic mutations are checked inside the second implementation.
+    # Function order in the closed profile is fixed, so the final matching
+    # instruction encoding belongs to zlib2_span.
+    for suffix, artifact, before, after in [
+        ("elf", elf, bytes.fromhex("ba78000000"), bytes.fromhex("ba79000000")),
+        ("wasm", wasm, bytes.fromhex("41f800"), bytes.fromhex("41f900")),
+    ]:
+        mutant = work / f"n08-zlib2-cmf.{suffix}"
+        change_last(artifact, mutant, before, after)
+        outcome = verify(mutant, artifact, "refuted", f"N08-zlib2-cmf-{suffix}")
+        assert outcome["diagnostic"]["entry"] == "zlib2_span"
+        assert ".bv-byte-" in outcome["diagnostic"]["obligation"]
+        replay = cli(tool, "replay", mutant, sidecar(artifact, ".layout.json"), LOCK,
+                     Path(outcome["detail"]["replay"]))
+        assert replay["detail"]["model_replayed"]
+        assert replay["detail"]["input"]["input"] == "zlib2"
+
+    for suffix, artifact, before, after in [
+        ("elf", elf, bytes.fromhex("41bb01000000"), bytes.fromhex("41bb00000000")),
+        ("wasm", wasm, bytes.fromhex("41012108"), bytes.fromhex("41002108")),
+    ]:
+        mutant = work / f"n09-zlib2-validity-zero.{suffix}"
+        change_last(artifact, mutant, before, after)
+        outcome = verify(mutant, artifact, "refuted", f"N09-zlib2-validity-zero-{suffix}")
+        assert outcome["diagnostic"]["entry"] == "zlib2_span"
+        replay = cli(tool, "replay", mutant, sidecar(artifact, ".layout.json"), LOCK,
+                     Path(outcome["detail"]["replay"]))
+        assert replay["detail"]["model_replayed"]
+        assert replay["detail"]["input"]["input"] == "zlib2"
+
+    for suffix, artifact, before, after in [
+        ("elf", elf, bytes.fromhex("450fb65103"), bytes.fromhex("450fb65104")),
+        ("wasm", wasm, bytes.fromhex("200b2d0003"), bytes.fromhex("200b2d0004")),
+    ]:
+        mutant = work / f"n10-zlib2-read-past-len.{suffix}"
+        change_last(artifact, mutant, before, after)
+        outcome = verify(mutant, artifact, "refuted", f"N10-zlib2-read-past-len-{suffix}")
+        assert outcome["diagnostic"]["entry"] == "zlib2_span"
+
+    for suffix, artifact, before, after in [
+        ("elf", elf, bytes.fromhex("884710"), bytes.fromhex("884711")),
+        ("wasm", wasm, bytes.fromhex("3a0010"), bytes.fromhex("3a0011")),
+    ]:
+        mutant = work / f"n11-zlib2-output17.{suffix}"
+        change_last(artifact, mutant, before, after)
+        outcome = verify(mutant, artifact, "refuted", f"N11-zlib2-output17-{suffix}")
+        assert outcome["diagnostic"]["entry"] == "zlib2_span"
 
     # Replacing dataflow selection by input-dependent control flow is rejected
     # as unsupported rather than being verified with a partially valid input.
@@ -236,8 +353,8 @@ def negatives(tool, prover, node, work, artifacts):
         i32.store8 0
       end
 """
-    assert text.count(selected) == 1
-    branched_source.write_text(text.replace(selected, branched), encoding="utf-8")
+    assert text.count(selected) >= 1
+    branched_source.write_text(text.replace(selected, branched, 1), encoding="utf-8")
     branch_wasm = work / "n04-branch.wasm"
     assert cli(tool, "build", branched_source, "wasm32-core", branch_wasm)["proof"] == "unknown"
     verify(branch_wasm, wasm, "unsupported", "N05-branch-on-validity")
@@ -272,20 +389,20 @@ def negatives(tool, prover, node, work, artifacts):
   inc r9
   mov r10, rdi
 """
-    assert text.count(tail) == 1
-    native_text = text.replace(tail, exploit_tail)
+    assert text.count(tail) >= 1
+    native_text = text.replace(tail, exploit_tail, 1)
     end = """  mov byte [rdi+16], al
   ret
 }
 
-implementation wasm32-core"""
+implementation x86-64-linux zlib2_span"""
     assert native_text.count(end) == 1
     native_text = native_text.replace(end, """  mov byte [rdi+16], al
 malicious:
   ret
 }
 
-implementation wasm32-core""")
+implementation x86-64-linux zlib2_span""")
     native_branch_source.write_text(native_text, encoding="utf-8")
     branch_elf = work / "n05-branch.elf"
     assert cli(tool, "build", native_branch_source, "x86-64-linux", branch_elf)["proof"] == "unknown"

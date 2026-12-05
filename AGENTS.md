@@ -41,3 +41,7 @@ On this Windows host, Linux execution is expected to be reported as `not_run`. D
 ## Evidence discipline
 
 Stream witness hints in prover requests are untrusted generation input only. Audit must regenerate obligations from the decoded artifact and independently validate evidence embedded in the proof. Do not weaken exact artifact/layout/contract-set/binding checks to make tests pass.
+
+## Digest-bound JSON files on Windows
+
+Contract locks and corpora are hashed as file bytes. Python text-mode writes on this Windows host emit CRLF, while the repository canonicalizes text files to LF (`eol=lf`). After editing digest-bound files such as `examples/*contract-set.json` or `examples/*corpus.json`, write them as binary LF (for example `Path.write_bytes((json.dumps(..., indent=2) + "\n").encode())`) and recompute digests from those bytes. Otherwise Windows-generated lock/corpus digests will not match a Linux checkout.
