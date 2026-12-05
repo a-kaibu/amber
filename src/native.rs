@@ -489,6 +489,15 @@ const ZLIB_INSTRUCTIONS: &[(&str, &[u8], Op)] = &[
         },
     ),
     (
+        "movzx eax, byte [rdi]",
+        &[0x0f, 0xb6, 0x07],
+        Op::LoadByte {
+            to: Reg::A,
+            base: Reg::D,
+            displacement: 0,
+        },
+    ),
+    (
         "movzx edx, byte [rdi]",
         &[0x0f, 0xb6, 0x17],
         Op::LoadByte {
@@ -611,6 +620,16 @@ const ZLIB_INSTRUCTIONS: &[(&str, &[u8], Op)] = &[
         "mov eax, r9d",
         &[0x44, 0x89, 0xc8],
         Op::Mov32(Reg::A, Reg::R9),
+    ),
+    (
+        "add r9d, edx",
+        &[0x41, 0x01, 0xd1],
+        Op::Add32(Reg::R9, Reg::N),
+    ),
+    (
+        "and r9d, 255",
+        &[0x41, 0x83, 0xe1, 0xff],
+        Op::And32Imm(Reg::R9, 255),
     ),
     (
         "and edx, 255",

@@ -3215,9 +3215,9 @@ fn png_image_sub_avg_rows2_zlib_outputs() -> Vec<Vec<Bv>> {
             } else {
                 Bv::add32(&residual, &row0_pixels[index - 1])
                     .expect("png image sub avg rows2 row0 reconstruction operands have width 32")
-                    .and32_const(255)
-                    .expect("png image sub avg rows2 row0 reconstruction is reduced modulo 256")
-            };
+            }
+            .and32_const(255)
+            .expect("png image sub avg rows2 row0 reconstruction is reduced modulo 256");
             row0_pixels.push(pixel);
         }
         let mut row = Vec::with_capacity(17);
@@ -3243,13 +3243,18 @@ fn png_image_sub_avg_rows2_zlib_outputs() -> Vec<Vec<Bv>> {
             let pixel = pixel_sum
                 .and32_const(255)
                 .expect("png image sub avg rows2 row1 reconstruction is reduced modulo 256");
+            let pixel_byte = pixel
+                .trunc8()
+                .expect("png image sub avg rows2 row1 reconstruction has width 32")
+                .zext32()
+                .expect("png image sub avg rows2 row1 byte has width 8");
             row.push(
-                Bv::select32(&valid, &pixel, &Bv::const32(0))
+                Bv::select32(&valid, &pixel_byte, &Bv::const32(0))
                     .expect("png image sub avg rows2 row1 select operands have width 32")
                     .trunc8()
                     .expect("png image sub avg rows2 row1 select has width 32"),
             );
-            row1_left = pixel;
+            row1_left = pixel_byte;
         }
         while row.len() < 16 {
             row.push(Bv::const8(0));

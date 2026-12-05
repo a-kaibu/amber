@@ -15,8 +15,8 @@ CORPUS = EXAMPLES / "png-zlib-corpus.json"
 SOURCE = EXAMPLES / "png-zlib.amber"
 SOURCE_LOCK = ROOT / "tests" / "png-zlib.amber.lock"
 CAP = 64
-EXPECTED_OBLIGATIONS = {"x86-64-linux": 8162, "wasm32-core": 8161}
-EXPECTED_BITVECTORS = 785
+EXPECTED_OBLIGATIONS = {"x86-64-linux": 8482, "wasm32-core": 8481}
+EXPECTED_BITVECTORS = 800
 EXPECTED_ZLIB2_VALID_NODES = 1777
 EXPECTED_SPLIT_VALID_NODES = 1812
 EXPECTED_ZLIB3_VALID_NODES = 2081
@@ -26,6 +26,7 @@ EXPECTED_IMAGE_FILTER1_VALID_NODES = 2124
 EXPECTED_IMAGE_FILTER3_VALID_NODES = 2125
 EXPECTED_IMAGE_FILTER2_ROWS2_VALID_NODES = 2129
 EXPECTED_IMAGE_SUB_UP_ROWS2_VALID_NODES = 2129
+EXPECTED_IMAGE_SUB_AVG_ROWS2_VALID_NODES = 2129
 EXPECTED_VALID_OPCODES = [1, 2, 3, 4, 5, 6, 7, 9, 10, 11, 12]
 
 
@@ -499,6 +500,51 @@ def pngimagesubuprows2_row(rng, length, mutate=None):
 
 
 
+def pngimagesubavgrows2_row(rng, length, mutate=None):
+    n = length - 56
+    source = list(rng.randbytes(CAP)); prior = list(rng.randbytes(CAP)); width=(n-2)//2; pixels = list(rng.randbytes(2*width))
+    residuals=[]
+    left=0
+    for pixel in pixels[:width]:
+        residuals.append((pixel-left)&255); left=pixel
+    left=0
+    for index in range(width):
+        predictor=(left+pixels[index])//2
+        residuals.append((pixels[width+index]-predictor)&255)
+        left=pixels[width+index]
+    source[:8] = [0x89,0x50,0x4e,0x47,0x0d,0x0a,0x1a,0x0a]
+    source[8:12] = [0,0,0,13]; source[12:16] = [0x49,0x48,0x44,0x52]
+    source[16:29] = [0,0,0,width,0,0,0,2,8,0,0,0,0]
+    source[33:37] = [0,0,0,11+n]; source[37:41] = [0x49,0x44,0x41,0x54]
+    source[41:48] = [0x78,1,1,n,0,0xff-n,0xff]
+    source[48] = 1; source[49:49+width] = residuals[:width]; source[49+width] = 3; source[50+width:48+n] = residuals[width:] + [0] * (n - (2 * width + 2))
+    payload = source[48:48+n]
+    a=1; b=0
+    for byte in payload: a += byte; b += a
+    source[48+n:52+n] = [(b>>8)&255,b&255,(a>>8)&255,a&255]
+    def refresh_ihdr():
+        source[29:33] = list((zlib.crc32(bytes(source[12:29]))&0xffffffff).to_bytes(4,'big'))
+    def refresh_idat():
+        source[52+n:56+n] = list((zlib.crc32(bytes(source[37:52+n]))&0xffffffff).to_bytes(4,'big'))
+    refresh_ihdr(); refresh_idat()
+    if mutate is not None:
+        positions={"signature-0":0,"signature-7":7,"ihdr-length-low":11,"ihdr-type-I":12,"ihdr-type-H":13,"ihdr-type-D":14,"ihdr-type-R":15,"width-high":16,"width-low":19,"height-low":23,"bitdepth":24,"color-type":25,"compression":26,"filter-method":27,"interlace":28,"ihdr-crc-0":29,"ihdr-crc-3":32,"idat-length-low":36,"idat-type-I":37,"idat-type-T":40,"idat-crc-0":52+n,"idat-crc-3":55+n,"zlib-cmf":41,"zlib-flg":42,"stored-final":43,"stored-len":44,"stored-nlen":46,"scanline-filter":48,"row1-filter":49+width,"adler-0":48+n,"adler-3":51+n,"pixel":49}
+        if mutate == "ihdr-length-relation": source[11]=12
+        elif mutate == "width-relation": source[19]=n
+        elif mutate == "idat-length-relation": source[36]=11+n+1
+        elif mutate == "length-zlib-relation": source[44]=(n+1)&255; source[46]=0xff-source[44]
+        elif mutate in positions:
+            if mutate == "pixel" and n < 2: raise AssertionError("pixel requires n >= 2")
+            source[positions[mutate]] ^= 1
+        else: raise AssertionError(mutate)
+        if mutate.startswith(("signature","ihdr-length","ihdr-type","width","height","bitdepth","color-type","compression","filter-method","interlace")):
+            refresh_ihdr()
+        if not mutate.startswith(("ihdr-crc","idat-crc")):
+            refresh_idat()
+    return {"input":"png_image_sub_avg_rows2_zlib","len":length,"src":1024,"dst":2048,"source":source,"prior_output":prior}
+
+
+
 def cases():
     corpus = json.loads(CORPUS.read_bytes())
     rng = random.Random(corpus["seed"])
@@ -572,6 +618,12 @@ def cases():
         rows.append(pngimagesubuprows2_row(rng, rng.randrange(60, 65)))
     for spec in corpus["invalid_image_sub_up_rows2_cases"]:
         rows.append(pngimagesubuprows2_row(rng, spec["len"], spec["mutation"]))
+    for length in corpus["lengths_image_sub_avg_rows2"]:
+        rows.append(pngimagesubavgrows2_row(rng, length))
+    for _ in range(corpus["random_image_sub_avg_rows2_cases"]):
+        rows.append(pngimagesubavgrows2_row(rng, rng.randrange(60, 65)))
+    for spec in corpus["invalid_image_sub_avg_rows2_cases"]:
+        rows.append(pngimagesubavgrows2_row(rng, spec["len"], spec["mutation"]))
     assert len(rows) == corpus["case_count"]
     return rows
 
@@ -624,6 +676,35 @@ def oracle(row):
         for index in range(width):
             row0.append((source[49+index]+(row0[index-1] if index else 0))&255)
         row1=[(source[50+width+index]+row0[index])&255 for index in range(width)]
+        reconstructed=row0+row1
+        prefix=(reconstructed+[0]*(16-2*width)) if valid else [0]*16
+        return {"output":prefix+[1 if valid else 0]+row["prior_output"][17:]}
+    if row["input"] == "png_image_sub_avg_rows2_zlib":
+        n = row["len"] - 56; width=(n-2)//2; source = row["source"]
+        ihdr_crc = zlib.crc32(bytes(source[12:29])) & 0xffffffff
+        idat_crc = zlib.crc32(bytes(source[37:52+n])) & 0xffffffff
+        payload = source[48:48+n]; a=1; b=0
+        for byte in payload: a += byte; b += a
+        adler=[(b>>8)&255,b&255,(a>>8)&255,a&255]
+        valid=(n%2==0
+            and source[:8]==[0x89,0x50,0x4e,0x47,0x0d,0x0a,0x1a,0x0a]
+            and source[8:12]==[0,0,0,13] and source[12:16]==[0x49,0x48,0x44,0x52]
+            and source[16:29]==[0,0,0,width,0,0,0,2,8,0,0,0,0]
+            and source[29:33]==list(ihdr_crc.to_bytes(4,'big'))
+            and source[33:37]==[0,0,0,11+n] and source[37:41]==[0x49,0x44,0x41,0x54]
+            and source[41:48]==[0x78,1,1,n,0,0xff-n,0xff]
+            and source[48]==1 and source[49+width]==3
+            and source[48+n:52+n]==adler
+            and source[52+n:56+n]==list(idat_crc.to_bytes(4,'big')))
+        row0=[]
+        for index in range(width):
+            row0.append((source[49+index]+(row0[index-1] if index else 0))&255)
+        row1=[]
+        left=0
+        for index in range(width):
+            predictor=(left+row0[index])//2
+            row1.append((source[50+width+index]+predictor)&255)
+            left=row1[index]
         reconstructed=row0+row1
         prefix=(reconstructed+[0]*(16-2*width)) if valid else [0]*16
         return {"output":prefix+[1 if valid else 0]+row["prior_output"][17:]}
@@ -843,7 +924,7 @@ def positive(tool, prover, node, work):
         assert verify["proof"] == "verified"
         want_obligations = EXPECTED_OBLIGATIONS[target]
         assert verify["detail"]["obligations"] == want_obligations
-        audit = cli(tool, "audit", artifact, layout, LOCK, proof)
+        audit = cli(tool, "audit", artifact, layout, LOCK, proof, timeout=60)
         assert audit["proof"] == "verified" and audit["detail"]["obligations"] == want_obligations
         evidence = json.loads(proof.read_bytes())
         assert evidence["schema"] == "amber-machine-proof-v19"
@@ -924,6 +1005,14 @@ def positive(tool, prover, node, work):
         valid_sub_up_rows2_dag = evidence["bitvectors"][valid_sub_up_rows2_step["rule"]["bitvector"]]
         assert valid_sub_up_rows2_dag["width"] == 8 and len(valid_sub_up_rows2_dag["nodes"]) == EXPECTED_IMAGE_SUB_UP_ROWS2_VALID_NODES
         assert sorted({node[0] for node in valid_sub_up_rows2_dag["nodes"]}) == EXPECTED_VALID_OPCODES
+        steps_sub_avg_rows2 = [row for row in evidence["obligations"] if row["entry"] == "png_image_sub_avg_rows2_zlib_span"]
+        assert len(steps_sub_avg_rows2) == 5 * 64
+        assert steps_sub_avg_rows2[0]["obligation"] == "png_image_sub_avg_rows2_zlib_span.length-60.bv-byte-0"
+        assert steps_sub_avg_rows2[-1]["obligation"] == "png_image_sub_avg_rows2_zlib_span.length-64.bv-byte-63"
+        valid_sub_avg_rows2_step = next(row for row in steps_sub_avg_rows2 if row["obligation"] == "png_image_sub_avg_rows2_zlib_span.length-64.bv-byte-16")
+        valid_sub_avg_rows2_dag = evidence["bitvectors"][valid_sub_avg_rows2_step["rule"]["bitvector"]]
+        assert valid_sub_avg_rows2_dag["width"] == 8 and len(valid_sub_avg_rows2_dag["nodes"]) == EXPECTED_IMAGE_SUB_AVG_ROWS2_VALID_NODES
+        assert sorted({node[0] for node in valid_sub_avg_rows2_dag["nodes"]}) == EXPECTED_VALID_OPCODES
         for row, answer in zip(rows, expected, strict=True):
             case = work / "model-input.json"
             model_row = {k: v for k, v in row.items() if k not in ("src", "dst")}
@@ -1260,11 +1349,12 @@ def negatives(tool, prover, node, work, artifacts):
     assert replay["detail"]["model_replayed"]
     assert replay["detail"]["input"]["input"] == "png_image_filter1_zlib"
 
-    # Average-filter mutations must refute the final role and replay with its
-    # own input type. The last small-constant-three equality is the scanline
-    # filter check in png_image_filter3_zlib_span.
+    # Average-filter mutations must refute the single-row role and replay with
+    # its own input type. The first small-constant-three equality is the
+    # scanline filter check in png_image_filter3_zlib_span; a later occurrence
+    # is the row1 check in the Sub-Average role.
     filter3_type = work / "n27-filter3-type.wasm"
-    change_last(wasm, filter3_type, bytes.fromhex("4103210e"), bytes.fromhex("4101210e"))
+    change_nth(wasm, filter3_type, bytes.fromhex("4103210e"), bytes.fromhex("4101210e"), 0)
     outcome = verify(filter3_type, wasm, "refuted", "N27-filter3-type-wasm")
     assert outcome["diagnostic"]["entry"] == "png_image_filter3_zlib_span"
     replay = cli_replay(tool, "replay", filter3_type, sidecar(wasm, ".layout.json"), LOCK,
@@ -1308,9 +1398,9 @@ def negatives(tool, prover, node, work, artifacts):
     assert replay["detail"]["model_replayed"]
     assert replay["detail"]["input"]["input"] == "png_image_filter2_rows2_zlib"
 
-    # The mixed Sub/Up row contract has the same distinct row1 type equality;
-    # because it is the final PNG/zlib role, changing the last matching Wasm
-    # comparison targets this role rather than the earlier two-row Up role.
+    # The mixed Sub/Up row contract has the same distinct row1 type equality.
+    # The later Sub/Average role uses type 3, so the last type-2 comparison is
+    # still the Sub/Up row1 check.
     sub_up_type = work / "n31-sub-up-type.wasm"
     change_last(wasm, sub_up_type,
                 bytes.fromhex("2d000021054102210e"), bytes.fromhex("2d000021054101210e"))
@@ -1323,15 +1413,42 @@ def negatives(tool, prover, node, work, artifacts):
 
     # In the mixed role the row1 loop uses r10 as the row0 residual cursor.
     # Advancing the row1 residual cursor a second time instead freezes the
-    # above input and skips row1 residuals for widths at least two.
+    # above input and skips row1 residuals for widths at least two.  The target
+    # is the final inc-r10 inside the Sub/Up entry (global occurrence 9); later
+    # occurrences belong to the Sub/Average entry.
     sub_up_above = work / "n32-sub-up-above.elf"
-    change_last(elf, sub_up_above, bytes.fromhex("49ffc2"), bytes.fromhex("48ffc6"))
+    change_nth(elf, sub_up_above, bytes.fromhex("49ffc2"), bytes.fromhex("48ffc6"), 9)
     outcome = verify(sub_up_above, elf, "refuted", "N32-sub-up-above-elf")
     assert outcome["diagnostic"]["entry"] == "png_image_sub_up_rows2_zlib_span"
     replay = cli_replay(tool, "replay", sub_up_above, sidecar(elf, ".layout.json"), LOCK,
                  Path(outcome["detail"]["replay"]))
     assert replay["detail"]["model_replayed"]
     assert replay["detail"]["input"]["input"] == "png_image_sub_up_rows2_zlib"
+
+    # The final mixed row contract requires PNG Average type 3 on row1.  Since
+    # this is now the final PNG/zlib role, changing the last matching Wasm
+    # comparison targets this role rather than the earlier mixed roles.
+    sub_avg_type = work / "n33-sub-avg-type.wasm"
+    change_last(wasm, sub_avg_type,
+                bytes.fromhex("2d000021054103210e"), bytes.fromhex("2d000021054102210e"))
+    outcome = verify(sub_avg_type, wasm, "refuted", "N33-sub-avg-type-wasm")
+    assert outcome["diagnostic"]["entry"] == "png_image_sub_avg_rows2_zlib_span"
+    replay = cli_replay(tool, "replay", sub_avg_type, sidecar(wasm, ".layout.json"), LOCK,
+                 Path(outcome["detail"]["replay"]))
+    assert replay["detail"]["model_replayed"]
+    assert replay["detail"]["input"]["input"] == "png_image_sub_avg_rows2_zlib"
+
+    # The row1 Average loop shifts the left-plus-above sum before adding the
+    # residual.  Shifting the residual scratch instead changes reconstruction
+    # for widths at least two while preserving all envelope validation.
+    sub_avg_shift = work / "n34-sub-avg-shift.elf"
+    change_last(elf, sub_avg_shift, bytes.fromhex("d1ea"), bytes.fromhex("d1e8"))
+    outcome = verify(sub_avg_shift, elf, "refuted", "N34-sub-avg-shift-elf")
+    assert outcome["diagnostic"]["entry"] == "png_image_sub_avg_rows2_zlib_span"
+    replay = cli_replay(tool, "replay", sub_avg_shift, sidecar(elf, ".layout.json"), LOCK,
+                 Path(outcome["detail"]["replay"]))
+    assert replay["detail"]["model_replayed"]
+    assert replay["detail"]["input"]["input"] == "png_image_sub_avg_rows2_zlib"
 
     # Artifact-first audit rejects substitution inside the shared nonlinear bitvector table.
     # Artifact-first audit rejects substitution inside the shared nonlinear bitvector table.
