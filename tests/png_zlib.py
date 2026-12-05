@@ -15,11 +15,12 @@ CORPUS = EXAMPLES / "png-zlib-corpus.json"
 SOURCE = EXAMPLES / "png-zlib.amber"
 SOURCE_LOCK = ROOT / "tests" / "png-zlib.amber.lock"
 CAP = 64
-EXPECTED_OBLIGATIONS = {"x86-64-linux": 5858, "wasm32-core": 5857}
-EXPECTED_BITVECTORS = 623
+EXPECTED_OBLIGATIONS = {"x86-64-linux": 6178, "wasm32-core": 6177}
+EXPECTED_BITVECTORS = 643
 EXPECTED_ZLIB2_VALID_NODES = 1777
 EXPECTED_SPLIT_VALID_NODES = 1812
 EXPECTED_ZLIB3_VALID_NODES = 2081
+EXPECTED_ZLIB4_VALID_NODES = 1855
 EXPECTED_VALID_OPCODES = [1, 2, 3, 4, 5, 6, 7, 9, 10, 11, 12]
 
 
@@ -257,6 +258,39 @@ def png3_row(rng, length, mutate=None):
     return {"input":"png_zlib3","len":length,"src":1024,"dst":2048,"source":source,"prior_output":prior}
 
 
+def png4_row(rng, length, mutate=None):
+    n = length - 59
+    source = list(rng.randbytes(CAP)); prior = list(rng.randbytes(CAP)); payload = list(rng.randbytes(n))
+    source[:4] = [0,0,0,7]; source[4:8] = [0x49,0x44,0x41,0x54]
+    source[8:15] = [0x78,1,1,n,0,0xff-n,0xff]
+    source[19:23] = [0,0,0,1]; source[23:27] = [0x49,0x44,0x41,0x54]; source[27] = payload[0]
+    source[32:36] = [0,0,0,n-1]; source[36:40] = [0x49,0x44,0x41,0x54]
+    source[40:39+n] = payload[1:]
+    a=1; b=0
+    for byte in payload: a += byte; b += a
+    source[43+n:47+n] = [0,0,0,4]; source[47+n:51+n] = [0x49,0x44,0x41,0x54]
+    source[51+n:55+n] = [(b>>8)&255,b&255,(a>>8)&255,a&255]
+    def refresh():
+        source[15:19] = list((zlib.crc32(bytes(source[4:15]))&0xffffffff).to_bytes(4,'big'))
+        source[28:32] = list((zlib.crc32(bytes(source[23:28]))&0xffffffff).to_bytes(4,'big'))
+        source[39+n:43+n] = list((zlib.crc32(bytes(source[36:39+n]))&0xffffffff).to_bytes(4,'big'))
+        source[55+n:59+n] = list((zlib.crc32(bytes(source[47+n:55+n]))&0xffffffff).to_bytes(4,'big'))
+    refresh()
+    if mutate is not None:
+        positions={"length1-high":0,"type1-I":4,"crc1-0":15,"length2-low":22,"type2-T":26,"crc2-3":31,"length3-low":35,"type3-A":38,"crc3-0":39+n,"length4-low":46+n,"type4-D":48+n,"crc4-3":58+n,"zlib-cmf":8,"zlib-flg":9,"stored-final":10,"stored-len":11,"stored-nlen":13,"adler-0":51+n,"adler-3":54+n,"payload-first":27,"payload-third":40}
+        if mutate == "length1-relation": source[3]=6
+        elif mutate == "length2-relation": source[22]=0
+        elif mutate == "length3-relation": source[35]=n
+        elif mutate == "length4-relation": source[46+n]=3
+        elif mutate == "length-zlib-relation": source[11]=(n+1)&255; source[13]=0xff-source[11]
+        elif mutate in positions:
+            if mutate == "payload-third" and n < 2: raise AssertionError("payload-third requires n >= 2")
+            source[positions[mutate]] ^= 1
+        else: raise AssertionError(mutate)
+        if not mutate.startswith("crc"): refresh()
+    return {"input":"png_zlib4","len":length,"src":1024,"dst":2048,"source":source,"prior_output":prior}
+
+
 def cases():
     corpus = json.loads(CORPUS.read_bytes())
     rng = random.Random(corpus["seed"])
@@ -294,6 +328,12 @@ def cases():
         rows.append(png3_row(rng, rng.randrange(47, 64)))
     for spec in corpus["invalid3_cases"]:
         rows.append(png3_row(rng, spec["len"], spec["mutation"]))
+    for length in corpus["lengths4"]:
+        rows.append(png4_row(rng, length))
+    for _ in range(corpus["random4_cases"]):
+        rows.append(png4_row(rng, rng.randrange(60, 65)))
+    for spec in corpus["invalid4_cases"]:
+        rows.append(png4_row(rng, spec["len"], spec["mutation"]))
     assert len(rows) == corpus["case_count"]
     return rows
 
@@ -303,6 +343,26 @@ def oracle(row):
         return {"value": str((int(row["a"]) + int(row["b"])) % (1 << 64))}
     if row["input"] == "copy":
         return {"output": row["source"][:row["len"]] + row["prior_output"][row["len"]:]}
+    if row["input"] == "png_zlib4":
+        n = row["len"] - 59; source = row["source"]
+        crc1 = zlib.crc32(bytes(source[4:15])) & 0xffffffff
+        crc2 = zlib.crc32(bytes(source[23:28])) & 0xffffffff
+        crc3 = zlib.crc32(bytes(source[36:39+n])) & 0xffffffff
+        crc4 = zlib.crc32(bytes(source[47+n:55+n])) & 0xffffffff
+        payload = [source[27]] + source[40:39+n]; a=1; b=0
+        for byte in payload: a += byte; b += a
+        adler=[(b>>8)&255,b&255,(a>>8)&255,a&255]
+        valid=(source[:4]==[0,0,0,7] and source[4:8]==[0x49,0x44,0x41,0x54]
+            and source[15:19]==list(crc1.to_bytes(4,'big'))
+            and source[19:23]==[0,0,0,1] and source[23:27]==[0x49,0x44,0x41,0x54]
+            and source[28:32]==list(crc2.to_bytes(4,'big'))
+            and source[32:36]==[0,0,0,n-1] and source[36:40]==[0x49,0x44,0x41,0x54]
+            and source[39+n:43+n]==list(crc3.to_bytes(4,'big'))
+            and source[43+n:47+n]==[0,0,0,4] and source[47+n:51+n]==[0x49,0x44,0x41,0x54]
+            and source[51+n:55+n]==adler and source[55+n:59+n]==list(crc4.to_bytes(4,'big'))
+            and source[8:15]==[0x78,1,1,n,0,0xff-n,0xff])
+        prefix=(payload+[0]*(16-n)) if valid else [0]*16
+        return {"output":prefix+[1 if valid else 0]+row["prior_output"][17:]}
     if row["input"] == "png_zlib3":
         n = row["len"] - 47; source = row["source"]
         crc1 = zlib.crc32(bytes(source[4:15])) & 0xffffffff
@@ -464,6 +524,14 @@ def positive(tool, prover, node, work):
         valid3_dag = evidence["bitvectors"][valid3_step["rule"]["bitvector"]]
         assert valid3_dag["width"] == 8 and len(valid3_dag["nodes"]) == EXPECTED_ZLIB3_VALID_NODES
         assert sorted({node[0] for node in valid3_dag["nodes"]}) == EXPECTED_VALID_OPCODES
+        steps4 = [row for row in evidence["obligations"] if row["entry"] == "png_zlib4_span"]
+        assert len(steps4) == 5 * 64
+        assert steps4[0]["obligation"] == "png_zlib4_span.length-60.bv-byte-0"
+        assert steps4[-1]["obligation"] == "png_zlib4_span.length-64.bv-byte-63"
+        valid4_step = next(row for row in steps4 if row["obligation"] == "png_zlib4_span.length-64.bv-byte-16")
+        valid4_dag = evidence["bitvectors"][valid4_step["rule"]["bitvector"]]
+        assert valid4_dag["width"] == 8 and len(valid4_dag["nodes"]) == EXPECTED_ZLIB4_VALID_NODES
+        assert sorted({node[0] for node in valid4_dag["nodes"]}) == EXPECTED_VALID_OPCODES
         for row, answer in zip(rows, expected, strict=True):
             case = work / "model-input.json"
             model_row = {k: v for k, v in row.items() if k not in ("src", "dst")}
@@ -729,6 +797,24 @@ def negatives(tool, prover, node, work, artifacts):
                  Path(outcome["detail"]["replay"]))
     assert replay["detail"]["model_replayed"]
     assert replay["detail"]["input"]["input"] == "png_zlib3"
+
+    # Four-IDAT mutations must refute the new role and replay with png_zlib4 inputs.
+    type4 = work / "n21-zlib4-type.wasm"
+    change_nth(wasm, type4, bytes.fromhex("41c900"), bytes.fromhex("41ca00"), 7)
+    outcome = verify(type4, wasm, "refuted", "N21-zlib4-type-wasm")
+    assert outcome["diagnostic"]["entry"] == "png_zlib4_span"
+    replay = cli(tool, "replay", type4, sidecar(wasm, ".layout.json"), LOCK,
+                 Path(outcome["detail"]["replay"]))
+    assert replay["detail"]["model_replayed"]
+    assert replay["detail"]["input"]["input"] == "png_zlib4"
+    cmf4 = work / "n22-zlib4-cmf.wasm"
+    change_nth(wasm, cmf4, bytes.fromhex("41f800"), bytes.fromhex("41f900"), 4)
+    outcome = verify(cmf4, wasm, "refuted", "N22-zlib4-cmf-wasm")
+    assert outcome["diagnostic"]["entry"] == "png_zlib4_span"
+    replay = cli(tool, "replay", cmf4, sidecar(wasm, ".layout.json"), LOCK,
+                 Path(outcome["detail"]["replay"]))
+    assert replay["detail"]["model_replayed"]
+    assert replay["detail"]["input"]["input"] == "png_zlib4"
 
     # Artifact-first audit rejects substitution inside the shared nonlinear bitvector table.
     proof = sidecar(elf, ".proof.json")

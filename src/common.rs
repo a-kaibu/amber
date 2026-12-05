@@ -193,6 +193,7 @@ impl Stage {
             roles.push(Role::PngZlib2Span);
             roles.push(Role::PngZlibSplitSpan);
             roles.push(Role::PngZlib3Span);
+            roles.push(Role::PngZlib4Span);
         }
         if self == Self::P3Sub {
             roles.extend([
@@ -561,15 +562,15 @@ pub fn machine_profiles(stage: Stage) -> Vec<(Target, &'static str, &'static str
         Stage::PngZlib => vec![
             (
                 Target::Native,
-                "amd64-png-zlib-v4",
+                "amd64-png-zlib-v5",
                 "sysv-amd64-linux-entry-v1",
                 "elf64-fixed-rx-v1",
             ),
             (
                 Target::Wasm,
-                "wasm-core-png-zlib-v4",
-                "wasm32-png-zlib-signatures-v4",
-                "wasm-module-png-zlib-v4",
+                "wasm-core-png-zlib-v5",
+                "wasm32-png-zlib-signatures-v5",
+                "wasm-module-png-zlib-v5",
             ),
         ],
         Stage::WasiStdout => vec![(

@@ -361,6 +361,7 @@ const ZLIB_INSTRUCTIONS: &[(&str, &[u8], Op)] = &[
         Op::Mov(Reg::D, Reg::R10),
     ),
     ("inc r9", &[0x49, 0xff, 0xc1], Op::Inc(Reg::R9)),
+    ("dec r10", &[0x49, 0xff, 0xca], Op::Dec(Reg::R10)),
     (
         "movzx r10d, byte [rsi]",
         &[0x44, 0x0f, 0xb6, 0x16],
@@ -641,6 +642,7 @@ fn decode(bytes: &[u8], start: usize, end: usize, role: Role, sse2: bool) -> Ans
             [0x48, 0xff, 0xca, ..] => (Op::Dec(Reg::N), 3),
             [0x48, 0xff, 0xcf, ..] => (Op::Dec(Reg::D), 3),
             [0x48, 0xff, 0xc9, ..] => (Op::Dec(Reg::C), 3),
+            [0x49, 0xff, 0xca, ..] if role.is_png_zlib4() => (Op::Dec(Reg::R10), 3),
             [0x0f, 0xb6, 0x06, ..] => (Op::Load, 3),
             [0x0f, 0xb6, 0x02, ..] if role.is_png_average() => (Op::LoadPreviousA, 3),
             [0x44, 0x0f, 0xb6, 0x06, ..] if role.is_png_average() => (Op::LoadInputR8, 4),
@@ -771,6 +773,9 @@ fn decode(bytes: &[u8], start: usize, end: usize, role: Role, sse2: bool) -> Ans
                     5,
                 )
             }
+            [0x41, 0xb8, a, x, c, d, ..] if role.is_png_zlib4() => {
+                (Op::Imm(Reg::R8, u32::from_le_bytes([*a, *x, *c, *d])), 6)
+            }
             [0x41, opcode @ (0xba | 0xbb), a, x, c, d, ..]
                 if role.is_zlib_stored() || (role.is_png_idat() || role.is_png_zlib_family()) =>
             {
@@ -869,6 +874,7 @@ fn zlib_imm(text: &str) -> Option<Vec<u8>> {
         "eax" => vec![0xb8],
         "ecx" => vec![0xb9],
         "edx" => vec![0xba],
+        "r8d" => vec![0x41, 0xb8],
         "r10d" => vec![0x41, 0xba],
         "r11d" => vec![0x41, 0xbb],
         _ => return None,
@@ -880,10 +886,18 @@ fn zlib_imm(text: &str) -> Option<Vec<u8>> {
 fn instruction(text: &str, role: Role, sse2: bool) -> Answer<Encoded<'_>> {
     if role.is_zlib_stored() || (role.is_png_idat() || role.is_png_zlib_family()) {
         if let Some(bytes) = zlib_imm(text) {
+            require(
+                !text.starts_with("mov r8d, ") || role.is_png_zlib4(),
+                "mov r8d imm32 is limited to png_zlib4_span",
+            )?;
             return Ok(Encoded::Bytes(bytes));
         }
         if let Some((_, encoding, _)) = ZLIB_INSTRUCTIONS.iter().find(|(name, _, _)| text == *name)
         {
+            require(
+                text != "dec r10" || role.is_png_zlib4(),
+                "dec r10 is limited to png_zlib4_span",
+            )?;
             return Ok(Encoded::Bytes(encoding.to_vec()));
         }
     }
@@ -1421,4 +1435,34 @@ pub(crate) fn inspect_text(
         }
     }
     Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn png_zlib4_scalar_loop_encodings_are_role_bound() {
+        let bytes = b"\x49\xff\xca\x41\xb8\x3b\x00\x00\x00";
+        let code = decode(bytes, 0, bytes.len(), Role::PngZlib4Span, false).unwrap();
+        assert_eq!(code[&0].0, Op::Dec(Reg::R10));
+        assert_eq!(code[&3].0, Op::Imm(Reg::R8, 59));
+        assert!(decode(bytes, 0, bytes.len(), Role::PngZlib3Span, false).is_err());
+        assert!(decode(bytes, 0, bytes.len(), Role::ZlibStoredSpan, false).is_err());
+        assert!(decode(bytes, 0, bytes.len(), Role::PngIdatSpan, false).is_err());
+        assert_eq!(
+            instruction("mov r8d, 59", Role::PngZlib4Span, false)
+                .unwrap()
+                .len(),
+            6
+        );
+        assert!(instruction("mov r8d, 59", Role::PngZlib3Span, false).is_err());
+        assert_eq!(
+            instruction("dec r10", Role::PngZlib4Span, false)
+                .unwrap()
+                .len(),
+            3
+        );
+        assert!(instruction("dec r10", Role::PngZlib3Span, false).is_err());
+    }
 }

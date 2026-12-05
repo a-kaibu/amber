@@ -107,7 +107,7 @@
       "mutation": "length-zlib-relation"
     }
   ],
-  "case_count": 176,
+  "case_count": 210,
   "lengths2": [
     36,
     37,
@@ -442,6 +442,116 @@
     },
     {
       "len": 50,
+      "mutation": "length-zlib-relation"
+    }
+  ],
+  "lengths4": [
+    60,
+    61,
+    62,
+    63,
+    64
+  ],
+  "random4_cases": 4,
+  "invalid4_cases": [
+    {
+      "len": 60,
+      "mutation": "length1-relation"
+    },
+    {
+      "len": 61,
+      "mutation": "type1-I"
+    },
+    {
+      "len": 62,
+      "mutation": "crc1-0"
+    },
+    {
+      "len": 63,
+      "mutation": "length2-low"
+    },
+    {
+      "len": 64,
+      "mutation": "length2-relation"
+    },
+    {
+      "len": 60,
+      "mutation": "type2-T"
+    },
+    {
+      "len": 61,
+      "mutation": "crc2-3"
+    },
+    {
+      "len": 62,
+      "mutation": "length3-low"
+    },
+    {
+      "len": 63,
+      "mutation": "length3-relation"
+    },
+    {
+      "len": 64,
+      "mutation": "type3-A"
+    },
+    {
+      "len": 60,
+      "mutation": "crc3-0"
+    },
+    {
+      "len": 61,
+      "mutation": "length4-low"
+    },
+    {
+      "len": 62,
+      "mutation": "length4-relation"
+    },
+    {
+      "len": 63,
+      "mutation": "type4-D"
+    },
+    {
+      "len": 64,
+      "mutation": "crc4-3"
+    },
+    {
+      "len": 60,
+      "mutation": "zlib-cmf"
+    },
+    {
+      "len": 61,
+      "mutation": "zlib-flg"
+    },
+    {
+      "len": 62,
+      "mutation": "stored-final"
+    },
+    {
+      "len": 63,
+      "mutation": "stored-len"
+    },
+    {
+      "len": 64,
+      "mutation": "stored-nlen"
+    },
+    {
+      "len": 60,
+      "mutation": "adler-0"
+    },
+    {
+      "len": 61,
+      "mutation": "adler-3"
+    },
+    {
+      "len": 62,
+      "mutation": "payload-first"
+    },
+    {
+      "len": 63,
+      "mutation": "payload-third"
+    },
+    {
+      "len": 64,
       "mutation": "length-zlib-relation"
     }
   ]
