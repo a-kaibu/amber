@@ -303,14 +303,24 @@ def negatives(tool, prover, work, source, p1_release, policy_path, simd):
     native_file = work / "up-stream.elf"
     native_layout = sidecar(native_file, ".layout.json")
     native_proof = sidecar(native_file, ".proof.json")
-    bad_native_proof = work / "N06-native-transition.proof.json"
     document = json.loads(native_proof.read_bytes())
-    step = next(v for v in document["obligations"] if v["rule"]["rule"] == "checked_native_transition")
-    step["rule"]["case"] = 100
-    frozen(bad_native_proof, document)
-    result = cli(tool, "audit", native_file, native_layout, policy_path, bad_native_proof, code=1)
-    assert "invalid proof step" in result["diagnostic"]["message"]
-    results["N06-native-transition-substituted"] = result["diagnostic"]
+    if simd:
+        # The SSE2 control-flow shape is intentionally outside the scalar
+        # native witness slice: every vector stream transition and rank fact
+        # remains an explicit assumption rather than silently becoming a
+        # checked scalar proof.
+        stream_rules = [v["rule"]["rule"] for v in document["obligations"]
+                        if v["obligation"].startswith(("up_requirements.", "up_init.", "up_reset.", "up_step."))]
+        assert "checked_native_transition" not in stream_rules
+        assert len([rule for rule in stream_rules if rule == "assumed_transition"]) == 1039
+    else:
+        bad_native_proof = work / "N06-native-transition.proof.json"
+        step = next(v for v in document["obligations"] if v["rule"]["rule"] == "checked_native_transition")
+        step["rule"]["case"] = 100
+        frozen(bad_native_proof, document)
+        result = cli(tool, "audit", native_file, native_layout, policy_path, bad_native_proof, code=1)
+        assert "invalid proof step" in result["diagnostic"]["message"]
+        results["N06-native-transition-substituted"] = result["diagnostic"]
 
     if p1_release:
         trace_path = sidecar(file, ".engine.trace.json")

@@ -15,7 +15,7 @@ pub const EVIDENCE_FORMAT: &str = "amber-machine-evidence-v14";
 /// table encoding; schema v2 adds explicit WASI errno-case claims. Schema v3
 /// carries untrusted scalar-Wasm stream-transition witness hints separately
 /// from the regenerated obligations they may help the generator prove. Schema
-/// v5 adds the corresponding untrusted scalar-native terminal witness hints.
+/// v5 adds the corresponding untrusted scalar-native transition witness hints.
 pub const PROVER_REQUEST_SCHEMA: &str = "amber-machine-prover-request-v5";
 const CALLEE_WITNESS_DOMAIN: &[u8] = b"amber-callee-contract-v1\0";
 
@@ -689,8 +689,9 @@ fn validate_native_stream_hints(
                     | crate::stream_proof::Lemma::ResetEstablishes
                     | crate::stream_proof::Lemma::StepEntry
                     | crate::stream_proof::Lemma::StepExit
+                    | crate::stream_proof::Lemma::StepBackedge
             ),
-            "only scalar native terminal facts can use native path witnesses",
+            "only scalar native transition facts can use native path witnesses",
         )?;
         require(
             hint.witness.role == obligation.entry
@@ -1537,7 +1538,7 @@ pub fn check(
                     && case == checked_case
                     && transition_kind
                         == Some(
-                            crate::stream_proof::TransitionEvidenceKind::CheckedNativeScalarTerminal,
+                            crate::stream_proof::TransitionEvidenceKind::CheckedNativeScalarTransition,
                         )
                 {
                     let validated = crate::stream_proof::validate_native_transition(
@@ -1550,7 +1551,16 @@ pub fn check(
                     .map_err(|reason| {
                         format!("invalid proof step for {}: {reason}", obligation.id)
                     })?;
-                    validated.terminal_offset == obligation.offset && validated.callee_offset.is_none()
+                    let callee_matches = if *lemma == crate::stream_proof::Lemma::StepBackedge {
+                        let dependency = format!("{}.callee", obligation.id);
+                        obligations
+                            .iter()
+                            .find(|item| item.id == dependency)
+                            .is_some_and(|item| Some(item.offset) == validated.callee_offset)
+                    } else {
+                        validated.callee_offset.is_none()
+                    };
+                    validated.terminal_offset == obligation.offset && callee_matches
                 } else {
                     false
                 }
@@ -1888,6 +1898,13 @@ mod tests {
                     (410, (crate::native::Op::Jump(true, 400), 420)),
                 ]),
             ),
+            // Keeping this shell vector-shaped preserves a small explicitly
+            // assumed-transition fixture for callee-composition tests now
+            // that scalar native backedges themselves are machine-checked.
+            (
+                Role::UpSpan,
+                crate::native::Code::from([(500, (crate::native::Op::VectorStore, 501))]),
+            ),
         ]))
     }
 
@@ -1927,7 +1944,7 @@ mod tests {
     fn scalar_native_stream_evidence() -> (Program, Vec<Obligation>, Vec<Bv>, Vec<Step>) {
         let program = scalar_native_stream_program();
         let derived = program.derive(FUEL).unwrap();
-        assert_eq!(derived.stream_witnesses.native.len(), 70);
+        assert_eq!(derived.stream_witnesses.native.len(), 78);
         assert!(derived.stream_witnesses.wasm.is_empty());
         let request = ProverRequest::encode_with_stream_hints(
             &derived.obligations,
@@ -1935,7 +1952,7 @@ mod tests {
         )
         .unwrap();
         assert_eq!(request.schema, PROVER_REQUEST_SCHEMA);
-        assert_eq!(request.native_stream_witnesses.len(), 70);
+        assert_eq!(request.native_stream_witnesses.len(), 78);
         let (obligations, hints) = request.decode_with_witnesses().unwrap();
         let Decision::Evidence {
             bitvectors, steps, ..
@@ -1959,6 +1976,44 @@ mod tests {
             panic!("{obligation} uses a checked native transition witness");
         };
         witness
+    }
+
+    fn native_backedge_call_index(witness: &crate::stream_proof::NativeTransitionWitness) -> usize {
+        witness
+            .steps
+            .iter()
+            .position(|step| {
+                matches!(
+                    step.memory,
+                    Some(crate::stream_proof::NativeMemoryWitness::ReadWrite {
+                        displacement: 8,
+                        size: 8,
+                        ..
+                    })
+                )
+            })
+            .expect("scalar native backedge increments total after its call")
+            - 1
+    }
+
+    fn native_call_step_mut<'a>(
+        witness: &'a mut crate::stream_proof::NativeTransitionWitness,
+    ) -> &'a mut crate::stream_proof::NativeStepWitness {
+        let call = native_backedge_call_index(witness);
+        &mut witness.steps[call]
+    }
+
+    fn native_pre_call_write_mut<'a>(
+        witness: &'a mut crate::stream_proof::NativeTransitionWitness,
+        register: crate::stream_proof::NativeRegister,
+    ) -> &'a mut crate::stream_proof::NativeRegisterWriteWitness {
+        let call = native_backedge_call_index(witness);
+        witness.steps[..call]
+            .iter_mut()
+            .rev()
+            .flat_map(|step| step.registers.iter_mut())
+            .find(|write| write.register == register)
+            .expect("scalar native backedge writes the requested call argument")
     }
 
     fn checked_witness_mut<'a>(
@@ -2687,19 +2742,20 @@ mod tests {
     }
 
     #[test]
-    fn scalar_native_stream_witnesses_cover_terminal_facts_and_leave_explicit_assumptions() {
+    fn scalar_native_stream_witnesses_cover_transitions_and_leave_rank_assumed() {
         let (_program, _obligations, _bitvectors, steps) = scalar_native_stream_evidence();
         let checked: Vec<_> = steps
             .iter()
             .filter(|step| matches!(step.rule, Rule::CheckedNativeTransition { .. }))
             .collect();
-        assert_eq!(checked.len(), 70);
+        assert_eq!(checked.len(), 78);
         for (prefix, count) in [
             ("up_requirements.Requirements.", 1),
             ("up_init.InitCases.", 4),
             ("up_reset.ResetEstablishes.", 1),
             ("up_step.StepEntry.", 8),
             ("up_step.StepExit.", 56),
+            ("up_step.StepBackedge.", 8),
         ] {
             assert_eq!(
                 checked
@@ -2717,14 +2773,7 @@ mod tests {
                 _ => None,
             })
             .collect();
-        assert_eq!(assumed.len(), 9);
-        assert_eq!(
-            assumed
-                .iter()
-                .filter(|(lemma, _)| *lemma == crate::stream_proof::Lemma::StepBackedge)
-                .count(),
-            8
-        );
+        assert_eq!(assumed.len(), 1);
         assert_eq!(
             assumed
                 .iter()
@@ -2767,8 +2816,18 @@ mod tests {
         hint.obligation = "up_step.StepBackedge.0".into();
         hint.witness.lemma = crate::stream_proof::Lemma::StepBackedge;
         hint.witness.case = 0;
-        backedge.native_stream_witnesses = vec![hint];
-        assert!(backedge.decode_with_witnesses().is_err());
+        backedge.native_stream_witnesses = vec![hint.clone()];
+        // Backedges are now admitted generation hints, even though this
+        // particular terminal-path witness is still useless and will fail if
+        // copied into evidence.
+        assert!(backedge.decode_with_witnesses().is_ok());
+
+        let mut rank = request.clone();
+        hint.obligation = "up_step.StepRank.0".into();
+        hint.witness.lemma = crate::stream_proof::Lemma::StepRank;
+        hint.witness.case = 0;
+        rank.native_stream_witnesses = vec![hint];
+        assert!(rank.decode_with_witnesses().is_err());
 
         let (obligations, hints) = request.decode_with_witnesses().unwrap();
         let target = hints.native[0].obligation.clone();
@@ -3194,6 +3253,291 @@ mod tests {
             )
             .is_err()
         );
+    }
+
+    #[test]
+    fn scalar_native_stream_backedge_composition_tampering_is_rejected() {
+        let (program, obligations, bitvectors, steps) = scalar_native_stream_evidence();
+        let backedge = "up_step.StepBackedge.0";
+        let wrap = "up_step.StepBackedge.32";
+        let reject = |obligation: &str,
+                      mutate: fn(&mut crate::stream_proof::NativeTransitionWitness),
+                      expected: &str| {
+            let mut forged = steps.clone();
+            mutate(checked_native_witness_mut(&mut forged, obligation));
+            let error = check(&program, &obligations, &bitvectors, &forged)
+                .err()
+                .unwrap_or_else(|| {
+                    panic!("mutation unexpectedly accepted for {obligation}: {expected}")
+                });
+            assert!(error.contains(expected), "{expected}: {error}");
+        };
+
+        // The direct caller relocation must resolve to the independently
+        // decoded up_commit entry, not merely to some in-range instruction.
+        let Program::Native(entries) = &program else {
+            panic!("scalar native stream artifact")
+        };
+        let mut wrong_entries = entries.clone();
+        let mut calls = 0;
+        for (op, _) in wrong_entries.get_mut(&Role::UpStep).unwrap().values_mut() {
+            if let crate::native::Op::Call(target) = op {
+                *target += 1;
+                calls += 1;
+            }
+        }
+        assert_eq!(calls, 1);
+        let wrong_program = Program::Native(wrong_entries);
+        let error = check(&wrong_program, &obligations, &bitvectors, &steps).unwrap_err();
+        assert!(error.contains("exact up_commit entry"), "{error}");
+
+        // Call-site byte offset and the offset of the byte after the exact
+        // five-byte call are part of the replayed transition.
+        reject(
+            backedge,
+            |witness| native_call_step_mut(witness).offset += 1,
+            "wrong artifact byte offset",
+        );
+        reject(
+            backedge,
+            |witness| {
+                let step = native_call_step_mut(witness);
+                step.next_pc = step.next_pc.map(|pc| pc + 1);
+            },
+            "wrong successor program counter",
+        );
+
+        // The four SysV argument words, including the scalar span in rcx,
+        // are replayed exactly before composition is accepted.
+        reject(
+            backedge,
+            |witness| {
+                native_pre_call_write_mut(witness, crate::stream_proof::NativeRegister::Rdi)
+                    .value = crate::stream_proof::Term::N(0);
+            },
+            "wrong register writes",
+        );
+        reject(
+            backedge,
+            |witness| {
+                native_pre_call_write_mut(witness, crate::stream_proof::NativeRegister::Rsi)
+                    .value = crate::stream_proof::Term::N(0);
+            },
+            "wrong register writes",
+        );
+        reject(
+            backedge,
+            |witness| {
+                native_pre_call_write_mut(witness, crate::stream_proof::NativeRegister::Rdx)
+                    .value = crate::stream_proof::Term::N(0);
+            },
+            "wrong register writes",
+        );
+        reject(
+            backedge,
+            |witness| {
+                native_pre_call_write_mut(witness, crate::stream_proof::NativeRegister::Rcx)
+                    .value = crate::stream_proof::Term::N(2);
+            },
+            "wrong register writes",
+        );
+
+        // A call step has no architectural register-write list in this
+        // abstraction. Claiming that a volatile or callee-saved register kept
+        // or changed a value across the call is therefore noncanonical.
+        reject(
+            backedge,
+            |witness| {
+                native_call_step_mut(witness).registers.push(
+                    crate::stream_proof::NativeRegisterWriteWitness {
+                        register: crate::stream_proof::NativeRegister::Rdi,
+                        width: 64,
+                        value: crate::stream_proof::Term::N(0),
+                    },
+                );
+            },
+            "wrong register writes",
+        );
+        reject(
+            backedge,
+            |witness| {
+                native_call_step_mut(witness).registers.push(
+                    crate::stream_proof::NativeRegisterWriteWitness {
+                        register: crate::stream_proof::NativeRegister::Rbx,
+                        width: 64,
+                        value: crate::stream_proof::Term::N(0),
+                    },
+                );
+            },
+            "wrong register writes",
+        );
+        reject(
+            backedge,
+            |witness| {
+                native_call_step_mut(witness).flags =
+                    Some(crate::stream_proof::NativeFlagsWitness::Test {
+                        width: 64,
+                        value: crate::stream_proof::Term::N(0),
+                        zf: crate::stream_proof::NativeFlagFact::True,
+                        cf: crate::stream_proof::NativeFlagFact::False,
+                    });
+            },
+            "wrong flags provenance",
+        );
+
+        // The exact recurrence memory effects are exposed once as workspace
+        // effects; callee output/previous-row effects are not duplicated here.
+        reject(
+            backedge,
+            |witness| {
+                let write = witness
+                    .steps
+                    .iter_mut()
+                    .find_map(|step| match step.memory.as_mut() {
+                        Some(crate::stream_proof::NativeMemoryWitness::ReadWrite {
+                            write, ..
+                        }) => Some(write),
+                        _ => None,
+                    })
+                    .expect("backedge total update is a read-write effect");
+                *write = crate::stream_proof::Term::N(0);
+            },
+            "wrong workspace memory access",
+        );
+        reject(
+            backedge,
+            |witness| {
+                let write = witness
+                    .writes
+                    .iter_mut()
+                    .find(|write| write.offset == 8 && write.size == 8)
+                    .unwrap();
+                write.value = crate::stream_proof::Term::N(0);
+            },
+            "final workspace writes",
+        );
+        reject(
+            backedge,
+            |witness| {
+                let write = witness
+                    .writes
+                    .iter_mut()
+                    .find(|write| write.offset == 17 && write.size == 1)
+                    .unwrap();
+                write.value = crate::stream_proof::Term::N(0);
+            },
+            "final workspace writes",
+        );
+        reject(
+            wrap,
+            |witness| {
+                let write = witness
+                    .writes
+                    .iter_mut()
+                    .find(|write| write.offset == 17 && write.size == 1)
+                    .unwrap();
+                write.value = crate::stream_proof::Term::Plus(crate::stream_proof::Var::Col, 1);
+            },
+            "final workspace writes",
+        );
+
+        // The loop-header terminal is the exact induction state and canonical
+        // private frame, not merely whatever state happened to survive.
+        reject(
+            backedge,
+            |witness| {
+                let crate::stream_proof::NativeTerminalWitness::LoopHeader { registers, .. } =
+                    &mut witness.terminal
+                else {
+                    panic!("backedge terminal is the loop header")
+                };
+                registers[0].value = crate::stream_proof::Term::N(0);
+            },
+            "loop-header terminal registers differ",
+        );
+        reject(
+            backedge,
+            |witness| {
+                let crate::stream_proof::NativeTerminalWitness::LoopHeader { frame, .. } =
+                    &mut witness.terminal
+                else {
+                    panic!("backedge terminal is the loop header")
+                };
+                frame.sp = -48;
+            },
+            "loop-header terminal frame differs",
+        );
+        reject(
+            backedge,
+            |witness| {
+                let branch = witness
+                    .steps
+                    .iter_mut()
+                    .find_map(|step| step.branch.as_mut())
+                    .unwrap();
+                branch.taken = !branch.taken;
+            },
+            "wrong branch outcome",
+        );
+
+        // Witnesses cannot be transplanted between wrap and non-wrap column
+        // cases, even after their metadata is adjusted to the target case.
+        for (donor_id, target_id, target_case) in [(wrap, backedge, 0u16), (backedge, wrap, 32u16)]
+        {
+            let donor_step = steps
+                .iter()
+                .find(|step| step.obligation == donor_id)
+                .unwrap();
+            let Rule::CheckedNativeTransition { witness, .. } = &donor_step.rule else {
+                panic!("backedge donor starts checked")
+            };
+            let mut donor = witness.clone();
+            donor.case = target_case;
+            let mut forged = steps.clone();
+            *checked_native_witness_mut(&mut forged, target_id) = donor;
+            assert!(check(&program, &obligations, &bitvectors, &forged).is_err());
+        }
+
+        // Nor can a backedge path be transplanted into an input-exit guard
+        // case after only relabelling its metadata.
+        let donor_step = steps
+            .iter()
+            .find(|step| step.obligation == backedge)
+            .unwrap();
+        let Rule::CheckedNativeTransition { witness, .. } = &donor_step.rule else {
+            panic!("backedge donor starts checked")
+        };
+        let mut donor = witness.clone();
+        donor.lemma = crate::stream_proof::Lemma::StepExit;
+        donor.case = 1;
+        let mut forged = steps.clone();
+        *checked_native_witness_mut(&mut forged, "up_step.StepExit.1") = donor;
+        assert!(check(&program, &obligations, &bitvectors, &forged).is_err());
+
+        // Composition requires the exact callee dependency edge.
+        let mut forged = steps.clone();
+        let step = forged
+            .iter_mut()
+            .find(|step| step.obligation == backedge)
+            .unwrap();
+        assert_eq!(
+            step.depends_on,
+            ["up_step.StepBackedge.0.callee".to_string()]
+        );
+        step.depends_on.clear();
+        assert!(check(&program, &obligations, &bitvectors, &forged).is_err());
+
+        // Even consistently relabelling the regenerated callee obligation and
+        // step cannot move the independently observed call-site byte offset.
+        let mut wrong_obligations = obligations.clone();
+        let mut forged = steps.clone();
+        let callee_index = wrong_obligations
+            .iter()
+            .position(|item| item.id == "up_step.StepBackedge.0.callee")
+            .unwrap();
+        wrong_obligations[callee_index].offset += 1;
+        forged[callee_index].offset += 1;
+        assert!(check(&program, &wrong_obligations, &bitvectors, &forged).is_err());
     }
 
     #[test]

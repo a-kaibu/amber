@@ -670,7 +670,7 @@ pub struct NativeWriteWitness {
 }
 
 /// Explicit path certificate for one machine-checked scalar x86-64 native
-/// stream terminal transition. The certificate is evidence input only:
+/// stream transition. The certificate is evidence input only:
 /// validation decodes the artifact independently, reexecutes each admitted
 /// instruction, reconstructs symbolic machine/frame/memory state, and rejects
 /// any disagreement in control flow, width, flags, memory, stack shape,
@@ -877,7 +877,7 @@ pub enum LegacyTransitionReason {
 #[derive(Debug, Copy, Clone, Eq, PartialEq)]
 pub enum TransitionEvidenceKind {
     CheckedWasmScalarTerminal,
-    CheckedNativeScalarTerminal,
+    CheckedNativeScalarTransition,
     CheckedStreamRank,
     Assumed(LegacyTransitionReason),
 }
@@ -2422,6 +2422,16 @@ fn native_pc(offsets: &[usize], offset: usize) -> Answer<usize> {
     })
 }
 
+/// Independently decoded byte offset of the sole permitted stream callee.
+/// A call rule receives this as context rather than trusting the caller's
+/// relocation or a witness field to identify `up_commit`.
+fn native_up_commit_entry(entries: &BTreeMap<Role, native::Code>) -> Option<usize> {
+    entries
+        .get(&Role::UpCommit)
+        .and_then(|code| code.first_key_value())
+        .map(|(&offset, _)| offset)
+}
+
 fn canonical_native_writes(effect: &Effect) -> Vec<NativeWriteWitness> {
     effect
         .writes
@@ -2597,10 +2607,10 @@ fn set_native_test(
 }
 
 /// Small-step checker for the exact scalar x86-64 instruction spellings that
-/// occur on terminal transition paths in the stream artifact. This is separate
-/// from the legacy `execute_native` oracle. Instructions used only inside the
-/// loop body or vector slice fail closed here; native backedges remain outside
-/// this evidence rule regardless.
+/// occur on terminal and scalar-backedge transition paths in the stream
+/// artifact. This is separate from the legacy `execute_native` oracle.
+/// Instructions used only by the vector slice, and every spelling not used by
+/// the admitted scalar stream paths, fail closed here.
 fn check_native_stream_instruction(
     op: &str,
     state: &mut NativeValidationState,
@@ -2752,6 +2762,76 @@ fn check_native_stream_instruction(
             let left = low32(r[RBX]);
             set_native_compare(state, outcome, case, left, value, 32);
         }
+        "lea rdi, [r14 + rbx]" => {
+            r[RDI] = add(r[R14], r[RBX], 64)?;
+            record_native_register(outcome, RDI, 64, r[RDI]);
+        }
+        "lea rsi, [r13 + rbx]" => {
+            r[RSI] = add(r[R13], r[RBX], 64)?;
+            record_native_register(outcome, RSI, 64, r[RSI]);
+        }
+        "movzx edx, byte [r12 + 17]" => {
+            let (value, access) = read_memory(memory, r[R12], up::COLUMN, 1)?;
+            r[RDX] = value;
+            record_native_register(outcome, RDX, 32, value);
+            outcome.memory = Some(access);
+        }
+        "lea rdx, [r12 + rdx + 24]" => {
+            let value = add(add(r[R12], r[RDX], 64)?, N(up::PREVIOUS as u64), 64)?;
+            r[RDX] = value;
+            record_native_register(outcome, RDX, 64, value);
+        }
+        "mov ecx, 1" => {
+            r[RCX] = N(1);
+            record_native_register(outcome, RCX, 32, r[RCX]);
+        }
+        "inc qword [r12 + 8]" => {
+            let read = memory.read(case, r[R12], up::TOTAL, 8)?;
+            let write = add(read, N(1), 64)?;
+            memory.write(r[R12], up::TOTAL, 8, write)?;
+            invalidate_native_flags(state, outcome);
+            outcome.memory = Some(NativeMemoryWitness::ReadWrite {
+                displacement: up::TOTAL,
+                size: 8,
+                read,
+                write,
+            });
+        }
+        "movzx eax, byte [r12 + 17]" => {
+            let (value, access) = read_memory(memory, r[R12], up::COLUMN, 1)?;
+            r[RAX] = value;
+            record_native_register(outcome, RAX, 32, value);
+            outcome.memory = Some(access);
+        }
+        "inc eax" => {
+            r[RAX] = add(low32(r[RAX]), N(1), 32)?;
+            record_native_register(outcome, RAX, 32, r[RAX]);
+            invalidate_native_flags(state, outcome);
+        }
+        "cmp al, byte [r12 + 16]" if r[RAX] == Plus(Col, case.span()) => {
+            let (value, access) = read_memory(memory, r[R12], up::WIDTH, 1)?;
+            outcome.memory = Some(access);
+            let left = r[RAX];
+            set_native_compare(state, outcome, case, left, value, 8);
+        }
+        "mov byte [r12 + 17], al" if r[RAX] == N(0) || r[RAX] == Plus(Col, case.span()) => {
+            let value = r[RAX];
+            require(
+                byte_store_admitted(case, value),
+                "column byte store outside the admitted byte-width stream values",
+            )?;
+            memory.write(r[R12], up::COLUMN, 1, value)?;
+            outcome.memory = Some(NativeMemoryWitness::Write {
+                displacement: up::COLUMN,
+                size: 1,
+                value,
+            });
+        }
+        "inc ebx" => {
+            r[RBX] = add(low32(r[RBX]), N(1), 32)?;
+            record_native_register(outcome, RBX, 32, r[RBX]);
+            invalidate_native_flags(state, outcome);
+        }
         "cmp dword [rsp + 4], 0" => {
             let value = frame.get(4, 4)?;
             outcome.frame = Some(NativeFrameWitness::Read {
@@ -2847,7 +2927,7 @@ fn check_native_stream_instruction(
                 });
             } else {
                 return Err(format!(
-                    "instruction is outside the scalar native terminal witness slice: {op}"
+                    "instruction is outside the scalar native witness slice: {op}"
                 ));
             }
         }
@@ -2915,6 +2995,7 @@ fn check_native_instruction(
     state: &mut NativeValidationState,
     case: Case,
     offsets: &[usize],
+    up_commit_entry: Option<usize>,
 ) -> Answer<NativeInstructionOutcome> {
     use native::Op::*;
     let mut outcome = NativeInstructionOutcome::sequential(sequential);
@@ -2952,13 +3033,58 @@ fn check_native_instruction(
         }
         Nop => {}
         Stream(op) => check_native_stream_instruction(op, state, &mut outcome, case)?,
-        Call(_) => {
-            return Err(format!(
-                "call at byte {at} is outside the scalar native terminal witness slice"
-            ));
+        Call(target) => {
+            require(
+                case.role == Role::UpStep && case.loop_body && !case.vector,
+                "up_commit call outside the scalar native loop backedge",
+            )?;
+            let expected_target = up_commit_entry
+                .ok_or("up_commit call lacks its independently decoded callee entry")?;
+            require(
+                target == expected_target,
+                format!("call at byte {at} does not target the exact up_commit entry"),
+            )?;
+            require(
+                sequential == at + 5,
+                format!("up_commit call at byte {at} does not return to the next byte"),
+            )?;
+            require(
+                (8 + state.frame.sp) % 16 == 0,
+                "SysV stack alignment at up_commit",
+            )?;
+            require(
+                state.frame.canonical_loop(),
+                "up_commit call lacks the canonical private stream frame",
+            )?;
+            let preserved = SAVED.map(|register| state.regs[register]);
+            state.effect.commit(
+                case,
+                at,
+                &[
+                    state.regs[RDI],
+                    state.regs[RSI],
+                    state.regs[RDX],
+                    state.regs[RCX],
+                ],
+            )?;
+            // The callee contract may use every volatile register and the
+            // flags. They are therefore absent from the post-call proof state,
+            // rather than merely being unknown witness values. Callee-saved
+            // registers are part of the composition contract and must be
+            // bit-for-bit the same symbolic values after the call.
+            for register in VOLATILE {
+                state.regs[register] = Term::Unset;
+            }
+            invalidate_native_flags(state, &mut outcome);
+            for (register, value) in SAVED.into_iter().zip(preserved) {
+                require(
+                    state.regs[register] == value,
+                    "up_commit call does not preserve a callee-saved register",
+                )?;
+            }
         }
         _ => {
-            return Err("instruction outside the scalar native terminal witness checker".into());
+            return Err("instruction outside the scalar native witness checker".into());
         }
     }
     outcome.registers.sort_by_key(|write| write.register);
@@ -2987,14 +3113,15 @@ fn validate_native_writes(witness: &NativeTransitionWitness, effect: &Effect) ->
 }
 
 /// Generate an untrusted native witness with the small-step checker. The
-/// legacy `run_native`/`execute_native` oracle remains the model and backedge
-/// proof-search engine; evidence validation independently replays this same
-/// small-step transition relation rather than trusting this generated trace.
+/// legacy `run_native`/`execute_native` oracle remains the concrete model;
+/// evidence validation independently replays this small-step transition
+/// relation rather than trusting this generated trace.
 fn run_native_witnessed(
     body: &native::Code,
     header: Option<usize>,
     case: Case,
     fuel: usize,
+    up_commit_entry: Option<usize>,
 ) -> Result<Path, Fault> {
     let entry = if case.loop_body {
         header.unwrap()
@@ -3019,8 +3146,15 @@ fn run_native_witnessed(
             let Some((op, sequential)) = body.get(&state.pc) else {
                 return Err("native program counter outside entry".into());
             };
-            let outcome =
-                check_native_instruction(state.pc, op, *sequential, &mut state, case, &offsets)?;
+            let outcome = check_native_instruction(
+                state.pc,
+                op,
+                *sequential,
+                &mut state,
+                case,
+                &offsets,
+                up_commit_entry,
+            )?;
             let step = NativeStepWitness {
                 pc: native_pc(&offsets, state.pc)?,
                 offset: state.pc,
@@ -3094,8 +3228,8 @@ fn run_native_witnessed(
     })
 }
 
-/// Validate one explicit scalar native stream terminal-transition witness
-/// against this independently decoded artifact. Witness fields are never
+/// Validate one explicit scalar native stream transition witness against
+/// this independently decoded artifact. Witness fields are never
 /// authoritative: every transition and terminal fact must agree with the
 /// small-step checker output and with the fixed stream contract.
 fn validate_native_path(
@@ -3103,6 +3237,7 @@ fn validate_native_path(
     header: Option<usize>,
     case: Case,
     witness: &NativeTransitionWitness,
+    up_commit_entry: Option<usize>,
 ) -> Answer<ValidatedNativeTransition> {
     let entry = if case.loop_body {
         header.ok_or("loop-body witness lacks its decoded loop header")?
@@ -3138,11 +3273,16 @@ fn validate_native_path(
         let Some((op, sequential)) = body.get(&state.pc) else {
             return Err("witness program counter is outside the decoded instruction vector".into());
         };
-        let outcome =
-            check_native_instruction(state.pc, op, *sequential, &mut state, case, &offsets)
-                .map_err(|reason| {
-                    format!("witness step {index} at byte {}: {reason}", step.offset)
-                })?;
+        let outcome = check_native_instruction(
+            state.pc,
+            op,
+            *sequential,
+            &mut state,
+            case,
+            &offsets,
+            up_commit_entry,
+        )
+        .map_err(|reason| format!("witness step {index} at byte {}: {reason}", step.offset))?;
         let next_pc = outcome
             .next_offset
             .map(|next| native_pc(&offsets, next))
@@ -3308,7 +3448,13 @@ pub fn validate_native_transition(
     let body = entries
         .get(&role)
         .ok_or("decoded artifact lacks the witness stream entry")?;
-    validate_native_path(body, entry.header_pc, case, witness)
+    validate_native_path(
+        body,
+        entry.header_pc,
+        case,
+        witness,
+        native_up_commit_entry(entries),
+    )
 }
 
 /// Facts obtained while validating one structural goal. For transitions these
@@ -3503,9 +3649,13 @@ fn run_case(
 ) -> Result<Path, Diagnostic> {
     let role = case.role;
     match program {
-        Program::Native(entries) if collect_witness => {
-            run_native_witnessed(&entries[&role], header, case, fuel)
-        }
+        Program::Native(entries) if collect_witness => run_native_witnessed(
+            &entries[&role],
+            header,
+            case,
+            fuel,
+            native_up_commit_entry(entries),
+        ),
         Program::Native(entries) => run_native(&entries[&role], header, case, fuel),
         Program::Wasm(entries) => run_wasm(&entries[&role], header, case, fuel, collect_witness),
     }
@@ -3541,6 +3691,7 @@ fn machine_checked_native_goal(program: &Program, goal: StreamGoal) -> bool {
                 | Lemma::ResetEstablishes
                 | Lemma::StepEntry
                 | Lemma::StepExit
+                | Lemma::StepBackedge
         )
 }
 
@@ -3565,8 +3716,8 @@ fn structural_goal_entry(
 
 /// Classify a structurally existing stream fact for evidence v14. The
 /// machine-checked slices are scalar core-Wasm transitions and rank, plus
-/// scalar x86-64 native terminal transitions. Native backedges/rank and all
-/// vector facts remain explicitly assumed.
+/// scalar x86-64 native terminal and backedge transitions. Native rank and
+/// all vector facts remain explicitly assumed.
 pub fn transition_evidence_kind(
     program: &Program,
     role: Role,
@@ -3582,7 +3733,7 @@ pub fn transition_evidence_kind(
             LegacyTransitionReason::StepRankOutsideMachineCheckedSlice,
         ),
         GoalShape::Transition { .. } if machine_checked_native_goal(program, goal) => {
-            TransitionEvidenceKind::CheckedNativeScalarTerminal
+            TransitionEvidenceKind::CheckedNativeScalarTransition
         }
         GoalShape::Transition { .. } if machine_checked_wasm_goal(program, goal) => {
             TransitionEvidenceKind::CheckedWasmScalarTerminal
