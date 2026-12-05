@@ -43,8 +43,8 @@ python3 tests/attestation.py --tool "$D/amber-machine" --prover "$D/amber-prover
 | zlib stored wasm32-core | `f2d2c65c59af10aed33620ceac764c747e9d68cf00df5af5d4ae8cbdf4bb2504` | `component` | 3745 | 42 ケース一致（model/Node） | — | 監査済み |
 | PNG IDAT x86-64-linux | `10bbc2b64b0ecc5015358d049f2d512a562d6399d242f6a6d436aa233208e1cf` | `component` | 3170 | 42 ケース一致（model、Linux実行は未実施） | — | 監査済み |
 | PNG IDAT wasm32-core | `5d7079ec6b08a6ca87ed89bdcd8663760add44b16ac5624c2d56a44419e80cae` | `component` | 3169 | 42 ケース一致（model/Node） | — | 監査済み |
-| PNG IDAT+zlib stored x86-64-linux | `8d9b18e445c615542a3bd337bbd551b27db9d6bbef78ba9bc48c38b4d4f33d2f` | `component` | 8802 | 507 ケース一致（model、Linux実行は未実施） | — | 監査済み |
-| PNG IDAT+zlib stored wasm32-core | `48db43d4496b11b5f8099567dbe40884ac82f03754812d7004603e5814fb6df1` | `component` | 8801 | 507 ケース一致（model/Node） | — | 監査済み |
+| PNG IDAT+zlib stored x86-64-linux | `67b17194e37112912bb988beacac3b297f25a83f86ddf51a4bd7bd611156f037` | `component` | 9122 | 549 ケース一致（model、Linux実行は未実施） | — | 監査済み |
+| PNG IDAT+zlib stored wasm32-core | `be1e0a1c1012b45a4b48026057ba473208a7b6f3d54b288594d8526bf0b3a345` | `component` | 9121 | 549 ケース一致（model/Node） | — | 監査済み |
 | WASI errno guard wasm32-core | `bc83c56dfae0a71ca1e8fdedf248edf551115156cb88655ff6ba48bd74ee52b0` | `whole_program` | 77 | 77 errno ケース一致 | — | 成功 |
 | P2 libamber_up.so | `b4b33597562d0a8b5ee946ac1f8495c6c44156008ea550fda89a2266f5c09c62` | `component` | 9683 | 監査済み | C++・Go・Python と guard page 付きネイティブ実行器 | 成功 |
 | P2 libamber_up.a | `43b4d914091dfb5a1622a6ca0fab824fdd573a72cf8c6623e2e3a881fd8f824e` | `component` | 9683 | 監査済み | 静的ホストにリンク | 成功 |
@@ -116,5 +116,7 @@ Up stream の状態遷移では、scalar core Wasm と scalar x86-64 native の�
 `png_image_sub_avg_rows2_zlib_span` は、同じ container で row1 が PNG Average filter type 3 の bounded sliceであり、left-plus-above predictor付き row-major reconstruction、zero-fill、validity byte、物理保存 suffix を artifact-first に検査する。総長は60〜64、scan payload長4〜8、奇数scan payload長は invalid である。
 
 `png_image_up_paeth_rows2_zlib_span` は、同じ container で row0 が PNG Up filter type 2、row1 が PNG Paeth filter type 4 の bounded sliceであり、left/above/upper-left から選ぶ Paeth predictor付き row-major reconstruction、zero-fill、validity byte、物理保存 suffix を artifact-first に検査する。総長は60〜64、scan payload長4〜8、奇数scan payload長は invalid である。
+
+`png_image_sub_paeth_rows2_zlib_span` は、同じ container で row0 が PNG Sub filter type 1、row1 が PNG Paeth filter type 4 の bounded sliceであり、Sub recurrenceで復元した row0 を above/upper-left に使う Paeth predictor付き row-major reconstruction、zero-fill、validity byte、物理保存 suffix を artifact-first に検査する。総長は60〜64、scan payload長4〜8、奇数scan payload長は invalid である。
 
 対応命令と未対応範囲は [ISA.md](ISA.md) を参照。WASI は README の固定2-iovec fd_write errno guard（errno 0〜76の77義務、errno 0のみ正常 return、1〜76は明示 trap、nwritten と stdout 配送は不請求）だけに限定され、一般の Preview1、Component Model、完全な PNG（一般のフィルター連結、任意の chunk 境界や複数chunk、type合法性検査、bpp>4 または非行スパンの Average/Paeth を含む）、別の ISA、汎用の外部リンカー再配置、ネットワーク取得は指示書の後続範囲。限定 PNG へ進むには、単一IDAT内の bounded stored payload を超える複数chunkの境界とCRC連結、一般inflate、他フィルターの契約を追加し、領域・状態を実際の部品呼出しへ接続する。別 ISA には命令意味と ABI と成果物ローダーが必要。証明サイズとプロセス間転送量は共有DAG表で大きく削減したが、より広いフィルター条件やより大きなモデルでは引き続き規模の制約になる。

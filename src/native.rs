@@ -781,6 +781,30 @@ const ZLIB_INSTRUCTIONS: &[(&str, &[u8], Op)] = &[
         &[0x41, 0x0f, 0x45, 0xc2],
         Op::Cmov32(CmovCondition::Nonzero, Reg::A, Reg::R10),
     ),
+    ("mov rsi, rdi", &[0x48, 0x89, 0xfe], Op::Mov(Reg::S, Reg::D)),
+    (
+        "mov byte [rdi+9], al",
+        &[0x88, 0x47, 0x09],
+        Op::StoreDisp(9),
+    ),
+    (
+        "movzx edx, byte [rdi+9]",
+        &[0x0f, 0xb6, 0x57, 0x09],
+        Op::LoadByte {
+            to: Reg::N,
+            base: Reg::D,
+            displacement: 9,
+        },
+    ),
+    (
+        "movzx eax, byte [rdi+8]",
+        &[0x0f, 0xb6, 0x47, 0x08],
+        Op::LoadByte {
+            to: Reg::A,
+            base: Reg::D,
+            displacement: 8,
+        },
+    ),
     ("shr eax, 8", &[0xc1, 0xe8, 0x08], Op::Shr32(Reg::A, 8)),
 ];
 
