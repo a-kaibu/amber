@@ -60,7 +60,7 @@ amber-machine trust OUTPUT PUBLIC_KEY...
 | x86-64 Linux 静的 ELF | `start` | Linux の初期スタック条件から、相対 call で到達した `add` の戻り値を終了コードに渡して 1 を返す |
 | x86-64 Linux 静的 ELF | `add`、`copy` | SysV AMD64 ABI 下での全 u64 加算と、0〜8 バイトのコピー |
 | core Wasm | `add`、`copy` | i64 加算の全入力と、wasm32 の論理領域に対する 0〜8 バイトのコピー |
-| WASI Preview1 fd_write errno guard | `wasi_start` | 固定メモリイメージからちょうど1回の `fd_write(fd=1, iovs=0, iovs_len=1, nwritten=8)` 要求を行い、errno 0 だけ return、1〜76 では明示 trap する |
+| WASI Preview1 fd_write errno guard | `wasi_start` | 固定メモリイメージからちょうど1回の `fd_write(fd=1, iovs=0, iovs_len=2, nwritten=16)` 要求を行い、errno 0 だけ return、1〜76 では明示 trap する |
 
 コピーは、長さ以上の有効で非重複な領域、入力の初期化、呼出し中の寿命と排他、領域内と許可した一つ先のポインター計算がラップしないことを前提にする。長さゼロのポインターは参照しない。モデルは全バイト値を記号で保ち、各長さで書込み量、書き込んだ値、未使用部分の保存を確認する。制御フローは有限の各長さを実際の命令でたどり、残った実行経路を `unknown` にする。
 
@@ -136,15 +136,16 @@ python3 tests/zlib_stored.py \
 
 ## WASI Preview1 fd_write errno guard
 
-`examples/wasi-stdout.amber` は、WASI を一般的に対応付けるのではなく、1つの固定コマンド形と errno 失敗時の明示 trap だけを検査する縦断例である。対象は wasm32-core だけで、パッケージ `amber-wasi-stdout`、入口 `wasi_start`、契約 `wasi.stdout-fd-write-errno-guard.v1` を持つ。プロファイルは `wasm-core-wasi-errno-guard-v1`、`wasi-preview1-fd-write-errno-guard-v1`、`wasm-module-wasi-errno-guard-v1` に固定する。
+`examples/wasi-stdout.amber` は、WASI を一般的に対応付けるのではなく、1つの固定コマンド形と errno 失敗時の明示 trap だけを検査する縦断例である。対象は wasm32-core だけで、パッケージ `amber-wasi-stdout`、入口 `wasi_start`、契約 `wasi.stdout-fd-write-2iov-errno-guard.v1` を持つ。プロファイルは `wasm-core-wasi-2iov-errno-guard-v1`、`wasi-preview1-fd-write-2iov-errno-guard-v1`、`wasm-module-wasi-2iov-errno-guard-v1` に固定する。
 
-モジュール形状は正準で、型セクションは `fd_write: (i32,i32,i32,i32)->i32` と `_start: ()->()` の2つだけ、import は `wasi_snapshot_preview1.fd_write` 1つだけ、定義関数は1つ、memory は min=max=1 ページ、export は `_start`（関数インデックス1）と `memory` の2つだけ、active data segment はオフセット0に固定された1つだけである。データ画像は次の27バイトに完全に固定する。オフセット0に little-endian u32 の `ciovec.buf=16`、オフセット4に `buf_len=11`、オフセット8に `nwritten` スクラッチ、オフセット12〜15はゼロ、オフセット16〜26は ASCII の `amber-wasi\n`、残りの1ページはゼロである。
+モジュール形状は正準で、型セクションは `fd_write: (i32,i32,i32,i32)->i32` と `_start: ()->()` の2つだけ、import は `wasi_snapshot_preview1.fd_write` 1つだけ、定義関数は1つ、memory は min=max=1 ページ、export は `_start`（関数インデックス1）と `memory` の2つだけ、active data segment はオフセット0に固定された1つだけである。データ画像は次の35バイトに完全に固定する。オフセット0に `ciovec[0].buf=24`、4に `buf_len=6`、8に `ciovec[1].buf=30`、12に `buf_len=5` の little-endian u32 を置き、オフセット16に `nwritten` スクラッチ、20〜23はゼロ、24〜34は連続した ASCII の `amber-wasi
+`、残りの1ページはゼロである。
 
-証明義務は Preview1 errno の閉じた有効域 0〜76 を昇順に列挙した77件である。各ケースではちょうど1回の `fd_write(fd=1, iovs=0, iovs_len=1, nwritten=8)` と終端を照合し、errno 0 だけ正常 return、1〜76 は wasm `unreachable` による明示 trap を要求する。これは失敗を黙って正常終了しないことの証明であり、errno 0 が `nwritten == 11`、全バイト書込み、または stdout への配送を意味する証明ではない。nwritten は証明モデルでは意図的に `unobserved` であり、部分書込み完了も保証しない。
+証明義務は Preview1 errno の閉じた有効域 0〜76 を昇順に列挙した77件である。各ケースではちょうど1回の `fd_write(fd=1, iovs=0, iovs_len=2, nwritten=16)` と終端を照合し、errno 0 だけ正常 return、1〜76 は wasm `unreachable` による明示 trap を要求する。これは失敗を黙って正常終了しないことの証明であり、errno 0 が `nwritten == 11`、全バイト書込み、または stdout への配送を意味する証明ではない。nwritten は証明モデルでは意図的に `unobserved` であり、部分書込み完了も保証しない。
 
 証拠 v18 / proof v18 の `checked_wasi_errno_case` は errno、順序付き host event、終端を完全に照合し、fd、iovec ポインター、個数、nwritten ポインター、呼出し回数、guard のいずれかを変えた成果物は該当 errno の入力として反例 replay できる。追加 import、import 欠落、export 変更、payload または data segment 変更は loader/profile 検査で拒否する。errno は各ケースで concrete なので、errno を使う意味のある算術や制御は具体値として扱うが、ゲストのリニアメモリ読み書きを含む一般メモリモデルは引き続き unsupported である。
 
-ホスト側の前提は証拠 binding に列挙する。Preview1 のスカラー ABI、errno 結果がゼロ拡張された有効タグ 0〜76 であること、固定メモリ画像、`_start` 前に外部がメモリを変更しないこと、ホストのゲストメモリ書込みがこの呼出しの nwritten セル（オフセット8の4バイト）だけに収まること、`fd_write` がゲストへちょうど1回だけ戻り再入しないことである。`tests/wasi-runner.mjs` は Node で singleton import だけを供給し、iovec テーブルと payload の境界・重なりを検査する。制御 errno は 0〜76 に限り、errno 0 では nwritten セルだけを更新して return、1〜76 ではそのセルへ書かず trap を期待する。契約セットの release 実行器 ID は `node-wasi-stdout-errno-guard`。stdout バイトの実際の配送はこの実行器でも主張しない。統合試験は77ケースすべてを model と Node で実行し、digest 付き receipt を書いて `gate` まで通す。非ストリーム receipt は実行内容そのものではなく承認済み runner の成功記録を束ねるものであり、発行側の信頼前提はほかの release と同じである。
+ホスト側の前提は証拠 binding に列挙する。Preview1 のスカラー ABI、errno 結果がゼロ拡張された有効タグ 0〜76 であること、固定メモリ画像、`_start` 前に外部がメモリを変更しないこと、ホストのゲストメモリ書込みがこの呼出しの nwritten セル（オフセット16の4バイト）だけに収まること、`fd_write` がゲストへちょうど1回だけ戻り再入しないことである。`tests/wasi-runner.mjs` は Node で singleton import だけを供給し、iovec テーブルと payload の境界・重なりを検査する。制御 errno は 0〜76 に限り、errno 0 では nwritten セルだけを更新して return、1〜76 ではそのセルへ書かず trap を期待する。契約セットの release 実行器 ID は `node-wasi-stdout-errno-guard`。stdout バイトの実際の配送はこの実行器でも主張しない。統合試験は77ケースすべてを model と Node で実行し、digest 付き receipt を書いて `gate` まで通す。非ストリーム receipt は実行内容そのものではなく承認済み runner の成功記録を束ねるものであり、発行側の信頼前提はほかの release と同じである。
 
 ```sh
 python3 tests/wasi_stdout.py \\
@@ -153,7 +154,7 @@ python3 tests/wasi_stdout.py \\
   --node "$(command -v node)" --out target/wasi-stdout
 ```
 
-範囲外は `proc_exit`、args/environ、clock/random、poll、他の fd、複数・可変長 iovec、部分書込みの完了処理、errno の解釈、汎用リニアメモリモデル、WASI の他関数、Component Model である。ワークスペース合成にもこの段階では対応しない。
+範囲外は `proc_exit`、args/environ、clock/random、poll、他の fd、3個以上・可変長 iovec、部分書込みの完了処理、errno の解釈、汎用リニアメモリモデル、WASI の他関数、Component Model である。ワークスペース合成にもこの段階では対応しない。
 
 ### ストリームの参照仕様
 

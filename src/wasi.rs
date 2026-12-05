@@ -3,21 +3,23 @@ use serde::{Deserialize, Serialize};
 pub const IMPORT_MODULE: &str = "wasi_snapshot_preview1";
 pub const IMPORT_FIELD: &str = "fd_write";
 pub const HOST_EFFECT: &str = "wasi_preview1.fd_write.stdout";
-pub const PAYLOAD: &[u8; 11] = b"amber-wasi\n";
-pub const DATA_IMAGE: [u8; 27] = [
-    0x10, 0x00, 0x00, 0x00, // ciovec.buf = 16
-    0x0b, 0x00, 0x00, 0x00, // ciovec.buf_len = 11
+pub const PAYLOAD: &[u8; 11] = b"amber-wasi\x0a";
+pub const DATA_IMAGE: [u8; 35] = [
+    0x18, 0x00, 0x00, 0x00, // ciovec[0].buf = 24
+    0x06, 0x00, 0x00, 0x00, // ciovec[0].buf_len = 6
+    0x1e, 0x00, 0x00, 0x00, // ciovec[1].buf = 30
+    0x05, 0x00, 0x00, 0x00, // ciovec[1].buf_len = 5
     0x00, 0x00, 0x00, 0x00, // nwritten scratch
     0x00, 0x00, 0x00, 0x00, // padding
-    b'a', b'm', b'b', b'e', b'r', b'-', b'w', b'a', b's', b'i', b'\n',
+    b'a', b'm', b'b', b'e', b'r', b'-', b'w', b'a', b's', b'i', 0x0a,
 ];
 
 pub const PREMISES: [&str; 6] = [
     "wasi-preview1-fd_write-scalar-abi-i32-i32-i32-i32-to-i32",
     "wasi-preview1-fd_write-errno-result-zero-extended-valid-tag-0-to-76",
-    "wasi-one-page-memory-image-data0-26-ciovec0-buf16-len11-nwritten8-zero12-15-payload16-amber-wasi-newline-zero27-65535-le",
+    "wasi-one-page-memory-image-data0-34-ciovec0-buf24-len6-ciovec1-buf30-len5-nwritten16-zero20-23-payload24-amber-wasi-newline-zero35-65535-le",
     "no-external-memory-mutation-before-_start",
-    "host-memory-writes-at-most-u32le-nwritten-cell-8-for-this-call",
+    "host-memory-writes-at-most-u32le-nwritten-cell-16-for-this-call",
     "fd_write-returns-once-without-guest-reentrancy",
 ];
 
@@ -112,8 +114,8 @@ impl HostEvent {
         Self::WasiFdWrite {
             fd: 1,
             iovs: 0,
-            iovs_len: 1,
-            nwritten: 8,
+            iovs_len: 2,
+            nwritten: 16,
         }
     }
 }
@@ -125,11 +127,13 @@ mod tests {
 
     #[test]
     fn fixed_memory_image_has_the_exact_wasi_layout() {
-        assert_eq!(&DATA_IMAGE[0..4], &16u32.to_le_bytes());
-        assert_eq!(&DATA_IMAGE[4..8], &11u32.to_le_bytes());
-        assert_eq!(&DATA_IMAGE[8..16], &[0; 8]);
-        assert_eq!(&DATA_IMAGE[16..], PAYLOAD);
-        assert_eq!(DATA_IMAGE.len(), 0x1b);
+        assert_eq!(&DATA_IMAGE[0..4], &24u32.to_le_bytes());
+        assert_eq!(&DATA_IMAGE[4..8], &6u32.to_le_bytes());
+        assert_eq!(&DATA_IMAGE[8..12], &30u32.to_le_bytes());
+        assert_eq!(&DATA_IMAGE[12..16], &5u32.to_le_bytes());
+        assert_eq!(&DATA_IMAGE[16..24], &[0; 8]);
+        assert_eq!(&DATA_IMAGE[24..], PAYLOAD);
+        assert_eq!(DATA_IMAGE.len(), 0x23);
     }
 
     #[test]

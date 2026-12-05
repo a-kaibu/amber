@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 import { readFileSync } from "node:fs";
 
-const SCHEMA = "amber-wasi-stdout-engine-v2";
+const SCHEMA = "amber-wasi-stdout-engine-v3";
 const MODULE = "wasi_snapshot_preview1";
 
 function hex(bytes) {

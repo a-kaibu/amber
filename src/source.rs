@@ -166,7 +166,7 @@ pub(crate) fn contract_definition(id: &str, definition: &str) -> bool {
             | (UP_INIT, "up-initialize")
             | (UP_STEP, "up-step")
             | (UP_RESET, "up-reset")
-            | (WASI_STDOUT, "wasi-preview1-fd-write-errno-guard")
+            | (WASI_STDOUT, "wasi-preview1-fd-write-2iov-errno-guard")
     )
 }
 

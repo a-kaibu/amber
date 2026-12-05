@@ -14,21 +14,21 @@ SOURCE = ROOT / "examples/wasi-stdout.amber"
 RUNNER = ROOT / "tests/wasi-runner.mjs"
 ENV = {**os.environ, "PATH": ""}
 
-EXPECTED_REQUEST = {"event": "wasi_fd_write", "fd": 1, "iovs": 0, "iovs_len": 1, "nwritten": 8}
+EXPECTED_REQUEST = {"event": "wasi_fd_write", "fd": 1, "iovs": 0, "iovs_len": 2, "nwritten": 16}
 EXPECTED_PREMISES = [
     "wasi-preview1-fd_write-scalar-abi-i32-i32-i32-i32-to-i32",
     "wasi-preview1-fd_write-errno-result-zero-extended-valid-tag-0-to-76",
-    "wasi-one-page-memory-image-data0-26-ciovec0-buf16-len11-nwritten8-zero12-15-payload16-amber-wasi-newline-zero27-65535-le",
+    "wasi-one-page-memory-image-data0-34-ciovec0-buf24-len6-ciovec1-buf30-len5-nwritten16-zero20-23-payload24-amber-wasi-newline-zero35-65535-le",
     "no-external-memory-mutation-before-_start",
-    "host-memory-writes-at-most-u32le-nwritten-cell-8-for-this-call",
+    "host-memory-writes-at-most-u32le-nwritten-cell-16-for-this-call",
     "fd_write-returns-once-without-guest-reentrancy",
 ]
 PROFILE = {
-    "machine": "wasm-core-wasi-errno-guard-v1",
-    "abi": "wasi-preview1-fd-write-errno-guard-v1",
-    "loader": "wasm-module-wasi-errno-guard-v1",
+    "machine": "wasm-core-wasi-2iov-errno-guard-v1",
+    "abi": "wasi-preview1-fd-write-2iov-errno-guard-v1",
+    "loader": "wasm-module-wasi-2iov-errno-guard-v1",
 }
-CONTRACT = "wasi.stdout-fd-write-errno-guard.v1"
+CONTRACT = "wasi.stdout-fd-write-2iov-errno-guard.v1"
 
 
 def expected_outcome(errno, events=None):
@@ -220,23 +220,23 @@ def positive(tool, prover, node, work):
     assert rejected["proof"] == "error" and "errno" in rejected["diagnostic"]["message"]
 
     engine = json.loads(execute([node, RUNNER, artifact]))
-    assert engine["schema"] == "amber-wasi-stdout-engine-v2" and engine["test"] == "passed"
+    assert engine["schema"] == "amber-wasi-stdout-engine-v3" and engine["test"] == "passed"
     assert engine["events"] == [{
         "module": "wasi_snapshot_preview1",
         "field": "fd_write",
         "fd": 1,
         "iovs": 0,
-        "iovs_len": 1,
-        "nwritten": 8,
-        "iovecs": [{"buf": 16, "buf_len": 11}],
+        "iovs_len": 2,
+        "nwritten": 16,
+        "iovecs": [{"buf": 24, "buf_len": 6}, {"buf": 30, "buf_len": 5}],
         "payload_hex": b"amber-wasi\n".hex(),
         "nwritten_before_hex": "00000000",
         "nwritten_after_hex": "0b000000",
     }]
     assert engine["errno"] == 0 and engine["termination"] == "return"
     assert engine["output_delivery"] == "not_claimed"
-    assert engine["memory_mutation_footprint"] == [{"offset": 8, "length": 4}]
-    assert all(change["offset"] >= 8 and change["offset"] + change["length"] <= 12 for change in engine["memory_mutations"])
+    assert engine["memory_mutation_footprint"] == [{"offset": 16, "length": 4}]
+    assert all(change["offset"] >= 16 and change["offset"] + change["length"] <= 20 for change in engine["memory_mutations"])
     for errno in range(1, 77):
         nonzero = json.loads(execute([node, RUNNER, artifact, str(errno)]))
         assert nonzero["test"] == "passed" and nonzero["errno"] == errno
@@ -265,7 +265,7 @@ def source_program(work, name, body):
     source = work / f"{name}.amber"
     source.write_text(
         "package amber-wasi-stdout\n"
-        f"contract {CONTRACT} = wasi-preview1-fd-write-errno-guard\n"
+        f"contract {CONTRACT} = wasi-preview1-fd-write-2iov-errno-guard\n"
         "require_target wasm32-core\n\n"
         f"implementation wasm32-core wasi_start implements {CONTRACT} {{\n"
         + body
@@ -278,8 +278,8 @@ def source_program(work, name, body):
 REQUEST = (
     "  i32.const 1 @ 4101\n"
     "  i32.const 0 @ 4100\n"
-    "  i32.const 1 @ 4101\n"
-    "  i32.const 8 @ 4108\n"
+    "  i32.const 2 @ 4102\n"
+    "  i32.const 16 @ 4110\n"
     "  call_import wasi_snapshot_preview1.fd_write @ 1000\n"
 )
 GUARD = (
@@ -404,7 +404,7 @@ def negatives(tool, prover, node, work, artifact, layout, proof):
                 assert observed["trap_message"] == "unreachable"
 
     # Wrong fixed request scalars violate the ordered host-event part of every outcome.
-    pattern = bytes((0x41, 1, 0x41, 0, 0x41, 1, 0x41, 8, 0x10, 0, 0x45, 0x45, 0x04, 0x40, 0x00, 0x0b, 0x0b))
+    pattern = bytes((0x41, 1, 0x41, 0, 0x41, 2, 0x41, 16, 0x10, 0, 0x45, 0x45, 0x04, 0x40, 0x00, 0x0b, 0x0b))
     code = original.index(pattern)
     scalar_offsets = {
         "wrong-fd": (code + 1, 2),
@@ -439,7 +439,7 @@ def negatives(tool, prover, node, work, artifact, layout, proof):
     results["guest-memory-access"] = outcome["diagnostic"]
 
     # The engine still rejects guest writes outside the host nwritten footprint.
-    write_body = REQUEST + GUARD + "  i32.const 16\n  i32.const 88\n  i32.store8 0\n"
+    write_body = REQUEST + GUARD + "  i32.const 20\n  i32.const 88\n  i32.store8 0\n"
     guest_write, _ = build_source(tool, work, "guest-memory-write", write_body)
     rejected = json.loads(execute([node, RUNNER, guest_write], expected=1))
     assert rejected["test"] == "failed" and "footprint exceeds" in rejected["error"]
@@ -454,11 +454,11 @@ def negatives(tool, prover, node, work, artifact, layout, proof):
     assert outcome["proof"] == "unsupported" and outcome["diagnostic"]["obligation"] == "artifact-profile"
     results["payload-data-mutation"] = outcome["diagnostic"]
 
-    image = bytes.fromhex("100000000b0000000000000000000000" + b"amber-wasi\n".hex())
+    image = bytes.fromhex("18000000060000001e000000050000000000000000000000" + b"amber-wasi\n".hex())
     image_at = original.index(image)
     for name, offset, value, message in (
         ("runner-payload-out-of-bounds", 4, (65535).to_bytes(4, "little"), "outside linear memory"),
-        ("runner-payload-overlaps-nwritten", 0, (8).to_bytes(4, "little"), "overlaps the nwritten cell"),
+        ("runner-payload-overlaps-nwritten", 0, (16).to_bytes(4, "little"), "overlaps the nwritten cell"),
     ):
         mutant = work / f"{name}.wasm"
         data = bytearray(original)

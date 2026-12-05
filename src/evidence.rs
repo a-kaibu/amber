@@ -2817,8 +2817,8 @@ mod tests {
                         "event": "wasi_fd_write",
                         "fd": 1,
                         "iovs": 0,
-                        "iovs_len": 1,
-                        "nwritten": 8,
+                        "iovs_len": 2,
+                        "nwritten": 16,
                     }],
                     "termination": "trap",
                 }

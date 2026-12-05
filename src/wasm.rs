@@ -1421,13 +1421,13 @@ mod tests {
     #[test]
     fn wasi_stdout_module_roundtrip_uses_the_imported_function_index_space() {
         let text = "package amber-wasi-stdout\n\
-                    contract wasi.stdout-fd-write-errno-guard.v1 = wasi-preview1-fd-write-errno-guard\n\
+                    contract wasi.stdout-fd-write-2iov-errno-guard.v1 = wasi-preview1-fd-write-2iov-errno-guard\n\
                     require_target wasm32-core\n\
-                    implementation wasm32-core wasi_start implements wasi.stdout-fd-write-errno-guard.v1 {\n\
+                    implementation wasm32-core wasi_start implements wasi.stdout-fd-write-2iov-errno-guard.v1 {\n\
                       i32.const 1 @ 4101\n\
                       i32.const 0 @ 4100\n\
-                      i32.const 1 @ 4101\n\
-                      i32.const 8 @ 4108\n\
+                      i32.const 2 @ 4102\n\
+                      i32.const 16 @ 4110\n\
                       call_import wasi_snapshot_preview1.fd_write @ 1000\n\
                       i32.eqz @ 45\n\
                       i32.eqz @ 45\n\
@@ -1449,8 +1449,8 @@ mod tests {
             [
                 Op::I32Const(1),
                 Op::I32Const(0),
-                Op::I32Const(1),
-                Op::I32Const(8),
+                Op::I32Const(2),
+                Op::I32Const(16),
                 Op::CallImport(HostImport::FdWrite),
                 Op::I32Eqz,
                 Op::I32Eqz,

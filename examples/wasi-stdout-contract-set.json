@@ -4,13 +4,13 @@
   "test_corpus": "9035105323b304ac969fd995ee65cb7f5f85614a57291b5b1f14db4039cfb271",
   "targets": {
     "wasm32-core": {
-      "machine": "wasm-core-wasi-errno-guard-v1",
-      "abi": "wasi-preview1-fd-write-errno-guard-v1",
-      "loader": "wasm-module-wasi-errno-guard-v1"
+      "machine": "wasm-core-wasi-2iov-errno-guard-v1",
+      "abi": "wasi-preview1-fd-write-2iov-errno-guard-v1",
+      "loader": "wasm-module-wasi-2iov-errno-guard-v1"
     }
   },
   "stage": "wasi_stdout",
-  "wasi_stdout": "wasi.stdout-fd-write-errno-guard.v1",
+  "wasi_stdout": "wasi.stdout-fd-write-2iov-errno-guard.v1",
   "release": {
     "engines": {
       "wasm32-core": "node-wasi-stdout-errno-guard"
