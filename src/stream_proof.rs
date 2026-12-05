@@ -3754,6 +3754,7 @@ impl<'a> NativeCommitMachine<'a> {
                     );
                 }
             },
+            Nop => {}
             _ => {
                 return Err(
                     "instruction outside the exact scalar up_commit composition alphabet".into(),
@@ -4294,6 +4295,7 @@ impl<'a> NativeVectorCommitMachine<'a> {
                     );
                 }
             },
+            Nop => {}
             _ => {
                 return Err(
                     "instruction outside the exact vector up_commit composition alphabet".into(),
