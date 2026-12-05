@@ -399,7 +399,8 @@ pub const BV_MAX_NODES: usize = 2048;
 /// 0=const8, 1=const32, 2=atom8, 3=zero-extend 8→32, 4=wrapping add32,
 /// 5=logical shift-right by one in width 32, 6=truncate 32→8,
 /// 7=wrapping sub32, 8=unsigned-less-than32 as 0/1, 9=unsigned-less-or-equal32
-/// as 0/1, and 10=select32(condition,then,else).
+/// as 0/1, 10=select32(condition,then,else), 11=bitwise xor32, and
+/// 12=bitwise and32 with a canonical constant mask operand.
 /// Operand indexes always point backwards, so the node vector is a topological
 /// DAG whose final node is the root. This is not a general bitvector solver:
 /// equality of these expressions is exactly structural equality after the
@@ -417,6 +418,8 @@ enum BvNode {
     Ult32(usize, usize),
     Ule32(usize, usize),
     Select32(usize, usize, usize),
+    Xor32(usize, usize),
+    And32(usize, usize),
 }
 
 impl BvNode {
@@ -430,7 +433,9 @@ impl BvNode {
             | Self::Sub32(..)
             | Self::Ult32(..)
             | Self::Ule32(..)
-            | Self::Select32(..) => 32,
+            | Self::Select32(..)
+            | Self::Xor32(..)
+            | Self::And32(..) => 32,
         }
     }
 
@@ -442,6 +447,7 @@ impl BvNode {
             }
             Self::Add32(left, right) | Self::Sub32(left, right) => vec![left, right],
             Self::Ult32(left, right) | Self::Ule32(left, right) => vec![left, right],
+            Self::Xor32(left, right) | Self::And32(left, right) => vec![left, right],
             Self::Select32(condition, then, otherwise) => vec![condition, then, otherwise],
         }
     }
@@ -455,6 +461,8 @@ impl BvNode {
             Self::Sub32(left, right) => Self::Sub32(map[left], map[right]),
             Self::Ult32(left, right) => Self::Ult32(map[left], map[right]),
             Self::Ule32(left, right) => Self::Ule32(map[left], map[right]),
+            Self::Xor32(left, right) => Self::Xor32(map[left], map[right]),
+            Self::And32(left, right) => Self::And32(map[left], map[right]),
             Self::Select32(condition, then, otherwise) => {
                 Self::Select32(map[condition], map[then], map[otherwise])
             }
@@ -475,6 +483,8 @@ impl BvNode {
             Self::Ult32(..) => 8,
             Self::Ule32(..) => 9,
             Self::Select32(..) => 10,
+            Self::Xor32(..) => 11,
+            Self::And32(..) => 12,
         }
     }
 
@@ -501,6 +511,8 @@ impl BvNode {
             Self::Select32(condition, then, otherwise) => {
                 vec![10, condition as u64, then as u64, otherwise as u64]
             }
+            Self::Xor32(left, right) => vec![11, left as u64, right as u64],
+            Self::And32(left, right) => vec![12, left as u64, right as u64],
         }
     }
 
@@ -535,6 +547,8 @@ impl BvNode {
             [8, _, _] => Ok(Self::Ult32(index(1)?, index(2)?)),
             [9, _, _] => Ok(Self::Ule32(index(1)?, index(2)?)),
             [10, _, _, _] => Ok(Self::Select32(index(1)?, index(2)?, index(3)?)),
+            [11, _, _] => Ok(Self::Xor32(index(1)?, index(2)?)),
+            [12, _, _] => Ok(Self::And32(index(1)?, index(2)?)),
             _ => Err("unknown or malformed nonlinear bitvector node".into()),
         }
     }
@@ -581,7 +595,9 @@ fn cmp_subtree(
             (BvNode::Add32(al, ar), BvNode::Add32(bl, br))
             | (BvNode::Sub32(al, ar), BvNode::Sub32(bl, br))
             | (BvNode::Ult32(al, ar), BvNode::Ult32(bl, br))
-            | (BvNode::Ule32(al, ar), BvNode::Ule32(bl, br)) => {
+            | (BvNode::Ule32(al, ar), BvNode::Ule32(bl, br))
+            | (BvNode::Xor32(al, ar), BvNode::Xor32(bl, br))
+            | (BvNode::And32(al, ar), BvNode::And32(bl, br)) => {
                 compare(left_nodes, al, right_nodes, bl, cache)
                     .then_with(|| compare(left_nodes, ar, right_nodes, br, cache))
             }
@@ -737,6 +753,37 @@ impl Bv {
                             && matches!(self.nodes[right], BvNode::Const32(_)))
                     {
                         return Err("noncanonical constant or reflexive unsigned comparison".into());
+                    }
+                }
+                BvNode::Xor32(left, right) => {
+                    if self.nodes[left].width() != 32 || self.nodes[right].width() != 32 {
+                        return Err("xor32 operand width mismatch".into());
+                    }
+                    if left == right
+                        || matches!(self.nodes[left], BvNode::Const32(_))
+                            && matches!(self.nodes[right], BvNode::Const32(_))
+                        || matches!(self.nodes[left], BvNode::Const32(0))
+                        || matches!(self.nodes[right], BvNode::Const32(0))
+                    {
+                        return Err("noncanonical constant, identity, or canceling xor32".into());
+                    }
+                    if cmp_subtree(&self.nodes, left, &self.nodes, right) == Ordering::Greater {
+                        return Err("noncanonical xor32 operand order".into());
+                    }
+                }
+                BvNode::And32(left, right) => {
+                    if self.nodes[left].width() != 32 || self.nodes[right].width() != 32 {
+                        return Err("and32 operand width mismatch".into());
+                    }
+                    let mask = match self.nodes[right] {
+                        BvNode::Const32(value) => value,
+                        _ => return Err("and32 requires a canonical right constant mask".into()),
+                    };
+                    if matches!(self.nodes[left], BvNode::Const32(_))
+                        || mask == 0
+                        || mask == 0xffff_ffff
+                    {
+                        return Err("noncanonical constant or identity and32".into());
                     }
                 }
                 BvNode::Select32(condition, then, otherwise) => {
@@ -950,6 +997,56 @@ impl Bv {
         Ok(Self::binary32(left, right, BvNode::Sub32))
     }
 
+    /// Exact width-32 bitwise XOR. Zero elimination, self-cancellation,
+    /// constant folding, and operand sorting are exact finite-width equalities.
+    pub fn xor32(left: &Self, right: &Self) -> Result<Self, &'static str> {
+        if left.width() != 32 || right.width() != 32 {
+            return Err("xor32 requires width-32 bitvectors");
+        }
+        if let (Some(a), Some(b)) = (left.constant_value(), right.constant_value()) {
+            return Ok(Self::const32((a as u32) ^ (b as u32)));
+        }
+        if left.constant_value() == Some(0) {
+            return Ok(right.clone());
+        }
+        if right.constant_value() == Some(0) {
+            return Ok(left.clone());
+        }
+        if left == right {
+            return Ok(Self::const32(0));
+        }
+        let (left, right) = if cmp_subtree(
+            &left.nodes,
+            left.nodes.len() - 1,
+            &right.nodes,
+            right.nodes.len() - 1,
+        ) == Ordering::Greater
+        {
+            (right, left)
+        } else {
+            (left, right)
+        };
+        Ok(Self::binary32(left, right, BvNode::Xor32))
+    }
+
+    /// Exact width-32 bitwise AND with a constant mask. Variable-variable AND
+    /// remains outside this nonlinear fragment rather than being approximated.
+    pub fn and32_const(&self, mask: u32) -> Result<Self, &'static str> {
+        if self.width() != 32 {
+            return Err("and32 requires a width-32 bitvector");
+        }
+        if mask == 0 {
+            return Ok(Self::const32(0));
+        }
+        if mask == 0xffff_ffff {
+            return Ok(self.clone());
+        }
+        if let Some(value) = self.constant_value() {
+            return Ok(Self::const32((value as u32) & mask));
+        }
+        Ok(Self::binary32(self, &Self::const32(mask), BvNode::And32))
+    }
+
     fn comparison32(left: &Self, right: &Self, strict: bool) -> Result<Self, &'static str> {
         if left.width() != 32 || right.width() != 32 {
             return Err("unsigned comparison requires width-32 bitvectors");
@@ -988,6 +1085,8 @@ impl Bv {
                 BvNode::Const32(value) => value <= 1,
                 BvNode::Ult32(..) | BvNode::Ule32(..) => true,
                 BvNode::Select32(_, then, otherwise) => known[then] && known[otherwise],
+                BvNode::Xor32(left, right) => known[left] && known[right],
+                BvNode::And32(_, mask) => matches!(nodes[mask], BvNode::Const32(1)),
                 _ => false,
             };
         }
@@ -1132,6 +1231,12 @@ impl Bv {
                     } else {
                         otherwise
                     }]
+                }
+                BvNode::Xor32(left, right) => {
+                    u64::from((values[left] as u32) ^ (values[right] as u32))
+                }
+                BvNode::And32(left, right) => {
+                    u64::from((values[left] as u32) & (values[right] as u32))
                 }
             };
             values.push(value);
@@ -1565,6 +1670,103 @@ pub fn zlib2_output(final_len: usize, index: usize) -> Bv {
     assert!(index < 17, "zlib2 output index outside bytes 0..16");
     static OUTPUTS: OnceLock<Vec<Vec<Bv>>> = OnceLock::new();
     OUTPUTS.get_or_init(zlib2_outputs)[final_len][index].clone()
+}
+
+/// Width-32 nonlinear-DAG CRC32 over the `type || data` portion of one
+/// bounded IDAT chunk. The recurrence is the same reflected IEEE CRC as the
+/// GF(2) contract, but it is expressed with exact xor/constant-mask/subtract
+/// nodes so its result can be folded into nonlinear validation evidence.
+fn png_idat_crc32(payload_len: usize) -> Bv {
+    const POLY: u32 = 0xedb8_8320;
+    let mut crc = Bv::const32(0xffff_ffff);
+    for index in 4..8 + payload_len {
+        let byte = zlib_input32(index);
+        crc = Bv::xor32(&crc, &byte).expect("png idat crc inputs have width 32");
+        for _ in 0..8 {
+            let low = crc
+                .and32_const(1)
+                .expect("png idat crc low mask has width 32");
+            let replicated = Bv::sub32(&Bv::const32(0), &low)
+                .expect("png idat crc mask replication has width 32");
+            let polynomial = replicated
+                .and32_const(POLY)
+                .expect("png idat crc polynomial mask has width 32");
+            let shifted = crc.shr32_one().expect("png idat crc shift has width 32");
+            crc = Bv::xor32(&shifted, &polynomial).expect("png idat crc step has width 32");
+        }
+    }
+    Bv::xor32(&crc, &Bv::const32(0xffff_ffff)).expect("png idat crc inversion has width 32")
+}
+
+/// Canonical output expressions for one bounded single-IDAT chunk envelope.
+/// `payload_len` is `len - 12` in 0..=16. The input length field is exactly
+/// big-endian `00 00 00 n`, the type is exactly `IDAT`, and the supplied CRC
+/// is big-endian while the implementation transiently spills the final CRC in
+/// little-endian byte order. Validation is a dataflow conjunction, never a
+/// branch on input bytes.
+fn png_idat_outputs() -> Vec<Vec<Bv>> {
+    let mut rows = Vec::with_capacity(17);
+    for payload_len in 0..=16usize {
+        let crc = png_idat_crc32(payload_len);
+        let mut valid = Bv::const32(1);
+        let scalar = |value: usize| Bv::const32(value as u32);
+        let fixed = [
+            (0usize, 0usize),
+            (1, 0),
+            (2, 0),
+            (3, payload_len),
+            (4, 0x49),
+            (5, 0x44),
+            (6, 0x41),
+            (7, 0x54),
+        ];
+        for (index, expected) in fixed {
+            valid = zlib_fold_eq(&valid, index, &scalar(expected));
+        }
+
+        let extracted = |shift: u32| {
+            crc.shr32(shift)
+                .expect("png idat crc extraction has width 32")
+                .trunc8()
+                .expect("png idat crc byte has width 32")
+                .zext32()
+                .expect("png idat crc extracted byte has width 8")
+        };
+        // Supplied checksum order is big-endian. The transient little-endian
+        // spill makes output byte 3 the high byte, then 2, 1, and 0.
+        for (offset, shift) in [(0, 24), (1, 16), (2, 8), (3, 0)] {
+            valid = zlib_fold_eq(&valid, 8 + payload_len + offset, &extracted(shift));
+        }
+
+        let mut row = Vec::with_capacity(17);
+        for index in 0..16 {
+            if index < payload_len {
+                let byte = zlib_input32(8 + index);
+                row.push(
+                    Bv::select32(&valid, &byte, &Bv::const32(0))
+                        .expect("png idat payload select operands have width 32")
+                        .trunc8()
+                        .expect("png idat payload select has width 32"),
+                );
+            } else {
+                row.push(Bv::const8(0));
+            }
+        }
+        row.push(valid.trunc8().expect("png idat validity flag has width 32"));
+        rows.push(row);
+    }
+    rows
+}
+
+/// Canonical nonlinear expression for output byte `index` of the bounded
+/// single-IDAT chunk-envelope slice. Indexes 0..15 are conditional
+/// payload-or-zero, index 16 is the zero/one validity flag, and indexes 17..64
+/// remain physical output preservation atoms.
+pub fn png_idat_output(payload_len: usize, index: usize) -> Bv {
+    assert!(payload_len <= 16, "png idat payload length outside 0..=16");
+    assert!(index < 17, "png idat output index outside bytes 0..16");
+    static OUTPUTS: OnceLock<Vec<Vec<Bv>>> = OnceLock::new();
+    OUTPUTS.get_or_init(png_idat_outputs)[payload_len][index].clone()
 }
 
 /// Structural GF(2) obligation for the PNG/IEEE reflected CRC32 of the first
@@ -2039,6 +2241,106 @@ mod tests {
             assert_eq!(zlib2_output(final_len, 16).width(), 8);
         }
         assert!(zlib2_output(8, 16).node_count() < 2048);
+    }
+
+    #[test]
+    fn xor_and_constant_mask_bitvectors_are_exact_and_fail_closed() {
+        let a = Bv::atom8(Region::Input, 0).zext32().unwrap();
+        let b = Bv::atom8(Region::Input, 1).zext32().unwrap();
+        let x = Bv::xor32(&a, &b).unwrap();
+        let y = Bv::xor32(&b, &a).unwrap();
+        assert_eq!(x, y);
+        assert_eq!(Bv::xor32(&a, &a).unwrap(), Bv::const32(0));
+        assert_eq!(Bv::xor32(&a, &Bv::const32(0)).unwrap(), a);
+        let masked = x.and32_const(0xedb8_8320).unwrap();
+        let empty = [0u8; CAP];
+        let input = [0xffu8; CAP];
+        assert_eq!(masked.eval(&input, &empty, &empty), Some(0));
+        let mut sparse = [0u8; CAP];
+        sparse[0] = 1;
+        assert_eq!(
+            masked.eval(&sparse, &empty, &empty),
+            Some(u64::from(1u32 & 0xedb8_8320))
+        );
+        assert!(a.and32_const(0).unwrap().constant_value() == Some(0));
+        assert!(
+            serde_json::from_value::<Bv>(json!({"width":32,"nodes":[[2,0,0],[2,0,1],[12,0,1]]}))
+                .is_err()
+        );
+        assert!(
+            serde_json::from_value::<Bv>(json!({"width":32,"nodes":[[2,0,0],[1,0],[11,0,1]]}))
+                .is_err()
+        );
+    }
+
+    fn png_idat_source(payload_len: usize, payload: &[u8], valid: bool) -> Vec<u8> {
+        assert_eq!(payload.len(), payload_len);
+        let mut source = vec![0; CAP];
+        source[..4].copy_from_slice(&[0, 0, 0, payload_len as u8]);
+        source[4..8].copy_from_slice(b"IDAT");
+        source[8..8 + payload_len].copy_from_slice(payload);
+        let mut crc = 0xffff_ffffu32;
+        for byte in &source[4..8 + payload_len] {
+            crc ^= u32::from(*byte);
+            for _ in 0..8 {
+                let mask = 0u32.wrapping_sub(crc & 1);
+                crc = (crc >> 1) ^ (0xedb8_8320 & mask);
+            }
+        }
+        crc ^= 0xffff_ffff;
+        source[8 + payload_len..12 + payload_len].copy_from_slice(&crc.to_be_bytes());
+        if !valid {
+            source[4] ^= 1;
+        }
+        source
+    }
+
+    #[test]
+    fn png_idat_bitvectors_evaluate_envelope_and_boundary() {
+        let empty = vec![0; CAP];
+        for (payload_len, payload) in [
+            (0, vec![]),
+            (1, vec![0x55]),
+            (
+                16,
+                (0..16)
+                    .map(|index| (index * 29 + 3) as u8)
+                    .collect::<Vec<_>>(),
+            ),
+        ] {
+            let source = png_idat_source(payload_len, &payload, true);
+            for index in 0..17 {
+                let expression = png_idat_output(payload_len, index);
+                let encoded = serde_json::to_vec(&expression).unwrap();
+                assert_eq!(serde_json::from_slice::<Bv>(&encoded).unwrap(), expression);
+                let expected = if index < payload_len {
+                    payload[index]
+                } else if index < 16 {
+                    0
+                } else {
+                    1
+                };
+                assert_eq!(
+                    expression.eval(&source, &empty, &empty),
+                    Some(u64::from(expected)),
+                    "payload_len {payload_len}, output {index}"
+                );
+            }
+            let invalid = png_idat_source(payload_len, &payload, false);
+            assert_eq!(
+                png_idat_output(payload_len, 16).eval(&invalid, &empty, &empty),
+                Some(0)
+            );
+            for index in 0..16 {
+                assert_eq!(
+                    png_idat_output(payload_len, index).eval(&invalid, &empty, &empty),
+                    Some(0)
+                );
+            }
+        }
+        // The complete checksum recurrence is large but remains inside the
+        // fixed proof wire bound for the maximum sixteen-byte payload.
+        assert!(png_idat_output(16, 16).node_count() < BV_MAX_NODES);
     }
 
     #[test]

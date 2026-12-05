@@ -102,6 +102,12 @@ struct Expect {
     #[serde(default)]
     zlib2_max_len: Option<usize>,
     #[serde(default)]
+    png_idat_span: Option<String>,
+    #[serde(default)]
+    png_idat_min_len: Option<usize>,
+    #[serde(default)]
+    png_idat_max_len: Option<usize>,
+    #[serde(default)]
     sub4_len_multiple: Option<usize>,
     #[serde(default)]
     avg4_len_multiple: Option<usize>,
@@ -285,6 +291,10 @@ fn expect(bytes: &[u8]) -> Answer<Expect> {
                 == (lock.stage == Stage::ZlibStored).then_some(ZLIB2_SPAN)
             && lock.zlib2_min_len == (lock.stage == Stage::ZlibStored).then_some(ZLIB2_MIN_LEN)
             && lock.zlib2_max_len == (lock.stage == Stage::ZlibStored).then_some(ZLIB2_MAX_LEN)
+            && lock.png_idat_span.as_deref()
+                == (lock.stage == Stage::PngIdat).then_some(PNG_IDAT_SPAN)
+            && lock.png_idat_min_len == (lock.stage == Stage::PngIdat).then_some(PNG_IDAT_MIN_LEN)
+            && lock.png_idat_max_len == (lock.stage == Stage::PngIdat).then_some(PNG_IDAT_MAX_LEN)
             && stream_valid
             && match (&lock.workspace, &lock.workspace_tests) {
                 (Some(workspace), Some(plan)) => [workspace, plan].into_iter().all(|digest| {
@@ -856,6 +866,11 @@ fn verify(
                         source: vec![0; CAP],
                         prior_output: vec![0; CAP],
                     }),
+                    Some(Role::PngIdatSpan) => d.length.map(|len| Input::PngIdat {
+                        len,
+                        source: vec![0; CAP],
+                        prior_output: vec![0; CAP],
+                    }),
                     Some(role @ (Role::UpSpan | Role::UpCommit)) => d.length.map(|len| Input::Up {
                         len,
                         filtered: vec![0; CAP],
@@ -1124,6 +1139,8 @@ fn artifact_filename(stage: Stage, target: Target) -> &'static str {
         (Stage::WasiStdout, Target::Wasm) => "wasi-stdout.wasm",
         (Stage::ZlibStored, Target::Native) => "zlib-stored.elf",
         (Stage::ZlibStored, Target::Wasm) => "zlib-stored.wasm",
+        (Stage::PngIdat, Target::Native) => "png-idat.elf",
+        (Stage::PngIdat, Target::Wasm) => "png-idat.wasm",
         _ => target.filename(),
     }
 }
@@ -1143,7 +1160,12 @@ fn gate(
     require(
         matches!(
             policy.stage,
-            Stage::P0 | Stage::P1Stream | Stage::P2Stream | Stage::ZlibStored | Stage::WasiStdout
+            Stage::P0
+                | Stage::P1Stream
+                | Stage::P2Stream
+                | Stage::ZlibStored
+                | Stage::PngIdat
+                | Stage::WasiStdout
         ),
         "release requires verified entry points and execution receipts",
     )?;

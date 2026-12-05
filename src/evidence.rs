@@ -406,6 +406,12 @@ pub enum Input {
         source: Vec<u8>,
         prior_output: Vec<u8>,
     },
+    #[serde(rename = "png_idat")]
+    PngIdat {
+        len: usize,
+        source: Vec<u8>,
+        prior_output: Vec<u8>,
+    },
     Up {
         len: usize,
         filtered: Vec<u8>,
@@ -435,6 +441,7 @@ impl Input {
             Self::Crc32Chunk { len, .. } => (Role::Crc32ChunkSpan, Some(len)),
             Self::ZlibStored { len, .. } => (Role::ZlibStoredSpan, Some(len)),
             Self::Zlib2 { len, .. } => (Role::Zlib2Span, Some(len)),
+            Self::PngIdat { len, .. } => (Role::PngIdatSpan, Some(len)),
             Self::Up { len, commit, .. } => (
                 if commit { Role::UpCommit } else { Role::UpSpan },
                 Some(len),
@@ -1097,6 +1104,11 @@ fn bv_input(
             source,
             prior_output,
         }),
+        Role::PngIdatSpan => Ok(Input::PngIdat {
+            len,
+            source,
+            prior_output,
+        }),
         _ => Err("unexpected nonlinear bitvector contract".into()),
     }
 }
@@ -1135,10 +1147,31 @@ fn zlib2_valid_source(len: usize, payload: impl Fn(usize) -> u8) -> Vec<u8> {
     source
 }
 
+fn png_idat_valid_source(len: usize, payload: impl Fn(usize) -> u8) -> Vec<u8> {
+    let n = len - PNG_IDAT_MIN_LEN;
+    let mut source = vec![0; CAP];
+    source[..4].copy_from_slice(&[0, 0, 0, n as u8]);
+    source[4..8].copy_from_slice(b"IDAT");
+    for index in 0..n {
+        source[8 + index] = payload(index);
+    }
+    let mut crc = 0xffff_ffffu32;
+    for byte in &source[4..8 + n] {
+        crc ^= u32::from(*byte);
+        for _ in 0..8 {
+            let mask = 0u32.wrapping_sub(crc & 1);
+            crc = (crc >> 1) ^ (0xedb8_8320 & mask);
+        }
+    }
+    crc ^= 0xffff_ffff;
+    source[8 + n..12 + n].copy_from_slice(&crc.to_be_bytes());
+    source
+}
+
 fn bv_counterexample(role: Role, actual: &Bv, expected: &Bv, len: usize) -> Answer<Input> {
     let atoms: BTreeSet<_> = actual.atoms().chain(expected.atoms()).collect();
     let zero = || -> [Vec<u8>; 3] { std::array::from_fn(|_| vec![0; CAP]) };
-    if role.is_zlib_stored() {
+    if role.is_zlib_stored() || role.is_png_idat() {
         // Validation dependencies are conjunctive, so isolated one-hot input
         // bytes almost never expose a validation mutation. Start with exact
         // in-domain well-formed stored blocks (including their Adler bytes),
@@ -1154,8 +1187,10 @@ fn bv_counterexample(role: Role, actual: &Bv, expected: &Bv, len: usize) -> Answ
             let mut trial = zero();
             trial[0] = if role == Role::ZlibStoredSpan {
                 zlib_valid_source(len, pattern)
-            } else {
+            } else if role == Role::Zlib2Span {
                 zlib2_valid_source(len, pattern)
+            } else {
+                png_idat_valid_source(len, pattern)
             };
             if bv_differs(actual, expected, &trial) {
                 let [source, _, prior_output] = trial;
@@ -1165,8 +1200,14 @@ fn bv_counterexample(role: Role, actual: &Bv, expected: &Bv, len: usize) -> Answ
                         source,
                         prior_output,
                     })
-                } else {
+                } else if role == Role::Zlib2Span {
                     Ok(Input::Zlib2 {
+                        len,
+                        source,
+                        prior_output,
+                    })
+                } else {
+                    Ok(Input::PngIdat {
                         len,
                         source,
                         prior_output,
@@ -2140,6 +2181,19 @@ pub fn counterexample(obligations: &[Obligation], id: &str, input: &Input) -> An
                 prior_output,
             },
         ) if Some(*len) == condition.length && (ZLIB2_MIN_LEN..=ZLIB2_MAX_LEN).contains(len) => {
+            bv_byte_values(actual, expected, source, &[], prior_output)?
+        }
+        (
+            Role::PngIdatSpan,
+            Claim::BvByte { actual, expected },
+            Input::PngIdat {
+                len,
+                source,
+                prior_output,
+            },
+        ) if Some(*len) == condition.length
+            && (PNG_IDAT_MIN_LEN..=PNG_IDAT_MAX_LEN).contains(len) =>
+        {
             bv_byte_values(actual, expected, source, &[], prior_output)?
         }
         (
