@@ -1676,10 +1676,10 @@ pub fn zlib2_output(final_len: usize, index: usize) -> Bv {
 /// bounded IDAT chunk. The recurrence is the same reflected IEEE CRC as the
 /// GF(2) contract, but it is expressed with exact xor/constant-mask/subtract
 /// nodes so its result can be folded into nonlinear validation evidence.
-fn png_idat_crc32(payload_len: usize) -> Bv {
+fn png_idat_crc32_at(type_base: usize, payload_len: usize) -> Bv {
     const POLY: u32 = 0xedb8_8320;
     let mut crc = Bv::const32(0xffff_ffff);
-    for index in 4..8 + payload_len {
+    for index in type_base..type_base + 4 + payload_len {
         let byte = zlib_input32(index);
         crc = Bv::xor32(&crc, &byte).expect("png idat crc inputs have width 32");
         for _ in 0..8 {
@@ -1696,6 +1696,10 @@ fn png_idat_crc32(payload_len: usize) -> Bv {
         }
     }
     Bv::xor32(&crc, &Bv::const32(0xffff_ffff)).expect("png idat crc inversion has width 32")
+}
+
+fn png_idat_crc32(payload_len: usize) -> Bv {
+    png_idat_crc32_at(4, payload_len)
 }
 
 /// Canonical output expressions for one bounded single-IDAT chunk envelope.
@@ -2019,6 +2023,154 @@ pub fn png_zlib_output(payload_len: usize, index: usize) -> Bv {
     assert!(index < 17, "png zlib output index outside bytes 0..16");
     static OUTPUTS: OnceLock<Vec<Vec<Bv>>> = OnceLock::new();
     OUTPUTS.get_or_init(png_zlib_outputs)[payload_len][index].clone()
+}
+
+/// Canonical output expressions for a single stored-block zlib stream split
+/// across exactly two IDAT chunks. The first chunk carries stream bytes 0..7
+/// (the fixed zlib/stored header plus uncompressed payload byte zero), and the
+/// second carries stream bytes 8..10+n: payload bytes 1..n-1 followed by the
+/// four Adler bytes. Requiring `payload_len` in 1..=16 makes that split point
+/// an actual payload boundary crossing for every covered length. The total
+/// input length is `35+payload_len`, in 36..=51.
+fn png_zlib_split_outputs() -> Vec<Vec<Bv>> {
+    let mut rows = vec![Vec::new()];
+    for payload_len in 1..=16usize {
+        let second_len = 3 + payload_len;
+        let first_crc = png_idat_crc32_at(4, 8);
+        let second_crc = png_idat_crc32_at(24, second_len);
+        let scalar = |value: usize| Bv::const32(value as u32);
+        let mut valid = Bv::const32(1);
+        for (index, expected) in [
+            (0usize, 0usize),
+            (1, 0),
+            (2, 0),
+            (3, 8),
+            (4, 0x49),
+            (5, 0x44),
+            (6, 0x41),
+            (7, 0x54),
+        ] {
+            valid = zlib_fold_eq(&valid, index, &scalar(expected));
+        }
+        let extracted = |crc: &Bv, shift: u32| {
+            crc.shr32(shift)
+                .expect("png zlib split crc extraction has width 32")
+                .trunc8()
+                .expect("png zlib split crc byte has width 32")
+                .zext32()
+                .expect("png zlib split crc extracted byte has width 8")
+        };
+        for (offset, shift) in [(0, 24), (1, 16), (2, 8), (3, 0)] {
+            valid = zlib_fold_eq(&valid, 16 + offset, &extracted(&first_crc, shift));
+        }
+        for (index, expected) in [
+            (20usize, 0usize),
+            (21, 0),
+            (22, 0),
+            (23, second_len),
+            (24, 0x49),
+            (25, 0x44),
+            (26, 0x41),
+            (27, 0x54),
+        ] {
+            valid = zlib_fold_eq(&valid, index, &scalar(expected));
+        }
+        for (offset, shift) in [(0, 24), (1, 16), (2, 8), (3, 0)] {
+            valid = zlib_fold_eq(
+                &valid,
+                31 + payload_len + offset,
+                &extracted(&second_crc, shift),
+            );
+        }
+
+        let mut a = Bv::const32(1);
+        let mut b = Bv::const32(0);
+        for input_index in std::iter::once(15).chain((1..payload_len).map(|index| 27 + index)) {
+            let byte = zlib_input32(input_index);
+            a = Bv::add32(&a, &byte).expect("png zlib split Adler a operands have width 32");
+            b = Bv::add32(&b, &a).expect("png zlib split Adler b operands have width 32");
+        }
+        for (index, expected) in [
+            (8usize, 0x78usize),
+            (9, 0x01),
+            (10, 0x01),
+            (11, payload_len),
+            (12, 0x00),
+            (13, 0xff - payload_len),
+            (14, 0xff),
+        ] {
+            valid = zlib_fold_eq(&valid, index, &scalar(expected));
+        }
+        let low = |value: &Bv| {
+            value
+                .trunc8()
+                .expect("png zlib split Adler value has width 32")
+                .zext32()
+                .expect("truncated png zlib split Adler byte has width 8")
+        };
+        let high = |value: &Bv| {
+            value
+                .shr32(8)
+                .expect("png zlib split Adler value has width 32")
+                .trunc8()
+                .expect("shifted png zlib split Adler value has width 32")
+                .zext32()
+                .expect("truncated png zlib split Adler high byte has width 8")
+        };
+        for (offset, expected) in [high(&b), low(&b), high(&a), low(&a)]
+            .into_iter()
+            .enumerate()
+        {
+            valid = zlib_fold_eq(&valid, 27 + payload_len + offset, &expected);
+        }
+
+        let mut row = Vec::with_capacity(17);
+        for index in 0..16 {
+            let payload_index = if index == 0 {
+                Some(15)
+            } else if index < payload_len {
+                Some(27 + index)
+            } else {
+                None
+            };
+            if let Some(input_index) = payload_index {
+                let byte = zlib_input32(input_index);
+                row.push(
+                    Bv::select32(&valid, &byte, &Bv::const32(0))
+                        .expect("png zlib split payload select operands have width 32")
+                        .trunc8()
+                        .expect("png zlib split payload select has width 32"),
+                );
+            } else {
+                row.push(Bv::const8(0));
+            }
+        }
+        row.push(
+            valid
+                .trunc8()
+                .expect("png zlib split validity flag has width 32"),
+        );
+        rows.push(row);
+    }
+    rows
+}
+
+/// Canonical nonlinear expression for output byte `index` of the bounded
+/// two-IDAT-chunk split-zlib composition. Indexes 0..15 are conditional
+/// decompressed payload-or-zero, index 16 is the zero/one conjunction of both
+/// chunk envelopes and zlib validity, and indexes 17..64 remain physical
+/// output preservation atoms.
+pub fn png_zlib_split_output(payload_len: usize, index: usize) -> Bv {
+    assert!(
+        (1..=16).contains(&payload_len),
+        "png zlib split payload length outside 1..=16"
+    );
+    assert!(
+        index < 17,
+        "png zlib split output index outside bytes 0..16"
+    );
+    static OUTPUTS: OnceLock<Vec<Vec<Bv>>> = OnceLock::new();
+    OUTPUTS.get_or_init(png_zlib_split_outputs)[payload_len][index].clone()
 }
 
 /// Structural GF(2) obligation for the PNG/IEEE reflected CRC32 of the first
@@ -2574,6 +2726,61 @@ mod tests {
         source
     }
 
+    fn png_zlib_split_source(
+        payload_len: usize,
+        payload: &[u8],
+        corrupt: Option<usize>,
+    ) -> Vec<u8> {
+        assert!((1..=16).contains(&payload_len));
+        assert_eq!(payload.len(), payload_len);
+        let crc32 = |bytes: &[u8]| {
+            let mut crc = 0xffff_ffffu32;
+            for byte in bytes {
+                crc ^= u32::from(*byte);
+                for _ in 0..8 {
+                    crc = (crc >> 1) ^ (0xedb8_8320 & 0u32.wrapping_sub(crc & 1));
+                }
+            }
+            crc ^ 0xffff_ffff
+        };
+        let mut stream = vec![
+            0x78,
+            0x01,
+            0x01,
+            payload_len as u8,
+            0,
+            0xff - payload_len as u8,
+            0xff,
+        ];
+        stream.extend_from_slice(payload);
+        let (mut a, mut b) = (1usize, 0usize);
+        for byte in payload {
+            a += usize::from(*byte);
+            b += a;
+        }
+        stream.extend_from_slice(&[(b >> 8) as u8, b as u8, (a >> 8) as u8, a as u8]);
+        assert_eq!(stream.len(), 11 + payload_len);
+
+        let total_len = 35 + payload_len;
+        let second_len = 3 + payload_len;
+        let mut source = vec![0; CAP];
+        source[..4].copy_from_slice(&[0, 0, 0, 8]);
+        source[4..8].copy_from_slice(b"IDAT");
+        source[8..16].copy_from_slice(&stream[..8]);
+        let first_crc = crc32(&source[4..16]);
+        source[16..20].copy_from_slice(&first_crc.to_be_bytes());
+        source[20..24].copy_from_slice(&[0, 0, 0, second_len as u8]);
+        source[24..28].copy_from_slice(b"IDAT");
+        source[28..28 + second_len].copy_from_slice(&stream[8..]);
+        let second_crc = crc32(&source[24..31 + payload_len]);
+        source[31 + payload_len..35 + payload_len].copy_from_slice(&second_crc.to_be_bytes());
+        assert_eq!(total_len, 35 + payload_len);
+        if let Some(index) = corrupt {
+            source[index] ^= 1;
+        }
+        source
+    }
+
     #[test]
     fn png_zlib2_bitvectors_evaluate_block_boundary_payload() {
         let empty = vec![0; CAP];
@@ -2614,6 +2821,47 @@ mod tests {
             }
         }
         assert!(png_zlib2_output(8, 16).node_count() < 2048);
+    }
+
+    #[test]
+    fn png_zlib_split_bitvectors_evaluate_chunk_boundary_payload() {
+        let empty = vec![0; CAP];
+        for payload_len in [1usize, 2, 16] {
+            let payload = (0..payload_len)
+                .map(|index| (index * 41 + 17) as u8)
+                .collect::<Vec<_>>();
+            let source = png_zlib_split_source(payload_len, &payload, None);
+            for index in 0..17 {
+                let expression = png_zlib_split_output(payload_len, index);
+                let encoded = serde_json::to_vec(&expression).unwrap();
+                assert_eq!(serde_json::from_slice::<Bv>(&encoded).unwrap(), expression);
+                let expected = if index < payload_len {
+                    payload[index]
+                } else if index < 16 {
+                    0
+                } else {
+                    1
+                };
+                assert_eq!(
+                    expression.eval(&source, &empty, &empty),
+                    Some(u64::from(expected)),
+                    "payload_len {payload_len}, output {index}"
+                );
+            }
+            for corrupt in [4, 10, 15, 16, 20, 24, 27 + payload_len, 31 + payload_len] {
+                let invalid = png_zlib_split_source(payload_len, &payload, Some(corrupt));
+                assert_eq!(
+                    png_zlib_split_output(payload_len, 16).eval(&invalid, &empty, &empty),
+                    Some(0),
+                    "corrupt index {corrupt}"
+                );
+                assert_eq!(
+                    png_zlib_split_output(payload_len, 0).eval(&invalid, &empty, &empty),
+                    Some(0)
+                );
+            }
+        }
+        assert!(png_zlib_split_output(16, 16).node_count() < 2048);
     }
 
     #[test]
