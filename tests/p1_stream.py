@@ -329,16 +329,14 @@ def negatives(tool, prover, work, source, p1_release, policy_path, simd):
     document = json.loads(native_proof.read_bytes())
     native_counts = stream_rule_counts(document)
     if simd:
-        # The SSE2 control-flow shape is intentionally outside the scalar
-        # native witness slice: every vector stream transition and rank fact
-        # remains an explicit assumption rather than silently becoming a
-        # checked scalar proof.
+        # SSE2 terminal transitions, span-1/span-16 backedges and the mixed
+        # rank inventory are all machine-checked in evidence v18.
         assert native_counts == {
             "total": 1039,
             "checked_wasm_transition": 0,
-            "checked_native_transition": 0,
-            "checked_stream_rank": 0,
-            "assumed_transition": 1039,
+            "checked_native_transition": 1038,
+            "checked_stream_rank": 1,
+            "assumed_transition": 0,
         }, native_counts
     else:
         assert native_counts == {
@@ -348,13 +346,13 @@ def negatives(tool, prover, work, source, p1_release, policy_path, simd):
             "checked_stream_rank": 1,
             "assumed_transition": 0,
         }, native_counts
-        bad_native_proof = work / "N06-native-transition.proof.json"
-        step = next(v for v in document["obligations"] if v["rule"]["rule"] == "checked_native_transition")
-        step["rule"]["case"] = 100
-        frozen(bad_native_proof, document)
-        result = cli(tool, "audit", native_file, native_layout, policy_path, bad_native_proof, code=1)
-        assert "invalid proof step" in result["diagnostic"]["message"]
-        results["N06-native-transition-substituted"] = result["diagnostic"]
+    bad_native_proof = work / "N06-native-transition.proof.json"
+    step = next(v for v in document["obligations"] if v["rule"]["rule"] == "checked_native_transition")
+    step["rule"]["case"] = 100
+    frozen(bad_native_proof, document)
+    result = cli(tool, "audit", native_file, native_layout, policy_path, bad_native_proof, code=1)
+    assert "invalid proof step" in result["diagnostic"]["message"]
+    results["N06-native-transition-substituted"] = result["diagnostic"]
 
     if p1_release:
         trace_path = sidecar(file, ".engine.trace.json")

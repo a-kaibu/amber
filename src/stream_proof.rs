@@ -184,6 +184,15 @@ pub enum Term {
         input_index: Var,
         previous_index: Var,
     },
+    /// Lane-indexed wrapping byte addition
+    /// `(input[input_index + lane] + previous[previous_index + lane]) mod 256`.
+    /// SSE2 `paddb` is sixteen independent modulo-256 lanes; this term makes
+    /// the lane index explicit instead of treating the vector as one wide integer.
+    ByteSumLane {
+        input_index: Var,
+        previous_index: Var,
+        lane: u8,
+    },
 }
 use Address::{Input, Output, Workspace};
 use Term::{N, Plus, Ptr, V};
@@ -466,7 +475,7 @@ pub struct WasmTransitionHint {
     pub witness: usize,
 }
 
-/// General-purpose registers tracked by the scalar native stream checker.
+/// General-purpose registers tracked by the native stream checker.
 /// `rsp` is not a value register here: stack shape is represented separately
 /// in entry-`rsp`-relative frame facts. The declaration order is the canonical
 /// evidence ordering for register-write lists.
@@ -654,7 +663,7 @@ pub struct NativeStepWitness<T> {
     pub memory: Option<NativeMemoryWitness<T>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub frame: Option<NativeFrameWitness<T>>,
-    /// Exact nested composition evidence present only on the scalar native
+    /// Exact nested composition evidence present only on the native
     /// up_commit call step. It is checked against the decoded callee artifacts;
     /// it is never a prover-supplied substitute for replaying them.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -681,7 +690,7 @@ pub struct NativeFrameShapeWitness<T> {
     pub slots: Vec<NativeFrameSlotWitness<T>>,
 }
 
-/// One byte write in the data memory footprint of the exact scalar
+/// One byte write in the data memory footprint of the exact scalar or vector
 /// `up_commit` composition. `role` identifies which nested callee performed
 /// the write; `address` and `value` are stream terms rather than witness-only
 /// numeric locations, so the output/input/workspace substitution is explicit.
@@ -703,7 +712,7 @@ pub struct NativeNestedCallWitness {
     pub role: Role,
 }
 
-/// Stack facts of the exact scalar `up_commit` execution. `caller_sp` is the
+/// Stack facts of the exact scalar or vector `up_commit` execution. `caller_sp` is the
 /// up_step frame pointer relative to the up_step entry at the outer call.
 /// Private bytes are measured below the `up_commit` entry stack pointer and
 /// exclude the return address at that entry. A complete composition always
@@ -717,7 +726,7 @@ pub struct NativeCommitStackWitness {
 }
 
 /// Narrow machine-checked composition certificate for the exact length-1
-/// scalar native `up_commit`/`up_span`/`copy` chain. Presence of this value
+/// scalar native or length-1/16 SSE2 vector `up_commit`/`up_span`/`copy` chain. Presence of this value
 /// means the independent checker replayed the nested chain and found exactly
 /// the ordered writes and nested calls enumerated here, with a balanced
 /// private stack and no instruction capable of writing a callee-saved register.
@@ -731,7 +740,7 @@ pub struct NativeCommitCompositionWitness<T> {
     pub callee_saved: Vec<NativeRegisterValueWitness<T>>,
 }
 
-/// Terminal observation for a scalar native stream path. Artifact locations
+/// Terminal observation for a native stream path. Artifact locations
 /// are validator output. A return includes the checked packed result, the
 /// exact empty frame, and every callee-saved register value. A loop-header
 /// stop includes the canonical induction registers and frame established by
@@ -762,8 +771,8 @@ pub struct NativeWriteWitness<T> {
     pub value: T,
 }
 
-/// Context-free sparse path certificate for one machine-checked scalar x86-64
-/// native stream transition. Obligation context `(role, lemma, case)` is
+/// Context-free sparse path certificate for one machine-checked scalar or SSE2
+/// vector x86-64 native stream transition. Obligation context `(role, lemma, case)` is
 /// supplied externally by evidence validation. Validation decodes the artifact
 /// independently, reexecutes each admitted instruction, reconstructs symbolic
 /// machine/frame/memory state, and rejects any disagreement in control flow,
@@ -778,7 +787,7 @@ pub struct NativeTransitionWitness<T> {
     pub writes: Vec<NativeWriteWitness<T>>,
 }
 
-/// Artifact-validated facts obtained by replaying a scalar native transition
+/// Artifact-validated facts obtained by replaying a native transition
 /// witness. As with Wasm, these are checker outputs rather than wire fields.
 #[derive(Debug, Copy, Clone, Eq, PartialEq)]
 pub struct ValidatedNativeTransition {
@@ -1668,7 +1677,7 @@ pub enum LegacyTransitionReason {
 #[derive(Debug, Copy, Clone, Eq, PartialEq)]
 pub enum TransitionEvidenceKind {
     CheckedWasmScalarTerminal,
-    CheckedNativeScalarTransition,
+    CheckedNativeTransition,
     CheckedStreamRank,
     Assumed(LegacyTransitionReason),
 }
@@ -3179,7 +3188,13 @@ fn native_compare_witness(
 ) -> NativeFlagsWitness<Term> {
     let equality = case.equal(left, right).ok();
     let above = case.above(left, right).ok();
-    let below = case.above(right, left).ok();
+    // x86 CF after cmp(left, right) is the unsigned relation left < right.
+    // The vector remaining-length comparisons have a direct case-bit rule;
+    // older scalar comparisons keep the prior derived above/equality facts.
+    let below = case
+        .below(left, right)
+        .ok()
+        .or_else(|| case.above(right, left).ok());
     let zf = match equality {
         Some(zero) => native_flag_fact(zero),
         None if above == Some(true) || below == Some(true) => NativeFlagFact::False,
@@ -3419,6 +3434,17 @@ fn scalar_commit_sum() -> Term {
         input_index: Processed,
         previous_index: Col,
     }
+}
+
+fn vector_commit_sum(lane: usize) -> Answer<Term> {
+    if lane == 0 {
+        return Ok(scalar_commit_sum());
+    }
+    Ok(Term::ByteSumLane {
+        input_index: Processed,
+        previous_index: Col,
+        lane: u8::try_from(lane).map_err(|_| "SSE2 lane index does not fit in evidence")?,
+    })
 }
 
 #[derive(Debug, Copy, Clone, Eq, PartialEq)]
@@ -3824,6 +3850,550 @@ fn check_native_commit_composition(
     })
 }
 
+#[derive(Debug, Copy, Clone, Eq, PartialEq)]
+enum VectorCommitByte {
+    Input(usize),
+    Previous(usize),
+    Restored(usize),
+}
+
+#[derive(Debug, Copy, Clone, Eq, PartialEq)]
+enum VectorCommitValue {
+    Unset,
+    Term(Term),
+    Byte(VectorCommitByte),
+}
+
+#[derive(Debug, Copy, Clone, Eq, PartialEq)]
+enum VectorCommitStackEntry {
+    CallerReturn,
+    Return { role: Role, pc: usize },
+    Value(VectorCommitValue),
+}
+
+/// Exact inline executor for the span-1/span-16 SSE2 `up_commit` chain. It is
+/// deliberately separate from the scalar composition checker: vector spans are
+/// never justified by reusing scalar evidence. `movdqu` accesses are byte-wise
+/// and carry no alignment side condition, while `paddb` is lane-wise modulo-256
+/// addition rather than a 128-bit integer addition.
+struct NativeVectorCommitMachine<'a> {
+    entries: NativeCommitEntries<'a>,
+    role: Role,
+    pc: usize,
+    regs: [VectorCommitValue; 9],
+    zero: Option<bool>,
+    below: Option<bool>,
+    vectors: [Option<[VectorCommitByte; native::VECTOR_BYTES as usize]>; 2],
+    sp_mod16: u8,
+    stack: Vec<VectorCommitStackEntry>,
+    calls: Vec<NativeNestedCall>,
+    writes: Vec<(Role, Term, VectorCommitByte)>,
+    max_private_bytes: usize,
+    finished: bool,
+    span: usize,
+}
+
+impl<'a> NativeVectorCommitMachine<'a> {
+    fn new(entries: NativeCommitEntries<'a>, args: &[Term; 4]) -> Answer<Self> {
+        let span =
+            match args[3] {
+                N(1) => 1usize,
+                N(n) if n == LANES => LANES as usize,
+                _ => return Err(
+                    "vector up_commit composition length is outside the admitted span inventory"
+                        .into(),
+                ),
+            };
+        let (output, input, previous) = scalar_commit_addresses();
+        require(
+            args == &[output, input, previous, N(span as u64)],
+            "vector up_commit composition does not start with the exact stream span arguments",
+        )?;
+        require(
+            entries
+                .up_span
+                .values()
+                .any(|(op, _)| *op == native::Op::VectorStore),
+            "vector up_commit composition lacks an executable SSE2 vector store",
+        )?;
+        let entry = entries
+            .up_commit
+            .first_key_value()
+            .map(|(&offset, _)| offset)
+            .ok_or("decoded up_commit entry is empty")?;
+        let mut regs = [VectorCommitValue::Unset; 9];
+        regs[native::Reg::D as usize] = VectorCommitValue::Term(output);
+        regs[native::Reg::S as usize] = VectorCommitValue::Term(input);
+        regs[native::Reg::N as usize] = VectorCommitValue::Term(previous);
+        regs[native::Reg::C as usize] = VectorCommitValue::Term(N(span as u64));
+        Ok(Self {
+            entries,
+            role: Role::UpCommit,
+            pc: entry,
+            regs,
+            zero: None,
+            below: None,
+            vectors: [None, None],
+            sp_mod16: 8,
+            stack: vec![VectorCommitStackEntry::CallerReturn],
+            calls: Vec::new(),
+            writes: Vec::new(),
+            max_private_bytes: 0,
+            finished: false,
+            span,
+        })
+    }
+
+    fn code(&self) -> &'a native::Code {
+        match self.role {
+            Role::UpCommit => self.entries.up_commit,
+            Role::UpSpan => self.entries.up_span,
+            Role::Copy => self.entries.copy,
+            _ => unreachable!("nested vector commit role"),
+        }
+    }
+
+    fn term(&self, register: native::Reg) -> Answer<Term> {
+        match self.regs[register as usize] {
+            VectorCommitValue::Term(term) => Ok(term),
+            _ => Err("vector commit composition uses a non-address value as a pointer".into()),
+        }
+    }
+
+    fn concrete(&self, register: native::Reg) -> Answer<u64> {
+        match self.regs[register as usize] {
+            VectorCommitValue::Term(N(value)) => Ok(value),
+            _ => Err("vector commit length register is not concrete".into()),
+        }
+    }
+
+    fn note_stack(&mut self) -> Answer<()> {
+        let bytes = (self.stack.len().saturating_sub(1)) * 8;
+        require(
+            bytes <= 72,
+            "vector up_commit composition exceeds its private stack footprint",
+        )?;
+        self.max_private_bytes = self.max_private_bytes.max(bytes);
+        Ok(())
+    }
+
+    fn lane_address(base: Term, lane: usize) -> Answer<Term> {
+        add(base, N(lane as u64), 64)
+    }
+
+    fn read_data(&self, address: Term) -> Answer<VectorCommitByte> {
+        let (_, input, previous) = scalar_commit_addresses();
+        if let Some((_, _, value)) = self.writes.iter().rev().find(|(_, at, _)| *at == address) {
+            return Ok(*value);
+        }
+        for lane in 0..self.span {
+            if address == Self::lane_address(input, lane)? {
+                return Ok(VectorCommitByte::Input(lane));
+            }
+            if address == Self::lane_address(previous, lane)? {
+                return Ok(VectorCommitByte::Previous(lane));
+            }
+        }
+        Err(
+            "vector up_commit composition reads outside the exact initialized byte footprint"
+                .into(),
+        )
+    }
+
+    fn write_data(&mut self, address: Term, value: VectorCommitByte) -> Answer<()> {
+        let (output, _, previous) = scalar_commit_addresses();
+        let base = match self.role {
+            Role::UpSpan => output,
+            Role::Copy => previous,
+            _ => return Err("data byte store outside the nested vector callees".into()),
+        };
+        let mut lane = None;
+        for candidate in 0..self.span {
+            if address == Self::lane_address(base, candidate)? {
+                lane = Some(candidate);
+                break;
+            }
+        }
+        let lane = lane.ok_or(
+            "vector up_commit composition writes outside the exact output/previous-byte footprint",
+        )?;
+        require(
+            value == VectorCommitByte::Restored(lane),
+            "vector up_commit composition byte write is not the exact lane-wise input-plus-previous sum",
+        )?;
+        require(
+            !self
+                .writes
+                .iter()
+                .any(|(role, at, _)| *role == self.role && *at == address),
+            "nested vector callee writes the same data byte twice",
+        )?;
+        self.writes.push((self.role, address, value));
+        Ok(())
+    }
+
+    fn advance_pointer(&mut self, register: native::Reg, amount: u64) -> Answer<()> {
+        let index = register as usize;
+        match self.regs[index] {
+            VectorCommitValue::Term(term) => {
+                self.regs[index] = VectorCommitValue::Term(add(term, N(amount), 64)?);
+                Ok(())
+            }
+            _ => Err("vector commit pointer increment does not use an address".into()),
+        }
+    }
+
+    fn step(&mut self, at: usize, op: &native::Op, next: usize) -> Answer<()> {
+        use native::Op::*;
+        let mut advance = true;
+        match op {
+            Test(register) => {
+                self.zero = Some(self.concrete(*register)? == 0);
+                self.below = None;
+            }
+            Jump(on_zero, target) => {
+                require(
+                    self.code().contains_key(target),
+                    "vector commit composition branch target is outside its decoded entry",
+                )?;
+                let zero = self
+                    .zero
+                    .ok_or("vector commit composition branch uses unspecified flags")?;
+                if zero == *on_zero {
+                    self.pc = *target;
+                    advance = false;
+                }
+            }
+            VectorCompare => {
+                let value = self.concrete(native::Reg::C)?;
+                self.below = Some(value < LANES);
+                self.zero = Some(value == LANES);
+            }
+            VectorJump { below, to } => {
+                require(
+                    self.code().contains_key(to),
+                    "vector commit composition vector branch target is outside its decoded entry",
+                )?;
+                let taken = if *below {
+                    self.below
+                        .ok_or("vector commit composition vector branch uses unspecified CF")?
+                } else {
+                    true
+                };
+                if taken {
+                    self.pc = *to;
+                    advance = false;
+                }
+            }
+            VectorLoad { bank, base } => {
+                let base = self.term(*base)?;
+                let mut lanes = [VectorCommitByte::Input(usize::MAX); LANES as usize];
+                for (lane, slot) in lanes.iter_mut().enumerate() {
+                    // movdqu is unaligned: the only address fact is the exact
+                    // byte displacement, with no divisibility or alignment check.
+                    *slot = self.read_data(Self::lane_address(base, lane)?)?;
+                }
+                self.vectors[*bank] = Some(lanes);
+            }
+            VectorAdd { subtract } => {
+                require(
+                    !*subtract,
+                    "vector subtraction is outside the additive stream composition",
+                )?;
+                let mut lanes = self.vectors[0].ok_or("vector commit uses uninitialized XMM0")?;
+                let rhs = self.vectors[1].ok_or("vector commit uses uninitialized XMM1")?;
+                for (lane, (left, right)) in lanes.iter_mut().zip(rhs).enumerate() {
+                    let (
+                        VectorCommitByte::Input(input_lane),
+                        VectorCommitByte::Previous(previous_lane),
+                    ) = (*left, right)
+                    else {
+                        return Err(
+                            "paddb lanes do not contain the exact independent input and previous bytes"
+                                .into(),
+                        );
+                    };
+                    require(
+                        input_lane == previous_lane,
+                        "paddb crosses independent byte lanes",
+                    )?;
+                    *left = VectorCommitByte::Restored(input_lane);
+                    let _ = lane;
+                }
+                self.vectors[0] = Some(lanes);
+            }
+            VectorStore => {
+                let lanes = self.vectors[0].ok_or("vector commit stores uninitialized XMM0")?;
+                let base = self.term(native::Reg::D)?;
+                for (lane, value) in lanes.into_iter().enumerate() {
+                    self.write_data(Self::lane_address(base, lane)?, value)?;
+                }
+            }
+            VectorAdvance(register) => {
+                if *register == native::Reg::C {
+                    let index = native::Reg::C as usize;
+                    let value = self
+                        .concrete(native::Reg::C)?
+                        .checked_sub(LANES)
+                        .ok_or("vector length underflows its 16-byte block")?;
+                    self.regs[index] = VectorCommitValue::Term(N(value));
+                    self.zero = Some(value == 0);
+                } else {
+                    self.advance_pointer(*register, LANES)?;
+                    self.zero = None;
+                }
+                self.below = None;
+            }
+            Load => {
+                let address = self.term(native::Reg::S)?;
+                self.regs[native::Reg::A as usize] =
+                    VectorCommitValue::Byte(self.read_data(address)?);
+            }
+            AddByte => {
+                require(
+                    self.role == Role::UpSpan,
+                    "byte addition occurs outside the vector up_span callee",
+                )?;
+                let left = self.regs[native::Reg::A as usize];
+                let right = self.read_data(self.term(native::Reg::N)?)?;
+                let (
+                    VectorCommitValue::Byte(VectorCommitByte::Input(input_lane)),
+                    VectorCommitByte::Previous(previous_lane),
+                ) = (left, right)
+                else {
+                    return Err(
+                        "up_span byte addition does not combine exact input and previous bytes"
+                            .into(),
+                    );
+                };
+                require(
+                    input_lane == previous_lane,
+                    "scalar byte addition crosses independent stream lanes",
+                )?;
+                self.regs[native::Reg::A as usize] =
+                    VectorCommitValue::Byte(VectorCommitByte::Restored(input_lane));
+                self.zero = None;
+                self.below = None;
+            }
+            Store => {
+                let address = self.term(native::Reg::D)?;
+                let VectorCommitValue::Byte(value) = self.regs[native::Reg::A as usize] else {
+                    return Err("vector commit byte store does not contain a byte value".into());
+                };
+                self.write_data(address, value)?;
+            }
+            Inc(register) => {
+                self.advance_pointer(*register, 1)?;
+                self.zero = None;
+                self.below = None;
+            }
+            Dec(register) => {
+                let index = *register as usize;
+                let value = self
+                    .concrete(*register)?
+                    .checked_sub(1)
+                    .ok_or("vector commit length decrement underflows")?;
+                self.regs[index] = VectorCommitValue::Term(N(value));
+                self.zero = Some(value == 0);
+                self.below = None;
+            }
+            Push(register) => {
+                require(
+                    self.role == Role::UpCommit,
+                    "stack push outside the exact up_commit frame",
+                )?;
+                self.stack
+                    .push(VectorCommitStackEntry::Value(self.regs[*register as usize]));
+                self.sp_mod16 = (self.sp_mod16 + 8) % 16;
+                self.note_stack()?;
+            }
+            Pop(register) => {
+                require(
+                    self.role == Role::UpCommit,
+                    "stack pop outside the exact up_commit frame",
+                )?;
+                let Some(VectorCommitStackEntry::Value(value)) = self.stack.pop() else {
+                    return Err("up_commit pop reaches a return address or an empty frame".into());
+                };
+                self.regs[*register as usize] = value;
+                self.sp_mod16 = (self.sp_mod16 + 8) % 16;
+            }
+            Call(target) => {
+                require(
+                    self.role == Role::UpCommit,
+                    "nested vector callee itself performs a call",
+                )?;
+                require(
+                    self.sp_mod16 == 0,
+                    "nested up_commit call does not have a 16-byte aligned stack",
+                )?;
+                let callee = match self.calls.len() {
+                    0 => Role::UpSpan,
+                    1 => Role::Copy,
+                    _ => return Err("up_commit composition contains a third nested call".into()),
+                };
+                let entry_code = match callee {
+                    Role::UpSpan => self.entries.up_span,
+                    Role::Copy => self.entries.copy,
+                    _ => unreachable!("nested vector commit callee"),
+                };
+                let entry = entry_code
+                    .first_key_value()
+                    .map(|(&offset, _)| offset)
+                    .ok_or("nested vector callee entry is empty")?;
+                require(
+                    *target == entry,
+                    "up_commit nested call does not target the exact ordered callee entry",
+                )?;
+                self.stack.push(VectorCommitStackEntry::Return {
+                    role: self.role,
+                    pc: next,
+                });
+                self.sp_mod16 = (self.sp_mod16 + 8) % 16;
+                self.note_stack()?;
+                self.calls.push(NativeNestedCall {
+                    role: callee,
+                    call_offset: at,
+                    entry_offset: entry,
+                    return_offset: next,
+                });
+                self.role = callee;
+                self.pc = entry;
+                advance = false;
+            }
+            Ret => match self.stack.pop() {
+                Some(VectorCommitStackEntry::Return { role, pc }) if role == Role::UpCommit => {
+                    require(
+                        self.role != Role::UpCommit,
+                        "up_commit returns through a nested continuation",
+                    )?;
+                    require(
+                        self.sp_mod16 == 8,
+                        "nested vector callee returns with an unbalanced stack pointer",
+                    )?;
+                    self.sp_mod16 = (self.sp_mod16 + 8) % 16;
+                    self.role = role;
+                    self.pc = pc;
+                    advance = false;
+                }
+                Some(VectorCommitStackEntry::CallerReturn)
+                    if self.role == Role::UpCommit && self.stack.is_empty() =>
+                {
+                    require(
+                        self.sp_mod16 == 8,
+                        "up_commit returns with an unbalanced stack pointer",
+                    )?;
+                    self.sp_mod16 = (self.sp_mod16 + 8) % 16;
+                    self.finished = true;
+                    advance = false;
+                }
+                _ => {
+                    return Err(
+                        "up_commit composition returns through a modified or unbalanced stack"
+                            .into(),
+                    );
+                }
+            },
+            _ => {
+                return Err(
+                    "instruction outside the exact vector up_commit composition alphabet".into(),
+                );
+            }
+        }
+        if advance {
+            self.pc = next;
+        }
+        Ok(())
+    }
+
+    fn run(mut self) -> Answer<Self> {
+        for _ in 0..256 {
+            if self.finished {
+                break;
+            }
+            let at = self.pc;
+            let Some((op, next)) = self.code().get(&at) else {
+                return Err(
+                    "vector up_commit composition program counter leaves its decoded entry".into(),
+                );
+            };
+            self.step(at, op, *next)?;
+        }
+        require(
+            self.finished,
+            "vector up_commit composition does not reach its balanced return",
+        )?;
+        Ok(self)
+    }
+}
+
+fn check_vector_native_commit_composition(
+    entries: NativeCommitEntries<'_>,
+    args: &[Term; 4],
+    caller_sp: i32,
+    callee_saved: Vec<NativeRegisterValueWitness<Term>>,
+) -> Answer<NativeCommitCompositionWitness<Term>> {
+    require(
+        (8 + caller_sp) % 16 == 0,
+        "vector up_commit composition lacks SysV call alignment",
+    )?;
+    let machine = NativeVectorCommitMachine::new(entries, args)?.run()?;
+    let span = machine.span;
+    let (output, _, previous) = scalar_commit_addresses();
+    require(
+        machine.writes.len() == 2 * span,
+        "vector up_commit composition does not contain exactly two data byte writes per lane",
+    )?;
+    let mut writes = Vec::new();
+    for (index, (machine_role, address, value)) in machine.writes.iter().enumerate() {
+        let lane = index % span;
+        let (expected_role, base) = if index < span {
+            (Role::UpSpan, output)
+        } else {
+            (Role::Copy, previous)
+        };
+        let expected_address = NativeVectorCommitMachine::lane_address(base, lane)?;
+        require(
+            *machine_role == expected_role && *address == expected_address,
+            "vector up_commit composition data writes are out of order or outside the exact lane footprint",
+        )?;
+        require(
+            *value == VectorCommitByte::Restored(lane),
+            "vector up_commit composition data write does not contain the restored lane byte",
+        )?;
+        writes.push(NativeDataWriteWitness {
+            role: expected_role,
+            address: expected_address,
+            value: vector_commit_sum(lane)?,
+        });
+    }
+    require(
+        machine.calls.len() == 2
+            && machine.calls[0].role == Role::UpSpan
+            && machine.calls[1].role == Role::Copy,
+        "vector up_commit composition is not exactly up_span followed by copy",
+    )?;
+    require(
+        machine.max_private_bytes == 32,
+        "vector up_commit composition does not have the exact 32-byte private nested footprint",
+    )?;
+    Ok(NativeCommitCompositionWitness {
+        writes,
+        nested_calls: machine
+            .calls
+            .iter()
+            .map(|call| NativeNestedCallWitness { role: call.role })
+            .collect(),
+        stack: NativeCommitStackWitness {
+            caller_sp,
+            max_private_bytes: u8::try_from(machine.max_private_bytes)
+                .map_err(|_| "up_commit private footprint does not fit in evidence".to_string())?,
+            final_private_bytes: 0,
+        },
+        callee_saved,
+    })
+}
+
 #[derive(Debug, Clone)]
 struct NativeInstructionOutcome {
     next_offset: Option<usize>,
@@ -4051,6 +4621,91 @@ fn check_native_stream_instruction(
             let left = low32(r[RBX]);
             set_native_compare(state, outcome, case, left, value, 32);
         }
+        // SSE2 span selection in vector up_step. These are scalar x86
+        // instructions around the vector callee call; the SSE2 data operations
+        // themselves are replayed inside the nested composition checker.
+        "mov eax, r15d" => {
+            r[RAX] = low32(r[R15]);
+            record_native_register(outcome, RAX, 32, r[RAX]);
+        }
+        "sub eax, ebx" if matches!(r[RAX], V(InputLen | OutputLen)) && r[RBX] == V(Processed) => {
+            let V(var) = r[RAX] else { unreachable!() };
+            r[RAX] = Term::Remaining(var);
+            record_native_register(outcome, RAX, 32, r[RAX]);
+            invalidate_native_flags(state, outcome);
+        }
+        "cmp eax, 16" => {
+            let left = low32(r[RAX]);
+            set_native_compare(state, outcome, case, left, N(LANES), 32);
+        }
+        "mov eax, dword [rsp]" => {
+            let value = frame.get(0, 4)?;
+            outcome.frame = Some(NativeFrameWitness::Read {
+                sp_before: frame.sp,
+                sp_after: frame.sp,
+                position: frame.sp,
+                width: 4,
+                value,
+            });
+            r[RAX] = value;
+            record_native_register(outcome, RAX, 32, value);
+        }
+        "movzx eax, byte [r12 + 16]" => {
+            let (value, access) = read_memory(memory, r[R12], up::WIDTH, 1)?;
+            r[RAX] = value;
+            record_native_register(outcome, RAX, 32, value);
+            outcome.memory = Some(access);
+        }
+        "sub eax, edx" if r[RAX] == V(Width) && r[RDX] == V(Col) => {
+            r[RAX] = Term::Remaining(Width);
+            record_native_register(outcome, RAX, 32, r[RAX]);
+            invalidate_native_flags(state, outcome);
+        }
+        "mov rax, qword [r12]" => {
+            let (value, access) = read_memory(memory, r[R12], up::BUDGET, 8)?;
+            r[RAX] = value;
+            record_native_register(outcome, RAX, 64, value);
+            outcome.memory = Some(access);
+        }
+        "sub rax, qword [r12 + 8]"
+            if r[RAX] == V(Budget) && memory.read(case, r[R12], up::TOTAL, 8)? == V(Total) =>
+        {
+            let (_value, access) = read_memory(memory, r[R12], up::TOTAL, 8)?;
+            outcome.memory = Some(access);
+            r[RAX] = Term::Remaining(Budget);
+            record_native_register(outcome, RAX, 64, r[RAX]);
+            invalidate_native_flags(state, outcome);
+        }
+        "cmp rax, 16" => {
+            let left = r[RAX];
+            set_native_compare(state, outcome, case, left, N(LANES), 64);
+        }
+        "mov ecx, 16" => {
+            r[RCX] = N(LANES);
+            record_native_register(outcome, RCX, 32, r[RCX]);
+        }
+        "add qword [r12 + 8], 16" => {
+            let read = memory.read(case, r[R12], up::TOTAL, 8)?;
+            let write = add(read, N(LANES), 64)?;
+            memory.write(r[R12], up::TOTAL, 8, write)?;
+            invalidate_native_flags(state, outcome);
+            outcome.memory = Some(NativeMemoryWitness::ReadWrite {
+                displacement: up::TOTAL,
+                size: 8,
+                read,
+                write,
+            });
+        }
+        "add eax, 16" => {
+            r[RAX] = add(low32(r[RAX]), N(LANES), 32)?;
+            record_native_register(outcome, RAX, 32, r[RAX]);
+            invalidate_native_flags(state, outcome);
+        }
+        "add ebx, 16" => {
+            r[RBX] = add(low32(r[RBX]), N(LANES), 32)?;
+            record_native_register(outcome, RBX, 32, r[RBX]);
+            invalidate_native_flags(state, outcome);
+        }
         "lea rdi, [r14 + rbx]" => {
             r[RDI] = add(r[R14], r[RBX], 64)?;
             record_native_register(outcome, RDI, 64, r[RDI]);
@@ -4216,7 +4871,7 @@ fn check_native_stream_instruction(
                 });
             } else {
                 return Err(format!(
-                    "instruction is outside the scalar native witness slice: {op}"
+                    "instruction is outside the native stream witness slice: {op}"
                 ));
             }
         }
@@ -4320,8 +4975,8 @@ fn check_native_instruction(
         Stream(op) => check_native_stream_instruction(op, state, &mut outcome, case)?,
         Call(target) => {
             require(
-                case.role == Role::UpStep && case.loop_body && !case.vector,
-                "up_commit call outside the scalar native loop backedge",
+                case.role == Role::UpStep && case.loop_body,
+                "up_commit call outside the native stream loop backedge",
             )?;
             let entries = commit_entries
                 .ok_or("up_commit call lacks its independently decoded callee chain")?;
@@ -4360,25 +5015,29 @@ fn check_native_instruction(
                     value: state.regs[register],
                 })
                 .collect();
-            // Inline-expand the exact length-1 up_commit/up_span/copy chain
-            // from the independently decoded artifact. This is what makes the
-            // two data writes, nested ordering, bounded stack frame and
-            // callee-saved closure part of the transition relation. Volatile
-            // registers and flags remain unavailable after the call because
-            // the nested chain may use them arbitrarily within that proof.
-            outcome.callee = Some(check_native_commit_composition(
-                entries,
-                &args,
-                state.frame.sp,
-                callee_saved,
-            )?);
+            // Inline-expand the exact up_commit/up_span/copy chain from the
+            // independently decoded artifact. Scalar spans use the scalar
+            // checker; vector spans use the separate SSE2 lane-wise checker and
+            // never reuse scalar composition evidence. Volatile registers and
+            // flags remain unavailable after the call because the nested chain
+            // may use them arbitrarily within that proof.
+            outcome.callee = Some(if case.vector {
+                check_vector_native_commit_composition(
+                    entries,
+                    &args,
+                    state.frame.sp,
+                    callee_saved,
+                )?
+            } else {
+                check_native_commit_composition(entries, &args, state.frame.sp, callee_saved)?
+            });
             for register in VOLATILE {
                 state.regs[register] = Term::Unset;
             }
             invalidate_native_flags(state, &mut outcome);
         }
         _ => {
-            return Err("instruction outside the scalar native witness checker".into());
+            return Err("instruction outside the native stream witness checker".into());
         }
     }
     outcome.registers.sort_by_key(|write| write.register);
@@ -4504,7 +5163,7 @@ fn run_native_witnessed(
     })
 }
 
-/// Validate one explicit scalar native stream transition witness against
+/// Validate one explicit native stream transition witness against
 /// this independently decoded artifact. Witness fields are never
 /// authoritative: every transition and terminal fact must agree with the
 /// small-step checker output and with the fixed stream contract.
@@ -4669,20 +5328,16 @@ pub fn validate_native_transition(
     let (goal, entry) = structural_goal_entry(program, role, lemma, case_bits)?;
     require(
         machine_checked_native_goal(program, goal),
-        format!("{lemma:?} case {case_bits} is outside the machine-checked scalar native slice"),
+        format!("{lemma:?} case {case_bits} is outside the machine-checked native slice"),
     )?;
-    let GoalShape::Transition {
-        loop_body,
-        vector: false,
-    } = goal.shape
-    else {
-        return Err("native witness goal is not a scalar transition".into());
+    let GoalShape::Transition { loop_body, vector } = goal.shape else {
+        return Err("native witness goal is not a transition".into());
     };
     let case = Case {
         mask: case_bits,
         role,
         loop_body,
-        vector: false,
+        vector,
     };
     require(
         entry.header_pc.is_some() == (role == Role::UpStep),
@@ -4838,6 +5493,28 @@ pub fn validate_stream_rank(witness: &StreamRankWitness, expected_spans: &[u8]) 
     )
 }
 
+/// Validate the complete canonical rank-certificate inventory. Every
+/// structural backedge span must be covered by exactly one explicit uniform
+/// certificate in the inventory's own sorted order; in particular a mixed
+/// SSE2 stream cannot reuse only the scalar certificate or only the wide one.
+pub fn validate_stream_rank_inventory(
+    witnesses: &[StreamRankWitness],
+    expected_spans: &[u8],
+) -> Answer<()> {
+    require(
+        witnesses.len() == expected_spans.len(),
+        "stream rank certificate count differs from the structural span inventory",
+    )?;
+    for (witness, span) in witnesses.iter().zip(expected_spans.iter().copied()) {
+        require(
+            witness.span == span,
+            "stream rank certificates are not in canonical structural span order",
+        )?;
+        validate_stream_rank(witness, &[span])?;
+    }
+    Ok(())
+}
+
 fn diagnostic(role: Role, fault: Fault) -> Diagnostic {
     Diagnostic {
         status: if fault.exhausted {
@@ -4948,7 +5625,7 @@ fn machine_checked_wasm_goal(program: &Program, goal: StreamGoal) -> bool {
 
 fn machine_checked_native_goal(program: &Program, goal: StreamGoal) -> bool {
     matches!(program, Program::Native(_))
-        && matches!(goal.shape, GoalShape::Transition { vector: false, .. })
+        && matches!(goal.shape, GoalShape::Transition { .. })
         && matches!(
             goal.lemma,
             Lemma::Requirements
@@ -4979,11 +5656,10 @@ fn structural_goal_entry(
     Ok((goal, entry))
 }
 
-/// Classify a structurally existing stream fact for evidence v17. The
-/// machine-checked slices are scalar core-Wasm and scalar x86-64 native
-/// transitions, plus the target-independent arithmetic rank for the scalar
-/// span-1 stream inventory. All vector facts, including vector rank, remain
-/// explicitly assumed.
+/// Classify a structurally existing stream fact for evidence v18. The
+/// machine-checked slices are scalar core-Wasm transitions, scalar and SSE2
+/// x86-64 native transitions, and target-independent arithmetic rank
+/// certificates for the exact scalar `[1]` or mixed `[1,16]` span inventories.
 pub fn transition_evidence_kind(
     program: &Program,
     role: Role,
@@ -4992,12 +5668,9 @@ pub fn transition_evidence_kind(
 ) -> Answer<TransitionEvidenceKind> {
     let (goal, _) = structural_goal_entry(program, role, lemma, case)?;
     Ok(match goal.shape {
-        GoalShape::Rank if !vector_stream(program) => TransitionEvidenceKind::CheckedStreamRank,
-        GoalShape::Rank => TransitionEvidenceKind::Assumed(
-            LegacyTransitionReason::StepRankOutsideMachineCheckedSlice,
-        ),
+        GoalShape::Rank => TransitionEvidenceKind::CheckedStreamRank,
         GoalShape::Transition { .. } if machine_checked_native_goal(program, goal) => {
-            TransitionEvidenceKind::CheckedNativeScalarTransition
+            TransitionEvidenceKind::CheckedNativeTransition
         }
         GoalShape::Transition { .. } if machine_checked_wasm_goal(program, goal) => {
             TransitionEvidenceKind::CheckedWasmScalarTerminal
@@ -5617,6 +6290,19 @@ mod tests {
     }
 
     #[test]
+    fn vector_native_stream_derivation_collects_machine_checked_witnesses() {
+        let package =
+            crate::source::parse(include_str!("../examples/up-stream-sse2.amber")).unwrap();
+        let (bytes, spans, _) = crate::native::link(&package).unwrap();
+        let program = Program::Native(
+            crate::native::inspect(&bytes, &spans, crate::common::Stage::P2Stream).unwrap(),
+        );
+        let derived = program.derive(crate::common::FUEL).unwrap();
+        assert_eq!(derived.stream_witnesses.native.len(), 1038);
+        assert!(derived.stream_witnesses.wasm.is_empty());
+    }
+
+    #[test]
     fn vector_stream_goals_are_structural_and_pin_exact_case_bits() {
         // As above, the one backward branch is enough for static shape but is
         // not a valid stream proof path. The vector marker in up_span selects
@@ -5637,15 +6323,17 @@ mod tests {
             GoalShape::Rank | GoalShape::Transition { vector: true, .. }
         )));
         for goal in enumeration.goals() {
-            assert!(matches!(
-                transition_evidence_kind(
-                    &native_stream_program(true),
-                    goal.role(),
-                    goal.lemma(),
-                    goal.case()
-                ),
-                Ok(TransitionEvidenceKind::Assumed(_))
-            ));
+            let kind = transition_evidence_kind(
+                &native_stream_program(true),
+                goal.role(),
+                goal.lemma(),
+                goal.case(),
+            );
+            if goal.lemma() == Lemma::StepRank {
+                assert_eq!(kind, Ok(TransitionEvidenceKind::CheckedStreamRank));
+            } else {
+                assert_eq!(kind, Ok(TransitionEvidenceKind::CheckedNativeTransition));
+            }
         }
     }
 }

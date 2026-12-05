@@ -9,7 +9,7 @@ use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
 
 /// Version of the machine-checkable evidence representation. This is distinct
 /// from the outer proof-document schema, which also binds the artifact and model.
-pub const EVIDENCE_FORMAT: &str = "amber-machine-evidence-v17";
+pub const EVIDENCE_FORMAT: &str = "amber-machine-evidence-v18";
 /// Versioned external-prover request shape. Requests were unversioned inline
 /// obligation arrays before evidence v9. Schema v1 introduced the compact
 /// table encoding; schema v2 adds explicit WASI errno-case claims. Schema v3
@@ -19,8 +19,11 @@ pub const EVIDENCE_FORMAT: &str = "amber-machine-evidence-v17";
 /// Schema v6 keeps that wire shape but requires rank generation to use the
 /// structural scalar span inventory rather than the presence of Wasm hints.
 /// Schema v7 carries the explicit scalar native up_commit composition witness
-/// inline in otherwise unchanged untrusted native transition hints.
-pub const PROVER_REQUEST_SCHEMA: &str = "amber-machine-prover-request-v8";
+/// inline in otherwise unchanged untrusted native transition hints. Schema v9
+/// carries lane-indexed vector byte-sum terms; the corresponding evidence
+/// response carries mixed-span rank certificates for machine-checked SSE2
+/// stream transitions.
+pub const PROVER_REQUEST_SCHEMA: &str = "amber-machine-prover-request-v9";
 const CALLEE_WITNESS_DOMAIN: &[u8] = b"amber-callee-contract-v1\0";
 
 /// Compact commitment to the contiguous block of callee-contract obligations
@@ -75,7 +78,9 @@ pub enum Rule {
     },
     CheckedStreamRank {
         case: u16,
-        witness: crate::stream_proof::StreamRankWitness,
+        /// Canonical uniform-span certificates, one for each span in the
+        /// structural backedge inventory, in inventory order.
+        witness: Vec<crate::stream_proof::StreamRankWitness>,
     },
     AssumedTransition {
         lemma: crate::stream_proof::Lemma,
@@ -750,7 +755,7 @@ fn validate_native_stream_hints(
                     | crate::stream_proof::Lemma::StepExit
                     | crate::stream_proof::Lemma::StepBackedge
             ),
-            "only scalar native transition facts can use native path witnesses",
+            "only non-rank native transition facts can use native path witnesses",
         )?;
         references.push((index, hint.witness));
     }
@@ -1197,8 +1202,8 @@ fn stream_rank_inventory(obligations: &[Obligation]) -> Answer<StreamRankInvento
                 spans.insert(span);
                 if span == 1 {
                     scalar_backedges += 1;
-                    dependencies.push(obligation.id.clone());
                 }
+                dependencies.push(obligation.id.clone());
             }
             _ => {}
         }
@@ -1223,12 +1228,13 @@ fn stream_rank_inventory(obligations: &[Obligation]) -> Answer<StreamRankInvento
     })
 }
 
-/// The target-independent arithmetic rank is machine-checkable precisely for
-/// the uniform scalar span inventory. A mixed scalar/vector inventory remains
-/// outside the checked slice even though its span-1 dependencies are still
-/// named explicitly.
+/// The target-independent arithmetic rank is machine-checkable for the exact
+/// scalar uniform inventory and for the SSE2 mixed inventory. In the mixed
+/// case the certificate list must contain independent span-1 and span-16
+/// arithmetic certificates, and every scalar or vector backedge obligation is
+/// a structural dependency of the rank step.
 fn machine_checked_stream_rank_inventory(inventory: &StreamRankInventory) -> bool {
-    inventory.spans == [1]
+    inventory.spans == [1] || inventory.spans == [1, 16]
 }
 
 pub fn produce(obligations: &[Obligation]) -> Answer<Decision> {
@@ -1492,7 +1498,18 @@ pub fn produce_with_stream_hints(
                 {
                     Rule::CheckedStreamRank {
                         case: *case,
-                        witness: crate::stream_proof::scalar_stream_rank_certificate(),
+                        witness: rank_inventory
+                            .as_ref()
+                            .expect(
+                                "rank inventory is constructed whenever a rank obligation exists",
+                            )
+                            .spans
+                            .iter()
+                            .map(|span| {
+                                crate::stream_proof::stream_rank_certificate(*span)
+                                    .expect("rank inventory admits only span 1 and span 16")
+                            })
+                            .collect(),
                     }
                 } else if let Some(hint_index) = native_witness_hints.get(obligation.id.as_str()) {
                     let body = &stream_witnesses.tables.witnesses[*hint_index];
@@ -1729,9 +1746,10 @@ pub fn check_with_stream_tables(
                     let inventory = rank_inventory
                         .as_ref()
                         .expect("rank inventory is constructed whenever a rank obligation exists");
-                    crate::stream_proof::validate_stream_rank(witness, &inventory.spans).map_err(
-                        |reason| format!("invalid proof step for {}: {reason}", obligation.id),
-                    )?;
+                    crate::stream_proof::validate_stream_rank_inventory(witness, &inventory.spans)
+                        .map_err(|reason| {
+                            format!("invalid proof step for {}: {reason}", obligation.id)
+                        })?;
                     true
                 } else {
                     false
@@ -1749,7 +1767,7 @@ pub fn check_with_stream_tables(
                     && case == checked_case
                     && transition_kind
                         == Some(
-                            crate::stream_proof::TransitionEvidenceKind::CheckedNativeScalarTransition,
+                            crate::stream_proof::TransitionEvidenceKind::CheckedNativeTransition,
                         )
                 {
                     match stream_witnesses.get(*witness) {
@@ -1765,15 +1783,18 @@ pub fn check_with_stream_tables(
                             .map_err(|reason| {
                                 format!("invalid proof step for {}: {reason}", obligation.id)
                             })?;
-                            let callee_matches = if *lemma == crate::stream_proof::Lemma::StepBackedge {
-                                let dependency = format!("{}.callee", obligation.id);
-                                obligations
-                                    .iter()
-                                    .find(|item| item.id == dependency)
-                                    .is_some_and(|item| Some(item.offset) == validated.callee_offset)
-                            } else {
-                                validated.callee_offset.is_none()
-                            };
+                            let callee_matches =
+                                if *lemma == crate::stream_proof::Lemma::StepBackedge {
+                                    let dependency = format!("{}.callee", obligation.id);
+                                    obligations
+                                        .iter()
+                                        .find(|item| item.id == dependency)
+                                        .is_some_and(|item| {
+                                            Some(item.offset) == validated.callee_offset
+                                        })
+                                } else {
+                                    validated.callee_offset.is_none()
+                                };
                             validated.terminal_offset == obligation.offset && callee_matches
                         }
                         _ => false,
@@ -2124,9 +2145,9 @@ mod tests {
                     (410, (crate::native::Op::Jump(true, 400), 420)),
                 ]),
             ),
-            // Keeping this shell vector-shaped preserves a small explicitly
-            // assumed-transition fixture for callee-composition tests now
-            // that scalar native backedges themselves are machine-checked.
+            // Keeping this shell vector-shaped exercises the fail-closed boundary
+            // for hint-less generated transition assumptions in callee-composition
+            // tests now that vector native backedges are also machine-checked.
             (
                 Role::UpSpan,
                 crate::native::Code::from([(500, (crate::native::Op::VectorStore, 501))]),
@@ -2207,6 +2228,17 @@ mod tests {
         .unwrap();
         assert_eq!(request.schema, PROVER_REQUEST_SCHEMA);
         assert_eq!(request.native_stream_hints.len(), 78);
+        stream_evidence_fixture(program, &request)
+    }
+
+    fn vector_native_stream_program() -> Program {
+        let package =
+            crate::source::parse(include_str!("../examples/up-stream-sse2.amber")).unwrap();
+        let (bytes, spans, _) = crate::native::link(&package).unwrap();
+        Program::Native(crate::native::inspect(&bytes, &spans, Stage::P2Stream).unwrap())
+    }
+
+    fn stream_evidence_fixture(program: Program, request: &ProverRequest) -> StreamEvidenceFixture {
         let (obligations, hints) = request.decode_with_witnesses().unwrap();
         let Decision::Evidence {
             bitvectors,
@@ -2216,7 +2248,7 @@ mod tests {
             ..
         } = produce_with_stream_hints(&obligations, &hints).unwrap()
         else {
-            panic!("the scalar native stream artifact produces evidence");
+            panic!("the stream artifact produces evidence");
         };
         check_with_stream_tables(
             &program,
@@ -2235,6 +2267,21 @@ mod tests {
             stream_witnesses,
             steps,
         )
+    }
+
+    fn vector_native_stream_evidence() -> StreamEvidenceFixture {
+        let program = vector_native_stream_program();
+        let derived = program.derive(FUEL).unwrap();
+        assert_eq!(derived.stream_witnesses.native.len(), 1038);
+        assert!(derived.stream_witnesses.wasm.is_empty());
+        let request = ProverRequest::encode_with_stream_hints(
+            &derived.obligations,
+            &derived.stream_witnesses,
+        )
+        .unwrap();
+        assert_eq!(request.schema, PROVER_REQUEST_SCHEMA);
+        assert_eq!(request.native_stream_hints.len(), 1038);
+        stream_evidence_fixture(program, &request)
     }
 
     fn checked_native_witness_mut<'a>(
@@ -2561,7 +2608,19 @@ mod tests {
             panic!("synthetic contract obligations are valid");
         };
         assert_eq!(format, EVIDENCE_FORMAT);
-        check(&native_stream_shell(), &obligations, &[], &steps).unwrap();
+        // The callee-contract proof steps are independently auditable. The
+        // synthetic final transition itself is not: native stream transitions
+        // are now inside the machine-checked slice, so its hint-less generated
+        // assumption is correctly rejected rather than accepted as evidence.
+        let audited = obligations.len() - 1;
+        check(
+            &native_stream_shell(),
+            &obligations[..audited],
+            &[],
+            &steps[..audited],
+        )
+        .unwrap();
+        assert!(check(&native_stream_shell(), &obligations, &[], &steps).is_err());
 
         let nested = steps
             .iter()
@@ -2906,6 +2965,8 @@ mod tests {
         assert_eq!(reparsed.decode().unwrap(), obligations);
 
         let mut wrong_schema = request.clone();
+        wrong_schema.schema = "amber-machine-prover-request-v8".into();
+        assert!(wrong_schema.decode().is_err());
         wrong_schema.schema = "amber-machine-prover-request-v7".into();
         assert!(wrong_schema.decode().is_err());
 
@@ -3080,6 +3141,232 @@ mod tests {
                 checked.len()
             );
         }
+    }
+
+    #[test]
+    fn vector_native_stream_witnesses_cover_all_transitions_and_mixed_rank() {
+        let fixture = vector_native_stream_evidence();
+        check_fixture(&fixture).unwrap();
+        let checked = fixture
+            .5
+            .iter()
+            .filter(|step| matches!(step.rule, Rule::CheckedNativeTransition { .. }))
+            .count();
+        assert_eq!(checked, 1038);
+        let rank = fixture
+            .5
+            .iter()
+            .find(|step| step.obligation == "up_step.StepRank.0")
+            .unwrap();
+        let Rule::CheckedStreamRank { witness, .. } = &rank.rule else {
+            panic!("mixed vector rank is machine-checked")
+        };
+        assert_eq!(
+            witness
+                .iter()
+                .map(|certificate| certificate.span)
+                .collect::<Vec<_>>(),
+            [1, 16]
+        );
+        assert_eq!(rank.depends_on.len(), 129);
+        assert!(
+            rank.depends_on
+                .contains(&"up_step.StepBackedge.960".to_owned())
+        );
+        assert!(
+            fixture
+                .5
+                .iter()
+                .all(|step| !matches!(step.rule, Rule::AssumedTransition { .. }))
+        );
+    }
+
+    #[test]
+    fn vector_composition_lane_terms_spans_alignment_and_transplants_are_exact() {
+        use crate::stream_proof::{CompactNativeTransitionWitness, StreamWitnessBody, Term};
+        let fixture = vector_native_stream_evidence();
+        let wide_index = witness_index(&fixture.5, "up_step.StepBackedge.960");
+        let StreamWitnessBody::Native(wide_body) = &fixture.4[wide_index] else {
+            panic!("wide backedge uses a native witness")
+        };
+        let wide = wide_body
+            .steps
+            .iter()
+            .find_map(|step| step.callee.as_ref())
+            .expect("span-16 backedge has vector composition evidence");
+        assert_eq!(wide.writes.len(), 32);
+        let mut lane_indexes = BTreeSet::new();
+        let mut addresses = BTreeSet::new();
+        for write in &wide.writes {
+            addresses.insert((write.address, write.role));
+            match fixture.3[write.value] {
+                Term::ByteSum { .. } => {
+                    lane_indexes.insert(0);
+                }
+                Term::ByteSumLane { lane, .. } => {
+                    lane_indexes.insert(lane);
+                }
+                ref other => panic!("vector composition value is not a lane byte sum: {other:?}"),
+            }
+        }
+        assert_eq!(lane_indexes, (0..16).collect::<BTreeSet<_>>());
+        assert_eq!(addresses.len(), 32);
+        // Addresses remain dynamic `base + processed/col + lane` terms. There
+        // is no divisibility predicate or aligned-base alternative: movdqu is
+        // validated as unaligned byte-wise vector memory.
+        assert!(
+            wide.writes
+                .iter()
+                .all(|write| matches!(fixture.3[write.address], Term::Ptr(_, _, Some(_))))
+        );
+
+        let scalar_index = witness_index(&fixture.5, "up_step.StepBackedge.0");
+        let StreamWitnessBody::Native(scalar_body) = &fixture.4[scalar_index] else {
+            panic!("span-1 vector-artifact backedge uses a native witness")
+        };
+        let scalar = scalar_body
+            .steps
+            .iter()
+            .find_map(|step| step.callee.as_ref())
+            .expect("span-1 backedge has composition evidence");
+        assert_eq!(scalar.writes.len(), 2);
+        assert!(
+            scalar
+                .writes
+                .iter()
+                .all(|write| matches!(fixture.3[write.value], Term::ByteSum { .. }))
+        );
+
+        // Reordering simultaneous canonical lane writes is not accepted: the
+        // checker independently enumerates the exact lane footprint order.
+        let mut reordered = fixture.clone();
+        {
+            let body: &mut CompactNativeTransitionWitness = checked_native_witness_mut(
+                &mut reordered.4,
+                &reordered.5,
+                "up_step.StepBackedge.960",
+            );
+            let callee = body
+                .steps
+                .iter_mut()
+                .find_map(|step| step.callee.as_mut())
+                .unwrap();
+            callee.writes.swap(0, 1);
+        }
+        assert!(check_fixture(&reordered).is_err());
+
+        // A span-16 composition cannot be transplanted onto a span-1 backedge.
+        let mut transplanted = fixture.clone();
+        for step in &mut transplanted.5 {
+            if step.obligation == "up_step.StepBackedge.0"
+                && let Rule::CheckedNativeTransition { lemma, case, .. } = step.rule
+            {
+                step.rule = Rule::CheckedNativeTransition {
+                    lemma,
+                    case,
+                    witness: wide_index,
+                };
+            }
+        }
+        assert!(check_fixture(&transplanted).is_err());
+
+        // Moving one output write to another lane term is a lane-independence
+        // violation, not a benign renumbering of equivalent byte sums.
+        let mut lane_mutated = fixture.clone();
+        {
+            let body = checked_native_witness_mut(
+                &mut lane_mutated.4,
+                &lane_mutated.5,
+                "up_step.StepBackedge.960",
+            );
+            let callee = body
+                .steps
+                .iter_mut()
+                .find_map(|step| step.callee.as_mut())
+                .unwrap();
+            assert_ne!(callee.writes[1].value, callee.writes[2].value);
+            callee.writes[1].value = callee.writes[2].value;
+        }
+        assert!(check_fixture(&lane_mutated).is_err());
+    }
+
+    #[test]
+    fn vector_subtraction_and_unknown_outer_dispatch_fail_closed() {
+        let fixture = vector_native_stream_evidence();
+
+        let mut subtractive = fixture.0.clone();
+        let Program::Native(entries) = &mut subtractive else {
+            panic!("vector fixture is native")
+        };
+        for (op, _) in entries
+            .get_mut(&Role::UpSpan)
+            .expect("vector artifact has up_span")
+            .values_mut()
+        {
+            if matches!(op, crate::native::Op::VectorAdd { subtract: false }) {
+                *op = crate::native::Op::VectorAdd { subtract: true };
+            }
+        }
+        assert!(
+            check_with_stream_tables(
+                &subtractive,
+                &fixture.1,
+                &fixture.2,
+                &fixture.3,
+                &fixture.4,
+                &fixture.5,
+            )
+            .is_err()
+        );
+
+        let mut unknown_dispatch = fixture.0.clone();
+        let Program::Native(entries) = &mut unknown_dispatch else {
+            panic!("vector fixture is native")
+        };
+        for (op, _) in entries
+            .get_mut(&Role::UpStep)
+            .expect("vector artifact has up_step")
+            .values_mut()
+        {
+            if *op == crate::native::Op::Stream("mov ecx, 16") {
+                *op = crate::native::Op::Stream("mov ecx, 15");
+            }
+        }
+        assert!(
+            check_with_stream_tables(
+                &unknown_dispatch,
+                &fixture.1,
+                &fixture.2,
+                &fixture.3,
+                &fixture.4,
+                &fixture.5,
+            )
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn vector_mixed_rank_certificates_and_dependencies_are_complete() {
+        let fixture = vector_native_stream_evidence();
+        let rank_index = fixture
+            .5
+            .iter()
+            .position(|step| step.obligation == "up_step.StepRank.0")
+            .unwrap();
+
+        let mut missing_certificate = fixture.clone();
+        let Rule::CheckedStreamRank { witness, .. } = &mut missing_certificate.5[rank_index].rule
+        else {
+            panic!("vector rank is checked")
+        };
+        witness.retain(|certificate| certificate.span == 1);
+        assert!(check_fixture(&missing_certificate).is_err());
+
+        let mut missing_dependency = fixture.clone();
+        missing_dependency.5[rank_index]
+            .depends_on
+            .retain(|dependency| dependency != "up_step.StepBackedge.960");
+        assert!(check_fixture(&missing_dependency).is_err());
     }
 
     #[test]
@@ -3675,7 +3962,15 @@ mod tests {
         ];
         let inventory = stream_rank_inventory(&obligations).unwrap();
         assert_eq!(inventory.spans, [1, 16]);
-        assert!(!machine_checked_stream_rank_inventory(&inventory));
+        assert!(machine_checked_stream_rank_inventory(&inventory));
+        assert_eq!(
+            inventory.dependencies,
+            [
+                "up_step.StepEntry.0",
+                "up_step.StepBackedge.0",
+                "up_step.StepBackedge.960",
+            ]
+        );
         let Decision::Evidence { steps, .. } = produce(&obligations).unwrap() else {
             panic!("synthetic mixed-span stream obligations produce explicit evidence")
         };
@@ -3683,7 +3978,24 @@ mod tests {
             .iter()
             .find(|step| step.obligation == "up_step.StepRank.0")
             .unwrap();
-        assert!(matches!(rank.rule, Rule::AssumedTransition { .. }));
+        let Rule::CheckedStreamRank { witness, .. } = &rank.rule else {
+            panic!("mixed-span rank inventory uses checked certificates")
+        };
+        assert_eq!(
+            witness
+                .iter()
+                .map(|certificate| certificate.span)
+                .collect::<Vec<_>>(),
+            [1, 16]
+        );
+        assert_eq!(
+            rank.depends_on,
+            [
+                "up_step.StepEntry.0",
+                "up_step.StepBackedge.0",
+                "up_step.StepBackedge.960",
+            ]
+        );
     }
 
     #[test]
@@ -3768,6 +4080,7 @@ mod tests {
         assert!(serde_json::from_value::<crate::stream_proof::StreamWitnessBody>(body).is_err());
 
         assert!(check_format(EVIDENCE_FORMAT).is_ok());
+        assert!(check_format("amber-machine-evidence-v17").is_err());
         assert!(check_format("amber-machine-evidence-v16").is_err());
         assert!(check_format("amber-machine-evidence-v11").is_err());
         assert!(check_format("amber-machine-evidence-v5").is_err());
