@@ -1,5 +1,5 @@
 {
-  "schema": "amber-png-zlib-corpus-v7",
+  "schema": "amber-png-zlib-corpus-v8",
   "seed": 20260312,
   "lengths": [
     23,
@@ -107,7 +107,7 @@
       "mutation": "length-zlib-relation"
     }
   ],
-  "case_count": 339,
+  "case_count": 381,
   "lengths2": [
     36,
     37,
@@ -973,6 +973,148 @@
     {
       "len": 61,
       "mutation": "pixel"
+    }
+  ],
+  "lengths_image_filter2_rows2": [
+    60,
+    61,
+    62,
+    63,
+    64
+  ],
+  "random_image_filter2_rows2_cases": 4,
+  "invalid_image_filter2_rows2_cases": [
+    {
+      "len": 60,
+      "mutation": "signature-0"
+    },
+    {
+      "len": 62,
+      "mutation": "signature-7"
+    },
+    {
+      "len": 64,
+      "mutation": "ihdr-length-low"
+    },
+    {
+      "len": 60,
+      "mutation": "ihdr-length-relation"
+    },
+    {
+      "len": 62,
+      "mutation": "ihdr-type-I"
+    },
+    {
+      "len": 64,
+      "mutation": "ihdr-type-H"
+    },
+    {
+      "len": 60,
+      "mutation": "ihdr-type-D"
+    },
+    {
+      "len": 62,
+      "mutation": "ihdr-type-R"
+    },
+    {
+      "len": 64,
+      "mutation": "width-high"
+    },
+    {
+      "len": 60,
+      "mutation": "width-low"
+    },
+    {
+      "len": 62,
+      "mutation": "width-relation"
+    },
+    {
+      "len": 64,
+      "mutation": "height-low"
+    },
+    {
+      "len": 60,
+      "mutation": "bitdepth"
+    },
+    {
+      "len": 62,
+      "mutation": "color-type"
+    },
+    {
+      "len": 64,
+      "mutation": "compression"
+    },
+    {
+      "len": 60,
+      "mutation": "filter-method"
+    },
+    {
+      "len": 62,
+      "mutation": "interlace"
+    },
+    {
+      "len": 64,
+      "mutation": "ihdr-crc-0"
+    },
+    {
+      "len": 60,
+      "mutation": "ihdr-crc-3"
+    },
+    {
+      "len": 62,
+      "mutation": "idat-length-low"
+    },
+    {
+      "len": 64,
+      "mutation": "idat-length-relation"
+    },
+    {
+      "len": 60,
+      "mutation": "idat-type-I"
+    },
+    {
+      "len": 62,
+      "mutation": "idat-type-T"
+    },
+    {
+      "len": 64,
+      "mutation": "idat-crc-0"
+    },
+    {
+      "len": 60,
+      "mutation": "idat-crc-3"
+    },
+    {
+      "len": 62,
+      "mutation": "zlib-cmf"
+    },
+    {
+      "len": 64,
+      "mutation": "scanline-filter"
+    },
+    {
+      "len": 60,
+      "mutation": "adler-0"
+    },
+    {
+      "len": 62,
+      "mutation": "stored-len"
+    },
+    {
+      "len": 64,
+      "mutation": "stored-nlen"
+    },
+    {
+      "len": 60,
+      "mutation": "adler-3"
+    },
+    {
+      "len": 62,
+      "mutation": "pixel"
+    },
+    {
+      "len": 64,
+      "mutation": "row1-filter"
     }
   ]
 }

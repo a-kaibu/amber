@@ -15,8 +15,8 @@ CORPUS = EXAMPLES / "png-zlib-corpus.json"
 SOURCE = EXAMPLES / "png-zlib.amber"
 SOURCE_LOCK = ROOT / "tests" / "png-zlib.amber.lock"
 CAP = 64
-EXPECTED_OBLIGATIONS = {"x86-64-linux": 7522, "wasm32-core": 7521}
-EXPECTED_BITVECTORS = 755
+EXPECTED_OBLIGATIONS = {"x86-64-linux": 7842, "wasm32-core": 7841}
+EXPECTED_BITVECTORS = 770
 EXPECTED_ZLIB2_VALID_NODES = 1777
 EXPECTED_SPLIT_VALID_NODES = 1812
 EXPECTED_ZLIB3_VALID_NODES = 2081
@@ -24,7 +24,15 @@ EXPECTED_ZLIB4_VALID_NODES = 1855
 EXPECTED_IMAGE_VALID_NODES = 2124
 EXPECTED_IMAGE_FILTER1_VALID_NODES = 2124
 EXPECTED_IMAGE_FILTER3_VALID_NODES = 2125
+EXPECTED_IMAGE_FILTER2_ROWS2_VALID_NODES = 2129
 EXPECTED_VALID_OPCODES = [1, 2, 3, 4, 5, 6, 7, 9, 10, 11, 12]
+
+
+def cli_replay(*arguments):
+    # Fifteen-megabyte PNG/zlib proofs can take more than the shared 20-second
+    # subprocess default to replay on Windows, even though the replay itself is
+    # deterministic and completes successfully.
+    return cli(*arguments, timeout=60)
 
 
 def checksum(path):
@@ -407,6 +415,47 @@ def pngimagefilter3_row(rng, length, mutate=None):
     return {"input":"png_image_filter3_zlib","len":length,"src":1024,"dst":2048,"source":source,"prior_output":prior}
 
 
+def pngimagefilter2rows2_row(rng, length, mutate=None):
+    n = length - 56
+    source = list(rng.randbytes(CAP)); prior = list(rng.randbytes(CAP)); width=(n-2)//2; pixels = list(rng.randbytes(2*width))
+    residuals=[]
+    for pixel in pixels[:width]:
+        residuals.append(pixel)
+    for index in range(width):
+        residuals.append((pixels[width+index]-pixels[index])&255)
+    source[:8] = [0x89,0x50,0x4e,0x47,0x0d,0x0a,0x1a,0x0a]
+    source[8:12] = [0,0,0,13]; source[12:16] = [0x49,0x48,0x44,0x52]
+    source[16:29] = [0,0,0,width,0,0,0,2,8,0,0,0,0]
+    source[33:37] = [0,0,0,11+n]; source[37:41] = [0x49,0x44,0x41,0x54]
+    source[41:48] = [0x78,1,1,n,0,0xff-n,0xff]
+    source[48] = 2; source[49:49+width] = residuals[:width]; source[49+width] = 2; source[50+width:48+n] = residuals[width:] + [0] * (n - (2 * width + 2))
+    payload = source[48:48+n]
+    a=1; b=0
+    for byte in payload: a += byte; b += a
+    source[48+n:52+n] = [(b>>8)&255,b&255,(a>>8)&255,a&255]
+    def refresh_ihdr():
+        source[29:33] = list((zlib.crc32(bytes(source[12:29]))&0xffffffff).to_bytes(4,'big'))
+    def refresh_idat():
+        source[52+n:56+n] = list((zlib.crc32(bytes(source[37:52+n]))&0xffffffff).to_bytes(4,'big'))
+    refresh_ihdr(); refresh_idat()
+    if mutate is not None:
+        positions={"signature-0":0,"signature-7":7,"ihdr-length-low":11,"ihdr-type-I":12,"ihdr-type-H":13,"ihdr-type-D":14,"ihdr-type-R":15,"width-high":16,"width-low":19,"height-low":23,"bitdepth":24,"color-type":25,"compression":26,"filter-method":27,"interlace":28,"ihdr-crc-0":29,"ihdr-crc-3":32,"idat-length-low":36,"idat-type-I":37,"idat-type-T":40,"idat-crc-0":52+n,"idat-crc-3":55+n,"zlib-cmf":41,"zlib-flg":42,"stored-final":43,"stored-len":44,"stored-nlen":46,"scanline-filter":48,"row1-filter":49+width,"adler-0":48+n,"adler-3":51+n,"pixel":49}
+        if mutate == "ihdr-length-relation": source[11]=12
+        elif mutate == "width-relation": source[19]=n
+        elif mutate == "idat-length-relation": source[36]=11+n+1
+        elif mutate == "length-zlib-relation": source[44]=(n+1)&255; source[46]=0xff-source[44]
+        elif mutate in positions:
+            if mutate == "pixel" and n < 2: raise AssertionError("pixel requires n >= 2")
+            source[positions[mutate]] ^= 1
+        else: raise AssertionError(mutate)
+        if mutate.startswith(("signature","ihdr-length","ihdr-type","width","height","bitdepth","color-type","compression","filter-method","interlace")):
+            refresh_ihdr()
+        if not mutate.startswith(("ihdr-crc","idat-crc")):
+            refresh_idat()
+    return {"input":"png_image_filter2_rows2_zlib","len":length,"src":1024,"dst":2048,"source":source,"prior_output":prior}
+
+
+
 def cases():
     corpus = json.loads(CORPUS.read_bytes())
     rng = random.Random(corpus["seed"])
@@ -468,6 +517,12 @@ def cases():
         rows.append(pngimagefilter3_row(rng, rng.randrange(58, 65)))
     for spec in corpus["invalid_image_filter3_cases"]:
         rows.append(pngimagefilter3_row(rng, spec["len"], spec["mutation"]))
+    for length in corpus["lengths_image_filter2_rows2"]:
+        rows.append(pngimagefilter2rows2_row(rng, length))
+    for _ in range(corpus["random_image_filter2_rows2_cases"]):
+        rows.append(pngimagefilter2rows2_row(rng, rng.randrange(60, 65)))
+    for spec in corpus["invalid_image_filter2_rows2_cases"]:
+        rows.append(pngimagefilter2rows2_row(rng, spec["len"], spec["mutation"]))
     assert len(rows) == corpus["case_count"]
     return rows
 
@@ -477,6 +532,28 @@ def oracle(row):
         return {"value": str((int(row["a"]) + int(row["b"])) % (1 << 64))}
     if row["input"] == "copy":
         return {"output": row["source"][:row["len"]] + row["prior_output"][row["len"]:]}
+    if row["input"] == "png_image_filter2_rows2_zlib":
+        n = row["len"] - 56; width=(n-2)//2; source = row["source"]
+        ihdr_crc = zlib.crc32(bytes(source[12:29])) & 0xffffffff
+        idat_crc = zlib.crc32(bytes(source[37:52+n])) & 0xffffffff
+        payload = source[48:48+n]; a=1; b=0
+        for byte in payload: a += byte; b += a
+        adler=[(b>>8)&255,b&255,(a>>8)&255,a&255]
+        valid=(n%2==0
+            and source[:8]==[0x89,0x50,0x4e,0x47,0x0d,0x0a,0x1a,0x0a]
+            and source[8:12]==[0,0,0,13] and source[12:16]==[0x49,0x48,0x44,0x52]
+            and source[16:29]==[0,0,0,width,0,0,0,2,8,0,0,0,0]
+            and source[29:33]==list(ihdr_crc.to_bytes(4,'big'))
+            and source[33:37]==[0,0,0,11+n] and source[37:41]==[0x49,0x44,0x41,0x54]
+            and source[41:48]==[0x78,1,1,n,0,0xff-n,0xff]
+            and source[48]==2 and source[49+width]==2
+            and source[48+n:52+n]==adler
+            and source[52+n:56+n]==list(idat_crc.to_bytes(4,'big')))
+        row0=list(source[49:49+width])
+        row1=[(source[50+width+index]+row0[index])&255 for index in range(width)]
+        reconstructed=row0+row1
+        prefix=(reconstructed+[0]*(16-2*width)) if valid else [0]*16
+        return {"output":prefix+[1 if valid else 0]+row["prior_output"][17:]}
     if row["input"] == "png_image_filter3_zlib":
         n = row["len"] - 56; source = row["source"]
         ihdr_crc = zlib.crc32(bytes(source[12:29])) & 0xffffffff
@@ -758,6 +835,14 @@ def positive(tool, prover, node, work):
         valid_filter3_dag = evidence["bitvectors"][valid_filter3_step["rule"]["bitvector"]]
         assert valid_filter3_dag["width"] == 8 and len(valid_filter3_dag["nodes"]) == EXPECTED_IMAGE_FILTER3_VALID_NODES
         assert sorted({node[0] for node in valid_filter3_dag["nodes"]}) == EXPECTED_VALID_OPCODES
+        steps_filter2_rows2 = [row for row in evidence["obligations"] if row["entry"] == "png_image_filter2_rows2_zlib_span"]
+        assert len(steps_filter2_rows2) == 5 * 64
+        assert steps_filter2_rows2[0]["obligation"] == "png_image_filter2_rows2_zlib_span.length-60.bv-byte-0"
+        assert steps_filter2_rows2[-1]["obligation"] == "png_image_filter2_rows2_zlib_span.length-64.bv-byte-63"
+        valid_filter2_rows2_step = next(row for row in steps_filter2_rows2 if row["obligation"] == "png_image_filter2_rows2_zlib_span.length-64.bv-byte-16")
+        valid_filter2_rows2_dag = evidence["bitvectors"][valid_filter2_rows2_step["rule"]["bitvector"]]
+        assert valid_filter2_rows2_dag["width"] == 8 and len(valid_filter2_rows2_dag["nodes"]) == EXPECTED_IMAGE_FILTER2_ROWS2_VALID_NODES
+        assert sorted({node[0] for node in valid_filter2_rows2_dag["nodes"]}) == EXPECTED_VALID_OPCODES
         for row, answer in zip(rows, expected, strict=True):
             case = work / "model-input.json"
             model_row = {k: v for k, v in row.items() if k not in ("src", "dst")}
@@ -811,7 +896,7 @@ def negatives(tool, prover, node, work, artifacts):
         change_first(artifact, mutant, before, after)
         outcome = verify(mutant, artifact, "refuted", f"N01-type-{suffix}")
         assert outcome["diagnostic"]["obligation"].endswith("bv-byte-16")
-        replay = cli(tool, "replay", mutant, sidecar(artifact, ".layout.json"), LOCK,
+        replay = cli_replay(tool, "replay", mutant, sidecar(artifact, ".layout.json"), LOCK,
                      Path(outcome["detail"]["replay"]))
         assert replay["detail"]["model_replayed"]
         assert replay["detail"]["input"]["input"] == "png_zlib"
@@ -824,7 +909,7 @@ def negatives(tool, prover, node, work, artifacts):
         mutant = work / f"n02-validity-zero.{suffix}"
         change_first(artifact, mutant, before, after)
         outcome = verify(mutant, artifact, "refuted", f"N02-validity-zero-{suffix}")
-        replay = cli(tool, "replay", mutant, sidecar(artifact, ".layout.json"), LOCK,
+        replay = cli_replay(tool, "replay", mutant, sidecar(artifact, ".layout.json"), LOCK,
                      Path(outcome["detail"]["replay"]))
         assert replay["detail"]["model_replayed"]
         assert replay["detail"]["input"]["input"] == "png_zlib"
@@ -936,7 +1021,7 @@ def negatives(tool, prover, node, work, artifacts):
         outcome = verify(mutant, artifact, "refuted", f"N13-zlib2-type-{suffix}")
         assert outcome["diagnostic"]["entry"] == "png_zlib2_span"
         assert outcome["diagnostic"]["obligation"].startswith("png_zlib2_span.length-")
-        replay = cli(tool, "replay", mutant, sidecar(artifact, ".layout.json"), LOCK,
+        replay = cli_replay(tool, "replay", mutant, sidecar(artifact, ".layout.json"), LOCK,
                      Path(outcome["detail"]["replay"]))
         assert replay["detail"]["model_replayed"]
         assert replay["detail"]["input"]["input"] == "png_zlib2"
@@ -946,7 +1031,7 @@ def negatives(tool, prover, node, work, artifacts):
     change_first(elf, first_nlen, bytes.fromhex("baf7000000"), bytes.fromhex("baf8000000"))
     outcome = verify(first_nlen, elf, "refuted", "N14-zlib2-first-nlen-elf")
     assert outcome["diagnostic"]["entry"] == "png_zlib2_span"
-    replay = cli(tool, "replay", first_nlen, sidecar(elf, ".layout.json"), LOCK,
+    replay = cli_replay(tool, "replay", first_nlen, sidecar(elf, ".layout.json"), LOCK,
                  Path(outcome["detail"]["replay"]))
     assert replay["detail"]["model_replayed"]
     assert replay["detail"]["input"]["input"] == "png_zlib2"
@@ -960,7 +1045,7 @@ def negatives(tool, prover, node, work, artifacts):
     outcome = verify(second_final, wasm, "refuted", "N15-zlib2-second-final-wasm")
     assert outcome["diagnostic"]["entry"] == "png_zlib2_span"
     assert outcome["diagnostic"]["obligation"].startswith("png_zlib2_span.length-")
-    replay = cli(tool, "replay", second_final, sidecar(wasm, ".layout.json"), LOCK,
+    replay = cli_replay(tool, "replay", second_final, sidecar(wasm, ".layout.json"), LOCK,
                  Path(outcome["detail"]["replay"]))
     assert replay["detail"]["model_replayed"]
     assert replay["detail"]["input"]["input"] == "png_zlib2"
@@ -977,7 +1062,7 @@ def negatives(tool, prover, node, work, artifacts):
         outcome = verify(mutant, artifact, "refuted", f"N16-split-type-{suffix}")
         assert outcome["diagnostic"]["entry"] == "png_zlib_split_span"
         assert outcome["diagnostic"]["obligation"].startswith("png_zlib_split_span.length-")
-        replay = cli(tool, "replay", mutant, sidecar(artifact, ".layout.json"), LOCK,
+        replay = cli_replay(tool, "replay", mutant, sidecar(artifact, ".layout.json"), LOCK,
                      Path(outcome["detail"]["replay"]))
         assert replay["detail"]["model_replayed"]
         assert replay["detail"]["input"]["input"] == "png_zlib_split"
@@ -987,7 +1072,7 @@ def negatives(tool, prover, node, work, artifacts):
     change_nth(wasm, split_cmf, bytes.fromhex("41f800"), bytes.fromhex("41f900"), 2)
     outcome = verify(split_cmf, wasm, "refuted", "N17-split-zlib-cmf-wasm")
     assert outcome["diagnostic"]["entry"] == "png_zlib_split_span"
-    replay = cli(tool, "replay", split_cmf, sidecar(wasm, ".layout.json"), LOCK,
+    replay = cli_replay(tool, "replay", split_cmf, sidecar(wasm, ".layout.json"), LOCK,
                  Path(outcome["detail"]["replay"]))
     assert replay["detail"]["model_replayed"]
     assert replay["detail"]["input"]["input"] == "png_zlib_split"
@@ -1008,7 +1093,7 @@ def negatives(tool, prover, node, work, artifacts):
     outcome = verify(type3, wasm, "refuted", "N19-zlib3-type-wasm")
     assert outcome["diagnostic"]["entry"] == "png_zlib3_span"
     assert outcome["diagnostic"]["obligation"].startswith("png_zlib3_span.length-")
-    replay = cli(tool, "replay", type3, sidecar(wasm, ".layout.json"), LOCK,
+    replay = cli_replay(tool, "replay", type3, sidecar(wasm, ".layout.json"), LOCK,
                  Path(outcome["detail"]["replay"]))
     assert replay["detail"]["model_replayed"]
     assert replay["detail"]["input"]["input"] == "png_zlib3"
@@ -1019,7 +1104,7 @@ def negatives(tool, prover, node, work, artifacts):
     change_nth(wasm, cmf3, bytes.fromhex("41f800"), bytes.fromhex("41f900"), 3)
     outcome = verify(cmf3, wasm, "refuted", "N20-zlib3-cmf-wasm")
     assert outcome["diagnostic"]["entry"] == "png_zlib3_span"
-    replay = cli(tool, "replay", cmf3, sidecar(wasm, ".layout.json"), LOCK,
+    replay = cli_replay(tool, "replay", cmf3, sidecar(wasm, ".layout.json"), LOCK,
                  Path(outcome["detail"]["replay"]))
     assert replay["detail"]["model_replayed"]
     assert replay["detail"]["input"]["input"] == "png_zlib3"
@@ -1029,7 +1114,7 @@ def negatives(tool, prover, node, work, artifacts):
     change_nth(wasm, type4, bytes.fromhex("41c900"), bytes.fromhex("41ca00"), 7)
     outcome = verify(type4, wasm, "refuted", "N21-zlib4-type-wasm")
     assert outcome["diagnostic"]["entry"] == "png_zlib4_span"
-    replay = cli(tool, "replay", type4, sidecar(wasm, ".layout.json"), LOCK,
+    replay = cli_replay(tool, "replay", type4, sidecar(wasm, ".layout.json"), LOCK,
                  Path(outcome["detail"]["replay"]))
     assert replay["detail"]["model_replayed"]
     assert replay["detail"]["input"]["input"] == "png_zlib4"
@@ -1037,7 +1122,7 @@ def negatives(tool, prover, node, work, artifacts):
     change_nth(wasm, cmf4, bytes.fromhex("41f800"), bytes.fromhex("41f900"), 4)
     outcome = verify(cmf4, wasm, "refuted", "N22-zlib4-cmf-wasm")
     assert outcome["diagnostic"]["entry"] == "png_zlib4_span"
-    replay = cli(tool, "replay", cmf4, sidecar(wasm, ".layout.json"), LOCK,
+    replay = cli_replay(tool, "replay", cmf4, sidecar(wasm, ".layout.json"), LOCK,
                  Path(outcome["detail"]["replay"]))
     assert replay["detail"]["model_replayed"]
     assert replay["detail"]["input"]["input"] == "png_zlib4"
@@ -1051,7 +1136,7 @@ def negatives(tool, prover, node, work, artifacts):
     outcome = verify(image_copy_load, wasm, "refuted", "N23-image-copy-load-wasm")
     assert outcome["diagnostic"]["entry"] == "png_image_zlib_span"
     assert outcome["diagnostic"]["obligation"] == "png_image_zlib_span.length-58.bv-byte-0"
-    replay = cli(tool, "replay", image_copy_load, sidecar(wasm, ".layout.json"), LOCK,
+    replay = cli_replay(tool, "replay", image_copy_load, sidecar(wasm, ".layout.json"), LOCK,
                  Path(outcome["detail"]["replay"]))
     assert replay["detail"]["model_replayed"]
     assert replay["detail"]["input"]["input"] == "png_image_zlib"
@@ -1065,7 +1150,7 @@ def negatives(tool, prover, node, work, artifacts):
     outcome = verify(image_copy_advance, wasm, "refuted", "N24-image-copy-advance-wasm")
     assert outcome["diagnostic"]["entry"] == "png_image_zlib_span"
     assert outcome["diagnostic"]["obligation"] == "png_image_zlib_span.length-58.bv-byte-1"
-    replay = cli(tool, "replay", image_copy_advance, sidecar(wasm, ".layout.json"), LOCK,
+    replay = cli_replay(tool, "replay", image_copy_advance, sidecar(wasm, ".layout.json"), LOCK,
                  Path(outcome["detail"]["replay"]))
     assert replay["detail"]["model_replayed"]
     assert replay["detail"]["model_replayed"]
@@ -1078,7 +1163,7 @@ def negatives(tool, prover, node, work, artifacts):
     outcome = verify(filter1_copy_load, wasm, "refuted", "N25-filter1-copy-load-wasm")
     assert outcome["diagnostic"]["entry"] == "png_image_filter1_zlib_span"
     assert outcome["diagnostic"]["obligation"] == "png_image_filter1_zlib_span.length-58.bv-byte-0"
-    replay = cli(tool, "replay", filter1_copy_load, sidecar(wasm, ".layout.json"), LOCK,
+    replay = cli_replay(tool, "replay", filter1_copy_load, sidecar(wasm, ".layout.json"), LOCK,
                  Path(outcome["detail"]["replay"]))
     assert replay["detail"]["model_replayed"]
     assert replay["detail"]["input"]["input"] == "png_image_filter1_zlib"
@@ -1089,7 +1174,7 @@ def negatives(tool, prover, node, work, artifacts):
     outcome = verify(filter1_copy_advance, wasm, "refuted", "N26-filter1-copy-advance-wasm")
     assert outcome["diagnostic"]["entry"] == "png_image_filter1_zlib_span"
     assert outcome["diagnostic"]["obligation"] == "png_image_filter1_zlib_span.length-59.bv-byte-1"
-    replay = cli(tool, "replay", filter1_copy_advance, sidecar(wasm, ".layout.json"), LOCK,
+    replay = cli_replay(tool, "replay", filter1_copy_advance, sidecar(wasm, ".layout.json"), LOCK,
                  Path(outcome["detail"]["replay"]))
     assert replay["detail"]["model_replayed"]
     assert replay["detail"]["input"]["input"] == "png_image_filter1_zlib"
@@ -1101,7 +1186,7 @@ def negatives(tool, prover, node, work, artifacts):
     change_last(wasm, filter3_type, bytes.fromhex("4103210e"), bytes.fromhex("4101210e"))
     outcome = verify(filter3_type, wasm, "refuted", "N27-filter3-type-wasm")
     assert outcome["diagnostic"]["entry"] == "png_image_filter3_zlib_span"
-    replay = cli(tool, "replay", filter3_type, sidecar(wasm, ".layout.json"), LOCK,
+    replay = cli_replay(tool, "replay", filter3_type, sidecar(wasm, ".layout.json"), LOCK,
                  Path(outcome["detail"]["replay"]))
     assert replay["detail"]["model_replayed"]
     assert replay["detail"]["input"]["input"] == "png_image_filter3_zlib"
@@ -1112,10 +1197,35 @@ def negatives(tool, prover, node, work, artifacts):
     change_first(elf, filter3_shift, bytes.fromhex("d1ea"), bytes.fromhex("d1e8"))
     outcome = verify(filter3_shift, elf, "refuted", "N28-filter3-shift-elf")
     assert outcome["diagnostic"]["entry"] == "png_image_filter3_zlib_span"
-    replay = cli(tool, "replay", filter3_shift, sidecar(elf, ".layout.json"), LOCK,
+    replay = cli_replay(tool, "replay", filter3_shift, sidecar(elf, ".layout.json"), LOCK,
                  Path(outcome["detail"]["replay"]))
     assert replay["detail"]["model_replayed"]
     assert replay["detail"]["input"]["input"] == "png_image_filter3_zlib"
+
+    # The second row's Up-filter equality is a distinct nonlinear validation
+    # obligation in the two-row role. Changing its expected type rejects valid
+    # inputs and must replay with the two-row input type.
+    filter2_rows2_type = work / "n29-filter2-rows2-type.wasm"
+    change_first(wasm, filter2_rows2_type,
+                 bytes.fromhex("2d000021054102210e"), bytes.fromhex("2d000021054101210e"))
+    outcome = verify(filter2_rows2_type, wasm, "refuted", "N29-filter2-rows2-type-wasm")
+    assert outcome["diagnostic"]["entry"] == "png_image_filter2_rows2_zlib_span"
+    replay = cli_replay(tool, "replay", filter2_rows2_type, sidecar(wasm, ".layout.json"), LOCK,
+                 Path(outcome["detail"]["replay"]))
+    assert replay["detail"]["model_replayed"]
+    assert replay["detail"]["input"]["input"] == "png_image_filter2_rows2_zlib"
+
+    # The x86 row1 loop advances r10 through row0 residuals. Incrementing the
+    # row1 cursor a second time instead leaves the above byte fixed and skips a
+    # residual, changing row1 reconstruction for lengths with width at least 2.
+    filter2_rows2_above = work / "n30-filter2-rows2-above.elf"
+    change_first(elf, filter2_rows2_above, bytes.fromhex("49ffc2"), bytes.fromhex("49ffc1"))
+    outcome = verify(filter2_rows2_above, elf, "refuted", "N30-filter2-rows2-above-elf")
+    assert outcome["diagnostic"]["entry"] == "png_image_filter2_rows2_zlib_span"
+    replay = cli_replay(tool, "replay", filter2_rows2_above, sidecar(elf, ".layout.json"), LOCK,
+                 Path(outcome["detail"]["replay"]))
+    assert replay["detail"]["model_replayed"]
+    assert replay["detail"]["input"]["input"] == "png_image_filter2_rows2_zlib"
 
     # Artifact-first audit rejects substitution inside the shared nonlinear bitvector table.
     # Artifact-first audit rejects substitution inside the shared nonlinear bitvector table.
