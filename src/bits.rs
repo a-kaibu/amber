@@ -848,6 +848,27 @@ impl Bv {
         }
     }
 
+    fn shifted_input_atoms(&self, delta: usize) -> Self {
+        let nodes = self
+            .nodes
+            .iter()
+            .map(|node| match node {
+                BvNode::Atom8(atom) if atom.region == Region::Input => {
+                    assert!(
+                        atom.index + delta < CAP,
+                        "shifted input atom outside the model"
+                    );
+                    BvNode::Atom8(Atom {
+                        region: Region::Input,
+                        index: atom.index + delta,
+                    })
+                }
+                _ => *node,
+            })
+            .collect();
+        Self { nodes }
+    }
+
     pub fn atom8(region: Region, index: usize) -> Self {
         assert!(index < CAP, "bitvector atom outside the memory model");
         Self {
@@ -1878,6 +1899,90 @@ fn png_zlib_outputs() -> Vec<Vec<Bv>> {
     rows
 }
 
+fn png_zlib2_outputs() -> Vec<Vec<Bv>> {
+    let mut rows = Vec::with_capacity(9);
+    for final_len in 0..=8usize {
+        let stream_len = 24 + final_len;
+        let crc = png_idat_crc32(stream_len);
+        let scalar = |value: usize| Bv::const32(value as u32);
+        let mut envelope_valid = Bv::const32(1);
+        for (index, expected) in [
+            (0usize, 0usize),
+            (1, 0),
+            (2, 0),
+            (3, stream_len),
+            (4, 0x49),
+            (5, 0x44),
+            (6, 0x41),
+            (7, 0x54),
+        ] {
+            envelope_valid = zlib_fold_eq(&envelope_valid, index, &scalar(expected));
+        }
+        let extracted = |shift: u32| {
+            crc.shr32(shift)
+                .expect("png zlib2 crc extraction has width 32")
+                .trunc8()
+                .expect("png zlib2 crc byte has width 32")
+                .zext32()
+                .expect("png zlib2 crc extracted byte has width 8")
+        };
+        for (offset, shift) in [(0, 24), (1, 16), (2, 8), (3, 0)] {
+            envelope_valid =
+                zlib_fold_eq(&envelope_valid, 8 + stream_len + offset, &extracted(shift));
+        }
+        let inner_valid = zlib2_output(final_len, 16)
+            .shifted_input_atoms(8)
+            .zext32()
+            .expect("png zlib2 inner validity has width 8");
+        let valid = Bv::select32(&envelope_valid, &inner_valid, &Bv::const32(0))
+            .expect("png zlib2 validity operands have width 32");
+        let mut row = Vec::with_capacity(17);
+        for index in 0..16 {
+            let payload_index = if index < 8 {
+                Some(15 + index)
+            } else if index - 8 < final_len {
+                Some(28 + index - 8)
+            } else {
+                None
+            };
+            if let Some(input_index) = payload_index {
+                let byte = zlib_input32(input_index);
+                row.push(
+                    Bv::select32(&valid, &byte, &Bv::const32(0))
+                        .expect("png zlib2 payload select operands have width 32")
+                        .trunc8()
+                        .expect("png zlib2 payload select has width 32"),
+                );
+            } else {
+                row.push(Bv::const8(0));
+            }
+        }
+        row.push(
+            valid
+                .trunc8()
+                .expect("png zlib2 validity flag has width 32"),
+        );
+        rows.push(row);
+    }
+    rows
+}
+
+/// Canonical nonlinear expression for output byte `index` of the bounded
+/// IDAT+two-stored-block zlib composition. The inner stream is the fixed
+/// non-final eight-byte block followed by a final block of `final_len` bytes,
+/// shifted to the IDAT payload base. Indexes 0..15 are conditional
+/// concatenated payload-or-zero, index 16 is the zero/one validity
+/// conjunction, and indexes 17..64 remain output preservation atoms.
+pub fn png_zlib2_output(final_len: usize, index: usize) -> Bv {
+    assert!(
+        final_len <= 8,
+        "png zlib2 final payload length outside 0..=8"
+    );
+    assert!(index < 17, "png zlib2 output index outside bytes 0..16");
+    static OUTPUTS: OnceLock<Vec<Vec<Bv>>> = OnceLock::new();
+    OUTPUTS.get_or_init(png_zlib2_outputs)[final_len][index].clone()
+}
+
 /// Canonical nonlinear expression for output byte `index` of the bounded
 /// IDAT+zlib stored composition. Indexes 0..15 are conditional decompressed
 /// payload-or-zero, index 16 is the zero/one conjunction of envelope and zlib
@@ -2408,6 +2513,83 @@ mod tests {
             source[index] ^= 1;
         }
         source
+    }
+
+    fn png_zlib2_source(final_len: usize, payload: &[u8; 16], corrupt: Option<usize>) -> Vec<u8> {
+        let stream_len = 24 + final_len;
+        let mut source = vec![0; CAP];
+        source[..4].copy_from_slice(&[0, 0, 0, stream_len as u8]);
+        source[4..8].copy_from_slice(b"IDAT");
+        source[8..15].copy_from_slice(&[0x78, 1, 0, 8, 0, 0xf7, 0xff]);
+        source[15..23].copy_from_slice(&payload[..8]);
+        source[23..28].copy_from_slice(&[1, final_len as u8, 0, 0xff - final_len as u8, 0xff]);
+        source[28..28 + final_len].copy_from_slice(&payload[8..8 + final_len]);
+        let (mut a, mut b) = (1usize, 0usize);
+        for byte in &payload[..8 + final_len] {
+            a += usize::from(*byte);
+            b += a;
+        }
+        source[28 + final_len..32 + final_len].copy_from_slice(&[
+            (b >> 8) as u8,
+            b as u8,
+            (a >> 8) as u8,
+            a as u8,
+        ]);
+        let mut crc = 0xffff_ffffu32;
+        for byte in &source[4..8 + stream_len] {
+            crc ^= u32::from(*byte);
+            for _ in 0..8 {
+                crc = (crc >> 1) ^ (0xedb8_8320 & 0u32.wrapping_sub(crc & 1));
+            }
+        }
+        crc ^= 0xffff_ffff;
+        source[8 + stream_len..12 + stream_len].copy_from_slice(&crc.to_be_bytes());
+        if let Some(index) = corrupt {
+            source[index] ^= 1;
+        }
+        source
+    }
+
+    #[test]
+    fn png_zlib2_bitvectors_evaluate_block_boundary_payload() {
+        let empty = vec![0; CAP];
+        let mut payload = [0u8; 16];
+        for (index, byte) in payload.iter_mut().enumerate() {
+            *byte = (index * 37 + 11) as u8;
+        }
+        for final_len in 0..=8usize {
+            let source = png_zlib2_source(final_len, &payload, None);
+            for index in 0..17 {
+                let expression = png_zlib2_output(final_len, index);
+                let encoded = serde_json::to_vec(&expression).unwrap();
+                assert_eq!(serde_json::from_slice::<Bv>(&encoded).unwrap(), expression);
+                let expected = if index < 8 + final_len {
+                    payload[index]
+                } else if index < 16 {
+                    0
+                } else {
+                    1
+                };
+                assert_eq!(
+                    expression.eval(&source, &empty, &empty),
+                    Some(u64::from(expected)),
+                    "final_len {final_len}, output {index}"
+                );
+            }
+            for corrupt in [4, 10, 23, 28 + final_len, 32 + final_len] {
+                let invalid = png_zlib2_source(final_len, &payload, Some(corrupt));
+                assert_eq!(
+                    png_zlib2_output(final_len, 16).eval(&invalid, &empty, &empty),
+                    Some(0),
+                    "corrupt index {corrupt}"
+                );
+                assert_eq!(
+                    png_zlib2_output(final_len, 0).eval(&invalid, &empty, &empty),
+                    Some(0)
+                );
+            }
+        }
+        assert!(png_zlib2_output(8, 16).node_count() < 2048);
     }
 
     #[test]
