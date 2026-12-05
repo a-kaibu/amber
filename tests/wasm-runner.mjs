@@ -3,7 +3,7 @@ import { readFileSync } from "node:fs";
 const [file, corpus] = process.argv.slice(2);
 const { cases } = JSON.parse(readFileSync(corpus, "utf8"));
 const instance = await WebAssembly.instantiate(readFileSync(file), {});
-const { add, copy, memory, sub_span, sub4_span, avg_span, paeth_span, avg4_span, paeth4_span, png2_span, crc32_span, crc32_chunk_span, zlib_stored_span, zlib2_span, png_idat_span, png_zlib_span, png_zlib2_span, png_zlib_split_span, up_span, up_commit } = instance.instance.exports;
+const { add, copy, memory, sub_span, sub4_span, avg_span, paeth_span, avg4_span, paeth4_span, png2_span, crc32_span, crc32_chunk_span, zlib_stored_span, zlib2_span, png_idat_span, png_zlib_span, png_zlib2_span, png_zlib_split_span, png_zlib3_span, up_span, up_commit } = instance.instance.exports;
 const result = [];
 for (const c of cases) {
   if (c.input === "add") {
@@ -22,6 +22,7 @@ for (const c of cases) {
   const isPngZlib = c.input === "png_zlib";
   const isPngZlib2 = c.input === "png_zlib2";
   const isPngZlibSplit = c.input === "png_zlib_split";
+  const isPngZlib3 = c.input === "png_zlib3";
   const isAvg = c.input === "avg";
   const isPaeth = c.input === "paeth";
   const isAvg4 = c.input === "avg4";
@@ -199,6 +200,39 @@ for (const c of cases) {
       for (let index = 0; index < payload.length; index += 1) prefix[index] = payload[index];
     }
     prefix.push(valid ? 1 : 0);
+  } else if (isPngZlib3) {
+    const n = c.len - 47;
+    function crc(bytes) {
+      let value = 0xffffffff;
+      for (const byte of bytes) {
+        value ^= byte;
+        for (let bit = 0; bit < 8; bit += 1) value = (value >>> 1) ^ (0xedb88320 & -(value & 1));
+      }
+      return (value ^ 0xffffffff) >>> 0;
+    }
+    const be = (value) => [(value >>> 24) & 255, (value >>> 16) & 255, (value >>> 8) & 255, value & 255];
+    const crc1 = be(crc(source.slice(4, 15))), crc2 = be(crc(source.slice(23, 27 + n))), crc3 = be(crc(source.slice(35 + n, 43 + n)));
+    const payload = source.slice(27, 27 + n);
+    let a = 1, b = 0;
+    for (const byte of payload) { a += byte; b += a; }
+    const adler = [(b >>> 8) & 255, b & 255, (a >>> 8) & 255, a & 255];
+    let valid = source[0] === 0 && source[1] === 0 && source[2] === 0 && source[3] === 7 &&
+      source[4] === 0x49 && source[5] === 0x44 && source[6] === 0x41 && source[7] === 0x54 &&
+      source[19] === 0 && source[20] === 0 && source[21] === 0 && source[22] === n &&
+      source[23] === 0x49 && source[24] === 0x44 && source[25] === 0x41 && source[26] === 0x54 &&
+      source[31+n] === 0 && source[32+n] === 0 && source[33+n] === 0 && source[34+n] === 4 &&
+      source[35+n] === 0x49 && source[36+n] === 0x44 && source[37+n] === 0x41 && source[38+n] === 0x54 &&
+      source[8] === 0x78 && source[9] === 1 && source[10] === 1 && source[11] === n &&
+      source[12] === 0 && source[13] === 0xff - n && source[14] === 0xff;
+    for (let index = 0; index < 4; index += 1) {
+      valid &&= source[15+index] === crc1[index];
+      valid &&= source[27+n+index] === crc2[index];
+      valid &&= source[39+n+index] === adler[index];
+      valid &&= source[43+n+index] === crc3[index];
+    }
+    prefix = Array(16).fill(0);
+    if (valid) for (let index = 0; index < n; index += 1) prefix[index] = payload[index];
+    prefix.push(valid ? 1 : 0);
   } else if (isPngZlibSplit) {
     const n = c.len - 35;
     const secondLength = 3 + n;
@@ -321,6 +355,8 @@ for (const c of cases) {
     png_zlib2_span(c.dst, c.src, c.len);
   } else if (isPngZlibSplit) {
     png_zlib_split_span(c.dst, c.src, c.len);
+  } else if (isPngZlib3) {
+    png_zlib3_span(c.dst, c.src, c.len);
   } else {
     copy(c.dst, c.src, c.len);
   }
