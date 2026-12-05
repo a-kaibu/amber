@@ -2067,42 +2067,23 @@ pub fn check_with_stream_tables(
     Ok(())
 }
 
-pub fn counterexample(obligations: &[Obligation], id: &str, input: &Input) -> Answer<Diagnostic> {
-    let condition = obligations
+fn counterexample_condition<'a>(obligations: &'a [Obligation], id: &str) -> Answer<&'a Obligation> {
+    obligations
         .iter()
         .find(|item| item.id == id)
-        .ok_or("unknown counterexample obligation")?;
-    if let (
-        Role::WasiStart,
-        Claim::WasiErrnoCase {
-            errno,
-            actual,
-            expected,
-        },
-        Input::WasiStdout { errno: input_errno },
-    ) = (condition.entry, &condition.claim, input)
-    {
-        require(
-            input_errno == errno,
-            "counterexample errno does not match the obligation case",
-        )?;
-        require(
-            actual != expected,
-            "claimed counterexample does not violate the obligation",
-        )?;
-        return Ok(Diagnostic {
-            status: Status::Refuted,
-            obligation: id.to_owned(),
-            entry: Some(condition.entry),
-            offset: Some(condition.offset),
-            length: condition.length,
-            message: format!(
-                "errno {} observed {}, required {}",
-                errno.get(),
-                serde_json::to_string(actual).map_err(|e| e.to_string())?,
-                serde_json::to_string(expected).map_err(|e| e.to_string())?
-            ),
-        });
+        .ok_or("unknown counterexample obligation".into())
+}
+
+/// Evaluate the scalar values in a non-WASI counterexample obligation. The
+/// pair is `(actual, expected)`, both evaluated on the same concrete input.
+pub fn counterexample_value_pair(
+    obligations: &[Obligation],
+    id: &str,
+    input: &Input,
+) -> Answer<(u64, u64)> {
+    let condition = counterexample_condition(obligations, id)?;
+    if matches!(condition.claim, Claim::WasiErrnoCase { .. }) {
+        return Err("WASI counterexamples do not have scalar byte values".into());
     }
     let values = match (condition.entry, &condition.claim, input) {
         (Role::Add, Claim::Word { actual, expected }, Input::Add { a, b }) => {
@@ -2302,6 +2283,44 @@ pub fn counterexample(obligations: &[Obligation], id: &str, input: &Input) -> An
         values.0 != values.1,
         "claimed counterexample does not violate the obligation",
     )?;
+    Ok(values)
+}
+
+pub fn counterexample(obligations: &[Obligation], id: &str, input: &Input) -> Answer<Diagnostic> {
+    let condition = counterexample_condition(obligations, id)?;
+    if let (
+        Role::WasiStart,
+        Claim::WasiErrnoCase {
+            errno,
+            actual,
+            expected,
+        },
+        Input::WasiStdout { errno: input_errno },
+    ) = (condition.entry, &condition.claim, input)
+    {
+        require(
+            input_errno == errno,
+            "counterexample errno does not match the obligation case",
+        )?;
+        require(
+            actual != expected,
+            "claimed counterexample does not violate the obligation",
+        )?;
+        return Ok(Diagnostic {
+            status: Status::Refuted,
+            obligation: id.to_owned(),
+            entry: Some(condition.entry),
+            offset: Some(condition.offset),
+            length: condition.length,
+            message: format!(
+                "errno {} observed {}, required {}",
+                errno.get(),
+                serde_json::to_string(actual).map_err(|e| e.to_string())?,
+                serde_json::to_string(expected).map_err(|e| e.to_string())?
+            ),
+        });
+    }
+    let values = counterexample_value_pair(obligations, id, input)?;
     Ok(Diagnostic {
         status: Status::Refuted,
         obligation: id.to_owned(),

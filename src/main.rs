@@ -1064,7 +1064,45 @@ fn replay(c: &Candidate, record: &Path, trust: Option<&TrustStore>) -> Answer<Re
                     "WASI model outcome differs from the regenerated counterexample outcome",
                 )?;
             }
-            evidence::counterexample(problems, &record.diagnostic.obligation, &record.input)?
+            {
+                let diagnostic = evidence::counterexample(
+                    problems,
+                    &record.diagnostic.obligation,
+                    &record.input,
+                )?;
+                let obligation = problems
+                    .iter()
+                    .find(|item| item.id == record.diagnostic.obligation)
+                    .ok_or("unknown counterexample obligation")?;
+                if matches!(
+                    obligation.claim,
+                    machine::Claim::Byte { .. }
+                        | machine::Claim::BitByte { .. }
+                        | machine::Claim::BvByte { .. }
+                ) {
+                    let values = evidence::counterexample_value_pair(
+                        problems,
+                        &record.diagnostic.obligation,
+                        &record.input,
+                    )?;
+                    let at = record
+                        .diagnostic
+                        .obligation
+                        .rsplit_once('-')
+                        .and_then(|(_, value)| value.parse::<usize>().ok())
+                        .ok_or("byte counterexample obligation lacks an output index")?;
+                    let concrete = observed
+                        .get("output")
+                        .and_then(|output| output.get(at))
+                        .and_then(|byte| byte.as_u64())
+                        .ok_or("counterexample model lacks the concrete output byte")?;
+                    require(
+                        concrete == values.0 && concrete != values.1,
+                        "concrete counterexample output does not reproduce the obligation",
+                    )?;
+                }
+                diagnostic
+            }
         }
         (Err(derived), Err(observed)) if derived == observed => observed,
         _ => return Err("counterexample did not reproduce in the model".into()),
