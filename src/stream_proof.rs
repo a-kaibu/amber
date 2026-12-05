@@ -5658,7 +5658,7 @@ fn structural_goal_entry(
     Ok((goal, entry))
 }
 
-/// Classify a structurally existing stream fact for evidence v18. The
+/// Classify a structurally existing stream fact for evidence v19. The
 /// machine-checked slices are scalar core-Wasm transitions, scalar and SSE2
 /// x86-64 native transitions, and target-independent arithmetic rank
 /// certificates for the exact scalar `[1]` or mixed `[1,16]` span inventories.

@@ -25,7 +25,7 @@ use std::{
 };
 
 const LAYOUT_SCHEMA: &str = "amber-machine-layout-v1";
-const PROOF_SCHEMA: &str = "amber-machine-proof-v18";
+const PROOF_SCHEMA: &str = "amber-machine-proof-v19";
 const REPLAY_SCHEMA: &str = "amber-machine-replay-v6";
 
 #[derive(Debug, Clone, Eq, PartialEq, Serialize, Deserialize)]
@@ -228,6 +228,7 @@ fn expect(bytes: &[u8]) -> Answer<Expect> {
             | Stage::P2Parts
             | Stage::P3Sub
             | Stage::ZlibStored
+            | Stage::PngIdat
             | Stage::WasiStdout,
         ) => true,
         _ => false,

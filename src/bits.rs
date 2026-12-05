@@ -2271,6 +2271,17 @@ mod tests {
             serde_json::from_value::<Bv>(json!({"width":32,"nodes":[[2,0,0],[1,0],[11,0,1]]}))
                 .is_err()
         );
+        // AND is deliberately asymmetric on the wire: the mask must be a
+        // non-zero, non-identity constant in the right operand. Constant-left,
+        // folded identity/zero, and variable-variable forms are noncanonical.
+        for nodes in [
+            json!([[2, 0, 0], [1, 1], [12, 1, 0]]),
+            json!([[2, 0, 0], [1, 0], [12, 0, 1]]),
+            json!([[2, 0, 0], [1, 4294967295_u32], [12, 0, 1]]),
+            json!([[2, 0, 0], [2, 0, 1], [12, 0, 1]]),
+        ] {
+            assert!(serde_json::from_value::<Bv>(json!({"width":32,"nodes":nodes})).is_err());
+        }
     }
 
     fn png_idat_source(payload_len: usize, payload: &[u8], valid: bool) -> Vec<u8> {

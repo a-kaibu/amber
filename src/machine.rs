@@ -1173,6 +1173,7 @@ impl Memory {
                 | Role::Crc32ChunkSpan
                 | Role::ZlibStoredSpan
                 | Role::Zlib2Span
+                | Role::PngIdatSpan
                 | Role::UpSpan
                 | Role::UpCommit
         ) && !self.initialized[..output_prefix].iter().all(|value| *value)
@@ -1983,7 +1984,7 @@ fn native_run(
                 call_result[i] = false;
             }
             NearJump(branch, to) => {
-                if !(role.is_crc32() || role.is_png_nonlinear())
+                if !(role.is_crc32() || role.is_png_nonlinear() || role.is_png_idat())
                     || !matches!(branch, native::Branch::Zero | native::Branch::Nonzero)
                 {
                     return Err(unsupported("no proof semantics for this near branch"));
@@ -2029,7 +2030,7 @@ fn wasm_run(
     if root.is_png_paeth() {
         locals.resize(11, Value::number(0));
     }
-    if root.is_zlib_stored() {
+    if root.is_zlib_stored() || root.is_png_idat() {
         locals.resize(15, Value::number(0));
     }
     for _ in 0..fuel {

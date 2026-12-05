@@ -330,7 +330,7 @@ def negatives(tool, prover, work, source, p1_release, policy_path, simd):
     native_counts = stream_rule_counts(document)
     if simd:
         # SSE2 terminal transitions, span-1/span-16 backedges and the mixed
-        # rank inventory are all machine-checked in evidence v18.
+        # rank inventory are all machine-checked in evidence v19.
         assert native_counts == {
             "total": 1039,
             "checked_wasm_transition": 0,

@@ -1,0 +1,25 @@
+{
+  "schema": "amber-machine-contract-set-v1",
+  "package": "amber-png-idat",
+  "add": "add.u64.v1",
+  "copy": "copy.bytes64.v1",
+  "copy_max": 64,
+  "startup_status": 1,
+  "test_corpus": "4102241826f0d8f0982dc0517836bc2460f42400faca9da730b9f2397cc57929",
+  "targets": {
+    "x86-64-linux": {
+      "machine": "amd64-png-idat-v1",
+      "abi": "sysv-amd64-linux-entry-v1",
+      "loader": "elf64-fixed-rx-v1"
+    },
+    "wasm32-core": {
+      "machine": "wasm-core-png-idat-v1",
+      "abi": "wasm32-png-idat-signatures-v1",
+      "loader": "wasm-module-png-idat-v1"
+    }
+  },
+  "stage": "png_idat",
+  "png_idat_span": "png.idat-chunk16.v1",
+  "png_idat_min_len": 12,
+  "png_idat_max_len": 28
+}

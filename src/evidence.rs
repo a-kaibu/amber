@@ -9,7 +9,7 @@ use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
 
 /// Version of the machine-checkable evidence representation. This is distinct
 /// from the outer proof-document schema, which also binds the artifact and model.
-pub const EVIDENCE_FORMAT: &str = "amber-machine-evidence-v18";
+pub const EVIDENCE_FORMAT: &str = "amber-machine-evidence-v19";
 /// Versioned external-prover request shape. Requests were unversioned inline
 /// obligation arrays before evidence v9. Schema v1 introduced the compact
 /// table encoding; schema v2 adds explicit WASI errno-case claims. Schema v3
@@ -22,8 +22,9 @@ pub const EVIDENCE_FORMAT: &str = "amber-machine-evidence-v18";
 /// inline in otherwise unchanged untrusted native transition hints. Schema v9
 /// carries lane-indexed vector byte-sum terms; the corresponding evidence
 /// response carries mixed-span rank certificates for machine-checked SSE2
-/// stream transitions.
-pub const PROVER_REQUEST_SCHEMA: &str = "amber-machine-prover-request-v9";
+/// stream transitions. Schema v10 admits the canonical width-32 xor32 and
+/// constant-mask and32 node tags used by the bounded PNG IDAT envelope.
+pub const PROVER_REQUEST_SCHEMA: &str = "amber-machine-prover-request-v10";
 const CALLEE_WITNESS_DOMAIN: &[u8] = b"amber-callee-contract-v1\0";
 
 /// Compact commitment to the contiguous block of callee-contract obligations
@@ -1588,7 +1589,8 @@ pub fn produce_with_stream_hints(
                     let len = obligation.length.ok_or("buffer length missing")?;
                     if !(obligation.entry.is_png_nonlinear()
                         || obligation.entry == Role::Png2Span
-                        || obligation.entry.is_zlib_stored())
+                        || obligation.entry.is_zlib_stored()
+                        || obligation.entry.is_png_idat())
                     {
                         return Err("unexpected nonlinear bitvector contract".into());
                     }
@@ -4256,6 +4258,7 @@ mod tests {
         assert!(serde_json::from_value::<crate::stream_proof::StreamWitnessBody>(body).is_err());
 
         assert!(check_format(EVIDENCE_FORMAT).is_ok());
+        assert!(check_format("amber-machine-evidence-v18").is_err());
         assert!(check_format("amber-machine-evidence-v17").is_err());
         assert!(check_format("amber-machine-evidence-v16").is_err());
         assert!(check_format("amber-machine-evidence-v11").is_err());

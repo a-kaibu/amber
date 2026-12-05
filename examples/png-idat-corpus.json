@@ -1,0 +1,75 @@
+{
+  "schema": "amber-png-idat-corpus-v2",
+  "seed": 20260312,
+  "lengths": [
+    12,
+    13,
+    14,
+    15,
+    16,
+    17,
+    18,
+    19,
+    20,
+    21,
+    22,
+    23,
+    24,
+    25,
+    26,
+    27,
+    28
+  ],
+  "random_cases": 8,
+  "invalid_cases": [
+    {
+      "len": 12,
+      "mutation": "length-high"
+    },
+    {
+      "len": 13,
+      "mutation": "length-mid"
+    },
+    {
+      "len": 14,
+      "mutation": "length-low"
+    },
+    {
+      "len": 15,
+      "mutation": "type-I"
+    },
+    {
+      "len": 16,
+      "mutation": "type-D"
+    },
+    {
+      "len": 17,
+      "mutation": "type-A"
+    },
+    {
+      "len": 18,
+      "mutation": "type-T"
+    },
+    {
+      "len": 19,
+      "mutation": "crc-0"
+    },
+    {
+      "len": 20,
+      "mutation": "crc-3"
+    },
+    {
+      "len": 21,
+      "mutation": "payload-crc"
+    },
+    {
+      "len": 22,
+      "mutation": "length-relation"
+    },
+    {
+      "len": 28,
+      "mutation": "crc-1"
+    }
+  ],
+  "case_count": 42
+}

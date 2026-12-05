@@ -131,7 +131,7 @@
 
 ### PNG Average bpp=1/bpp=4 の狭い32ビット符号化
 
-`avg_span(output, input, previous, len)` は SysV の `rdi,rsi,rdx,rcx` に Up と同じ4引数を取る。r8 は引数を壊さない一時レジスタとしてだけ使い、`movzx eax, byte [rdx]` が前行バイト、`movzx r8d, byte [rdi]` が初期化済みの左出力バイト、`movzx r8d, byte [rsi]` が現在行入力バイトを32ビットへゼロ拡張する。`add eax, r8d` と `shr eax, 1` は `(left+previous)/2` を width-32 で計算し、入力加算後も `mov byte [rdi+1], al` だけが低8ビットへ切り詰める。ループ中の `rdi` は左出力バイトを指し、store displacement 1 が現在出力である。u8 で先に加算してからシフトする形、符号拡張 load、shift-left、非定数シフトは対象外である。bpp=4 では `len` を4の倍数に限定し、先頭4バイトを peel する。ループ不変量は `rsi=input[i]`、`rdx=previous[i-4]`、`rdi=output[i-4]` であり、上バイト `previous[i]` は `rdx` を一時的に4進めて load し、store も `rdi` を一時的に4進めて行う。core Wasm は memory immediate offset 4 と0を直接使う。証拠v18の非線形 bitvector DAG は、ゼロ拡張、add32、1ビット論理右シフト、trunc8、定数と8ビット memory atom だけを持つ。proof/request 共有表の各 entry はトポロジー順・重複なし・到達可能な正準DAGで、等式stepとrequestは数値参照だけを持つ。構造一致は健全だが incomplete であり、結合律や carry 分解の同値変形は証明しない。
+`avg_span(output, input, previous, len)` は SysV の `rdi,rsi,rdx,rcx` に Up と同じ4引数を取る。r8 は引数を壊さない一時レジスタとしてだけ使い、`movzx eax, byte [rdx]` が前行バイト、`movzx r8d, byte [rdi]` が初期化済みの左出力バイト、`movzx r8d, byte [rsi]` が現在行入力バイトを32ビットへゼロ拡張する。`add eax, r8d` と `shr eax, 1` は `(left+previous)/2` を width-32 で計算し、入力加算後も `mov byte [rdi+1], al` だけが低8ビットへ切り詰める。ループ中の `rdi` は左出力バイトを指し、store displacement 1 が現在出力である。u8 で先に加算してからシフトする形、符号拡張 load、shift-left、非定数シフトは対象外である。bpp=4 では `len` を4の倍数に限定し、先頭4バイトを peel する。ループ不変量は `rsi=input[i]`、`rdx=previous[i-4]`、`rdi=output[i-4]` であり、上バイト `previous[i]` は `rdx` を一時的に4進めて load し、store も `rdi` を一時的に4進めて行う。core Wasm は memory immediate offset 4 と0を直接使う。Average/Paeth が使う非線形 bitvector DAG の部分は、ゼロ拡張、add32、1ビット論理右シフト、trunc8、定数と8ビット memory atom だけを持つ。証拠v19の完全なDAG alphabet にはこれらに加えて sub32、比較、select32、xor32、右辺定数マスク限定のand32 がある。proof/request 共有表の各 entry はトポロジー順・重複なし・到達可能な正準DAGで、等式stepとrequestは数値参照だけを持つ。構造一致は健全だが incomplete であり、結合律や carry 分解の同値変形は証明しない。
 
 ### Paeth bpp=1/bpp=4 のデータフロー符号化
 
@@ -146,6 +146,10 @@
 `zlib2_span(output,input,len)` は同じ3引数ABIと符号化集合だけを使い、許可長を24〜32に限定する。r8には `len-24` を入れ、最初の8バイトを固定回数で処理した後、final block payload長だけ scalar loopを回す。loop counterを最初の8へ足した入力cursorは、block境界の後にfinal payload先頭 `input+20` を指すよう調整する。Adler recurrenceはこのcursor列に対して切れ目なく適用し、validationは先頭block header、final block header、checksumを同じ左から右のdataflow畳込みに追加する。出力byte0〜7はfirst payload、8〜15はfinal payloadまたは0、byte16はflagで、byte17以降は保存する。two-block側も `len` 以降の入力load、出力17以降のstore、validation/checksum依存のbranchは拒否する。
 
 主な追加 x86-64 符号化は `mov r8,rcx` (`49 89 c8`)、`mov r9,rsi` (`49 89 f1`)、`mov r10,rdi` (`49 89 fa`)、`mov rcx,r8` (`4c 89 c1`)、`mov rdi,r10` (`4c 89 d7`)、`inc r9` (`49 ff c1`)、`mov` r32 imm32（eax/ecx/edx/r10d/r11d）、`movzx` byte `[rsi+0..6]`/`[r9+0..4]`/`[rdi+0..3]`、指定の 32ビット `mov/add/sub/cmp/test/cmov`、および `mov byte [rdi+1/2/3/16/17], al` である。17バイト目の符号化を復号できるのは、範囲外writeを unsupported encoding ではなく region-access 反証として正確に報告するためであり、許可を意味しない。
+
+### PNG IDAT envelope の分岐なし32ビット符号化
+
+`png_idat_span(output,input,len)` は copy と同じ3引数 ABI を使い、長さ12〜28だけを許可する。r8/local3には `len-12` を入れ、type4バイトとpayloadを reflected CRC32 recurrence `(crc>>1) ^ (0xedb88320 & (0-(crc&1)))` で処理し、最後に `^0xffffffff` する。比較対象のCRCは length field を含まず、供給値はbig-endianなので、内部のlittle-endian抽出では byte3,2,1,0 の順で比較する。length/type/CRC等式は `Ule32` 両方向と `Select32`、x86では `cmp`/`cmovae`/`test`/`cmovnz`、Wasmでは `i32.le_u`/`select` で左から右へ畳む。`Xor32`(11)と変数・定数マスク限定の `And32`(12)だけを追加し、変数どうしのANDや一般PNG/inflateは対象外である。len以降の入力load、output byte17以降のstore、validation依存branchは拒否する。
 
 ### CRC32 の狭い32ビット符号化
 

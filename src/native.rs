@@ -425,6 +425,15 @@ const ZLIB_INSTRUCTIONS: &[(&str, &[u8], Op)] = &[
         },
     ),
     (
+        "movzx r10d, byte [rsi+7]",
+        &[0x44, 0x0f, 0xb6, 0x56, 0x07],
+        Op::LoadByte {
+            to: Reg::R10,
+            base: Reg::S,
+            displacement: 7,
+        },
+    ),
+    (
         "movzx r10d, byte [r9]",
         &[0x45, 0x0f, 0xb6, 0x11],
         Op::LoadByte {

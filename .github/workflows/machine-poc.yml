@@ -50,6 +50,12 @@ jobs:
             --tool target/release/amber-machine \
             --prover target/release/amber-prover \
             --node "$(command -v node)" --out target/zlib-stored-linux
+      - name: Prove and exercise the PNG IDAT envelope slice
+        run: |
+          python3 tests/png_idat.py \
+            --tool target/release/amber-machine \
+            --prover target/release/amber-prover \
+            --node "$(command -v node)" --out target/png-idat-linux
       - name: Prove and execute the fixed WASI stdout request
         run: |
           python3 tests/wasi_stdout.py \
@@ -67,6 +73,11 @@ jobs:
             target/zlib-stored-linux/artifacts
             target/zlib-stored-linux/measurements-and-status.json
             target/zlib-stored-linux/negative-results.json
+            target/png-idat-linux/artifacts
+            target/png-idat-linux/measurements-and-status.json
+            target/png-idat-linux/negative-results.json
+            examples/png-idat-contract-set.json
+            examples/png-idat-corpus.json
             target/attestation
             examples/contract-set.json
             examples/corpus.json

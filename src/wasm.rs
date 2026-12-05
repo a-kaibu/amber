@@ -526,8 +526,8 @@ fn local_declarations(role: Role) -> &'static [u8] {
         Role::Crc32Span | Role::Crc32ChunkSpan => b"\x01\x02\x7f",
         // pa, temporary, pb, pc, b_or_c, cond2, and choose_a locals.
         Role::PaethSpan | Role::Paeth4Span => b"\x01\x07\x7f",
-        // n, count, byte, a, b, valid, equality temporaries, input/output cursors.
-        Role::ZlibStoredSpan | Role::Zlib2Span => b"\x01\x0c\x7f",
+        // n, count, byte, a/crc, b/mask, valid, equality temporaries, input/output cursors.
+        Role::ZlibStoredSpan | Role::Zlib2Span | Role::PngIdatSpan => b"\x01\x0c\x7f",
         _ => b"\x00",
     }
 }
