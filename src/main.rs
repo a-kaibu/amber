@@ -1569,6 +1569,7 @@ fn gate(
                 | Stage::PngIdat
                 | Stage::PngZlib
                 | Stage::WasiStdout
+                | Stage::Custom(_)
         ),
         "release requires verified entry points and execution receipts",
     )?;
