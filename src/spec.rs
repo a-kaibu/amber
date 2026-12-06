@@ -1717,6 +1717,50 @@ output[5..64] = preserve"#####;
 
     #[test]
     #[test]
+    fn png_average_gated_spec_matches_builtin_dags_len64() {
+        let body = include_str!("../examples/avg-span-spec-draft.txt");
+        let spec = parse_spec(body).expect("avg spec parses");
+        for at in [0usize, 1, 3, 17, 63] {
+            let migrated = spec.output(64, at).expect("lowers");
+            let builtin = crate::bits::png_average_output(at);
+            assert_eq!(
+                migrated, builtin,
+                "avg gated DAG mismatch at output {at}"
+            );
+        }
+    }
+
+    #[test]
+    fn png_average_fold_recurrence_matches_builtin_dags() {
+        let body = concat!(
+            "length 0..=64
+abi output-input-previous-len
+
+",
+            "def stepacc = zext32(trunc8(add32(zext32(input(i)), shr32one(add32(acc, zext32(previous(i)))))))
+
+",
+            "output[0] = trunc8(add32(zext32(input(0)), shr32one(add32(const32(0), zext32(previous(0))))))
+",
+            "output[1] = trunc8(fold(i, 0, 2, const32(0), stepacc))
+",
+            "output[2] = trunc8(fold(i, 0, 3, const32(0), stepacc))
+",
+            "output[3] = trunc8(fold(i, 0, 4, const32(0), stepacc))
+",
+        );
+        let spec = parse_spec(body).expect("avg spec parses");
+        for at in 0..4usize {
+            let migrated = spec.output(64, at).expect("lowers");
+            let builtin = crate::bits::png_average_output(at);
+            assert_eq!(
+                migrated, builtin,
+                "avg recurrence DAG mismatch at output {at}"
+            );
+        }
+    }
+
+    #[test]
     fn png_zlib_migrated_spec_matches_builtin_dags() {
         let body = include_str!("../examples/png-zlib-stream-spec-draft.txt");
         let spec = parse_spec(body).expect("png zlib spec parses");

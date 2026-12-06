@@ -1025,6 +1025,7 @@ impl Memory {
                 // output region: the layout bytes are initialized memory by
                 // the contract's construction, not by this execution.
                 (Role::Custom(_), false, Region::Output) => true,
+                (Role::Custom(_), false, Region::Previous) => true,
                 _ => false,
             };
             // CRC32 has a fixed four-byte little-endian output independent of

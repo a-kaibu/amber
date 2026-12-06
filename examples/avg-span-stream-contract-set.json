@@ -1,0 +1,68 @@
+{
+  "schema": "amber-machine-contract-set-v1",
+  "package": "amber-avg-span",
+  "targets": {
+    "x86-64-linux": {
+      "machine": "amd64-custom-v1",
+      "abi": "sysv-amd64-linux-entry-v1",
+      "loader": "elf64-fixed-rx-v1"
+    },
+    "wasm32-core": {
+      "machine": "wasm-core-custom-v1",
+      "abi": "wasm32-custom-signatures-v1",
+      "loader": "wasm-module-custom-v1"
+    }
+  },
+  "stage": "amber-avg-span",
+  "test_corpus": "f0ec194728c19bebd6a54e1c6d94991fb9ad42a9345965fd46826f5ca9db0a51",
+  "custom_entries": {
+    "avg_span_stream": {
+      "contract": "avg.stream.v1",
+      "spec": "length 0..=64\nabi output-input-previous-len\n\ndef stepacc = zext32(trunc8(add32(zext32(input(i)), shr32one(add32(acc, zext32(previous(i)))))))\n\noutput[0] = trunc8(select32(ult32(const32(0), len32), zext32(trunc8(add32(zext32(input(0)), shr32one(add32(const32(0), zext32(previous(0))))))), zext32(output0(0))))\noutput[1] = trunc8(select32(ult32(const32(1), len32), zext32(trunc8(fold(i, 0, 2, const32(0), stepacc))), zext32(output0(1))))\noutput[2] = trunc8(select32(ult32(const32(2), len32), zext32(trunc8(fold(i, 0, 3, const32(0), stepacc))), zext32(output0(2))))\noutput[3] = trunc8(select32(ult32(const32(3), len32), zext32(trunc8(fold(i, 0, 4, const32(0), stepacc))), zext32(output0(3))))\noutput[4] = trunc8(select32(ult32(const32(4), len32), zext32(trunc8(fold(i, 0, 5, const32(0), stepacc))), zext32(output0(4))))\noutput[5] = trunc8(select32(ult32(const32(5), len32), zext32(trunc8(fold(i, 0, 6, const32(0), stepacc))), zext32(output0(5))))\noutput[6] = trunc8(select32(ult32(const32(6), len32), zext32(trunc8(fold(i, 0, 7, const32(0), stepacc))), zext32(output0(6))))\noutput[7] = trunc8(select32(ult32(const32(7), len32), zext32(trunc8(fold(i, 0, 8, const32(0), stepacc))), zext32(output0(7))))\noutput[8] = trunc8(select32(ult32(const32(8), len32), zext32(trunc8(fold(i, 0, 9, const32(0), stepacc))), zext32(output0(8))))\noutput[9] = trunc8(select32(ult32(const32(9), len32), zext32(trunc8(fold(i, 0, 10, const32(0), stepacc))), zext32(output0(9))))\noutput[10] = trunc8(select32(ult32(const32(10), len32), zext32(trunc8(fold(i, 0, 11, const32(0), stepacc))), zext32(output0(10))))\noutput[11] = trunc8(select32(ult32(const32(11), len32), zext32(trunc8(fold(i, 0, 12, const32(0), stepacc))), zext32(output0(11))))\noutput[12] = trunc8(select32(ult32(const32(12), len32), zext32(trunc8(fold(i, 0, 13, const32(0), stepacc))), zext32(output0(12))))\noutput[13] = trunc8(select32(ult32(const32(13), len32), zext32(trunc8(fold(i, 0, 14, const32(0), stepacc))), zext32(output0(13))))\noutput[14] = trunc8(select32(ult32(const32(14), len32), zext32(trunc8(fold(i, 0, 15, const32(0), stepacc))), zext32(output0(14))))\noutput[15] = trunc8(select32(ult32(const32(15), len32), zext32(trunc8(fold(i, 0, 16, const32(0), stepacc))), zext32(output0(15))))\noutput[16] = trunc8(select32(ult32(const32(16), len32), zext32(trunc8(fold(i, 0, 17, const32(0), stepacc))), zext32(output0(16))))\noutput[17] = trunc8(select32(ult32(const32(17), len32), zext32(trunc8(fold(i, 0, 18, const32(0), stepacc))), zext32(output0(17))))\noutput[18] = trunc8(select32(ult32(const32(18), len32), zext32(trunc8(fold(i, 0, 19, const32(0), stepacc))), zext32(output0(18))))\noutput[19] = trunc8(select32(ult32(const32(19), len32), zext32(trunc8(fold(i, 0, 20, const32(0), stepacc))), zext32(output0(19))))\noutput[20] = trunc8(select32(ult32(const32(20), len32), zext32(trunc8(fold(i, 0, 21, const32(0), stepacc))), zext32(output0(20))))\noutput[21] = trunc8(select32(ult32(const32(21), len32), zext32(trunc8(fold(i, 0, 22, const32(0), stepacc))), zext32(output0(21))))\noutput[22] = trunc8(select32(ult32(const32(22), len32), zext32(trunc8(fold(i, 0, 23, const32(0), stepacc))), zext32(output0(22))))\noutput[23] = trunc8(select32(ult32(const32(23), len32), zext32(trunc8(fold(i, 0, 24, const32(0), stepacc))), zext32(output0(23))))\noutput[24] = trunc8(select32(ult32(const32(24), len32), zext32(trunc8(fold(i, 0, 25, const32(0), stepacc))), zext32(output0(24))))\noutput[25] = trunc8(select32(ult32(const32(25), len32), zext32(trunc8(fold(i, 0, 26, const32(0), stepacc))), zext32(output0(25))))\noutput[26] = trunc8(select32(ult32(const32(26), len32), zext32(trunc8(fold(i, 0, 27, const32(0), stepacc))), zext32(output0(26))))\noutput[27] = trunc8(select32(ult32(const32(27), len32), zext32(trunc8(fold(i, 0, 28, const32(0), stepacc))), zext32(output0(27))))\noutput[28] = trunc8(select32(ult32(const32(28), len32), zext32(trunc8(fold(i, 0, 29, const32(0), stepacc))), zext32(output0(28))))\noutput[29] = trunc8(select32(ult32(const32(29), len32), zext32(trunc8(fold(i, 0, 30, const32(0), stepacc))), zext32(output0(29))))\noutput[30] = trunc8(select32(ult32(const32(30), len32), zext32(trunc8(fold(i, 0, 31, const32(0), stepacc))), zext32(output0(30))))\noutput[31] = trunc8(select32(ult32(const32(31), len32), zext32(trunc8(fold(i, 0, 32, const32(0), stepacc))), zext32(output0(31))))\noutput[32] = trunc8(select32(ult32(const32(32), len32), zext32(trunc8(fold(i, 0, 33, const32(0), stepacc))), zext32(output0(32))))\noutput[33] = trunc8(select32(ult32(const32(33), len32), zext32(trunc8(fold(i, 0, 34, const32(0), stepacc))), zext32(output0(33))))\noutput[34] = trunc8(select32(ult32(const32(34), len32), zext32(trunc8(fold(i, 0, 35, const32(0), stepacc))), zext32(output0(34))))\noutput[35] = trunc8(select32(ult32(const32(35), len32), zext32(trunc8(fold(i, 0, 36, const32(0), stepacc))), zext32(output0(35))))\noutput[36] = trunc8(select32(ult32(const32(36), len32), zext32(trunc8(fold(i, 0, 37, const32(0), stepacc))), zext32(output0(36))))\noutput[37] = trunc8(select32(ult32(const32(37), len32), zext32(trunc8(fold(i, 0, 38, const32(0), stepacc))), zext32(output0(37))))\noutput[38] = trunc8(select32(ult32(const32(38), len32), zext32(trunc8(fold(i, 0, 39, const32(0), stepacc))), zext32(output0(38))))\noutput[39] = trunc8(select32(ult32(const32(39), len32), zext32(trunc8(fold(i, 0, 40, const32(0), stepacc))), zext32(output0(39))))\noutput[40] = trunc8(select32(ult32(const32(40), len32), zext32(trunc8(fold(i, 0, 41, const32(0), stepacc))), zext32(output0(40))))\noutput[41] = trunc8(select32(ult32(const32(41), len32), zext32(trunc8(fold(i, 0, 42, const32(0), stepacc))), zext32(output0(41))))\noutput[42] = trunc8(select32(ult32(const32(42), len32), zext32(trunc8(fold(i, 0, 43, const32(0), stepacc))), zext32(output0(42))))\noutput[43] = trunc8(select32(ult32(const32(43), len32), zext32(trunc8(fold(i, 0, 44, const32(0), stepacc))), zext32(output0(43))))\noutput[44] = trunc8(select32(ult32(const32(44), len32), zext32(trunc8(fold(i, 0, 45, const32(0), stepacc))), zext32(output0(44))))\noutput[45] = trunc8(select32(ult32(const32(45), len32), zext32(trunc8(fold(i, 0, 46, const32(0), stepacc))), zext32(output0(45))))\noutput[46] = trunc8(select32(ult32(const32(46), len32), zext32(trunc8(fold(i, 0, 47, const32(0), stepacc))), zext32(output0(46))))\noutput[47] = trunc8(select32(ult32(const32(47), len32), zext32(trunc8(fold(i, 0, 48, const32(0), stepacc))), zext32(output0(47))))\noutput[48] = trunc8(select32(ult32(const32(48), len32), zext32(trunc8(fold(i, 0, 49, const32(0), stepacc))), zext32(output0(48))))\noutput[49] = trunc8(select32(ult32(const32(49), len32), zext32(trunc8(fold(i, 0, 50, const32(0), stepacc))), zext32(output0(49))))\noutput[50] = trunc8(select32(ult32(const32(50), len32), zext32(trunc8(fold(i, 0, 51, const32(0), stepacc))), zext32(output0(50))))\noutput[51] = trunc8(select32(ult32(const32(51), len32), zext32(trunc8(fold(i, 0, 52, const32(0), stepacc))), zext32(output0(51))))\noutput[52] = trunc8(select32(ult32(const32(52), len32), zext32(trunc8(fold(i, 0, 53, const32(0), stepacc))), zext32(output0(52))))\noutput[53] = trunc8(select32(ult32(const32(53), len32), zext32(trunc8(fold(i, 0, 54, const32(0), stepacc))), zext32(output0(53))))\noutput[54] = trunc8(select32(ult32(const32(54), len32), zext32(trunc8(fold(i, 0, 55, const32(0), stepacc))), zext32(output0(54))))\noutput[55] = trunc8(select32(ult32(const32(55), len32), zext32(trunc8(fold(i, 0, 56, const32(0), stepacc))), zext32(output0(55))))\noutput[56] = trunc8(select32(ult32(const32(56), len32), zext32(trunc8(fold(i, 0, 57, const32(0), stepacc))), zext32(output0(56))))\noutput[57] = trunc8(select32(ult32(const32(57), len32), zext32(trunc8(fold(i, 0, 58, const32(0), stepacc))), zext32(output0(57))))\noutput[58] = trunc8(select32(ult32(const32(58), len32), zext32(trunc8(fold(i, 0, 59, const32(0), stepacc))), zext32(output0(58))))\noutput[59] = trunc8(select32(ult32(const32(59), len32), zext32(trunc8(fold(i, 0, 60, const32(0), stepacc))), zext32(output0(59))))\noutput[60] = trunc8(select32(ult32(const32(60), len32), zext32(trunc8(fold(i, 0, 61, const32(0), stepacc))), zext32(output0(60))))\noutput[61] = trunc8(select32(ult32(const32(61), len32), zext32(trunc8(fold(i, 0, 62, const32(0), stepacc))), zext32(output0(61))))\noutput[62] = trunc8(select32(ult32(const32(62), len32), zext32(trunc8(fold(i, 0, 63, const32(0), stepacc))), zext32(output0(62))))\noutput[63] = trunc8(select32(ult32(const32(63), len32), zext32(trunc8(fold(i, 0, 64, const32(0), stepacc))), zext32(output0(63))))",
+      "native_forms": [
+        "add eax, r8d",
+        "dec rcx",
+        "inc rdi",
+        "inc rdx",
+        "inc rsi",
+        "jnz again",
+        "jz done",
+        "mov byte [rdi+imm8], al",
+        "mov byte [rdi], al",
+        "movzx eax, byte [rdx]",
+        "movzx r8d, byte [rdi]",
+        "movzx r8d, byte [rsi]",
+        "ret",
+        "shr eax, 1",
+        "test rcx, rcx"
+      ],
+      "wasm_forms": [
+        "br_if 0",
+        "end",
+        "i32.add",
+        "i32.const 1",
+        "i32.eqz",
+        "i32.load8_u 0",
+        "i32.shr_u",
+        "i32.store8 0",
+        "i32.sub",
+        "if",
+        "local.get 0",
+        "local.get 1",
+        "local.get 2",
+        "local.get 3",
+        "local.get 4",
+        "local.get 5",
+        "local.get 6",
+        "local.get 7",
+        "local.set 4",
+        "local.set 5",
+        "local.set 6",
+        "local.set 7",
+        "local.tee 7",
+        "loop",
+        "return"
+      ]
+    }
+  }
+}

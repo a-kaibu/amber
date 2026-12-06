@@ -829,7 +829,7 @@ fn target(next: usize, displacement: i64) -> Answer<usize> {
 /// collapse to their wildcard shapes so registration, encoding and decoding
 /// all compare the same canonical form identity.
 pub(crate) fn normalize_native_form(text: &str) -> String {
-    if text.starts_with("shr eax, ") {
+    if text.starts_with("shr eax, ") && text != "shr eax, 1" {
         "shr eax, imm8".to_string()
     } else if text.starts_with("mov byte [rdi+") && text.ends_with("], al") {
         "mov byte [rdi+imm8], al".to_string()
