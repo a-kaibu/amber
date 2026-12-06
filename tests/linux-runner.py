@@ -233,6 +233,36 @@ def restored(base, width, content):
     return list(C.string_at(base, width)) + content[width:]
 
 
+# Verified custom entries are verified for their output effects only: the
+# proof ABI says nothing about callee-saved registers, and implementations
+# freely use rbx/r12-r15 as scratch.  The SysV C ABI requires those registers
+# preserved across a call, so invoking an entry directly through ctypes
+# corrupts the interpreter.  Every custom entry is instead invoked through a
+# generated thunk that saves and restores the callee-saved set, making the
+# call a well-behaved C function regardless of the entry's register use.
+thunks = {}
+
+
+def custom_thunk(entry_address):
+    if entry_address in thunks:
+        return thunks[entry_address]
+    region = libc.mmap(None, page, 0, mmap.MAP_PRIVATE | mmap.MAP_ANON, -1, 0)
+    assert region != C.c_void_p(-1).value
+    assert libc.mprotect(region, page, mmap.PROT_READ | mmap.PROT_WRITE | mmap.PROT_EXEC) == 0
+    code = (
+        bytes([0x53])                          # push rbx
+        + bytes([0x41, 0x54, 0x41, 0x55, 0x41, 0x56, 0x41, 0x57])  # push r12-r15
+        + bytes([0x48, 0xB8])                  # mov rax, imm64
+        + entry_address.to_bytes(8, "little")
+        + bytes([0xFF, 0xD0])                  # call rax
+        + bytes([0x41, 0x5F, 0x41, 0x5E, 0x41, 0x5D, 0x41, 0x5C])  # pop r15-r12
+        + bytes([0x5B, 0xC3])                  # pop rbx ; ret
+    )
+    C.memmove(region, code, len(code))
+    thunks[entry_address] = region
+    return region
+
+
 def run_buffer(case):
     n = case["len"]
     is_up = case["input"] == "up"
@@ -359,12 +389,13 @@ def run_buffer(case):
             reverse_dispatch[case["input"]](dst, src, n)
         elif is_custom:
             entry = case["entry"]
+            thunk = custom_thunk(address + layout[entry][0])
             if "previous" in case:
                 prev, _ = reserve("prev", case["previous"], False)
-                fn = C.CFUNCTYPE(None, C.c_void_p, C.c_void_p, C.c_void_p, C.c_uint64)(address + layout[entry][0])
+                fn = C.CFUNCTYPE(None, C.c_void_p, C.c_void_p, C.c_void_p, C.c_uint64)(thunk)
                 fn(dst, src, prev, n)
             else:
-                fn = C.CFUNCTYPE(None, C.c_void_p, C.c_void_p, C.c_uint64)(address + layout[entry][0])
+                fn = C.CFUNCTYPE(None, C.c_void_p, C.c_void_p, C.c_uint64)(thunk)
                 fn(dst, src, n)
         else:
             copy(dst, src, n)
