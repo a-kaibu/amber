@@ -385,13 +385,14 @@ jobs:
             --tool target/release/amber-machine \
             --prover target/release/amber-prover \
             --node "$(command -v node)" --out target/p2-stream
+      # Single-directory upload: the FFI job downloads this artifact, and
+      # mixing in paths from outside the directory would make the artifact
+      # root the repository root and double the nesting on extraction.
       - uses: actions/upload-artifact@v4
         if: always()
         with:
           name: amber-machine-p2-stream-linux
-          path: |
-            target/p2-stream/
-            examples/p2-stream-contract-set.json
+          path: target/p2-stream/
 
   p2-ffi-linux:
     needs: p2-stream-linux
@@ -469,21 +470,19 @@ jobs:
             --tool target/release/amber-machine \
             --prover target/release/amber-prover \
             --cxx "$(command -v g++)" --go "$(command -v go)" --out target/p2-workspace
+      # Single-directory upload for the same reason as the stream artifact:
+      # the measurement job downloads this evidence wholesale.
       - uses: actions/upload-artifact@v4
         if: always()
         with:
           name: amber-machine-p2-workspace-linux
-          path: |
-            target/p2-workspace/up-stream.elf*
-            target/p2-workspace/up-stream.wasm*
-            target/p2-workspace/libamber_up.*
-            target/p2-workspace/static-client*
-            target/p2-workspace/oracle-operations.json
-            target/p2-workspace/workspace-tests.*.json
-            target/p2-workspace/workspace-negative-results.json
-            examples/workspace/p2*.json
+          path: target/p2-workspace/
 
   measure-linux:
+    # The measurement harness reuses the FFI evidence (clients, libraries,
+    # operation traces) produced by the workspace job rather than rebuilding
+    # it, so it genuinely depends on that job finishing successfully.
+    needs: workspace-linux
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -497,6 +496,12 @@ jobs:
         with:
           go-version: '1.27.4'
           cache: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: amber-machine-p2-workspace-linux
+          path: target/p2-workspace
+      - name: Restore executable permissions
+        run: chmod +x target/p2-workspace/cpp-client target/p2-workspace/go-client target/p2-workspace/python-client* target/p2-workspace/static-client* 2>/dev/null || true
       - name: Measure separate compiler, proof, engine and FFI phases
         run: |
           rustup toolchain install 1.100.0 --profile minimal

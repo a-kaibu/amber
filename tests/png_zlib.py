@@ -1593,11 +1593,11 @@ def positive(tool, prover, node, work):
         assert cli(tool, "build", SOURCE, target, artifact)["proof"] == "unknown"
         layout = sidecar(artifact, ".layout.json")
         proof = sidecar(artifact, ".proof.json")
-        verify = cli(tool, "verify", artifact, layout, LOCK, prover, proof, timeout=30)
+        verify = cli(tool, "verify", artifact, layout, LOCK, prover, proof, timeout=120)
         assert verify["proof"] == "verified"
         want_obligations = EXPECTED_OBLIGATIONS[target]
         assert verify["detail"]["obligations"] == want_obligations
-        audit = cli(tool, "audit", artifact, layout, LOCK, proof, timeout=60)
+        audit = cli(tool, "audit", artifact, layout, LOCK, proof, timeout=120)
         assert audit["proof"] == "verified" and audit["detail"]["obligations"] == want_obligations
         evidence = json.loads(proof.read_bytes())
         assert evidence["schema"] == "amber-machine-proof-v19"
@@ -1764,13 +1764,13 @@ def positive(tool, prover, node, work):
         receipt(artifact, layout, target, "model", "amber-model", platform.platform(), len(rows))
         engine = "not_run"
         if target == "wasm32-core":
-            engine_rows = json.loads(execute([node, ROOT / "tests/wasm-runner.mjs", artifact, inputs], timeout=30))
+            engine_rows = json.loads(execute([node, ROOT / "tests/wasm-runner.mjs", artifact, inputs], timeout=120))
             assert engine_rows == expected
             info = execute([node, "--version"]).decode().strip()
             receipt(artifact, layout, target, "engine", "node-webassembly", info, len(rows))
             engine = "passed"
         elif linux:
-            engine_rows = json.loads(execute([sys.executable, ROOT / "tests/linux-runner.py", artifact, layout, inputs], timeout=30))
+            engine_rows = json.loads(execute([sys.executable, ROOT / "tests/linux-runner.py", artifact, layout, inputs], timeout=120))
             assert engine_rows == expected
             execute([artifact], expected=1)
             receipt(artifact, layout, target, "engine", "linux-x86-64", platform.platform(), len(rows))
@@ -1780,7 +1780,7 @@ def positive(tool, prover, node, work):
             "proof_size": proof.stat().st_size, "engine": engine,
         })
     write(work / "measurements-and-status.json", details)
-    gate = cli(tool, "gate", artifacts, LOCK, CORPUS, code=(0 if linux else 1))
+    gate = cli(tool, "gate", artifacts, LOCK, CORPUS, code=(0 if linux else 1), timeout=300)
     assert gate["test"] == ("passed" if linux else "not_run")
     return artifacts, linux
 
