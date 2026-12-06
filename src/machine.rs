@@ -393,6 +393,12 @@ fn pointer_arithmetic_limit(role: Role, len: usize) -> usize {
         || role.is_png_image_avg_paeth_rows2_zlib()
         || role.is_png_image_sub_sub_rows2_zlib()
         || role.is_png_image_paeth_paeth_rows2_zlib()
+        || role.is_png_image_up_sub_rows2_zlib()
+        || role.is_png_image_avg_sub_rows2_zlib()
+        || role.is_png_image_avg_up_rows2_zlib()
+        || role.is_png_image_paeth_sub_rows2_zlib()
+        || role.is_png_image_paeth_up_rows2_zlib()
+        || role.is_png_image_paeth_avg_rows2_zlib()
     {
         len.max(PNG_IMAGE_ZLIB_OUTPUT_BYTES)
     } else if role.is_png_zlib4() {
@@ -2892,11 +2898,47 @@ impl Program {
                     PNG_IMAGE_AVG_AVG_ROWS2_ZLIB_MAX_LEN,
                     "png_image_avg_avg_rows2_zlib_span is defined only for len in 60..=64",
                 )
-            } else {
+            } else if role == Role::PngImagePaethPaethRows2ZlibSpan {
                 (
                     PNG_IMAGE_PAETH_PAETH_ROWS2_ZLIB_MIN_LEN,
                     PNG_IMAGE_PAETH_PAETH_ROWS2_ZLIB_MAX_LEN,
                     "png_image_paeth_paeth_rows2_zlib_span is defined only for len in 60..=64",
+                )
+            } else if role == Role::PngImageUpSubRows2ZlibSpan {
+                (
+                    PNG_IMAGE_UP_SUB_ROWS2_ZLIB_MIN_LEN,
+                    PNG_IMAGE_UP_SUB_ROWS2_ZLIB_MAX_LEN,
+                    "png_image_up_sub_rows2_zlib_span is defined only for len in 60..=64",
+                )
+            } else if role == Role::PngImageAvgSubRows2ZlibSpan {
+                (
+                    PNG_IMAGE_AVG_SUB_ROWS2_ZLIB_MIN_LEN,
+                    PNG_IMAGE_AVG_SUB_ROWS2_ZLIB_MAX_LEN,
+                    "png_image_avg_sub_rows2_zlib_span is defined only for len in 60..=64",
+                )
+            } else if role == Role::PngImageAvgUpRows2ZlibSpan {
+                (
+                    PNG_IMAGE_AVG_UP_ROWS2_ZLIB_MIN_LEN,
+                    PNG_IMAGE_AVG_UP_ROWS2_ZLIB_MAX_LEN,
+                    "png_image_avg_up_rows2_zlib_span is defined only for len in 60..=64",
+                )
+            } else if role == Role::PngImagePaethSubRows2ZlibSpan {
+                (
+                    PNG_IMAGE_PAETH_SUB_ROWS2_ZLIB_MIN_LEN,
+                    PNG_IMAGE_PAETH_SUB_ROWS2_ZLIB_MAX_LEN,
+                    "png_image_paeth_sub_rows2_zlib_span is defined only for len in 60..=64",
+                )
+            } else if role == Role::PngImagePaethUpRows2ZlibSpan {
+                (
+                    PNG_IMAGE_PAETH_UP_ROWS2_ZLIB_MIN_LEN,
+                    PNG_IMAGE_PAETH_UP_ROWS2_ZLIB_MAX_LEN,
+                    "png_image_paeth_up_rows2_zlib_span is defined only for len in 60..=64",
+                )
+            } else {
+                (
+                    PNG_IMAGE_PAETH_AVG_ROWS2_ZLIB_MIN_LEN,
+                    PNG_IMAGE_PAETH_AVG_ROWS2_ZLIB_MAX_LEN,
+                    "png_image_paeth_avg_rows2_zlib_span is defined only for len in 60..=64",
                 )
             };
             if !(min..=max).contains(&len) {
@@ -2973,8 +3015,20 @@ impl Program {
                         crate::bits::png_image_sub_sub_rows2_zlib_output(len - min + 4, at)
                     } else if role == Role::PngImageAvgAvgRows2ZlibSpan {
                         crate::bits::png_image_avg_avg_rows2_zlib_output(len - min + 4, at)
-                    } else {
+                    } else if role == Role::PngImagePaethPaethRows2ZlibSpan {
                         crate::bits::png_image_paeth_paeth_rows2_zlib_output(len - min + 4, at)
+                    } else if role == Role::PngImageUpSubRows2ZlibSpan {
+                        crate::bits::png_image_up_sub_rows2_zlib_output(len - min + 4, at)
+                    } else if role == Role::PngImageAvgSubRows2ZlibSpan {
+                        crate::bits::png_image_avg_sub_rows2_zlib_output(len - min + 4, at)
+                    } else if role == Role::PngImageAvgUpRows2ZlibSpan {
+                        crate::bits::png_image_avg_up_rows2_zlib_output(len - min + 4, at)
+                    } else if role == Role::PngImagePaethSubRows2ZlibSpan {
+                        crate::bits::png_image_paeth_sub_rows2_zlib_output(len - min + 4, at)
+                    } else if role == Role::PngImagePaethUpRows2ZlibSpan {
+                        crate::bits::png_image_paeth_up_rows2_zlib_output(len - min + 4, at)
+                    } else {
+                        crate::bits::png_image_paeth_avg_rows2_zlib_output(len - min + 4, at)
                     }
                 } else {
                     Bv::atom8(Region::Output, at)
@@ -4069,6 +4123,152 @@ impl Program {
                 shape(*len, &[source, prior_output])?;
                 concrete(
                     Role::PngImagePaethPaethRows2ZlibSpan,
+                    *len,
+                    source,
+                    &[],
+                    prior_output,
+                )
+                .map(|value| json!({"output":stored_bytes(&value.memory.output[..cap])}))
+            }
+            Input::PngImageUpSubRows2Zlib {
+                len,
+                source,
+                prior_output,
+            } => {
+                require(
+                    cap == CAP,
+                    "png image up sub rows2 zlib model requires the 64-byte profile",
+                )?;
+                require(
+                    (PNG_IMAGE_UP_SUB_ROWS2_ZLIB_MIN_LEN..=PNG_IMAGE_UP_SUB_ROWS2_ZLIB_MAX_LEN)
+                        .contains(len),
+                    "png image up sub rows2 zlib total length must be in 60..=64",
+                )?;
+                shape(*len, &[source, prior_output])?;
+                concrete(
+                    Role::PngImageUpSubRows2ZlibSpan,
+                    *len,
+                    source,
+                    &[],
+                    prior_output,
+                )
+                .map(|value| json!({"output":stored_bytes(&value.memory.output[..cap])}))
+            }
+            Input::PngImageAvgSubRows2Zlib {
+                len,
+                source,
+                prior_output,
+            } => {
+                require(
+                    cap == CAP,
+                    "png image avg sub rows2 zlib model requires the 64-byte profile",
+                )?;
+                require(
+                    (PNG_IMAGE_AVG_SUB_ROWS2_ZLIB_MIN_LEN..=PNG_IMAGE_AVG_SUB_ROWS2_ZLIB_MAX_LEN)
+                        .contains(len),
+                    "png image avg sub rows2 zlib total length must be in 60..=64",
+                )?;
+                shape(*len, &[source, prior_output])?;
+                concrete(
+                    Role::PngImageAvgSubRows2ZlibSpan,
+                    *len,
+                    source,
+                    &[],
+                    prior_output,
+                )
+                .map(|value| json!({"output":stored_bytes(&value.memory.output[..cap])}))
+            }
+            Input::PngImageAvgUpRows2Zlib {
+                len,
+                source,
+                prior_output,
+            } => {
+                require(
+                    cap == CAP,
+                    "png image avg up rows2 zlib model requires the 64-byte profile",
+                )?;
+                require(
+                    (PNG_IMAGE_AVG_UP_ROWS2_ZLIB_MIN_LEN..=PNG_IMAGE_AVG_UP_ROWS2_ZLIB_MAX_LEN)
+                        .contains(len),
+                    "png image avg up rows2 zlib total length must be in 60..=64",
+                )?;
+                shape(*len, &[source, prior_output])?;
+                concrete(
+                    Role::PngImageAvgUpRows2ZlibSpan,
+                    *len,
+                    source,
+                    &[],
+                    prior_output,
+                )
+                .map(|value| json!({"output":stored_bytes(&value.memory.output[..cap])}))
+            }
+            Input::PngImagePaethSubRows2Zlib {
+                len,
+                source,
+                prior_output,
+            } => {
+                require(
+                    cap == CAP,
+                    "png image paeth sub rows2 zlib model requires the 64-byte profile",
+                )?;
+                require(
+                    (PNG_IMAGE_PAETH_SUB_ROWS2_ZLIB_MIN_LEN
+                        ..=PNG_IMAGE_PAETH_SUB_ROWS2_ZLIB_MAX_LEN)
+                        .contains(len),
+                    "png image paeth sub rows2 zlib total length must be in 60..=64",
+                )?;
+                shape(*len, &[source, prior_output])?;
+                concrete(
+                    Role::PngImagePaethSubRows2ZlibSpan,
+                    *len,
+                    source,
+                    &[],
+                    prior_output,
+                )
+                .map(|value| json!({"output":stored_bytes(&value.memory.output[..cap])}))
+            }
+            Input::PngImagePaethUpRows2Zlib {
+                len,
+                source,
+                prior_output,
+            } => {
+                require(
+                    cap == CAP,
+                    "png image paeth up rows2 zlib model requires the 64-byte profile",
+                )?;
+                require(
+                    (PNG_IMAGE_PAETH_UP_ROWS2_ZLIB_MIN_LEN..=PNG_IMAGE_PAETH_UP_ROWS2_ZLIB_MAX_LEN)
+                        .contains(len),
+                    "png image paeth up rows2 zlib total length must be in 60..=64",
+                )?;
+                shape(*len, &[source, prior_output])?;
+                concrete(
+                    Role::PngImagePaethUpRows2ZlibSpan,
+                    *len,
+                    source,
+                    &[],
+                    prior_output,
+                )
+                .map(|value| json!({"output":stored_bytes(&value.memory.output[..cap])}))
+            }
+            Input::PngImagePaethAvgRows2Zlib {
+                len,
+                source,
+                prior_output,
+            } => {
+                require(
+                    cap == CAP,
+                    "png image paeth avg rows2 zlib model requires the 64-byte profile",
+                )?;
+                require(
+                    (PNG_IMAGE_PAETH_AVG_ROWS2_ZLIB_MIN_LEN
+                        ..=PNG_IMAGE_PAETH_AVG_ROWS2_ZLIB_MAX_LEN)
+                        .contains(len),
+                    "png image paeth avg rows2 zlib total length must be in 60..=64",
+                )?;
+                shape(*len, &[source, prior_output])?;
+                concrete(
+                    Role::PngImagePaethAvgRows2ZlibSpan,
                     *len,
                     source,
                     &[],

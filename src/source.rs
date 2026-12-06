@@ -238,6 +238,30 @@ pub(crate) fn contract_definition(id: &str, definition: &str) -> bool {
                 "png-image-gray8-paeth-paeth-rows2-zlib-stored8-signature-ihdr-idat-crc32be-adler32-paeth-paeth-reconstruct-two-rows-branchless-preserve-17-to-64"
             )
             | (
+                PNG_IMAGE_UP_SUB_ROWS2_ZLIB_SPAN,
+                "png-image-gray8-up-sub-rows2-zlib-stored8-signature-ihdr-idat-crc32be-adler32-up-sub-reconstruct-two-rows-branchless-preserve-17-to-64"
+            )
+            | (
+                PNG_IMAGE_AVG_SUB_ROWS2_ZLIB_SPAN,
+                "png-image-gray8-avg-sub-rows2-zlib-stored8-signature-ihdr-idat-crc32be-adler32-average-sub-reconstruct-two-rows-branchless-preserve-17-to-64"
+            )
+            | (
+                PNG_IMAGE_AVG_UP_ROWS2_ZLIB_SPAN,
+                "png-image-gray8-avg-up-rows2-zlib-stored8-signature-ihdr-idat-crc32be-adler32-average-up-reconstruct-two-rows-branchless-preserve-17-to-64"
+            )
+            | (
+                PNG_IMAGE_PAETH_SUB_ROWS2_ZLIB_SPAN,
+                "png-image-gray8-paeth-sub-rows2-zlib-stored8-signature-ihdr-idat-crc32be-adler32-paeth-sub-reconstruct-two-rows-branchless-preserve-17-to-64"
+            )
+            | (
+                PNG_IMAGE_PAETH_UP_ROWS2_ZLIB_SPAN,
+                "png-image-gray8-paeth-up-rows2-zlib-stored8-signature-ihdr-idat-crc32be-adler32-paeth-up-reconstruct-two-rows-branchless-preserve-17-to-64"
+            )
+            | (
+                PNG_IMAGE_PAETH_AVG_ROWS2_ZLIB_SPAN,
+                "png-image-gray8-paeth-avg-rows2-zlib-stored8-signature-ihdr-idat-crc32be-adler32-paeth-average-reconstruct-two-rows-branchless-preserve-17-to-64"
+            )
+            | (
                 PNG_IMAGE_AVG_AVG_ROWS2_ZLIB_SPAN,
                 "png-image-gray8-avg-avg-rows2-zlib-stored8-signature-ihdr-idat-crc32be-adler32-average-average-reconstruct-two-rows-branchless-preserve-17-to-64"
             )

@@ -213,6 +213,37 @@ struct Expect {
     #[serde(default)]
     png_image_paeth_paeth_rows2_zlib_max_len: Option<usize>,
     #[serde(default)]
+    png_image_up_sub_rows2_zlib_span: Option<String>,
+    #[serde(default)]
+    png_image_up_sub_rows2_zlib_min_len: Option<usize>,
+    #[serde(default)]
+    png_image_up_sub_rows2_zlib_max_len: Option<usize>,
+    png_image_avg_sub_rows2_zlib_span: Option<String>,
+    #[serde(default)]
+    png_image_avg_sub_rows2_zlib_min_len: Option<usize>,
+    #[serde(default)]
+    png_image_avg_sub_rows2_zlib_max_len: Option<usize>,
+    png_image_avg_up_rows2_zlib_span: Option<String>,
+    #[serde(default)]
+    png_image_avg_up_rows2_zlib_min_len: Option<usize>,
+    #[serde(default)]
+    png_image_avg_up_rows2_zlib_max_len: Option<usize>,
+    png_image_paeth_sub_rows2_zlib_span: Option<String>,
+    #[serde(default)]
+    png_image_paeth_sub_rows2_zlib_min_len: Option<usize>,
+    #[serde(default)]
+    png_image_paeth_sub_rows2_zlib_max_len: Option<usize>,
+    png_image_paeth_up_rows2_zlib_span: Option<String>,
+    #[serde(default)]
+    png_image_paeth_up_rows2_zlib_min_len: Option<usize>,
+    #[serde(default)]
+    png_image_paeth_up_rows2_zlib_max_len: Option<usize>,
+    png_image_paeth_avg_rows2_zlib_span: Option<String>,
+    #[serde(default)]
+    png_image_paeth_avg_rows2_zlib_min_len: Option<usize>,
+    #[serde(default)]
+    png_image_paeth_avg_rows2_zlib_max_len: Option<usize>,
+    #[serde(default)]
     sub4_len_multiple: Option<usize>,
     #[serde(default)]
     avg4_len_multiple: Option<usize>,
@@ -510,6 +541,42 @@ fn expect(bytes: &[u8]) -> Answer<Expect> {
             && lock.png_image_paeth_paeth_rows2_zlib_max_len
                 == (lock.stage == Stage::PngZlib)
                     .then_some(PNG_IMAGE_PAETH_PAETH_ROWS2_ZLIB_MAX_LEN)
+            && lock.png_image_up_sub_rows2_zlib_span.as_deref()
+                == (lock.stage == Stage::PngZlib).then_some(PNG_IMAGE_UP_SUB_ROWS2_ZLIB_SPAN)
+            && lock.png_image_up_sub_rows2_zlib_min_len
+                == (lock.stage == Stage::PngZlib).then_some(PNG_IMAGE_UP_SUB_ROWS2_ZLIB_MIN_LEN)
+            && lock.png_image_up_sub_rows2_zlib_max_len
+                == (lock.stage == Stage::PngZlib).then_some(PNG_IMAGE_UP_SUB_ROWS2_ZLIB_MAX_LEN)
+            && lock.png_image_avg_sub_rows2_zlib_span.as_deref()
+                == (lock.stage == Stage::PngZlib).then_some(PNG_IMAGE_AVG_SUB_ROWS2_ZLIB_SPAN)
+            && lock.png_image_avg_sub_rows2_zlib_min_len
+                == (lock.stage == Stage::PngZlib).then_some(PNG_IMAGE_AVG_SUB_ROWS2_ZLIB_MIN_LEN)
+            && lock.png_image_avg_sub_rows2_zlib_max_len
+                == (lock.stage == Stage::PngZlib).then_some(PNG_IMAGE_AVG_SUB_ROWS2_ZLIB_MAX_LEN)
+            && lock.png_image_avg_up_rows2_zlib_span.as_deref()
+                == (lock.stage == Stage::PngZlib).then_some(PNG_IMAGE_AVG_UP_ROWS2_ZLIB_SPAN)
+            && lock.png_image_avg_up_rows2_zlib_min_len
+                == (lock.stage == Stage::PngZlib).then_some(PNG_IMAGE_AVG_UP_ROWS2_ZLIB_MIN_LEN)
+            && lock.png_image_avg_up_rows2_zlib_max_len
+                == (lock.stage == Stage::PngZlib).then_some(PNG_IMAGE_AVG_UP_ROWS2_ZLIB_MAX_LEN)
+            && lock.png_image_paeth_sub_rows2_zlib_span.as_deref()
+                == (lock.stage == Stage::PngZlib).then_some(PNG_IMAGE_PAETH_SUB_ROWS2_ZLIB_SPAN)
+            && lock.png_image_paeth_sub_rows2_zlib_min_len
+                == (lock.stage == Stage::PngZlib).then_some(PNG_IMAGE_PAETH_SUB_ROWS2_ZLIB_MIN_LEN)
+            && lock.png_image_paeth_sub_rows2_zlib_max_len
+                == (lock.stage == Stage::PngZlib).then_some(PNG_IMAGE_PAETH_SUB_ROWS2_ZLIB_MAX_LEN)
+            && lock.png_image_paeth_up_rows2_zlib_span.as_deref()
+                == (lock.stage == Stage::PngZlib).then_some(PNG_IMAGE_PAETH_UP_ROWS2_ZLIB_SPAN)
+            && lock.png_image_paeth_up_rows2_zlib_min_len
+                == (lock.stage == Stage::PngZlib).then_some(PNG_IMAGE_PAETH_UP_ROWS2_ZLIB_MIN_LEN)
+            && lock.png_image_paeth_up_rows2_zlib_max_len
+                == (lock.stage == Stage::PngZlib).then_some(PNG_IMAGE_PAETH_UP_ROWS2_ZLIB_MAX_LEN)
+            && lock.png_image_paeth_avg_rows2_zlib_span.as_deref()
+                == (lock.stage == Stage::PngZlib).then_some(PNG_IMAGE_PAETH_AVG_ROWS2_ZLIB_SPAN)
+            && lock.png_image_paeth_avg_rows2_zlib_min_len
+                == (lock.stage == Stage::PngZlib).then_some(PNG_IMAGE_PAETH_AVG_ROWS2_ZLIB_MIN_LEN)
+            && lock.png_image_paeth_avg_rows2_zlib_max_len
+                == (lock.stage == Stage::PngZlib).then_some(PNG_IMAGE_PAETH_AVG_ROWS2_ZLIB_MAX_LEN)
             && stream_valid
             && match (&lock.workspace, &lock.workspace_tests) {
                 (Some(workspace), Some(plan)) => [workspace, plan].into_iter().all(|digest| {
