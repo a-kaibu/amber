@@ -2076,6 +2076,21 @@ abi output-input-len
     }
 
     #[test]
+    fn paeth_avg_rows2_migrated_spec_matches_builtin_dags() {
+        let body = include_str!("../examples/paeth-avg-rows2-spec-draft.txt");
+        let spec = parse_spec(body).expect("paeth avg rows2 spec parses");
+        let builtin = crate::bits::png_image_paeth_avg_rows2_zlib_outputs();
+        for scanline_len in 4..=8usize {
+            let len = 56 + scanline_len;
+            for at in 0..17usize {
+                let migrated = spec.output(len, at).expect("lowers");
+                let expected = &builtin[scanline_len - 4][at];
+                assert_eq!(migrated, *expected, "paeth avg rows2 DAG mismatch at len {len} output {at}");
+            }
+        }
+    }
+
+    #[test]
     fn png_zlib_migrated_spec_matches_builtin_dags() {
         let body = include_str!("../examples/png-zlib-stream-spec-draft.txt");
         let spec = parse_spec(body).expect("png zlib spec parses");
