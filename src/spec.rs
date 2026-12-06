@@ -99,6 +99,7 @@ pub enum Expr {
     Shl32(Box<Expr>, u32),
     Add32(Box<Expr>, Box<Expr>),
     Sub32(Box<Expr>, Box<Expr>),
+    Absdiff32(Box<Expr>, Box<Expr>),
     Xor32(Box<Expr>, Box<Expr>),
     And32(Box<Expr>, u32),
     Ult32(Box<Expr>, Box<Expr>),
@@ -161,6 +162,7 @@ impl Expr {
             Self::Shl32(inner, count) => Self::Shl32(Box::new(recur(inner)?), *count),
             Self::Add32(l, r) => Self::Add32(Box::new(recur(l)?), Box::new(recur(r)?)),
             Self::Sub32(l, r) => Self::Sub32(Box::new(recur(l)?), Box::new(recur(r)?)),
+            Self::Absdiff32(l, r) => Self::Absdiff32(Box::new(recur(l)?), Box::new(recur(r)?)),
             Self::Xor32(l, r) => Self::Xor32(Box::new(recur(l)?), Box::new(recur(r)?)),
             Self::And32(inner, mask) => Self::And32(Box::new(recur(inner)?), *mask),
             Self::Ult32(l, r) => Self::Ult32(Box::new(recur(l)?), Box::new(recur(r)?)),
@@ -202,6 +204,7 @@ impl Expr {
             Self::Shl32(inner, count) => Self::Shl32(Box::new(recur(inner)), *count),
             Self::Add32(l, r) => Self::Add32(Box::new(recur(l)), Box::new(recur(r))),
             Self::Sub32(l, r) => Self::Sub32(Box::new(recur(l)), Box::new(recur(r))),
+            Self::Absdiff32(l, r) => Self::Absdiff32(Box::new(recur(l)), Box::new(recur(r))),
             Self::Xor32(l, r) => Self::Xor32(Box::new(recur(l)), Box::new(recur(r))),
             Self::And32(inner, mask) => Self::And32(Box::new(recur(inner)), *mask),
             Self::Ult32(l, r) => Self::Ult32(Box::new(recur(l)), Box::new(recur(r))),
@@ -460,6 +463,11 @@ impl Spec {
                 &self.lower(r, len, acc)?,
             )
             .map_err(|e| e.to_string()),
+            Expr::Absdiff32(l, r) => Bv::absdiff32(
+                &self.lower(l, len, acc)?,
+                &self.lower(r, len, acc)?,
+            )
+            .map_err(|e| e.to_string()),
             Expr::Xor32(l, r) => Bv::xor32(
                 &self.lower(l, len, acc)?,
                 &self.lower(r, len, acc)?,
@@ -514,7 +522,7 @@ impl Spec {
 //              | "output0" "(" index ")"
 //              | "zext32" "(" expr ")" | "trunc8" "(" expr ")"
 //              | "shr32" "(" expr "," INT ")" | "shr32one" "(" expr ")"
-//              | "add32" "(" expr "," expr ")" | "sub32" "(" expr "," expr ")"
+//              | "add32" "(" expr "," expr ")" | "sub32" "(" expr "," expr ")" | "absdiff32" "(" expr "," expr ")"
 //              | "xor32" "(" expr "," expr ")" | "and32" "(" expr "," INT ")"
 //              | "ult32" "(" expr "," expr ")" | "ule32" "(" expr "," expr ")"
 //              | "select32" "(" expr "," expr "," expr ")"
@@ -889,6 +897,7 @@ impl Parser {
                     }
                     "add32" => binary(self, Expr::Add32),
                     "sub32" => binary(self, Expr::Sub32),
+                    "absdiff32" => binary(self, Expr::Absdiff32),
                     "xor32" => binary(self, Expr::Xor32),
                     "ult32" => binary(self, Expr::Ult32),
                     "ule32" => binary(self, Expr::Ule32),
@@ -1987,6 +1996,36 @@ abi output-input-len
                 let migrated = spec.output(len, at).expect("lowers");
                 let expected = &builtin[scanline_len - 4][at];
                 assert_eq!(migrated, *expected, "sub avg rows2 DAG mismatch at len {len} output {at}");
+            }
+        }
+    }
+
+    #[test]
+    fn avg_avg_rows2_migrated_spec_matches_builtin_dags() {
+        let body = include_str!("../examples/avg-avg-rows2-spec-draft.txt");
+        let spec = parse_spec(body).expect("avg avg rows2 spec parses");
+        let builtin = crate::bits::png_image_avg_avg_rows2_zlib_outputs();
+        for scanline_len in 4..=8usize {
+            let len = 56 + scanline_len;
+            for at in 0..17usize {
+                let migrated = spec.output(len, at).expect("lowers");
+                let expected = &builtin[scanline_len - 4][at];
+                assert_eq!(migrated, *expected, "avg avg rows2 DAG mismatch at len {len} output {at}");
+            }
+        }
+    }
+
+    #[test]
+    fn up_paeth_rows2_migrated_spec_matches_builtin_dags() {
+        let body = include_str!("../examples/up-paeth-rows2-spec-draft.txt");
+        let spec = parse_spec(body).expect("up paeth rows2 spec parses");
+        let builtin = crate::bits::png_image_up_paeth_rows2_zlib_outputs();
+        for scanline_len in 4..=8usize {
+            let len = 56 + scanline_len;
+            for at in 0..17usize {
+                let migrated = spec.output(len, at).expect("lowers");
+                let expected = &builtin[scanline_len - 4][at];
+                assert_eq!(migrated, *expected, "up paeth rows2 DAG mismatch at len {len} output {at}");
             }
         }
     }

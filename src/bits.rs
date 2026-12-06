@@ -1252,7 +1252,7 @@ impl Bv {
     /// the sign bit of the forward difference, and dataflow selection. The
     /// Paeth use site proves the no-overflow input ranges by construction;
     /// the node semantics themselves remain exact total u32 semantics.
-    fn absdiff32(left: &Self, right: &Self) -> Result<Self, &'static str> {
+    pub fn absdiff32(left: &Self, right: &Self) -> Result<Self, &'static str> {
         let forward = Self::sub32(left, right)?;
         let backward = Self::sub32(&Self::const32(0), &forward)?;
         Self::select32(&forward.signbit32()?, &backward, &forward)
@@ -3831,7 +3831,7 @@ fn png_image_paeth_paeth_rows2_zlib_outputs() -> Vec<Vec<Bv>> {
     rows
 }
 
-fn png_image_up_paeth_rows2_zlib_outputs() -> Vec<Vec<Bv>> {
+pub fn png_image_up_paeth_rows2_zlib_outputs() -> Vec<Vec<Bv>> {
     let mut rows = Vec::with_capacity(5);
     for scanline_len in 4..=8usize {
         // Each row has one filter byte and width pixels. Width is a scalar
@@ -4201,7 +4201,7 @@ pub fn png_image_up_avg_rows2_zlib_outputs() -> Vec<Vec<Bv>> {
     rows
 }
 
-fn png_image_avg_avg_rows2_zlib_outputs() -> Vec<Vec<Bv>> {
+pub fn png_image_avg_avg_rows2_zlib_outputs() -> Vec<Vec<Bv>> {
     let mut rows = Vec::with_capacity(5);
     for scanline_len in 4..=8usize {
         // Each row has one filter byte and width pixels. Width is a scalar
