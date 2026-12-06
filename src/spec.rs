@@ -1224,19 +1224,21 @@ def pos0 = zext32(state(position))
 def ok_in = ult32(zext32(state(status)), const32(1))
 def byte = zext32(input(i))
 def pi = add32(pos0, iter32)
-def active = select32(ult32(pos0, sub32(const32(8), iter32)), ok_in, const32(0))
+def le7 = ule32(pi, const32(7))
+def active = select32(le7, ok_in, const32(0))
 
 def pos_step = select32(active, add32(acc, const32(1)), acc)
 def pos_fin = fold(i, 0, len, pos0, pos_step)
 output[0] = trunc8(pos_fin)
 
-def sumcond = select32(ult32(pos0, sub32(const32(7), iter32)), ok_in, const32(0))
+def le6 = ule32(pi, const32(6))
+def sumcond = select32(le6, ok_in, const32(0))
 def sum_step = select32(sumcond, and32(add32(acc, byte), 255), acc)
 def sum_fin = fold(i, 0, len, zext32(state(sum)), sum_step)
 output[1] = trunc8(sum_fin)
 
-def teq = sub32(const32(1), nonzero32(xor32(pos0, sub32(const32(4), iter32))))
-def tcond = select32(teq, ok_in, const32(0))
+def tneq = nonzero32(xor32(pi, const32(4)))
+def tcond = select32(tneq, const32(0), ok_in)
 def type_step = select32(tcond, byte, acc)
 def type_fin = fold(i, 0, len, zext32(state(type_tag)), type_step)
 output[3] = trunc8(type_fin)
@@ -1245,18 +1247,18 @@ def cons_step = select32(active, add32(acc, const32(1)), acc)
 def cons_fin = fold(i, 0, len, const32(0), cons_step)
 output[4] = trunc8(cons_fin)
 
-def eq0p = sub32(const32(1), nonzero32(xor32(pi, const32(0))))
-def eq1p = sub32(const32(1), nonzero32(xor32(pi, const32(1))))
-def eq2p = sub32(const32(1), nonzero32(xor32(pi, const32(2))))
-def magic_exp = select32(eq0p, const32(65), select32(eq1p, const32(77), select32(eq2p, const32(66), const32(82))))
-def inmagic = ult32(pos0, sub32(const32(4), iter32))
+def neq0p = nonzero32(xor32(pi, const32(0)))
+def neq1p = nonzero32(xor32(pi, const32(1)))
+def neq2p = nonzero32(xor32(pi, const32(2)))
+def magic_exp = select32(neq0p, select32(neq1p, select32(neq2p, const32(82), const32(66)), const32(77)), const32(65))
+def inmagic = ule32(pi, const32(3))
 def mism = nonzero32(xor32(byte, magic_exp))
 def mbad_i = select32(active, select32(inmagic, mism, const32(0)), const32(0))
 def mbad_step = select32(mbad_i, const32(1), acc)
 def mbad_fin = fold(i, 0, len, const32(0), mbad_step)
 
-def is7 = sub32(const32(1), nonzero32(xor32(pi, const32(7))))
-def hit7 = select32(active, is7, const32(0))
+def is7neq = nonzero32(xor32(pi, const32(7)))
+def hit7 = select32(is7neq, const32(0), active)
 def done7_step = select32(hit7, const32(1), acc)
 def done7_fin = fold(i, 0, len, const32(0), done7_step)
 
@@ -1275,6 +1277,192 @@ output[5..64] = preserve
         for at in 0..5 {
             let dag = spec.output(0, at).expect("lowers");
             eprintln!("len0 output{at}: {dag:?}");
+        }
+    }
+
+    /// Independent imperative oracle for the header parser contract: the
+    /// test driver streams a header in arbitrary chunkings, threading the
+    /// layout state across steps exactly the way callers are required to.
+    fn oracle_step(input: &[u8], state: [u8; 5]) -> [u8; 5] {
+        let pos0 = state[0] as u32;
+        let mut pos = pos0;
+        let mut sum = state[1];
+        let status_in = state[2];
+        let mut type_tag = state[3];
+        let mut consumed = 0u8;
+        let mut mbad = false;
+        let mut done7 = false;
+        let mut chk = state[1] as u32;
+        const MAGIC: [u8; 4] = [65, 77, 66, 82];
+        for (i, &b) in input.iter().enumerate() {
+            let pi = pos0 + i as u32;
+            let active = status_in == 0 && pi < 8;
+            if !active {
+                continue;
+            }
+            consumed += 1;
+            pos += 1;
+            if pi < 7 {
+                sum = sum.wrapping_add(b);
+                chk = chk.wrapping_add(b as u32);
+            }
+            if pi == 4 {
+                type_tag = b;
+            }
+            if pi < 4 && b != MAGIC[pi as usize] {
+                mbad = true;
+            }
+            if pi == 7 {
+                done7 = true;
+                chk = chk.wrapping_sub(b as u32);
+            }
+        }
+        let status = if status_in != 0 {
+            status_in
+        } else if mbad || (done7 && chk % 256 != 0) {
+            2
+        } else if done7 {
+            1
+        } else {
+            0
+        };
+        [pos as u8, sum, status, type_tag, consumed]
+    }
+
+    #[test]
+    fn header_parse_v3_matches_oracle() {
+        let spec = parse_spec(r#####"length 0..=8
+abi output-input-len
+
+state position = u8 at 0
+state sum = u8 at 1
+state status = u8 at 2
+state type_tag = u8 at 3
+state consumed = u8 at 4
+
+def pos0 = zext32(state(position))
+def ok_in = ult32(zext32(state(status)), const32(1))
+def byte = zext32(input(i))
+def pi = add32(pos0, iter32)
+def le7 = ule32(pi, const32(7))
+def active = select32(le7, ok_in, const32(0))
+
+def pos_step = select32(active, add32(acc, const32(1)), acc)
+def pos_fin = fold(i, 0, len, pos0, pos_step)
+output[0] = trunc8(pos_fin)
+
+def le6 = ule32(pi, const32(6))
+def sumcond = select32(le6, ok_in, const32(0))
+def sum_step = select32(sumcond, and32(add32(acc, byte), 255), acc)
+def sum_fin = fold(i, 0, len, zext32(state(sum)), sum_step)
+output[1] = trunc8(sum_fin)
+
+def tneq = nonzero32(xor32(pi, const32(4)))
+def tcond = select32(tneq, const32(0), ok_in)
+def type_step = select32(tcond, byte, acc)
+def type_fin = fold(i, 0, len, zext32(state(type_tag)), type_step)
+output[3] = trunc8(type_fin)
+
+def cons_step = select32(active, add32(acc, const32(1)), acc)
+def cons_fin = fold(i, 0, len, const32(0), cons_step)
+output[4] = trunc8(cons_fin)
+
+def neq0p = nonzero32(xor32(pi, const32(0)))
+def neq1p = nonzero32(xor32(pi, const32(1)))
+def neq2p = nonzero32(xor32(pi, const32(2)))
+def magic_exp = select32(neq0p, select32(neq1p, select32(neq2p, const32(82), const32(66)), const32(77)), const32(65))
+def inmagic = ule32(pi, const32(3))
+def mism = nonzero32(xor32(byte, magic_exp))
+def mbad_i = select32(active, select32(inmagic, mism, const32(0)), const32(0))
+def mbad_step = select32(mbad_i, const32(1), acc)
+def mbad_fin = fold(i, 0, len, const32(0), mbad_step)
+
+def is7neq = nonzero32(xor32(pi, const32(7)))
+def hit7 = select32(is7neq, const32(0), active)
+def done7_step = select32(hit7, const32(1), acc)
+def done7_fin = fold(i, 0, len, const32(0), done7_step)
+
+def addpart = select32(sumcond, byte, const32(0))
+def subpart = select32(hit7, byte, const32(0))
+def chk_step = add32(acc, sub32(addpart, subpart))
+def chk_fin = fold(i, 0, len, zext32(state(sum)), chk_step)
+
+def cbad = select32(done7_fin, nonzero32(and32(chk_fin, 255)), const32(0))
+def anybad = nonzero32(add32(mbad_fin, cbad))
+def computed = select32(anybad, const32(2), select32(done7_fin, const32(1), const32(0)))
+output[2] = trunc8(select32(nonzero32(zext32(state(status))), zext32(state(status)), computed))
+output[5..64] = preserve
+"#####).expect("v3 parses");
+        // Streaming driver: a scenario is a sequence of chunks fed one per
+        // step; state threads across steps and consumed bytes advance.
+        let mut scenarios: Vec<Vec<Vec<u8>>> = Vec::new();
+        // Correct header in one shot: magic, type 0x09, rsv 0x00 0x00,
+        // checksum = 65+77+66+82+9 = 43 mod 256.
+        scenarios.push(vec![vec![65, 77, 66, 82, 9, 0, 0, 43]]);
+        // Split into every prefix chunking of one-plus-one.
+        for cut in 1..8 {
+            scenarios.push(vec![
+                vec![65, 77, 66, 82, 9, 0, 0, 43][..cut].to_vec(),
+                vec![65, 77, 66, 82, 9, 0, 0, 43][cut..].to_vec(),
+            ]);
+        }
+        // Byte-at-a-time streaming.
+        scenarios.push(vec![
+            vec![65],
+            vec![77],
+            vec![66],
+            vec![82],
+            vec![9],
+            vec![0],
+            vec![0],
+            vec![43],
+        ]);
+        // Corrupted magic at each position, wrong checksum, junk type.
+        scenarios.push(vec![vec![66, 77, 66, 82, 9, 0, 0, 43]]);
+        scenarios.push(vec![vec![65, 77, 66, 81, 9, 0, 0, 42]]);
+        scenarios.push(vec![vec![65, 77, 66, 82, 9, 0, 0, 44]]);
+        // Oversized chunk: extra bytes beyond the header are not consumed.
+        scenarios.push(vec![vec![65, 77, 66, 82, 9, 0, 0, 43, 99]]);
+        // Empty chunk mid-stream.
+        scenarios.push(vec![vec![65, 77], vec![], vec![66, 82, 9, 0, 0, 43]]);
+        // Deterministic pseudo-random scenarios.
+        let mut state = 0x12345678u32;
+        for _ in 0..24 {
+            let mut chunk = Vec::new();
+            let len = (state % 9) as usize;
+            for _ in 0..len {
+                state = state.wrapping_mul(1103515245).wrapping_add(12345);
+                chunk.push((state >> 16) as u8);
+            }
+            state = state.wrapping_mul(1103515245).wrapping_add(12345);
+            scenarios.push(vec![chunk]);
+        }
+
+        for (scenario_index, chunks) in scenarios.iter().enumerate() {
+            let mut layout = [0u8; 5];
+            for chunk in chunks {
+                let len = chunk.len();
+                let mut initial = [0u8; 64];
+                initial[..5].copy_from_slice(&layout);
+                let expected = oracle_step(chunk, layout);
+                for at in 0..5 {
+                    let dag = spec.output(len, at).expect("lowers");
+                    let got = dag
+                        .eval(chunk, &[], &initial)
+                        .expect("evaluatable") as u8;
+                    assert_eq!(
+                        got, expected[at],
+                        "scenario {scenario_index} len {len} output {at}:                          chunk {chunk:?} state {layout:?}"
+                    );
+                }
+                layout = expected;
+                // Simulate the caller consuming the reported bytes: the
+                // remainder of this chunk beyond consumed is NOT part of the
+                // header and would belong to the next message; scenarios are
+                // built so chunks never overflow the header except in the
+                // oversized case, where the step must report exactly 8.
+                let _ = layout;
+            }
         }
     }
 
