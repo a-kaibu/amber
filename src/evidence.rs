@@ -2616,7 +2616,7 @@ fn bv_counterexample(role: Role, actual: &Bv, expected: &Bv, len: usize) -> Answ
     for byte in guided[0].iter_mut() {
         *byte = 1;
     }
-    for round in 0..64 {
+    for _round in 0..64 {
         let mut changed = false;
         if let Some(values) = expected.eval_all(&guided[0], &guided[1], &guided[2]) {
             for (index, companion) in expected.input_comparisons() {

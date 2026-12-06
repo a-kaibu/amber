@@ -1216,6 +1216,31 @@ fn decode_custom_family(bytes: &[u8], role: Role) -> Option<(Op, usize)> {
             }
         }
     }
+    // neg/not r32: f7 /3 and f7 /2, including REX.B extended registers.
+    {
+        let (rex_b, rest, rex_len) = if bytes.first() == Some(&0xf7) {
+            (false, bytes, 0usize)
+        } else if bytes.len() > 1 && bytes[0] == 0x41 && bytes[1] == 0xf7 {
+            (true, &bytes[1..], 1usize)
+        } else {
+            (false, &[][..], 0usize)
+        };
+        if rest.len() >= 2 && rest[0] == 0xf7 {
+            let modrm = rest[1];
+            if modrm & 0xc0 == 0xc0 {
+                let group = (modrm >> 3) & 7;
+                if let Some(at) = reg_from_encoding((modrm & 7) | if rex_b { 8 } else { 0 }) {
+                    let text = reg_text(at);
+                    if group == 3 && declare(format!("neg {text}")) {
+                        return Some((Op::Neg32(at), rex_len + 2));
+                    }
+                    if group == 2 && declare(format!("not {text}")) {
+                        return Some((Op::Not32(at), rex_len + 2));
+                    }
+                }
+            }
+        }
+    }
     // cmovcc r32, r32: the modrm reg field is the destination (reversed).
     for (opcode, condition, mnemonic) in [
         (0x43u8, CmovCondition::AboveEqual, "cmovae"),
