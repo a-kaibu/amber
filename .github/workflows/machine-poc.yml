@@ -120,6 +120,33 @@ jobs:
           path: |
             target/header-parse-linux
             examples/header-parse.amber
+  zlib-stored-stream-linux:
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '26.14.0'
+      - uses: actions/download-artifact@v4
+        with:
+          name: amber-binaries
+          path: target/release
+      - name: Restore executable permissions
+        run: chmod +x target/release/amber-machine target/release/amber-prover
+      - name: Verify and execute the migrated zlib-stored-stream package
+        run: |
+          python3 tests/zlib_stored_stream.py             --tool target/release/amber-machine             --prover target/release/amber-prover             --node "$(command -v node)" --out target/zlib-stored-stream-linux
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: amber-machine-zlib-stored-stream-linux
+          path: |
+            target/zlib-stored-stream-linux
+            examples/zlib-stored-stream.amber
             examples/byte-sum-contract-set.json
 
   attestation-linux:
