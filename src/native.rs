@@ -814,6 +814,21 @@ fn target(next: usize, displacement: i64) -> Answer<usize> {
     usize::try_from(next as i64 + displacement).map_err(|_| "negative branch target".into())
 }
 
+/// Whether a custom entry declares the instruction form.  Forms are written
+/// in the same surface syntax as implementation bodies, with imm8/imm32
+/// for immediate positions.  The built-in scalar core (moves, byte
+/// load/store, test/inc/dec, jumps) needs no declaration because it is part
+/// of every span contract's portable instruction vocabulary; gated forms
+/// extend it exactly as the built-in role families extend it.
+fn custom_form(role: Role, form: &str) -> bool {
+    match role {
+        Role::Custom(name) => crate::registry::entry(name)
+            .map(|entry| entry.native_forms.iter().any(|declared| declared == form))
+            .unwrap_or(false),
+        _ => false,
+    }
+}
+
 fn decode(bytes: &[u8], start: usize, end: usize, role: Role, sse2: bool) -> Answer<Code> {
     let mut code = Code::new();
     let mut at = start;
@@ -838,17 +853,26 @@ fn decode(bytes: &[u8], start: usize, end: usize, role: Role, sse2: bool) -> Ans
             [0x49, 0xff, 0xca, ..] if role.uses_compact_png_crc() => (Op::Dec(Reg::R10), 3),
             [0x0f, 0xb6, 0x06, ..] => (Op::Load, 3),
             [0x0f, 0xb6, 0x02, ..] if role.is_png_average() => (Op::LoadPreviousA, 3),
-            [0x44, 0x0f, 0xb6, 0x06, ..] if role.is_png_average() => (Op::LoadInputR8, 4),
+            [0x44, 0x0f, 0xb6, 0x06, ..]
+                if role.is_png_average() || custom_form(role, "movzx r8d, byte [rsi]") =>
+            {
+                (Op::LoadInputR8, 4)
+            }
             [0x44, 0x0f, 0xb6, 0x07, ..] if role.is_png_average() => (Op::LoadOutputR8, 4),
             [0x88, 0x07, ..] => (Op::Store, 2),
             [0x88, 0x47, displacement, ..]
                 if (role.is_crc32() && (1..=3).contains(displacement))
-                    || (matches!(role, Role::AvgSpan | Role::PaethSpan) && *displacement == 1) =>
+                    || (matches!(role, Role::AvgSpan | Role::PaethSpan) && *displacement == 1)
+                    || ((1..=3).contains(displacement) && custom_form(role, "mov byte [rdi+imm8], al")) =>
             {
                 (Op::StoreDisp(*displacement), 3)
             }
             [0x02, 0x02, ..] => (Op::AddByte, 2),
-            [0x44, 0x01, 0xc0, ..] if role.is_png_average() => (Op::Add32(Reg::A, Reg::R8), 3),
+            [0x44, 0x01, 0xc0, ..]
+                if role.is_png_average() || custom_form(role, "add eax, r8d") =>
+            {
+                (Op::Add32(Reg::A, Reg::R8), 3)
+            }
             [0x83, 0xe1, mask, ..]
                 if role.is_crc32() || (role.is_png_idat() || role.is_png_zlib_family()) =>
             {
@@ -877,9 +901,18 @@ fn decode(bytes: &[u8], start: usize, end: usize, role: Role, sse2: bool) -> Ans
                 (Op::Shr32(Reg::A, 1), 2)
             }
             [0xc1, 0xe8, shift, ..]
-                if role.is_crc32() || (role.is_png_idat() || role.is_png_zlib_family()) =>
+                if role.is_crc32()
+                    || (role.is_png_idat() || role.is_png_zlib_family())
+                    || custom_form(role, "shr eax, imm8") =>
             {
                 (Op::Shr32(Reg::A, *shift), 3)
+            }
+            [0x31, 0xc0, ..]
+                if role.is_crc32()
+                    || (role.is_png_idat() || role.is_png_zlib_family())
+                    || custom_form(role, "xor eax, eax") =>
+            {
+                (Op::Xor32(Reg::A, Reg::A), 2)
             }
             [0x31, 0xc8, ..]
                 if role.is_crc32() || (role.is_png_idat() || role.is_png_zlib_family()) =>
@@ -1104,6 +1137,31 @@ fn zlib_imm(text: &str) -> Option<Vec<u8>> {
 }
 
 fn instruction(text: &str, role: Role, sse2: bool) -> Answer<Encoded<'_>> {
+    if let Role::Custom(_) = role {
+        // Custom entries encode exactly the forms they declare.  The shared
+        // tables supply the canonical encodings; table membership alone is
+        // never sufficient - the form must be declared by the entry.
+        for table in [ZLIB_INSTRUCTIONS, PAETH_INSTRUCTIONS] {
+            if let Some((_, encoding, _)) = table.iter().find(|(name, _, _)| text == *name) {
+                require(
+                    custom_form(role, text),
+                    format!("instruction {text} is not declared by this entry"),
+                )?;
+                return Ok(Encoded::Bytes(encoding.to_vec()));
+            }
+        }
+        if let Some(value) = text.strip_prefix("shr eax, ") {
+            let shift = value
+                .parse::<u8>()
+                .map_err(|_| "invalid eax shift count".to_owned())?;
+            require((2..32).contains(&shift), "unsupported eax shift count")?;
+            require(
+                custom_form(role, "shr eax, imm8"),
+                "instruction shr eax, imm8 is not declared by this entry",
+            )?;
+            return Ok(Encoded::Bytes(vec![0xc1, 0xe8, shift]));
+        }
+    }
     if role.is_zlib_stored() || (role.is_png_idat() || role.is_png_zlib_family()) {
         if let Some(bytes) = zlib_imm(text) {
             require(
@@ -1183,11 +1241,17 @@ fn instruction(text: &str, role: Role, sse2: bool) -> Answer<Encoded<'_>> {
         "dec rcx" => &[0x48, 0xff, 0xc9],
         "movzx eax, byte [rsi]" => &[0x0f, 0xb6, 0x06],
         "movzx eax, byte [rdx]" if role.is_png_average() => &[0x0f, 0xb6, 0x02],
-        "movzx r8d, byte [rsi]" if role.is_png_average() => &[0x44, 0x0f, 0xb6, 0x06],
+        "movzx r8d, byte [rsi]"
+            if role.is_png_average() || custom_form(role, "movzx r8d, byte [rsi]") =>
+        {
+            &[0x44, 0x0f, 0xb6, 0x06]
+        }
         "movzx r8d, byte [rdi]" if role.is_png_average() => &[0x44, 0x0f, 0xb6, 0x07],
         "mov byte [rdi], al" => &[0x88, 0x07],
         "add al, byte [rdx]" => &[0x02, 0x02],
-        "add eax, r8d" if role.is_png_average() => &[0x44, 0x01, 0xc0],
+        "add eax, r8d" if role.is_png_average() || custom_form(role, "add eax, r8d") => {
+            &[0x44, 0x01, 0xc0]
+        }
         "and ecx, 1" if role.is_crc32() || (role.is_png_idat() || role.is_png_zlib_family()) => {
             &[0x83, 0xe1, 0x01]
         }

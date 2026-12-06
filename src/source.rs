@@ -191,6 +191,36 @@ pub fn parse(source: &str) -> Answer<Package> {
             !registered.is_empty(),
             "custom package declares no implementations",
         )?;
+        // The implementation bodies are the instruction-form declarations:
+        // every instruction text an entry uses is a form it declares, with
+        // immediate positions normalized to their wildcard shapes.  This
+        // binds minimality to the artifact itself - the audit decoder accepts
+        // exactly the forms the approved source used, nothing more.
+        for entry in registered.iter_mut() {
+            for target in [Target::Native, Target::Wasm] {
+                let key = (target, entry.role());
+                let mut forms = Vec::new();
+                if let Some(lines) = entries.get(&key) {
+                    for line in lines {
+                        let text = line.text.clone();
+                        let normalized = if text.starts_with("shr eax, ") {
+                            "shr eax, imm8".to_string()
+                        } else if text.starts_with("mov byte [rdi+") && text.ends_with("], al") {
+                            "mov byte [rdi+imm8], al".to_string()
+                        } else {
+                            text
+                        };
+                        if !forms.contains(&normalized) {
+                            forms.push(normalized);
+                        }
+                    }
+                }
+                match target {
+                    Target::Native => entry.native_forms = forms,
+                    Target::Wasm => entry.wasm_forms = forms,
+                }
+            }
+        }
         crate::registry::register_package(crate::registry::CustomPackage {
             name,
             entries: registered,
