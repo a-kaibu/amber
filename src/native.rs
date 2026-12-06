@@ -1689,12 +1689,11 @@ fn instruction(text: &str, role: Role, sse2: bool) -> Answer<Encoded<'_>> {
             }
             for (register, opcode) in [("edi", 0xbf), ("esi", 0xbe), ("eax", 0xb8)] {
                 if let Some(value) = text.strip_prefix(&format!("mov {register}, ")) {
-                    let value = value
-                        .parse::<u32>()
-                        .map_err(|_| "invalid imm32".to_owned())?;
-                    let mut result = vec![opcode];
-                    result.extend(value.to_le_bytes());
-                    return Ok(Encoded::Bytes(result));
+                    if let Ok(value) = value.parse::<u32>() {
+                        let mut result = vec![opcode];
+                        result.extend(value.to_le_bytes());
+                        return Ok(Encoded::Bytes(result));
+                    }
                 }
             }
             if matches!(role, Role::Custom(_)) {
