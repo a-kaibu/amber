@@ -77,6 +77,7 @@ pub enum Expr {
     Input(Index),
     Previous(Index),
     InitialOutput(Index),
+    State(String),
     Zext32(Box<Expr>),
     Trunc8(Box<Expr>),
     Shr32(Box<Expr>, u32),
@@ -109,6 +110,7 @@ impl Expr {
             Self::Input(index) => Self::Input(index.bind(variable, value)),
             Self::Previous(index) => Self::Previous(index.bind(variable, value)),
             Self::InitialOutput(index) => Self::InitialOutput(index.bind(variable, value)),
+            Self::State(field) => Self::State(field.clone()),
             Self::Zext32(inner) => Self::Zext32(Box::new(recur(inner))),
             Self::Trunc8(inner) => Self::Trunc8(Box::new(recur(inner))),
             Self::Shr32(inner, count) => Self::Shr32(Box::new(recur(inner)), *count),
@@ -172,6 +174,7 @@ pub struct Spec {
     pub max_len: usize,
     pub len_step: usize,
     pub abi: Abi,
+    pub layout: BTreeMap<String, usize>,
     definitions: BTreeMap<String, Expr>,
     outputs: Vec<OutputRule>,
 }
@@ -264,6 +267,14 @@ impl Spec {
             }
             Expr::InitialOutput(index) => {
                 let at = index.eval(len, &BTreeMap::new())?;
+                Ok(Bv::atom8(Region::Output, at))
+            }
+            Expr::State(field) => {
+                let at = self
+                    .layout
+                    .get(field)
+                    .copied()
+                    .ok_or_else(|| format!("unknown state field {field}"))?;
                 Ok(Bv::atom8(Region::Output, at))
             }
             Expr::Acc => acc
@@ -680,6 +691,12 @@ impl Parser {
                         self.expect(Token::Close)?;
                         Ok(Expr::InitialOutput(index))
                     }
+                    "state" => {
+                        self.expect(Token::Open)?;
+                        let field = self.ident()?;
+                        self.expect(Token::Close)?;
+                        Ok(Expr::State(field))
+                    }
                     "zext32" => unary(self, Expr::Zext32),
                     "trunc8" => unary(self, Expr::Trunc8),
                     "shr32one" => unary(self, Expr::Shr32One),
@@ -761,6 +778,7 @@ pub fn parse_spec(text: &str) -> Result<Spec, String> {
     let mut parser = Parser { tokens, at: 0 };
     let mut length = None;
     let mut abi = None;
+    let mut layout = BTreeMap::new();
     let mut definitions = BTreeMap::new();
     let mut outputs = Vec::new();
     while parser.peek().is_some() {
@@ -795,6 +813,34 @@ pub fn parse_spec(text: &str) -> Result<Spec, String> {
                     "output-input-previous-len" => Abi::OutputInputPreviousLen,
                     other => return Err(format!("unsupported abi shape {other}")),
                 });
+            }
+            "state" => {
+                // A layout field: state bytes live at user-chosen offsets in
+                // the entry's state region.  v1 fields are byte sized; the
+                // declaration fixes the representation the implementation
+                // and the specification share, so neither side may tacitly
+                // reinterpret the state bytes.
+                let name = parser.ident()?;
+                parser.expect(Token::Assign)?;
+                let type_name = parser.ident()?;
+                if type_name != "u8" {
+                    return Err(format!(
+                        "unsupported state field type {type_name}: only u8 fields are currently supported"
+                    ));
+                }
+                if parser.ident()? != "at" {
+                    return Err("state field declarations require `at`".into());
+                }
+                let offset = parser.number()?;
+                if offset < 0 || offset >= CAP as i64 {
+                    return Err(format!("state field {name} offset outside the model capacity"));
+                }
+                if layout.values().any(|seen| *seen == offset as usize) {
+                    return Err(format!("state field {name} overlaps an earlier field"));
+                }
+                if layout.insert(name.clone(), offset as usize).is_some() {
+                    return Err(format!("duplicate state field {name}"));
+                }
             }
             "def" => {
                 let name = parser.ident()?;
@@ -845,6 +891,7 @@ pub fn parse_spec(text: &str) -> Result<Spec, String> {
         max_len,
         len_step,
         abi,
+        layout,
         definitions,
         outputs,
     })
@@ -883,6 +930,7 @@ mod tests {
             max_len: 64,
             len_step: 1,
             abi: Abi::OutputInputLen,
+            layout: BTreeMap::new(),
             definitions,
             outputs: vec![
                 OutputRule::Expr(Index::Const(0), shift(0)),
@@ -956,6 +1004,52 @@ output[4..64] = preserve
         spec.outputs.push(OutputRule::Zero(3, 6));
         assert!(spec.output(3, 3).is_err());
         assert!(spec.output(3, 5).is_err());
+    }
+
+    #[test]
+    fn parses_state_layout_and_lowers_fields() {
+        let text = "length 0..=64
+abi output-input-len
+state position = u8 at 3
+state sum = u8 at 7
+output[0] = trunc8(zext32(state(position)))
+output[1] = trunc8(zext32(state(sum)))
+output[2..64] = preserve
+";
+        let spec = parse_spec(text).expect("layout spec parses");
+        assert_eq!(spec.layout["position"], 3);
+        assert_eq!(spec.layout["sum"], 7);
+        // A state field reads the initial output byte at its declared offset:
+        // the lowered DAG is exactly that byte atom.
+        let position = spec.output(5, 0).expect("position output lowers");
+        let expected = crate::bits::Bv::atom8(crate::machine::Region::Output, 3);
+        assert_eq!(position, expected, "state field must lower to its output byte");
+        let sum = spec.output(5, 1).expect("sum output lowers");
+        assert_eq!(sum, crate::bits::Bv::atom8(crate::machine::Region::Output, 7));
+    }
+
+    #[test]
+    fn rejects_overlapping_and_duplicate_state_fields() {
+        let overlap = "length 0..=64
+abi output-input-len
+state a = u8 at 3
+state b = u8 at 3
+output[0..64] = preserve
+";
+        assert!(parse_spec(overlap).is_err(), "overlapping fields must fail");
+        let duplicate = "length 0..=64
+abi output-input-len
+state a = u8 at 3
+state a = u8 at 4
+output[0..64] = preserve
+";
+        assert!(parse_spec(duplicate).is_err(), "duplicate names must fail");
+        let wide = "length 0..=64
+abi output-input-len
+state a = u32le at 3
+output[0..64] = preserve
+";
+        assert!(parse_spec(wide).is_err(), "multi-byte fields are not yet supported");
     }
 
     const BYTE_SUM_TEXT: &str = "
