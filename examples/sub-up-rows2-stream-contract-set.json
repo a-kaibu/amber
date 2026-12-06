@@ -14,7 +14,7 @@
     }
   },
   "stage": "amber-sub-up-rows2",
-  "test_corpus": "5d0db8612fc99d4994aeacc5616b94d9170a94ac515c4d707d658c850da5488f",
+  "test_corpus": "cc9fa45ea329780739257c5247439da853e51c13932110ab6b304f6a5d58e3aa",
   "custom_entries": {
     "sub_up_rows2_stream": {
       "contract": "png.image-gray8-sub-up-rows2-stream.v1",
@@ -50,9 +50,7 @@
         "jz row1_filter_ptr_done",
         "jz scan_parity_even",
         "jz zero_done",
-        "mov byte [rdi+1], al",
-        "mov byte [rdi+2], al",
-        "mov byte [rdi+3], al",
+        "mov byte [rdi+imm8], al",
         "mov byte [rdi], al",
         "mov eax, 0",
         "mov eax, 11",
@@ -120,7 +118,7 @@
         "not eax",
         "ret",
         "shr eax, 1",
-        "shr eax, 8",
+        "shr eax, imm8",
         "shr ecx, 1",
         "shr edx, 1",
         "sub ecx, edx",
