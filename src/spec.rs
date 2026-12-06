@@ -33,7 +33,12 @@ pub enum Index {
 }
 
 impl Index {
-    pub fn eval(&self, len: usize, loops: &BTreeMap<String, i64>) -> Result<usize, String> {
+    /// Arithmetic evaluation without the byte-addressability range check.
+    /// Fold bounds use this: a length-dependent upper bound may legitimately
+    /// evaluate negative at lengths where the guarded branch is dead, which
+    /// simply means an empty fold.  Byte positions themselves still go
+    /// through the strict `eval`.
+    fn eval_raw(&self, len: usize, loops: &BTreeMap<String, i64>) -> Result<i64, String> {
         let value: i64 = match self {
             Self::Const(value) => *value,
             Self::Len => len as i64,
@@ -42,14 +47,19 @@ impl Index {
                 .copied()
                 .ok_or_else(|| format!("unbound loop variable {name}"))?,
             Self::Add(left, right) => {
-                left.eval(len, loops)? as i64 + right.eval(len, loops)? as i64
+                left.eval_raw(len, loops)? + right.eval_raw(len, loops)?
             }
             Self::Sub(left, right) => {
-                left.eval(len, loops)? as i64 - right.eval(len, loops)? as i64
+                left.eval_raw(len, loops)? - right.eval_raw(len, loops)?
             }
-            Self::Mul(base, scale) => base.eval(len, loops)? as i64 * scale,
-            Self::Div(base, scale) => (base.eval(len, loops)? as i64).div_euclid(*scale),
+            Self::Mul(base, scale) => base.eval_raw(len, loops)? * scale,
+            Self::Div(base, scale) => (base.eval_raw(len, loops)?).div_euclid(*scale),
         };
+        Ok(value)
+    }
+
+    pub fn eval(&self, len: usize, loops: &BTreeMap<String, i64>) -> Result<usize, String> {
+        let value: i64 = self.eval_raw(len, loops)?;
         if value < 0 || value > CAP as i64 {
             return Err(format!("index {value} outside the byte-addressable model"));
         }
@@ -388,11 +398,20 @@ impl Spec {
                 init,
                 step,
             } => {
-                let lo = low.eval(len, &BTreeMap::new())?;
-                let hi = high.eval(len, &BTreeMap::new())?;
+                let lo = low.eval_raw(len, &BTreeMap::new())?.max(0);
+                let hi = high.eval_raw(len, &BTreeMap::new())?;
                 if hi < lo {
-                    return Err("fold upper bound below its lower bound".into());
+                    if hi < 0 || high.eval_raw(len, &BTreeMap::new())? < 0 {
+                        // a length-dependent bound may dip below zero at
+                        // lengths where the surrounding branch is dead; the
+                        // fold is empty there
+                        let _ = hi;
+                    } else {
+                        return Err("fold upper bound below its lower bound".into());
+                    }
                 }
+                let lo = lo as i64;
+                let hi = hi.max(lo);
                 let mut accumulator = self.lower(init, len, acc)?;
                 if accumulator.width() != 32 {
                     return Err("fold accumulator must have width 32".into());
@@ -1814,6 +1833,24 @@ abi output-input-len
                 assert_eq!(
                     migrated, *expected,
                     "rows2 DAG mismatch at len {len} output {at}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn sub_up_rows2_migrated_spec_matches_builtin_dags() {
+        let body = include_str!("../examples/sub-up-rows2-spec-draft.txt");
+        let spec = parse_spec(body).expect("sub up rows2 spec parses");
+        let builtin = crate::bits::png_image_sub_up_rows2_zlib_outputs();
+        for scanline_len in 4..=8usize {
+            let len = 56 + scanline_len;
+            for at in 0..17usize {
+                let migrated = spec.output(len, at).expect("lowers");
+                let expected = &builtin[scanline_len - 4][at];
+                assert_eq!(
+                    migrated, *expected,
+                    "sub up rows2 DAG mismatch at len {len} output {at}"
                 );
             }
         }
