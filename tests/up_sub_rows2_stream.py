@@ -120,7 +120,7 @@ def main():
     out.mkdir(parents=True, exist_ok=True)
 
     artifacts = {}
-    for target, name in [("x86-64-linux", "up-sub-rows2-stream.elf"), ("wasm32-core", "up-sub-rows2-stream.wasm")]:
+    for target, name in [("x86-64-linux", "up-sub-rows2.elf"), ("wasm32-core", "up-sub-rows2.wasm")]:
         artifact = out / name
         report = cli(args.tool, "build", str(SOURCE), target, str(artifact), timeout=60)
         assert report["proof"] == "unknown", f"{target} build failed: {report}"
@@ -142,7 +142,7 @@ def main():
         for case in corpus["custom"]["up_sub_rows2_stream"]["cases"]
     ]
 
-    layout = out / "up-sub-rows2-stream.wasm.layout.json"
+    layout = out / "up-sub-rows2.wasm.layout.json"
     model_outputs = []
     for case in cases:
         source = list(case["data"]) + [0] * (64 - len(case["data"]))
@@ -190,12 +190,12 @@ def main():
     node_info = subprocess.run(
         [args.node, "--version"], capture_output=True, text=True, check=True,
     ).stdout.strip()
-    wasm_layout = out / "up-sub-rows2-stream.wasm.layout.json"
+    wasm_layout = out / "up-sub-rows2.wasm.layout.json"
     receipt(artifacts["wasm32-core"], wasm_layout, LOCK, CORPUS,
             "wasm32-core", "model", "amber-model", platform.platform(), len(cases), out)
     receipt(artifacts["wasm32-core"], wasm_layout, LOCK, CORPUS,
             "wasm32-core", "engine", "node-webassembly", node_info, len(cases), out)
-    elf_layout = out / "up-sub-rows2-stream.elf.layout.json"
+    elf_layout = out / "up-sub-rows2.elf.layout.json"
     receipt(artifacts["x86-64-linux"], elf_layout, LOCK, CORPUS,
             "x86-64-linux", "model", "amber-model", platform.platform(), len(cases), out)
     print("execution receipts written")
@@ -235,7 +235,7 @@ def main():
     # A semantic mutation inside the declared forms must refute, and the
     # mutant must genuinely misbehave in the real engine: corrupting the
     # IDAT type constant 73 in the validation makes valid streams reject.
-    data = bytearray((out / "up-sub-rows2-stream.wasm").read_bytes())
+    data = bytearray((out / "up-sub-rows2.wasm").read_bytes())
     at = data.find(bytes([0x41, 0xC9, 0x00]))  # i32.const 73 (signed LEB128)
     assert at >= 0, "type immediate not found in wasm artifact"
     data[at + 1] = 0xCA
@@ -249,7 +249,7 @@ def main():
         "mutant memory effects match the model in the real engine?!"
     proof = out / "proof-hdr121.json"
     report = cli(
-        args.tool, "verify", str(mutant), str(out / "up-sub-rows2-stream.wasm.layout.json"),
+        args.tool, "verify", str(mutant), str(out / "up-sub-rows2.wasm.layout.json"),
         str(LOCK), args.prover, str(proof), code=1, timeout=600,
     )
     assert report["proof"] == "refuted", f"mutant not refuted: {json.dumps(report)[:400]}"
