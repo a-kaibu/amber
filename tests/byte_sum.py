@@ -1,0 +1,132 @@
+"""Acceptance harness for the byte-sum custom package: the first algorithm
+added to the verification pipeline without any engine edits.  Builds both
+targets from examples/byte-sum.amber, verifies the artifacts against the
+independently approved contract set, executes the Wasm artifact in Node
+against a spec-derived oracle, and confirms the verifier refutes a semantic
+mutation with replayable counterexample evidence.
+"""
+import argparse
+import json
+import random
+import subprocess
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from p0 import ROOT, cli, write
+
+EXAMPLES = ROOT / "examples"
+SOURCE = EXAMPLES / "byte-sum.amber"
+LOCK = EXAMPLES / "byte-sum-contract-set.json"
+
+
+def oracle(inputs):
+    """Spec semantics in independent Python: output is the little-endian
+    32-bit byte sum, bytes 4..64 preserve, input stays untouched."""
+    out = []
+    for data in inputs:
+        total = sum(data)
+        out.append([(total >> (8 * i)) & 0xFF for i in range(4)])
+    return out
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--tool", required=True)
+    parser.add_argument("--prover", required=True)
+    parser.add_argument("--node", required=True)
+    parser.add_argument("--out", required=True)
+    args = parser.parse_args()
+    out = Path(args.out)
+    out.mkdir(parents=True, exist_ok=True)
+
+    # Build both targets from the same approved source.
+    artifacts = {}
+    for target, name in [("x86-64-linux", "byte-sum.elf"), ("wasm32-core", "byte-sum.wasm")]:
+        artifact = out / name
+        report = cli(args.tool, "build", str(SOURCE), target, str(artifact), timeout=60)
+        assert report["proof"] == "unknown", f"{target} build failed: {report}"
+        artifacts[target] = artifact
+
+    # Verify both artifacts against the approved contract set.
+    for target, artifact in artifacts.items():
+        layout = out / f"{artifact.name}.layout.json"
+        if not layout.exists():
+            layout = artifact.with_suffix(artifact.suffix + ".layout.json")
+        proof = out / f"proof-{target}.json"
+        report = cli(
+            args.tool, "verify", str(artifact), str(layout), str(LOCK),
+            args.prover, str(proof), timeout=120,
+        )
+        assert report["proof"] == "verified", f"{target} not verified: {json.dumps(report)[:400]}"
+        print(f"{target}: verified ({report['detail']['obligations']} obligations)")
+
+    # Execute the Wasm artifact in Node against the independent oracle.
+    runner = out / "exec.mjs"
+    runner.write_text("""import { readFileSync } from "node:fs";
+const instance = await WebAssembly.instantiate(readFileSync(process.argv[2]), {});
+const { byte_sum, memory } = instance.instance.exports;
+const mem = new Uint8Array(memory.buffer);
+const cases = JSON.parse(readFileSync(process.argv[3], "utf8"));
+const result = [];
+for (const c of cases) {
+  mem.fill(0x93);
+  c.input.forEach((b, i) => { mem[1024 + i] = b; });
+  byte_sum(0, 1024, c.input.length);
+  result.push({ output: [mem[0], mem[1], mem[2], mem[3]],
+                preserve: mem.slice(4, 64).every((b) => b === 0x93),
+                input_untouched: c.input.every((b, i) => mem[1024 + i] === b) });
+}
+console.log(JSON.stringify(result));
+""")
+    rng = random.Random(0xB17E)
+    cases = []
+    for length in [0, 1, 2, 3, 17, 64]:
+        for _ in range(8):
+            cases.append({"input": list(rng.randbytes(length))})
+    cases_file = out / "cases.json"
+    cases_file.write_text(json.dumps(cases), encoding="utf-8")
+    raw = subprocess.run(
+        [args.node, str(runner), str(artifacts["wasm32-core"]), str(cases_file)],
+        capture_output=True, text=True, check=True,
+    ).stdout.strip()
+    results = json.loads(raw)
+    expected = oracle([c["input"] for c in cases])
+    failures = 0
+    for i, (result, want) in enumerate(zip(results, expected)):
+        if result["output"] != want or not result["preserve"] or not result["input_untouched"]:
+            failures += 1
+            print(f"execution case {i}: got {result['output']} want {want}")
+    assert failures == 0, f"{failures} execution cases disagree with the oracle"
+    print(f"wasm execution: {len(results)}/{len(results)} cases match the oracle")
+
+    # A semantic mutation inside the declared forms must refute, and the
+    # mutant must genuinely misbehave in the real engine.
+    data = bytearray((out / "byte-sum.wasm").read_bytes())
+    at = data.find(bytes([0x41, 0x08, 0x76]))  # i32.const 8 ; i32.shr_u
+    assert at >= 0, "shift immediate not found in wasm artifact"
+    data[at + 1] = 0x09
+    mutant = out / "byte-sum-shift9.wasm"
+    mutant.write_bytes(data)
+    raw_mutant = subprocess.run(
+        [args.node, str(runner), str(mutant), str(cases_file)],
+        capture_output=True, text=True, check=True,
+    ).stdout.strip()
+    mutant_results = json.loads(raw_mutant)
+    mutant_bad = sum(
+        1 for result, want in zip(mutant_results, expected) if result["output"] != want
+    )
+    assert mutant_bad > 0, "mutant behaves correctly in the real engine?!"
+    proof = out / "proof-shift9.json"
+    report = cli(
+        args.tool, "verify", str(mutant), str(out / "byte-sum.wasm.layout.json"),
+        str(LOCK), args.prover, str(proof), code=1, timeout=120,
+    )
+    assert report["proof"] == "refuted", f"mutant not refuted: {json.dumps(report)[:400]}"
+    replay = report["detail"]["replay"]
+    print(f"wasm mutation: refuted at {report['diagnostic']['obligation']} with replay evidence")
+    print("byte-sum acceptance: all checks passed")
+
+
+if __name__ == "__main__":
+    main()
