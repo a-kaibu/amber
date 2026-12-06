@@ -824,10 +824,15 @@ impl Role {
     /// Roles whose byte arithmetic is represented in the nonlinear width-32
     /// bitvector fragment before explicit byte truncation.
     pub fn uses_nonlinear_bv(self) -> bool {
+        // Custom entries execute through the exact bitvector models whenever
+        // their decoded instructions call for them: instruction declarations
+        // already bound what the artifact may contain at decode time, so the
+        // exact semantics need no additional role-level scoping here.
         self.is_png_nonlinear()
             || self.is_zlib_stored()
             || self.is_png_idat()
             || self.is_png_zlib_family()
+            || matches!(self, Self::Custom(_))
     }
     pub fn name(self) -> &'static str {
         match self {

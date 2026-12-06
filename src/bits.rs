@@ -1179,8 +1179,18 @@ impl Bv {
     }
 
     pub fn shr32(&self, count: u32) -> Result<Self, &'static str> {
+        let count = count % 32;
+        // A zero-extended byte has no one-bits at or above position 8, so a
+        // logical right shift of 8 or more positions is exactly the zero
+        // constant regardless of the byte's value.  Folding this here keeps
+        // shift counts that differ only above the zero-extension width
+        // canonically identical - they are the same function - rather than
+        // structurally distinct expressions no input can separate.
+        if count >= 8 && matches!(self.root(), BvNode::Zext32(_)) {
+            return Ok(Self::const32(0));
+        }
         let mut result = self.clone();
-        for _ in 0..(count % 32) {
+        for _ in 0..count {
             result = result.shr32_one()?;
         }
         Ok(result)

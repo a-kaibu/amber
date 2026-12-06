@@ -338,6 +338,15 @@ pub enum Input {
         source: Vec<u8>,
         prior_output: Vec<u8>,
     },
+    /// User-declared entry inputs carry their entry name because the variant
+    /// alone cannot identify them.  The memory shape is the output-input-len
+    /// ABI: a span of input bytes and the prior output contents.
+    Custom {
+        entry: Role,
+        len: usize,
+        source: Vec<u8>,
+        prior_output: Vec<u8>,
+    },
     Sub {
         len: usize,
         source: Vec<u8>,
@@ -575,6 +584,7 @@ impl Input {
         match *self {
             Self::Add { .. } => (Role::Add, None),
             Self::Copy { len, .. } => (Role::Copy, Some(len)),
+            Self::Custom { entry, len, .. } => (entry, Some(len)),
             Self::Sub { len, .. } => (Role::SubSpan, Some(len)),
             Self::Sub4 { len, .. } => (Role::Sub4Span, Some(len)),
             Self::Avg { len, .. } => (Role::AvgSpan, Some(len)),
@@ -1265,6 +1275,14 @@ fn bv_input(
     previous: Vec<u8>,
     prior_output: Vec<u8>,
 ) -> Answer<Input> {
+    if let Role::Custom(_) = role {
+        return Ok(Input::Custom {
+            entry: role,
+            len,
+            source,
+            prior_output,
+        });
+    }
     match role {
         Role::AvgSpan => Ok(Input::Avg {
             len,
@@ -2920,7 +2938,8 @@ pub fn produce_with_stream_hints(
                         || obligation.entry == Role::Png2Span
                         || obligation.entry.is_zlib_stored()
                         || obligation.entry.is_png_idat()
-                        || obligation.entry.is_png_zlib_family())
+                        || obligation.entry.is_png_zlib_family()
+                        || matches!(obligation.entry, Role::Custom(_)))
                     {
                         return Err("unexpected nonlinear bitvector contract".into());
                     }
@@ -3876,6 +3895,18 @@ pub fn counterexample_value_pair(
             },
         ) if Some(*len) == condition.length && *commit == (role == Role::UpCommit) => {
             byte_values(actual, expected, filtered, previous, prior_output)?
+        }
+        (
+            role @ Role::Custom(_),
+            Claim::BvByte { actual, expected },
+            Input::Custom {
+                entry,
+                len,
+                source,
+                prior_output,
+            },
+        ) if *entry == role && Some(*len) == condition.length => {
+            bv_byte_values(actual, expected, source, &[], prior_output)?
         }
         _ => {
             return Err(format!(

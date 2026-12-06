@@ -1005,6 +1005,13 @@ impl Memory {
                     false,
                     Region::Previous,
                 ) => true,
+                // Custom entries' memory access is their ABI: the
+                // output-input-len contract shape reads its input span and
+                // writes its output prefix, nothing more.  The extent check
+                // below still bounds every position against the length and
+                // the specification's write prefix.
+                (Role::Custom(_), true, Region::Output) => true,
+                (Role::Custom(_), false, Region::Input) => true,
                 _ => false,
             };
             // CRC32 has a fixed four-byte little-endian output independent of
@@ -1066,6 +1073,15 @@ impl Memory {
                 ZLIB2_OUTPUT_BYTES
             } else if role.is_zlib_stored() && region == Region::Output {
                 ZLIB_STORED_OUTPUT_BYTES
+            } else if let (Role::Custom(name), Region::Output) = (role, region) {
+                // Custom entries approve output writes exactly where their
+                // specification writes: the write prefix evaluates the output
+                // equations' indices at this execution's concrete length, and
+                // every position at or beyond it is preserved memory the
+                // artifact must not touch.
+                crate::registry::entry(name)
+                    .map(|entry| entry.spec.write_prefix(self.len))
+                    .unwrap_or(0)
             } else {
                 self.len
             };
@@ -1874,7 +1890,7 @@ fn native_run(
                 call_result[a] = false;
             }
             LoadInputR8 => {
-                if !role.is_png_average() {
+                if !(role.is_png_average() || matches!(role, Role::Custom(_))) {
                     return Err(unsupported("input zero-extension load outside avg spans"));
                 }
                 let value = memory.load(&regs[s], 0, role, pc)?;
@@ -1943,7 +1959,8 @@ fn native_run(
                 if !(role.is_crc32()
                     || role.is_png_average()
                     || role.is_zlib_stored()
-                    || (role.is_png_idat() || role.is_png_zlib_family()))
+                    || (role.is_png_idat() || role.is_png_zlib_family())
+                    || matches!(role, Role::Custom(_)))
                 {
                     return Err(unsupported(
                         "bitwise shift outside crc32/avg/zlib/png-idat spans",
@@ -1953,6 +1970,7 @@ fn native_run(
                 regs[index] = if role.is_png_average()
                     || role.is_zlib_stored()
                     || (role.is_png_idat() || role.is_png_zlib_family())
+                    || matches!(role, Role::Custom(_))
                 {
                     regs[index]
                         .bitvector_shift_right(&Value::number(shift.into()))
@@ -2698,7 +2716,8 @@ impl Program {
     pub fn capacity(&self) -> usize {
         let composite = match self {
             Self::Native(code) => {
-                code.contains_key(&Role::UpCommit)
+                code.keys().any(|role| matches!(role, Role::Custom(_)))
+                    || code.contains_key(&Role::UpCommit)
                     || code.contains_key(&Role::SubSpan)
                     || code.contains_key(&Role::Sub4Span)
                     || code.contains_key(&Role::AvgSpan)
@@ -2718,7 +2737,8 @@ impl Program {
                     || code.contains_key(&Role::PngZlib4Span)
             }
             Self::Wasm(code) => {
-                code.contains_key(&Role::UpCommit)
+                code.keys().any(|role| matches!(role, Role::Custom(_)))
+                    || code.contains_key(&Role::UpCommit)
                     || code.contains_key(&Role::SubSpan)
                     || code.contains_key(&Role::Sub4Span)
                     || code.contains_key(&Role::AvgSpan)
@@ -3806,6 +3826,16 @@ impl Program {
             } => {
                 shape(*len, &[source, prior_output])?;
                 concrete(Role::Copy, *len, source, &[], prior_output)
+                    .map(|value| json!({"output":stored_bytes(&value.memory.output[..cap])}))
+            }
+            Input::Custom {
+                entry,
+                len,
+                source,
+                prior_output,
+            } => {
+                shape(*len, &[source, prior_output])?;
+                concrete(*entry, *len, source, &[], prior_output)
                     .map(|value| json!({"output":stored_bytes(&value.memory.output[..cap])}))
             }
             Input::Sub {

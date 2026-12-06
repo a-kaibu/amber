@@ -922,6 +922,22 @@ mod tests {
     }
 
     #[test]
+    fn byte_sum_write_prefix_is_four() {
+        let text = "length 0..=64
+abi output-input-len
+def sum = fold(i, 0, len, const32(0), add32(acc, zext32(input(i))))
+output[0] = trunc8(sum)
+output[1] = trunc8(shr32(sum, 8))
+output[2] = trunc8(shr32(sum, 16))
+output[3] = trunc8(shr32(sum, 24))
+output[4..64] = preserve
+";
+        let spec = parse_spec(text).expect("parse");
+        assert_eq!(spec.write_prefix(8), 4);
+        assert_eq!(spec.write_prefix(0), 4);
+    }
+
+    #[test]
     fn length_domain_iterates() {
         let spec = byte_sum_spec();
         assert_eq!(spec.lengths().count(), 65);
