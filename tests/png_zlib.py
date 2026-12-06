@@ -2432,7 +2432,19 @@ def negatives(tool, prover, node, work, artifacts):
     assert replay["detail"]["model_replayed"]
     assert replay["detail"]["input"]["input"] == "png_image_avg_up_rows2_zlib"
 
-    # Artifact-first audit rejects substitution inside the shared nonlinear bitvector table.
+    # Wrong mask immediates must never verify.  The modulo-256 reductions use
+    # the imm32 encoding `81 e2 ff 00 00 00` because the sign-extended imm8
+    # form cannot represent 255 (83 e2 ff is `and edx, 0xffffffff` on a CPU).
+    # Widening the mask drops the reduction, so the mutated artifact disagrees
+    # with the specification; because only exact whitelisted encodings are
+    # decodable, the candidate is reported unsupported rather than verified.
+    mask_widened = work / "n51-mask-widened.elf"
+    change_first(elf, mask_widened,
+                 bytes.fromhex("81e2ff000000"), bytes.fromhex("81e2ffffffff"))
+    outcome = verify(mask_widened, elf, "unsupported", "N51-mask-widened-elf")
+    assert outcome["diagnostic"]["obligation"] == "artifact-profile"
+    assert "unsupported zlib instruction" in outcome["diagnostic"]["message"]
+
     # Artifact-first audit rejects substitution inside the shared nonlinear bitvector table.
     proof = sidecar(elf, ".proof.json")
     evidence = json.loads(proof.read_bytes())
