@@ -3643,8 +3643,9 @@ fn png_image_paeth_paeth_rows2_zlib_outputs() -> Vec<Vec<Bv>> {
             let pixel = if index == 0 {
                 residual
             } else {
-                let sum = Bv::add32(&residual, &row0_pixels[index - 1])
-                    .expect("png image paeth paeth rows2 row0 reconstruction operands have width 32");
+                let sum = Bv::add32(&residual, &row0_pixels[index - 1]).expect(
+                    "png image paeth paeth rows2 row0 reconstruction operands have width 32",
+                );
                 sum.trunc8()
                     .expect("png image paeth paeth rows2 row0 reconstruction has width 32")
                     .zext32()
@@ -3681,8 +3682,9 @@ fn png_image_paeth_paeth_rows2_zlib_outputs() -> Vec<Vec<Bv>> {
                     .expect("png image paeth paeth rows2 pb operands have width 32");
                 let both = Bv::add32(&a, &b)
                     .expect("png image paeth paeth rows2 predictor sum operands have width 32");
-                let twice_c = Bv::add32(&c, &c)
-                    .expect("png image paeth paeth rows2 doubled upper-left operands have width 32");
+                let twice_c = Bv::add32(&c, &c).expect(
+                    "png image paeth paeth rows2 doubled upper-left operands have width 32",
+                );
                 let pc = Bv::absdiff32(&both, &twice_c)
                     .expect("png image paeth paeth rows2 pc operands have width 32");
                 let pa_le_pb = Bv::ule32(&pa, &pb)
@@ -6962,7 +6964,8 @@ mod tests {
             let reconstructed = (0..2 * width)
                 .map(|index| (index * 61 + 17) as u8)
                 .collect::<Vec<_>>();
-            let source = png_image_paeth_paeth_rows2_zlib_source(scanline_len, &reconstructed, None);
+            let source =
+                png_image_paeth_paeth_rows2_zlib_source(scanline_len, &reconstructed, None);
             for index in 0..17 {
                 let expression = png_image_paeth_paeth_rows2_zlib_output(scanline_len, index);
                 let encoded = serde_json::to_vec(&expression).unwrap();

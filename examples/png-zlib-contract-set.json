@@ -5,17 +5,17 @@
   "copy": "copy.bytes64.v1",
   "copy_max": 64,
   "startup_status": 1,
-  "test_corpus": "e016c493aff0a7a39a72110d520219d090c004c7318879d09851bda4ec91b2e4",
+  "test_corpus": "257549adbc47c22bab8a1edb9bf713dbfbebb53f4fe5376e18f21b8102cf9f4a",
   "targets": {
     "x86-64-linux": {
-      "machine": "amd64-png-zlib-v17",
+      "machine": "amd64-png-zlib-v18",
       "abi": "sysv-amd64-linux-entry-v1",
       "loader": "elf64-fixed-rx-v1"
     },
     "wasm32-core": {
-      "machine": "wasm-core-png-zlib-v17",
-      "abi": "wasm32-png-zlib-signatures-v17",
-      "loader": "wasm-module-png-zlib-v17"
+      "machine": "wasm-core-png-zlib-v18",
+      "abi": "wasm32-png-zlib-signatures-v18",
+      "loader": "wasm-module-png-zlib-v18"
     }
   },
   "stage": "png_zlib",
@@ -68,6 +68,9 @@
   "png_image_sub_sub_rows2_zlib_min_len": 60,
   "png_image_sub_sub_rows2_zlib_max_len": 64,
   "png_image_avg_avg_rows2_zlib_span": "png.image-gray8-avg-avg-rows2-zlib-stored8.v1",
+  "png_image_paeth_paeth_rows2_zlib_span": "png.image-gray8-paeth-paeth-rows2-zlib-stored8.v1",
   "png_image_avg_avg_rows2_zlib_min_len": 60,
-  "png_image_avg_avg_rows2_zlib_max_len": 64
+  "png_image_paeth_paeth_rows2_zlib_min_len": 60,
+  "png_image_avg_avg_rows2_zlib_max_len": 64,
+  "png_image_paeth_paeth_rows2_zlib_max_len": 64
 }

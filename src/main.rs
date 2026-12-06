@@ -505,9 +505,11 @@ fn expect(bytes: &[u8]) -> Answer<Expect> {
             && lock.png_image_paeth_paeth_rows2_zlib_span.as_deref()
                 == (lock.stage == Stage::PngZlib).then_some(PNG_IMAGE_PAETH_PAETH_ROWS2_ZLIB_SPAN)
             && lock.png_image_paeth_paeth_rows2_zlib_min_len
-                == (lock.stage == Stage::PngZlib).then_some(PNG_IMAGE_PAETH_PAETH_ROWS2_ZLIB_MIN_LEN)
+                == (lock.stage == Stage::PngZlib)
+                    .then_some(PNG_IMAGE_PAETH_PAETH_ROWS2_ZLIB_MIN_LEN)
             && lock.png_image_paeth_paeth_rows2_zlib_max_len
-                == (lock.stage == Stage::PngZlib).then_some(PNG_IMAGE_PAETH_PAETH_ROWS2_ZLIB_MAX_LEN)
+                == (lock.stage == Stage::PngZlib)
+                    .then_some(PNG_IMAGE_PAETH_PAETH_ROWS2_ZLIB_MAX_LEN)
             && stream_valid
             && match (&lock.workspace, &lock.workspace_tests) {
                 (Some(workspace), Some(plan)) => [workspace, plan].into_iter().all(|digest| {

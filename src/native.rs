@@ -1001,7 +1001,8 @@ fn decode(bytes: &[u8], start: usize, end: usize, role: Role, sse2: bool) -> Ans
                     (op.clone(), prefix.len())
                 } else if (role.is_png_image_up_paeth_rows2_zlib()
                     || role.is_png_image_sub_paeth_rows2_zlib()
-                    || role.is_png_image_avg_paeth_rows2_zlib())
+                    || role.is_png_image_avg_paeth_rows2_zlib()
+                    || role.is_png_image_paeth_paeth_rows2_zlib())
                     && let Some((_, prefix, op)) = PAETH_INSTRUCTIONS
                         .iter()
                         .find(|(_, prefix, _)| b.starts_with(prefix))
@@ -1121,7 +1122,8 @@ fn instruction(text: &str, role: Role, sse2: bool) -> Answer<Encoded<'_>> {
     if (role.is_png_paeth()
         || (role.is_png_image_up_paeth_rows2_zlib()
             || role.is_png_image_sub_paeth_rows2_zlib()
-            || role.is_png_image_avg_paeth_rows2_zlib()))
+            || role.is_png_image_avg_paeth_rows2_zlib()
+            || role.is_png_image_paeth_paeth_rows2_zlib()))
         && let Some((_, encoding, _)) = PAETH_INSTRUCTIONS.iter().find(|(name, _, _)| text == *name)
     {
         return Ok(Encoded::Bytes(encoding.to_vec()));

@@ -4061,7 +4061,8 @@ impl Program {
                     "png image paeth paeth rows2 zlib model requires the 64-byte profile",
                 )?;
                 require(
-                    (PNG_IMAGE_PAETH_PAETH_ROWS2_ZLIB_MIN_LEN..=PNG_IMAGE_PAETH_PAETH_ROWS2_ZLIB_MAX_LEN)
+                    (PNG_IMAGE_PAETH_PAETH_ROWS2_ZLIB_MIN_LEN
+                        ..=PNG_IMAGE_PAETH_PAETH_ROWS2_ZLIB_MAX_LEN)
                         .contains(len),
                     "png image paeth paeth rows2 zlib total length must be in 60..=64",
                 )?;

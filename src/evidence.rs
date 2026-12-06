@@ -2026,7 +2026,10 @@ fn png_image_avg_paeth_rows2_zlib_valid_source(len: usize, pixel: impl Fn(usize)
     source
 }
 
-fn png_image_paeth_paeth_rows2_zlib_valid_source(len: usize, pixel: impl Fn(usize) -> u8) -> Vec<u8> {
+fn png_image_paeth_paeth_rows2_zlib_valid_source(
+    len: usize,
+    pixel: impl Fn(usize) -> u8,
+) -> Vec<u8> {
     let n = len - PNG_IMAGE_PAETH_PAETH_ROWS2_ZLIB_MIN_LEN + 4;
     let width = (n - 2) / 2;
     let crc32 = |bytes: &[u8]| {
@@ -3566,7 +3569,8 @@ pub fn counterexample_value_pair(
                 prior_output,
             },
         ) if Some(*len) == condition.length
-            && (PNG_IMAGE_PAETH_PAETH_ROWS2_ZLIB_MIN_LEN..=PNG_IMAGE_PAETH_PAETH_ROWS2_ZLIB_MAX_LEN)
+            && (PNG_IMAGE_PAETH_PAETH_ROWS2_ZLIB_MIN_LEN
+                ..=PNG_IMAGE_PAETH_PAETH_ROWS2_ZLIB_MAX_LEN)
                 .contains(len) =>
         {
             bv_byte_values(actual, expected, source, &[], prior_output)?

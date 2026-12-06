@@ -1,2256 +1,2398 @@
 {
-  "schema": "amber-png-zlib-corpus-v16",
-  "seed": 20260312,
-  "lengths": [
-    23,
-    24,
-    25,
-    26,
-    27,
-    28,
-    29,
-    30,
-    31,
-    32,
-    33,
-    34,
-    35,
-    36,
-    37,
-    38,
-    39
-  ],
-  "random_cases": 8,
-  "invalid_cases": [
-    {
-      "len": 23,
-      "mutation": "length-high"
-    },
-    {
-      "len": 24,
-      "mutation": "length-mid"
-    },
-    {
-      "len": 25,
-      "mutation": "length-low"
-    },
-    {
-      "len": 26,
-      "mutation": "length-relation"
-    },
-    {
-      "len": 27,
-      "mutation": "type-I"
-    },
-    {
-      "len": 28,
-      "mutation": "type-D"
-    },
-    {
-      "len": 29,
-      "mutation": "type-A"
-    },
-    {
-      "len": 30,
-      "mutation": "type-T"
-    },
-    {
-      "len": 31,
-      "mutation": "crc-0"
-    },
-    {
-      "len": 32,
-      "mutation": "crc-1"
-    },
-    {
-      "len": 33,
-      "mutation": "crc-3"
-    },
-    {
-      "len": 34,
-      "mutation": "crc-2"
-    },
-    {
-      "len": 34,
-      "mutation": "zlib-cmf"
-    },
-    {
-      "len": 35,
-      "mutation": "zlib-flg"
-    },
-    {
-      "len": 36,
-      "mutation": "stored-final"
-    },
-    {
-      "len": 37,
-      "mutation": "stored-len"
-    },
-    {
-      "len": 38,
-      "mutation": "stored-nlen"
-    },
-    {
-      "len": 39,
-      "mutation": "adler-0"
-    },
-    {
-      "len": 23,
-      "mutation": "adler-3"
-    },
-    {
-      "len": 24,
-      "mutation": "payload-zlib"
-    },
-    {
-      "len": 25,
-      "mutation": "length-zlib-relation"
-    }
-  ],
-  "case_count": 717,
-  "lengths2": [
-    36,
-    37,
-    38,
-    39,
-    40,
-    41,
-    42,
-    43,
-    44
-  ],
-  "random2_cases": 4,
-  "invalid2_cases": [
-    {
-      "len": 36,
-      "mutation": "length-high"
-    },
-    {
-      "len": 36,
-      "mutation": "length-mid"
-    },
-    {
-      "len": 36,
-      "mutation": "length-low"
-    },
-    {
-      "len": 36,
-      "mutation": "length-relation"
-    },
-    {
-      "len": 37,
-      "mutation": "type-I"
-    },
-    {
-      "len": 37,
-      "mutation": "type-D"
-    },
-    {
-      "len": 37,
-      "mutation": "type-A"
-    },
-    {
-      "len": 37,
-      "mutation": "type-T"
-    },
-    {
-      "len": 38,
-      "mutation": "crc-0"
-    },
-    {
-      "len": 38,
-      "mutation": "crc-1"
-    },
-    {
-      "len": 38,
-      "mutation": "crc-2"
-    },
-    {
-      "len": 38,
-      "mutation": "crc-3"
-    },
-    {
-      "len": 39,
-      "mutation": "zlib-cmf"
-    },
-    {
-      "len": 39,
-      "mutation": "zlib-flg"
-    },
-    {
-      "len": 40,
-      "mutation": "first-final"
-    },
-    {
-      "len": 40,
-      "mutation": "first-len-low"
-    },
-    {
-      "len": 40,
-      "mutation": "first-len-high"
-    },
-    {
-      "len": 40,
-      "mutation": "first-nlen-low"
-    },
-    {
-      "len": 40,
-      "mutation": "first-nlen-high"
-    },
-    {
-      "len": 41,
-      "mutation": "second-final"
-    },
-    {
-      "len": 41,
-      "mutation": "second-len"
-    },
-    {
-      "len": 41,
-      "mutation": "second-len-zero"
-    },
-    {
-      "len": 41,
-      "mutation": "second-nlen-low"
-    },
-    {
-      "len": 41,
-      "mutation": "second-nlen-high"
-    },
-    {
-      "len": 42,
-      "mutation": "adler-0"
-    },
-    {
-      "len": 42,
-      "mutation": "adler-1"
-    },
-    {
-      "len": 42,
-      "mutation": "adler-2"
-    },
-    {
-      "len": 42,
-      "mutation": "adler-3"
-    },
-    {
-      "len": 43,
-      "mutation": "payload-first"
-    },
-    {
-      "len": 44,
-      "mutation": "payload-second"
-    },
-    {
-      "len": 44,
-      "mutation": "length-zlib-relation"
-    }
-  ],
-  "lengths_split": [
-    36,
-    37,
-    38,
-    39,
-    40,
-    41,
-    42,
-    43,
-    44,
-    45,
-    46,
-    47,
-    48,
-    49,
-    50,
-    51
-  ],
-  "random_split_cases": 4,
-  "invalid_split_cases": [
-    {
-      "len": 36,
-      "mutation": "length1-high"
-    },
-    {
-      "len": 37,
-      "mutation": "length1-relation"
-    },
-    {
-      "len": 36,
-      "mutation": "type1-I"
-    },
-    {
-      "len": 36,
-      "mutation": "crc1-0"
-    },
-    {
-      "len": 36,
-      "mutation": "length2-low"
-    },
-    {
-      "len": 37,
-      "mutation": "length2-relation"
-    },
-    {
-      "len": 36,
-      "mutation": "type2-T"
-    },
-    {
-      "len": 51,
-      "mutation": "crc2-3"
-    },
-    {
-      "len": 36,
-      "mutation": "zlib-cmf"
-    },
-    {
-      "len": 37,
-      "mutation": "zlib-flg"
-    },
-    {
-      "len": 38,
-      "mutation": "stored-final"
-    },
-    {
-      "len": 39,
-      "mutation": "stored-len"
-    },
-    {
-      "len": 40,
-      "mutation": "stored-nlen"
-    },
-    {
-      "len": 36,
-      "mutation": "adler-0"
-    },
-    {
-      "len": 51,
-      "mutation": "adler-3"
-    },
-    {
-      "len": 36,
-      "mutation": "payload-first"
-    },
-    {
-      "len": 37,
-      "mutation": "payload-second"
-    },
-    {
-      "len": 38,
-      "mutation": "length-zlib-relation"
-    }
-  ],
-  "lengths3": [
-    47,
-    48,
-    49,
-    50,
-    51,
-    52,
-    53,
-    54,
-    55,
-    56,
-    57,
-    58,
-    59,
-    60,
-    61,
-    62,
-    63
-  ],
-  "random3_cases": 5,
-  "invalid3_cases": [
-    {
-      "len": 47,
-      "mutation": "length1-high"
-    },
-    {
-      "len": 48,
-      "mutation": "length1-relation"
-    },
-    {
-      "len": 49,
-      "mutation": "type1-I"
-    },
-    {
-      "len": 50,
-      "mutation": "crc1-0"
-    },
-    {
-      "len": 51,
-      "mutation": "length2-low"
-    },
-    {
-      "len": 52,
-      "mutation": "length2-relation"
-    },
-    {
-      "len": 53,
-      "mutation": "type2-T"
-    },
-    {
-      "len": 54,
-      "mutation": "crc2-3"
-    },
-    {
-      "len": 55,
-      "mutation": "length3-low"
-    },
-    {
-      "len": 56,
-      "mutation": "length3-relation"
-    },
-    {
-      "len": 57,
-      "mutation": "type3-A"
-    },
-    {
-      "len": 58,
-      "mutation": "crc3-0"
-    },
-    {
-      "len": 59,
-      "mutation": "zlib-cmf"
-    },
-    {
-      "len": 60,
-      "mutation": "zlib-flg"
-    },
-    {
-      "len": 61,
-      "mutation": "stored-final"
-    },
-    {
-      "len": 62,
-      "mutation": "stored-len"
-    },
-    {
-      "len": 63,
-      "mutation": "stored-nlen"
-    },
-    {
-      "len": 47,
-      "mutation": "adler-0"
-    },
-    {
-      "len": 48,
-      "mutation": "adler-3"
-    },
-    {
-      "len": 49,
-      "mutation": "payload"
-    },
-    {
-      "len": 50,
-      "mutation": "length-zlib-relation"
-    }
-  ],
-  "lengths4": [
-    60,
-    61,
-    62,
-    63,
-    64
-  ],
-  "random4_cases": 4,
-  "invalid4_cases": [
-    {
-      "len": 60,
-      "mutation": "length1-relation"
-    },
-    {
-      "len": 61,
-      "mutation": "type1-I"
-    },
-    {
-      "len": 62,
-      "mutation": "crc1-0"
-    },
-    {
-      "len": 63,
-      "mutation": "length2-low"
-    },
-    {
-      "len": 64,
-      "mutation": "length2-relation"
-    },
-    {
-      "len": 60,
-      "mutation": "type2-T"
-    },
-    {
-      "len": 61,
-      "mutation": "crc2-3"
-    },
-    {
-      "len": 62,
-      "mutation": "length3-low"
-    },
-    {
-      "len": 63,
-      "mutation": "length3-relation"
-    },
-    {
-      "len": 64,
-      "mutation": "type3-A"
-    },
-    {
-      "len": 60,
-      "mutation": "crc3-0"
-    },
-    {
-      "len": 61,
-      "mutation": "length4-low"
-    },
-    {
-      "len": 62,
-      "mutation": "length4-relation"
-    },
-    {
-      "len": 63,
-      "mutation": "type4-D"
-    },
-    {
-      "len": 64,
-      "mutation": "crc4-3"
-    },
-    {
-      "len": 60,
-      "mutation": "zlib-cmf"
-    },
-    {
-      "len": 61,
-      "mutation": "zlib-flg"
-    },
-    {
-      "len": 62,
-      "mutation": "stored-final"
-    },
-    {
-      "len": 63,
-      "mutation": "stored-len"
-    },
-    {
-      "len": 64,
-      "mutation": "stored-nlen"
-    },
-    {
-      "len": 60,
-      "mutation": "adler-0"
-    },
-    {
-      "len": 61,
-      "mutation": "adler-3"
-    },
-    {
-      "len": 62,
-      "mutation": "payload-first"
-    },
-    {
-      "len": 63,
-      "mutation": "payload-third"
-    },
-    {
-      "len": 64,
-      "mutation": "length-zlib-relation"
-    }
-  ],
-  "lengths_image": [
-    58,
-    59,
-    60,
-    61,
-    62,
-    63,
-    64
-  ],
-  "random_image_cases": 4,
-  "invalid_image_cases": [
-    {
-      "len": 58,
-      "mutation": "signature-0"
-    },
-    {
-      "len": 59,
-      "mutation": "signature-7"
-    },
-    {
-      "len": 60,
-      "mutation": "ihdr-length-low"
-    },
-    {
-      "len": 61,
-      "mutation": "ihdr-length-relation"
-    },
-    {
-      "len": 62,
-      "mutation": "ihdr-type-I"
-    },
-    {
-      "len": 63,
-      "mutation": "ihdr-type-H"
-    },
-    {
-      "len": 64,
-      "mutation": "ihdr-type-D"
-    },
-    {
-      "len": 58,
-      "mutation": "ihdr-type-R"
-    },
-    {
-      "len": 59,
-      "mutation": "width-high"
-    },
-    {
-      "len": 60,
-      "mutation": "width-low"
-    },
-    {
-      "len": 61,
-      "mutation": "width-relation"
-    },
-    {
-      "len": 62,
-      "mutation": "height-low"
-    },
-    {
-      "len": 63,
-      "mutation": "bitdepth"
-    },
-    {
-      "len": 64,
-      "mutation": "color-type"
-    },
-    {
-      "len": 58,
-      "mutation": "compression"
-    },
-    {
-      "len": 59,
-      "mutation": "filter-method"
-    },
-    {
-      "len": 60,
-      "mutation": "interlace"
-    },
-    {
-      "len": 61,
-      "mutation": "ihdr-crc-0"
-    },
-    {
-      "len": 62,
-      "mutation": "ihdr-crc-3"
-    },
-    {
-      "len": 63,
-      "mutation": "idat-length-low"
-    },
-    {
-      "len": 64,
-      "mutation": "idat-length-relation"
-    },
-    {
-      "len": 58,
-      "mutation": "idat-type-I"
-    },
-    {
-      "len": 59,
-      "mutation": "idat-type-T"
-    },
-    {
-      "len": 60,
-      "mutation": "idat-crc-0"
-    },
-    {
-      "len": 61,
-      "mutation": "idat-crc-3"
-    },
-    {
-      "len": 62,
-      "mutation": "zlib-cmf"
-    },
-    {
-      "len": 63,
-      "mutation": "scanline-filter"
-    },
-    {
-      "len": 64,
-      "mutation": "adler-0"
-    },
-    {
-      "len": 58,
-      "mutation": "stored-len"
-    },
-    {
-      "len": 59,
-      "mutation": "stored-nlen"
-    },
-    {
-      "len": 60,
-      "mutation": "adler-3"
-    },
-    {
-      "len": 61,
-      "mutation": "pixel"
-    }
-  ],
-  "lengths_image_filter1": [
-    58,
-    59,
-    60,
-    61,
-    62,
-    63,
-    64
-  ],
-  "random_image_filter1_cases": 4,
-  "invalid_image_filter1_cases": [
-    {
-      "len": 58,
-      "mutation": "signature-0"
-    },
-    {
-      "len": 59,
-      "mutation": "signature-7"
-    },
-    {
-      "len": 60,
-      "mutation": "ihdr-length-low"
-    },
-    {
-      "len": 61,
-      "mutation": "ihdr-length-relation"
-    },
-    {
-      "len": 62,
-      "mutation": "ihdr-type-I"
-    },
-    {
-      "len": 63,
-      "mutation": "ihdr-type-H"
-    },
-    {
-      "len": 64,
-      "mutation": "ihdr-type-D"
-    },
-    {
-      "len": 58,
-      "mutation": "ihdr-type-R"
-    },
-    {
-      "len": 59,
-      "mutation": "width-high"
-    },
-    {
-      "len": 60,
-      "mutation": "width-low"
-    },
-    {
-      "len": 61,
-      "mutation": "width-relation"
-    },
-    {
-      "len": 62,
-      "mutation": "height-low"
-    },
-    {
-      "len": 63,
-      "mutation": "bitdepth"
-    },
-    {
-      "len": 64,
-      "mutation": "color-type"
-    },
-    {
-      "len": 58,
-      "mutation": "compression"
-    },
-    {
-      "len": 59,
-      "mutation": "filter-method"
-    },
-    {
-      "len": 60,
-      "mutation": "interlace"
-    },
-    {
-      "len": 61,
-      "mutation": "ihdr-crc-0"
-    },
-    {
-      "len": 62,
-      "mutation": "ihdr-crc-3"
-    },
-    {
-      "len": 63,
-      "mutation": "idat-length-low"
-    },
-    {
-      "len": 64,
-      "mutation": "idat-length-relation"
-    },
-    {
-      "len": 58,
-      "mutation": "idat-type-I"
-    },
-    {
-      "len": 59,
-      "mutation": "idat-type-T"
-    },
-    {
-      "len": 60,
-      "mutation": "idat-crc-0"
-    },
-    {
-      "len": 61,
-      "mutation": "idat-crc-3"
-    },
-    {
-      "len": 62,
-      "mutation": "zlib-cmf"
-    },
-    {
-      "len": 63,
-      "mutation": "scanline-filter"
-    },
-    {
-      "len": 64,
-      "mutation": "adler-0"
-    },
-    {
-      "len": 58,
-      "mutation": "stored-len"
-    },
-    {
-      "len": 59,
-      "mutation": "stored-nlen"
-    },
-    {
-      "len": 60,
-      "mutation": "adler-3"
-    },
-    {
-      "len": 61,
-      "mutation": "pixel"
-    }
-  ],
-  "lengths_image_filter3": [
-    58,
-    59,
-    60,
-    61,
-    62,
-    63,
-    64
-  ],
-  "random_image_filter3_cases": 4,
-  "invalid_image_filter3_cases": [
-    {
-      "len": 58,
-      "mutation": "signature-0"
-    },
-    {
-      "len": 59,
-      "mutation": "signature-7"
-    },
-    {
-      "len": 60,
-      "mutation": "ihdr-length-low"
-    },
-    {
-      "len": 61,
-      "mutation": "ihdr-length-relation"
-    },
-    {
-      "len": 62,
-      "mutation": "ihdr-type-I"
-    },
-    {
-      "len": 63,
-      "mutation": "ihdr-type-H"
-    },
-    {
-      "len": 64,
-      "mutation": "ihdr-type-D"
-    },
-    {
-      "len": 58,
-      "mutation": "ihdr-type-R"
-    },
-    {
-      "len": 59,
-      "mutation": "width-high"
-    },
-    {
-      "len": 60,
-      "mutation": "width-low"
-    },
-    {
-      "len": 61,
-      "mutation": "width-relation"
-    },
-    {
-      "len": 62,
-      "mutation": "height-low"
-    },
-    {
-      "len": 63,
-      "mutation": "bitdepth"
-    },
-    {
-      "len": 64,
-      "mutation": "color-type"
-    },
-    {
-      "len": 58,
-      "mutation": "compression"
-    },
-    {
-      "len": 59,
-      "mutation": "filter-method"
-    },
-    {
-      "len": 60,
-      "mutation": "interlace"
-    },
-    {
-      "len": 61,
-      "mutation": "ihdr-crc-0"
-    },
-    {
-      "len": 62,
-      "mutation": "ihdr-crc-3"
-    },
-    {
-      "len": 63,
-      "mutation": "idat-length-low"
-    },
-    {
-      "len": 64,
-      "mutation": "idat-length-relation"
-    },
-    {
-      "len": 58,
-      "mutation": "idat-type-I"
-    },
-    {
-      "len": 59,
-      "mutation": "idat-type-T"
-    },
-    {
-      "len": 60,
-      "mutation": "idat-crc-0"
-    },
-    {
-      "len": 61,
-      "mutation": "idat-crc-3"
-    },
-    {
-      "len": 62,
-      "mutation": "zlib-cmf"
-    },
-    {
-      "len": 63,
-      "mutation": "scanline-filter"
-    },
-    {
-      "len": 64,
-      "mutation": "adler-0"
-    },
-    {
-      "len": 58,
-      "mutation": "stored-len"
-    },
-    {
-      "len": 59,
-      "mutation": "stored-nlen"
-    },
-    {
-      "len": 60,
-      "mutation": "adler-3"
-    },
-    {
-      "len": 61,
-      "mutation": "pixel"
-    }
-  ],
-  "lengths_image_filter2_rows2": [
-    60,
-    61,
-    62,
-    63,
-    64
-  ],
-  "random_image_filter2_rows2_cases": 4,
-  "invalid_image_filter2_rows2_cases": [
-    {
-      "len": 60,
-      "mutation": "signature-0"
-    },
-    {
-      "len": 62,
-      "mutation": "signature-7"
-    },
-    {
-      "len": 64,
-      "mutation": "ihdr-length-low"
-    },
-    {
-      "len": 60,
-      "mutation": "ihdr-length-relation"
-    },
-    {
-      "len": 62,
-      "mutation": "ihdr-type-I"
-    },
-    {
-      "len": 64,
-      "mutation": "ihdr-type-H"
-    },
-    {
-      "len": 60,
-      "mutation": "ihdr-type-D"
-    },
-    {
-      "len": 62,
-      "mutation": "ihdr-type-R"
-    },
-    {
-      "len": 64,
-      "mutation": "width-high"
-    },
-    {
-      "len": 60,
-      "mutation": "width-low"
-    },
-    {
-      "len": 62,
-      "mutation": "width-relation"
-    },
-    {
-      "len": 64,
-      "mutation": "height-low"
-    },
-    {
-      "len": 60,
-      "mutation": "bitdepth"
-    },
-    {
-      "len": 62,
-      "mutation": "color-type"
-    },
-    {
-      "len": 64,
-      "mutation": "compression"
-    },
-    {
-      "len": 60,
-      "mutation": "filter-method"
-    },
-    {
-      "len": 62,
-      "mutation": "interlace"
-    },
-    {
-      "len": 64,
-      "mutation": "ihdr-crc-0"
-    },
-    {
-      "len": 60,
-      "mutation": "ihdr-crc-3"
-    },
-    {
-      "len": 62,
-      "mutation": "idat-length-low"
-    },
-    {
-      "len": 64,
-      "mutation": "idat-length-relation"
-    },
-    {
-      "len": 60,
-      "mutation": "idat-type-I"
-    },
-    {
-      "len": 62,
-      "mutation": "idat-type-T"
-    },
-    {
-      "len": 64,
-      "mutation": "idat-crc-0"
-    },
-    {
-      "len": 60,
-      "mutation": "idat-crc-3"
-    },
-    {
-      "len": 62,
-      "mutation": "zlib-cmf"
-    },
-    {
-      "len": 64,
-      "mutation": "scanline-filter"
-    },
-    {
-      "len": 60,
-      "mutation": "adler-0"
-    },
-    {
-      "len": 62,
-      "mutation": "stored-len"
-    },
-    {
-      "len": 64,
-      "mutation": "stored-nlen"
-    },
-    {
-      "len": 60,
-      "mutation": "adler-3"
-    },
-    {
-      "len": 62,
-      "mutation": "pixel"
-    },
-    {
-      "len": 64,
-      "mutation": "row1-filter"
-    }
-  ],
-  "lengths_image_sub_up_rows2": [
-    60,
-    61,
-    62,
-    63,
-    64
-  ],
-  "random_image_sub_up_rows2_cases": 4,
-  "invalid_image_sub_up_rows2_cases": [
-    {
-      "len": 60,
-      "mutation": "signature-0"
-    },
-    {
-      "len": 62,
-      "mutation": "signature-7"
-    },
-    {
-      "len": 64,
-      "mutation": "ihdr-length-low"
-    },
-    {
-      "len": 60,
-      "mutation": "ihdr-length-relation"
-    },
-    {
-      "len": 62,
-      "mutation": "ihdr-type-I"
-    },
-    {
-      "len": 64,
-      "mutation": "ihdr-type-H"
-    },
-    {
-      "len": 60,
-      "mutation": "ihdr-type-D"
-    },
-    {
-      "len": 62,
-      "mutation": "ihdr-type-R"
-    },
-    {
-      "len": 64,
-      "mutation": "width-high"
-    },
-    {
-      "len": 60,
-      "mutation": "width-low"
-    },
-    {
-      "len": 62,
-      "mutation": "width-relation"
-    },
-    {
-      "len": 64,
-      "mutation": "height-low"
-    },
-    {
-      "len": 60,
-      "mutation": "bitdepth"
-    },
-    {
-      "len": 62,
-      "mutation": "color-type"
-    },
-    {
-      "len": 64,
-      "mutation": "compression"
-    },
-    {
-      "len": 60,
-      "mutation": "filter-method"
-    },
-    {
-      "len": 62,
-      "mutation": "interlace"
-    },
-    {
-      "len": 64,
-      "mutation": "ihdr-crc-0"
-    },
-    {
-      "len": 60,
-      "mutation": "ihdr-crc-3"
-    },
-    {
-      "len": 62,
-      "mutation": "idat-length-low"
-    },
-    {
-      "len": 64,
-      "mutation": "idat-length-relation"
-    },
-    {
-      "len": 60,
-      "mutation": "idat-type-I"
-    },
-    {
-      "len": 62,
-      "mutation": "idat-type-T"
-    },
-    {
-      "len": 64,
-      "mutation": "idat-crc-0"
-    },
-    {
-      "len": 60,
-      "mutation": "idat-crc-3"
-    },
-    {
-      "len": 62,
-      "mutation": "zlib-cmf"
-    },
-    {
-      "len": 64,
-      "mutation": "scanline-filter"
-    },
-    {
-      "len": 60,
-      "mutation": "adler-0"
-    },
-    {
-      "len": 62,
-      "mutation": "stored-len"
-    },
-    {
-      "len": 64,
-      "mutation": "stored-nlen"
-    },
-    {
-      "len": 60,
-      "mutation": "adler-3"
-    },
-    {
-      "len": 62,
-      "mutation": "pixel"
-    },
-    {
-      "len": 64,
-      "mutation": "row1-filter"
-    }
-  ],
-  "lengths_image_sub_avg_rows2": [
-    60,
-    61,
-    62,
-    63,
-    64
-  ],
-  "random_image_sub_avg_rows2_cases": 4,
-  "invalid_image_sub_avg_rows2_cases": [
-    {
-      "len": 60,
-      "mutation": "signature-0"
-    },
-    {
-      "len": 62,
-      "mutation": "signature-7"
-    },
-    {
-      "len": 64,
-      "mutation": "ihdr-length-low"
-    },
-    {
-      "len": 60,
-      "mutation": "ihdr-length-relation"
-    },
-    {
-      "len": 62,
-      "mutation": "ihdr-type-I"
-    },
-    {
-      "len": 64,
-      "mutation": "ihdr-type-H"
-    },
-    {
-      "len": 60,
-      "mutation": "ihdr-type-D"
-    },
-    {
-      "len": 62,
-      "mutation": "ihdr-type-R"
-    },
-    {
-      "len": 64,
-      "mutation": "width-high"
-    },
-    {
-      "len": 60,
-      "mutation": "width-low"
-    },
-    {
-      "len": 62,
-      "mutation": "width-relation"
-    },
-    {
-      "len": 64,
-      "mutation": "height-low"
-    },
-    {
-      "len": 60,
-      "mutation": "bitdepth"
-    },
-    {
-      "len": 62,
-      "mutation": "color-type"
-    },
-    {
-      "len": 64,
-      "mutation": "compression"
-    },
-    {
-      "len": 60,
-      "mutation": "filter-method"
-    },
-    {
-      "len": 62,
-      "mutation": "interlace"
-    },
-    {
-      "len": 64,
-      "mutation": "ihdr-crc-0"
-    },
-    {
-      "len": 60,
-      "mutation": "ihdr-crc-3"
-    },
-    {
-      "len": 62,
-      "mutation": "idat-length-low"
-    },
-    {
-      "len": 64,
-      "mutation": "idat-length-relation"
-    },
-    {
-      "len": 60,
-      "mutation": "idat-type-I"
-    },
-    {
-      "len": 62,
-      "mutation": "idat-type-T"
-    },
-    {
-      "len": 64,
-      "mutation": "idat-crc-0"
-    },
-    {
-      "len": 60,
-      "mutation": "idat-crc-3"
-    },
-    {
-      "len": 62,
-      "mutation": "zlib-cmf"
-    },
-    {
-      "len": 64,
-      "mutation": "scanline-filter"
-    },
-    {
-      "len": 60,
-      "mutation": "adler-0"
-    },
-    {
-      "len": 62,
-      "mutation": "stored-len"
-    },
-    {
-      "len": 64,
-      "mutation": "stored-nlen"
-    },
-    {
-      "len": 60,
-      "mutation": "adler-3"
-    },
-    {
-      "len": 62,
-      "mutation": "pixel"
-    },
-    {
-      "len": 64,
-      "mutation": "row1-filter"
-    }
-  ],
-  "lengths_image_up_paeth_rows2": [
-    60,
-    61,
-    62,
-    63,
-    64
-  ],
-  "random_image_up_paeth_rows2_cases": 4,
-  "invalid_image_up_paeth_rows2_cases": [
-    {
-      "len": 60,
-      "mutation": "signature-0"
-    },
-    {
-      "len": 62,
-      "mutation": "signature-7"
-    },
-    {
-      "len": 64,
-      "mutation": "ihdr-length-low"
-    },
-    {
-      "len": 60,
-      "mutation": "ihdr-length-relation"
-    },
-    {
-      "len": 62,
-      "mutation": "ihdr-type-I"
-    },
-    {
-      "len": 64,
-      "mutation": "ihdr-type-H"
-    },
-    {
-      "len": 60,
-      "mutation": "ihdr-type-D"
-    },
-    {
-      "len": 62,
-      "mutation": "ihdr-type-R"
-    },
-    {
-      "len": 64,
-      "mutation": "width-high"
-    },
-    {
-      "len": 60,
-      "mutation": "width-low"
-    },
-    {
-      "len": 62,
-      "mutation": "width-relation"
-    },
-    {
-      "len": 64,
-      "mutation": "height-low"
-    },
-    {
-      "len": 60,
-      "mutation": "bitdepth"
-    },
-    {
-      "len": 62,
-      "mutation": "color-type"
-    },
-    {
-      "len": 64,
-      "mutation": "compression"
-    },
-    {
-      "len": 60,
-      "mutation": "filter-method"
-    },
-    {
-      "len": 62,
-      "mutation": "interlace"
-    },
-    {
-      "len": 64,
-      "mutation": "ihdr-crc-0"
-    },
-    {
-      "len": 60,
-      "mutation": "ihdr-crc-3"
-    },
-    {
-      "len": 62,
-      "mutation": "idat-length-low"
-    },
-    {
-      "len": 64,
-      "mutation": "idat-length-relation"
-    },
-    {
-      "len": 60,
-      "mutation": "idat-type-I"
-    },
-    {
-      "len": 62,
-      "mutation": "idat-type-T"
-    },
-    {
-      "len": 64,
-      "mutation": "idat-crc-0"
-    },
-    {
-      "len": 60,
-      "mutation": "idat-crc-3"
-    },
-    {
-      "len": 62,
-      "mutation": "zlib-cmf"
-    },
-    {
-      "len": 64,
-      "mutation": "scanline-filter"
-    },
-    {
-      "len": 60,
-      "mutation": "adler-0"
-    },
-    {
-      "len": 62,
-      "mutation": "stored-len"
-    },
-    {
-      "len": 64,
-      "mutation": "stored-nlen"
-    },
-    {
-      "len": 60,
-      "mutation": "adler-3"
-    },
-    {
-      "len": 62,
-      "mutation": "pixel"
-    },
-    {
-      "len": 64,
-      "mutation": "row1-filter"
-    }
-  ],
-  "lengths_image_sub_paeth_rows2": [
-    60,
-    61,
-    62,
-    63,
-    64
-  ],
-  "random_image_sub_paeth_rows2_cases": 4,
-  "invalid_image_sub_paeth_rows2_cases": [
-    {
-      "len": 60,
-      "mutation": "signature-0"
-    },
-    {
-      "len": 62,
-      "mutation": "signature-7"
-    },
-    {
-      "len": 64,
-      "mutation": "ihdr-length-low"
-    },
-    {
-      "len": 60,
-      "mutation": "ihdr-length-relation"
-    },
-    {
-      "len": 62,
-      "mutation": "ihdr-type-I"
-    },
-    {
-      "len": 64,
-      "mutation": "ihdr-type-H"
-    },
-    {
-      "len": 60,
-      "mutation": "ihdr-type-D"
-    },
-    {
-      "len": 62,
-      "mutation": "ihdr-type-R"
-    },
-    {
-      "len": 64,
-      "mutation": "width-high"
-    },
-    {
-      "len": 60,
-      "mutation": "width-low"
-    },
-    {
-      "len": 62,
-      "mutation": "width-relation"
-    },
-    {
-      "len": 64,
-      "mutation": "height-low"
-    },
-    {
-      "len": 60,
-      "mutation": "bitdepth"
-    },
-    {
-      "len": 62,
-      "mutation": "color-type"
-    },
-    {
-      "len": 64,
-      "mutation": "compression"
-    },
-    {
-      "len": 60,
-      "mutation": "filter-method"
-    },
-    {
-      "len": 62,
-      "mutation": "interlace"
-    },
-    {
-      "len": 64,
-      "mutation": "ihdr-crc-0"
-    },
-    {
-      "len": 60,
-      "mutation": "ihdr-crc-3"
-    },
-    {
-      "len": 62,
-      "mutation": "idat-length-low"
-    },
-    {
-      "len": 64,
-      "mutation": "idat-length-relation"
-    },
-    {
-      "len": 60,
-      "mutation": "idat-type-I"
-    },
-    {
-      "len": 62,
-      "mutation": "idat-type-T"
-    },
-    {
-      "len": 64,
-      "mutation": "idat-crc-0"
-    },
-    {
-      "len": 60,
-      "mutation": "idat-crc-3"
-    },
-    {
-      "len": 62,
-      "mutation": "zlib-cmf"
-    },
-    {
-      "len": 64,
-      "mutation": "scanline-filter"
-    },
-    {
-      "len": 60,
-      "mutation": "adler-0"
-    },
-    {
-      "len": 62,
-      "mutation": "stored-len"
-    },
-    {
-      "len": 64,
-      "mutation": "stored-nlen"
-    },
-    {
-      "len": 60,
-      "mutation": "adler-3"
-    },
-    {
-      "len": 62,
-      "mutation": "pixel"
-    },
-    {
-      "len": 64,
-      "mutation": "row1-filter"
-    }
-  ],
-  "lengths_image_up_avg_rows2": [
-    60,
-    61,
-    62,
-    63,
-    64
-  ],
-  "random_image_up_avg_rows2_cases": 4,
-  "invalid_image_up_avg_rows2_cases": [
-    {
-      "len": 60,
-      "mutation": "signature-0"
-    },
-    {
-      "len": 62,
-      "mutation": "signature-7"
-    },
-    {
-      "len": 64,
-      "mutation": "ihdr-length-low"
-    },
-    {
-      "len": 60,
-      "mutation": "ihdr-length-relation"
-    },
-    {
-      "len": 62,
-      "mutation": "ihdr-type-I"
-    },
-    {
-      "len": 64,
-      "mutation": "ihdr-type-H"
-    },
-    {
-      "len": 60,
-      "mutation": "ihdr-type-D"
-    },
-    {
-      "len": 62,
-      "mutation": "ihdr-type-R"
-    },
-    {
-      "len": 64,
-      "mutation": "width-high"
-    },
-    {
-      "len": 60,
-      "mutation": "width-low"
-    },
-    {
-      "len": 62,
-      "mutation": "width-relation"
-    },
-    {
-      "len": 64,
-      "mutation": "height-low"
-    },
-    {
-      "len": 60,
-      "mutation": "bitdepth"
-    },
-    {
-      "len": 62,
-      "mutation": "color-type"
-    },
-    {
-      "len": 64,
-      "mutation": "compression"
-    },
-    {
-      "len": 60,
-      "mutation": "filter-method"
-    },
-    {
-      "len": 62,
-      "mutation": "interlace"
-    },
-    {
-      "len": 64,
-      "mutation": "ihdr-crc-0"
-    },
-    {
-      "len": 60,
-      "mutation": "ihdr-crc-3"
-    },
-    {
-      "len": 62,
-      "mutation": "idat-length-low"
-    },
-    {
-      "len": 64,
-      "mutation": "idat-length-relation"
-    },
-    {
-      "len": 60,
-      "mutation": "idat-type-I"
-    },
-    {
-      "len": 62,
-      "mutation": "idat-type-T"
-    },
-    {
-      "len": 64,
-      "mutation": "idat-crc-0"
-    },
-    {
-      "len": 60,
-      "mutation": "idat-crc-3"
-    },
-    {
-      "len": 62,
-      "mutation": "zlib-cmf"
-    },
-    {
-      "len": 64,
-      "mutation": "scanline-filter"
-    },
-    {
-      "len": 60,
-      "mutation": "adler-0"
-    },
-    {
-      "len": 62,
-      "mutation": "stored-len"
-    },
-    {
-      "len": 64,
-      "mutation": "stored-nlen"
-    },
-    {
-      "len": 60,
-      "mutation": "adler-3"
-    },
-    {
-      "len": 62,
-      "mutation": "pixel"
-    },
-    {
-      "len": 64,
-      "mutation": "row1-filter"
-    }
-  ],
-  "lengths_image_avg_paeth_rows2": [
-    60,
-    61,
-    62,
-    63,
-    64
-  ],
-  "random_image_avg_paeth_rows2_cases": 4,
-  "invalid_image_avg_paeth_rows2_cases": [
-    {
-      "len": 60,
-      "mutation": "signature-0"
-    },
-    {
-      "len": 62,
-      "mutation": "signature-7"
-    },
-    {
-      "len": 64,
-      "mutation": "ihdr-length-low"
-    },
-    {
-      "len": 60,
-      "mutation": "ihdr-length-relation"
-    },
-    {
-      "len": 62,
-      "mutation": "ihdr-type-I"
-    },
-    {
-      "len": 64,
-      "mutation": "ihdr-type-H"
-    },
-    {
-      "len": 60,
-      "mutation": "ihdr-type-D"
-    },
-    {
-      "len": 62,
-      "mutation": "ihdr-type-R"
-    },
-    {
-      "len": 64,
-      "mutation": "width-high"
-    },
-    {
-      "len": 60,
-      "mutation": "width-low"
-    },
-    {
-      "len": 62,
-      "mutation": "width-relation"
-    },
-    {
-      "len": 64,
-      "mutation": "height-low"
-    },
-    {
-      "len": 60,
-      "mutation": "bitdepth"
-    },
-    {
-      "len": 62,
-      "mutation": "color-type"
-    },
-    {
-      "len": 64,
-      "mutation": "compression"
-    },
-    {
-      "len": 60,
-      "mutation": "filter-method"
-    },
-    {
-      "len": 62,
-      "mutation": "interlace"
-    },
-    {
-      "len": 64,
-      "mutation": "ihdr-crc-0"
-    },
-    {
-      "len": 60,
-      "mutation": "ihdr-crc-3"
-    },
-    {
-      "len": 62,
-      "mutation": "idat-length-low"
-    },
-    {
-      "len": 64,
-      "mutation": "idat-length-relation"
-    },
-    {
-      "len": 60,
-      "mutation": "idat-type-I"
-    },
-    {
-      "len": 62,
-      "mutation": "idat-type-T"
-    },
-    {
-      "len": 64,
-      "mutation": "idat-crc-0"
-    },
-    {
-      "len": 60,
-      "mutation": "idat-crc-3"
-    },
-    {
-      "len": 62,
-      "mutation": "zlib-cmf"
-    },
-    {
-      "len": 64,
-      "mutation": "scanline-filter"
-    },
-    {
-      "len": 60,
-      "mutation": "adler-0"
-    },
-    {
-      "len": 62,
-      "mutation": "stored-len"
-    },
-    {
-      "len": 64,
-      "mutation": "stored-nlen"
-    },
-    {
-      "len": 60,
-      "mutation": "adler-3"
-    },
-    {
-      "len": 62,
-      "mutation": "pixel"
-    },
-    {
-      "len": 64,
-      "mutation": "row1-filter"
-    }
-  ],
-  "lengths_image_sub_sub_rows2": [
-    60,
-    61,
-    62,
-    63,
-    64
-  ],
-  "random_image_sub_sub_rows2_cases": 4,
-  "invalid_image_sub_sub_rows2_cases": [
-    {
-      "len": 60,
-      "mutation": "signature-0"
-    },
-    {
-      "len": 62,
-      "mutation": "signature-7"
-    },
-    {
-      "len": 64,
-      "mutation": "ihdr-length-low"
-    },
-    {
-      "len": 60,
-      "mutation": "ihdr-length-relation"
-    },
-    {
-      "len": 62,
-      "mutation": "ihdr-type-I"
-    },
-    {
-      "len": 64,
-      "mutation": "ihdr-type-H"
-    },
-    {
-      "len": 60,
-      "mutation": "ihdr-type-D"
-    },
-    {
-      "len": 62,
-      "mutation": "ihdr-type-R"
-    },
-    {
-      "len": 64,
-      "mutation": "width-high"
-    },
-    {
-      "len": 60,
-      "mutation": "width-low"
-    },
-    {
-      "len": 62,
-      "mutation": "width-relation"
-    },
-    {
-      "len": 64,
-      "mutation": "height-low"
-    },
-    {
-      "len": 60,
-      "mutation": "bitdepth"
-    },
-    {
-      "len": 62,
-      "mutation": "color-type"
-    },
-    {
-      "len": 64,
-      "mutation": "compression"
-    },
-    {
-      "len": 60,
-      "mutation": "filter-method"
-    },
-    {
-      "len": 62,
-      "mutation": "interlace"
-    },
-    {
-      "len": 64,
-      "mutation": "ihdr-crc-0"
-    },
-    {
-      "len": 60,
-      "mutation": "ihdr-crc-3"
-    },
-    {
-      "len": 62,
-      "mutation": "idat-length-low"
-    },
-    {
-      "len": 64,
-      "mutation": "idat-length-relation"
-    },
-    {
-      "len": 60,
-      "mutation": "idat-type-I"
-    },
-    {
-      "len": 62,
-      "mutation": "idat-type-T"
-    },
-    {
-      "len": 64,
-      "mutation": "idat-crc-0"
-    },
-    {
-      "len": 60,
-      "mutation": "idat-crc-3"
-    },
-    {
-      "len": 62,
-      "mutation": "zlib-cmf"
-    },
-    {
-      "len": 64,
-      "mutation": "scanline-filter"
-    },
-    {
-      "len": 60,
-      "mutation": "adler-0"
-    },
-    {
-      "len": 62,
-      "mutation": "stored-len"
-    },
-    {
-      "len": 64,
-      "mutation": "stored-nlen"
-    },
-    {
-      "len": 60,
-      "mutation": "adler-3"
-    },
-    {
-      "len": 62,
-      "mutation": "pixel"
-    },
-    {
-      "len": 64,
-      "mutation": "row1-filter"
-    }
-  ],
-  "lengths_image_avg_avg_rows2": [
-    60,
-    61,
-    62,
-    63,
-    64
-  ],
-  "random_image_avg_avg_rows2_cases": 4,
-  "invalid_image_avg_avg_rows2_cases": [
-    {
-      "len": 60,
-      "mutation": "signature-0"
-    },
-    {
-      "len": 62,
-      "mutation": "signature-7"
-    },
-    {
-      "len": 64,
-      "mutation": "ihdr-length-low"
-    },
-    {
-      "len": 60,
-      "mutation": "ihdr-length-relation"
-    },
-    {
-      "len": 62,
-      "mutation": "ihdr-type-I"
-    },
-    {
-      "len": 64,
-      "mutation": "ihdr-type-H"
-    },
-    {
-      "len": 60,
-      "mutation": "ihdr-type-D"
-    },
-    {
-      "len": 62,
-      "mutation": "ihdr-type-R"
-    },
-    {
-      "len": 64,
-      "mutation": "width-high"
-    },
-    {
-      "len": 60,
-      "mutation": "width-low"
-    },
-    {
-      "len": 62,
-      "mutation": "width-relation"
-    },
-    {
-      "len": 64,
-      "mutation": "height-low"
-    },
-    {
-      "len": 60,
-      "mutation": "bitdepth"
-    },
-    {
-      "len": 62,
-      "mutation": "color-type"
-    },
-    {
-      "len": 64,
-      "mutation": "compression"
-    },
-    {
-      "len": 60,
-      "mutation": "filter-method"
-    },
-    {
-      "len": 62,
-      "mutation": "interlace"
-    },
-    {
-      "len": 64,
-      "mutation": "ihdr-crc-0"
-    },
-    {
-      "len": 60,
-      "mutation": "ihdr-crc-3"
-    },
-    {
-      "len": 62,
-      "mutation": "idat-length-low"
-    },
-    {
-      "len": 64,
-      "mutation": "idat-length-relation"
-    },
-    {
-      "len": 60,
-      "mutation": "idat-type-I"
-    },
-    {
-      "len": 62,
-      "mutation": "idat-type-T"
-    },
-    {
-      "len": 64,
-      "mutation": "idat-crc-0"
-    },
-    {
-      "len": 60,
-      "mutation": "idat-crc-3"
-    },
-    {
-      "len": 62,
-      "mutation": "zlib-cmf"
-    },
-    {
-      "len": 64,
-      "mutation": "scanline-filter"
-    },
-    {
-      "len": 60,
-      "mutation": "adler-0"
-    },
-    {
-      "len": 62,
-      "mutation": "stored-len"
-    },
-    {
-      "len": 64,
-      "mutation": "stored-nlen"
-    },
-    {
-      "len": 60,
-      "mutation": "adler-3"
-    },
-    {
-      "len": 62,
-      "mutation": "pixel"
-    },
-    {
-      "len": 64,
-      "mutation": "row1-filter"
-    }
-  ]
+ "schema": "amber-png-zlib-corpus-v17",
+ "seed": 20260312,
+ "lengths": [
+  23,
+  24,
+  25,
+  26,
+  27,
+  28,
+  29,
+  30,
+  31,
+  32,
+  33,
+  34,
+  35,
+  36,
+  37,
+  38,
+  39
+ ],
+ "random_cases": 8,
+ "invalid_cases": [
+  {
+   "len": 23,
+   "mutation": "length-high"
+  },
+  {
+   "len": 24,
+   "mutation": "length-mid"
+  },
+  {
+   "len": 25,
+   "mutation": "length-low"
+  },
+  {
+   "len": 26,
+   "mutation": "length-relation"
+  },
+  {
+   "len": 27,
+   "mutation": "type-I"
+  },
+  {
+   "len": 28,
+   "mutation": "type-D"
+  },
+  {
+   "len": 29,
+   "mutation": "type-A"
+  },
+  {
+   "len": 30,
+   "mutation": "type-T"
+  },
+  {
+   "len": 31,
+   "mutation": "crc-0"
+  },
+  {
+   "len": 32,
+   "mutation": "crc-1"
+  },
+  {
+   "len": 33,
+   "mutation": "crc-3"
+  },
+  {
+   "len": 34,
+   "mutation": "crc-2"
+  },
+  {
+   "len": 34,
+   "mutation": "zlib-cmf"
+  },
+  {
+   "len": 35,
+   "mutation": "zlib-flg"
+  },
+  {
+   "len": 36,
+   "mutation": "stored-final"
+  },
+  {
+   "len": 37,
+   "mutation": "stored-len"
+  },
+  {
+   "len": 38,
+   "mutation": "stored-nlen"
+  },
+  {
+   "len": 39,
+   "mutation": "adler-0"
+  },
+  {
+   "len": 23,
+   "mutation": "adler-3"
+  },
+  {
+   "len": 24,
+   "mutation": "payload-zlib"
+  },
+  {
+   "len": 25,
+   "mutation": "length-zlib-relation"
+  }
+ ],
+ "case_count": 759,
+ "lengths2": [
+  36,
+  37,
+  38,
+  39,
+  40,
+  41,
+  42,
+  43,
+  44
+ ],
+ "random2_cases": 4,
+ "invalid2_cases": [
+  {
+   "len": 36,
+   "mutation": "length-high"
+  },
+  {
+   "len": 36,
+   "mutation": "length-mid"
+  },
+  {
+   "len": 36,
+   "mutation": "length-low"
+  },
+  {
+   "len": 36,
+   "mutation": "length-relation"
+  },
+  {
+   "len": 37,
+   "mutation": "type-I"
+  },
+  {
+   "len": 37,
+   "mutation": "type-D"
+  },
+  {
+   "len": 37,
+   "mutation": "type-A"
+  },
+  {
+   "len": 37,
+   "mutation": "type-T"
+  },
+  {
+   "len": 38,
+   "mutation": "crc-0"
+  },
+  {
+   "len": 38,
+   "mutation": "crc-1"
+  },
+  {
+   "len": 38,
+   "mutation": "crc-2"
+  },
+  {
+   "len": 38,
+   "mutation": "crc-3"
+  },
+  {
+   "len": 39,
+   "mutation": "zlib-cmf"
+  },
+  {
+   "len": 39,
+   "mutation": "zlib-flg"
+  },
+  {
+   "len": 40,
+   "mutation": "first-final"
+  },
+  {
+   "len": 40,
+   "mutation": "first-len-low"
+  },
+  {
+   "len": 40,
+   "mutation": "first-len-high"
+  },
+  {
+   "len": 40,
+   "mutation": "first-nlen-low"
+  },
+  {
+   "len": 40,
+   "mutation": "first-nlen-high"
+  },
+  {
+   "len": 41,
+   "mutation": "second-final"
+  },
+  {
+   "len": 41,
+   "mutation": "second-len"
+  },
+  {
+   "len": 41,
+   "mutation": "second-len-zero"
+  },
+  {
+   "len": 41,
+   "mutation": "second-nlen-low"
+  },
+  {
+   "len": 41,
+   "mutation": "second-nlen-high"
+  },
+  {
+   "len": 42,
+   "mutation": "adler-0"
+  },
+  {
+   "len": 42,
+   "mutation": "adler-1"
+  },
+  {
+   "len": 42,
+   "mutation": "adler-2"
+  },
+  {
+   "len": 42,
+   "mutation": "adler-3"
+  },
+  {
+   "len": 43,
+   "mutation": "payload-first"
+  },
+  {
+   "len": 44,
+   "mutation": "payload-second"
+  },
+  {
+   "len": 44,
+   "mutation": "length-zlib-relation"
+  }
+ ],
+ "lengths_split": [
+  36,
+  37,
+  38,
+  39,
+  40,
+  41,
+  42,
+  43,
+  44,
+  45,
+  46,
+  47,
+  48,
+  49,
+  50,
+  51
+ ],
+ "random_split_cases": 4,
+ "invalid_split_cases": [
+  {
+   "len": 36,
+   "mutation": "length1-high"
+  },
+  {
+   "len": 37,
+   "mutation": "length1-relation"
+  },
+  {
+   "len": 36,
+   "mutation": "type1-I"
+  },
+  {
+   "len": 36,
+   "mutation": "crc1-0"
+  },
+  {
+   "len": 36,
+   "mutation": "length2-low"
+  },
+  {
+   "len": 37,
+   "mutation": "length2-relation"
+  },
+  {
+   "len": 36,
+   "mutation": "type2-T"
+  },
+  {
+   "len": 51,
+   "mutation": "crc2-3"
+  },
+  {
+   "len": 36,
+   "mutation": "zlib-cmf"
+  },
+  {
+   "len": 37,
+   "mutation": "zlib-flg"
+  },
+  {
+   "len": 38,
+   "mutation": "stored-final"
+  },
+  {
+   "len": 39,
+   "mutation": "stored-len"
+  },
+  {
+   "len": 40,
+   "mutation": "stored-nlen"
+  },
+  {
+   "len": 36,
+   "mutation": "adler-0"
+  },
+  {
+   "len": 51,
+   "mutation": "adler-3"
+  },
+  {
+   "len": 36,
+   "mutation": "payload-first"
+  },
+  {
+   "len": 37,
+   "mutation": "payload-second"
+  },
+  {
+   "len": 38,
+   "mutation": "length-zlib-relation"
+  }
+ ],
+ "lengths3": [
+  47,
+  48,
+  49,
+  50,
+  51,
+  52,
+  53,
+  54,
+  55,
+  56,
+  57,
+  58,
+  59,
+  60,
+  61,
+  62,
+  63
+ ],
+ "random3_cases": 5,
+ "invalid3_cases": [
+  {
+   "len": 47,
+   "mutation": "length1-high"
+  },
+  {
+   "len": 48,
+   "mutation": "length1-relation"
+  },
+  {
+   "len": 49,
+   "mutation": "type1-I"
+  },
+  {
+   "len": 50,
+   "mutation": "crc1-0"
+  },
+  {
+   "len": 51,
+   "mutation": "length2-low"
+  },
+  {
+   "len": 52,
+   "mutation": "length2-relation"
+  },
+  {
+   "len": 53,
+   "mutation": "type2-T"
+  },
+  {
+   "len": 54,
+   "mutation": "crc2-3"
+  },
+  {
+   "len": 55,
+   "mutation": "length3-low"
+  },
+  {
+   "len": 56,
+   "mutation": "length3-relation"
+  },
+  {
+   "len": 57,
+   "mutation": "type3-A"
+  },
+  {
+   "len": 58,
+   "mutation": "crc3-0"
+  },
+  {
+   "len": 59,
+   "mutation": "zlib-cmf"
+  },
+  {
+   "len": 60,
+   "mutation": "zlib-flg"
+  },
+  {
+   "len": 61,
+   "mutation": "stored-final"
+  },
+  {
+   "len": 62,
+   "mutation": "stored-len"
+  },
+  {
+   "len": 63,
+   "mutation": "stored-nlen"
+  },
+  {
+   "len": 47,
+   "mutation": "adler-0"
+  },
+  {
+   "len": 48,
+   "mutation": "adler-3"
+  },
+  {
+   "len": 49,
+   "mutation": "payload"
+  },
+  {
+   "len": 50,
+   "mutation": "length-zlib-relation"
+  }
+ ],
+ "lengths4": [
+  60,
+  61,
+  62,
+  63,
+  64
+ ],
+ "random4_cases": 4,
+ "invalid4_cases": [
+  {
+   "len": 60,
+   "mutation": "length1-relation"
+  },
+  {
+   "len": 61,
+   "mutation": "type1-I"
+  },
+  {
+   "len": 62,
+   "mutation": "crc1-0"
+  },
+  {
+   "len": 63,
+   "mutation": "length2-low"
+  },
+  {
+   "len": 64,
+   "mutation": "length2-relation"
+  },
+  {
+   "len": 60,
+   "mutation": "type2-T"
+  },
+  {
+   "len": 61,
+   "mutation": "crc2-3"
+  },
+  {
+   "len": 62,
+   "mutation": "length3-low"
+  },
+  {
+   "len": 63,
+   "mutation": "length3-relation"
+  },
+  {
+   "len": 64,
+   "mutation": "type3-A"
+  },
+  {
+   "len": 60,
+   "mutation": "crc3-0"
+  },
+  {
+   "len": 61,
+   "mutation": "length4-low"
+  },
+  {
+   "len": 62,
+   "mutation": "length4-relation"
+  },
+  {
+   "len": 63,
+   "mutation": "type4-D"
+  },
+  {
+   "len": 64,
+   "mutation": "crc4-3"
+  },
+  {
+   "len": 60,
+   "mutation": "zlib-cmf"
+  },
+  {
+   "len": 61,
+   "mutation": "zlib-flg"
+  },
+  {
+   "len": 62,
+   "mutation": "stored-final"
+  },
+  {
+   "len": 63,
+   "mutation": "stored-len"
+  },
+  {
+   "len": 64,
+   "mutation": "stored-nlen"
+  },
+  {
+   "len": 60,
+   "mutation": "adler-0"
+  },
+  {
+   "len": 61,
+   "mutation": "adler-3"
+  },
+  {
+   "len": 62,
+   "mutation": "payload-first"
+  },
+  {
+   "len": 63,
+   "mutation": "payload-third"
+  },
+  {
+   "len": 64,
+   "mutation": "length-zlib-relation"
+  }
+ ],
+ "lengths_image": [
+  58,
+  59,
+  60,
+  61,
+  62,
+  63,
+  64
+ ],
+ "random_image_cases": 4,
+ "invalid_image_cases": [
+  {
+   "len": 58,
+   "mutation": "signature-0"
+  },
+  {
+   "len": 59,
+   "mutation": "signature-7"
+  },
+  {
+   "len": 60,
+   "mutation": "ihdr-length-low"
+  },
+  {
+   "len": 61,
+   "mutation": "ihdr-length-relation"
+  },
+  {
+   "len": 62,
+   "mutation": "ihdr-type-I"
+  },
+  {
+   "len": 63,
+   "mutation": "ihdr-type-H"
+  },
+  {
+   "len": 64,
+   "mutation": "ihdr-type-D"
+  },
+  {
+   "len": 58,
+   "mutation": "ihdr-type-R"
+  },
+  {
+   "len": 59,
+   "mutation": "width-high"
+  },
+  {
+   "len": 60,
+   "mutation": "width-low"
+  },
+  {
+   "len": 61,
+   "mutation": "width-relation"
+  },
+  {
+   "len": 62,
+   "mutation": "height-low"
+  },
+  {
+   "len": 63,
+   "mutation": "bitdepth"
+  },
+  {
+   "len": 64,
+   "mutation": "color-type"
+  },
+  {
+   "len": 58,
+   "mutation": "compression"
+  },
+  {
+   "len": 59,
+   "mutation": "filter-method"
+  },
+  {
+   "len": 60,
+   "mutation": "interlace"
+  },
+  {
+   "len": 61,
+   "mutation": "ihdr-crc-0"
+  },
+  {
+   "len": 62,
+   "mutation": "ihdr-crc-3"
+  },
+  {
+   "len": 63,
+   "mutation": "idat-length-low"
+  },
+  {
+   "len": 64,
+   "mutation": "idat-length-relation"
+  },
+  {
+   "len": 58,
+   "mutation": "idat-type-I"
+  },
+  {
+   "len": 59,
+   "mutation": "idat-type-T"
+  },
+  {
+   "len": 60,
+   "mutation": "idat-crc-0"
+  },
+  {
+   "len": 61,
+   "mutation": "idat-crc-3"
+  },
+  {
+   "len": 62,
+   "mutation": "zlib-cmf"
+  },
+  {
+   "len": 63,
+   "mutation": "scanline-filter"
+  },
+  {
+   "len": 64,
+   "mutation": "adler-0"
+  },
+  {
+   "len": 58,
+   "mutation": "stored-len"
+  },
+  {
+   "len": 59,
+   "mutation": "stored-nlen"
+  },
+  {
+   "len": 60,
+   "mutation": "adler-3"
+  },
+  {
+   "len": 61,
+   "mutation": "pixel"
+  }
+ ],
+ "lengths_image_filter1": [
+  58,
+  59,
+  60,
+  61,
+  62,
+  63,
+  64
+ ],
+ "random_image_filter1_cases": 4,
+ "invalid_image_filter1_cases": [
+  {
+   "len": 58,
+   "mutation": "signature-0"
+  },
+  {
+   "len": 59,
+   "mutation": "signature-7"
+  },
+  {
+   "len": 60,
+   "mutation": "ihdr-length-low"
+  },
+  {
+   "len": 61,
+   "mutation": "ihdr-length-relation"
+  },
+  {
+   "len": 62,
+   "mutation": "ihdr-type-I"
+  },
+  {
+   "len": 63,
+   "mutation": "ihdr-type-H"
+  },
+  {
+   "len": 64,
+   "mutation": "ihdr-type-D"
+  },
+  {
+   "len": 58,
+   "mutation": "ihdr-type-R"
+  },
+  {
+   "len": 59,
+   "mutation": "width-high"
+  },
+  {
+   "len": 60,
+   "mutation": "width-low"
+  },
+  {
+   "len": 61,
+   "mutation": "width-relation"
+  },
+  {
+   "len": 62,
+   "mutation": "height-low"
+  },
+  {
+   "len": 63,
+   "mutation": "bitdepth"
+  },
+  {
+   "len": 64,
+   "mutation": "color-type"
+  },
+  {
+   "len": 58,
+   "mutation": "compression"
+  },
+  {
+   "len": 59,
+   "mutation": "filter-method"
+  },
+  {
+   "len": 60,
+   "mutation": "interlace"
+  },
+  {
+   "len": 61,
+   "mutation": "ihdr-crc-0"
+  },
+  {
+   "len": 62,
+   "mutation": "ihdr-crc-3"
+  },
+  {
+   "len": 63,
+   "mutation": "idat-length-low"
+  },
+  {
+   "len": 64,
+   "mutation": "idat-length-relation"
+  },
+  {
+   "len": 58,
+   "mutation": "idat-type-I"
+  },
+  {
+   "len": 59,
+   "mutation": "idat-type-T"
+  },
+  {
+   "len": 60,
+   "mutation": "idat-crc-0"
+  },
+  {
+   "len": 61,
+   "mutation": "idat-crc-3"
+  },
+  {
+   "len": 62,
+   "mutation": "zlib-cmf"
+  },
+  {
+   "len": 63,
+   "mutation": "scanline-filter"
+  },
+  {
+   "len": 64,
+   "mutation": "adler-0"
+  },
+  {
+   "len": 58,
+   "mutation": "stored-len"
+  },
+  {
+   "len": 59,
+   "mutation": "stored-nlen"
+  },
+  {
+   "len": 60,
+   "mutation": "adler-3"
+  },
+  {
+   "len": 61,
+   "mutation": "pixel"
+  }
+ ],
+ "lengths_image_filter3": [
+  58,
+  59,
+  60,
+  61,
+  62,
+  63,
+  64
+ ],
+ "random_image_filter3_cases": 4,
+ "invalid_image_filter3_cases": [
+  {
+   "len": 58,
+   "mutation": "signature-0"
+  },
+  {
+   "len": 59,
+   "mutation": "signature-7"
+  },
+  {
+   "len": 60,
+   "mutation": "ihdr-length-low"
+  },
+  {
+   "len": 61,
+   "mutation": "ihdr-length-relation"
+  },
+  {
+   "len": 62,
+   "mutation": "ihdr-type-I"
+  },
+  {
+   "len": 63,
+   "mutation": "ihdr-type-H"
+  },
+  {
+   "len": 64,
+   "mutation": "ihdr-type-D"
+  },
+  {
+   "len": 58,
+   "mutation": "ihdr-type-R"
+  },
+  {
+   "len": 59,
+   "mutation": "width-high"
+  },
+  {
+   "len": 60,
+   "mutation": "width-low"
+  },
+  {
+   "len": 61,
+   "mutation": "width-relation"
+  },
+  {
+   "len": 62,
+   "mutation": "height-low"
+  },
+  {
+   "len": 63,
+   "mutation": "bitdepth"
+  },
+  {
+   "len": 64,
+   "mutation": "color-type"
+  },
+  {
+   "len": 58,
+   "mutation": "compression"
+  },
+  {
+   "len": 59,
+   "mutation": "filter-method"
+  },
+  {
+   "len": 60,
+   "mutation": "interlace"
+  },
+  {
+   "len": 61,
+   "mutation": "ihdr-crc-0"
+  },
+  {
+   "len": 62,
+   "mutation": "ihdr-crc-3"
+  },
+  {
+   "len": 63,
+   "mutation": "idat-length-low"
+  },
+  {
+   "len": 64,
+   "mutation": "idat-length-relation"
+  },
+  {
+   "len": 58,
+   "mutation": "idat-type-I"
+  },
+  {
+   "len": 59,
+   "mutation": "idat-type-T"
+  },
+  {
+   "len": 60,
+   "mutation": "idat-crc-0"
+  },
+  {
+   "len": 61,
+   "mutation": "idat-crc-3"
+  },
+  {
+   "len": 62,
+   "mutation": "zlib-cmf"
+  },
+  {
+   "len": 63,
+   "mutation": "scanline-filter"
+  },
+  {
+   "len": 64,
+   "mutation": "adler-0"
+  },
+  {
+   "len": 58,
+   "mutation": "stored-len"
+  },
+  {
+   "len": 59,
+   "mutation": "stored-nlen"
+  },
+  {
+   "len": 60,
+   "mutation": "adler-3"
+  },
+  {
+   "len": 61,
+   "mutation": "pixel"
+  }
+ ],
+ "lengths_image_filter2_rows2": [
+  60,
+  61,
+  62,
+  63,
+  64
+ ],
+ "random_image_filter2_rows2_cases": 4,
+ "invalid_image_filter2_rows2_cases": [
+  {
+   "len": 60,
+   "mutation": "signature-0"
+  },
+  {
+   "len": 62,
+   "mutation": "signature-7"
+  },
+  {
+   "len": 64,
+   "mutation": "ihdr-length-low"
+  },
+  {
+   "len": 60,
+   "mutation": "ihdr-length-relation"
+  },
+  {
+   "len": 62,
+   "mutation": "ihdr-type-I"
+  },
+  {
+   "len": 64,
+   "mutation": "ihdr-type-H"
+  },
+  {
+   "len": 60,
+   "mutation": "ihdr-type-D"
+  },
+  {
+   "len": 62,
+   "mutation": "ihdr-type-R"
+  },
+  {
+   "len": 64,
+   "mutation": "width-high"
+  },
+  {
+   "len": 60,
+   "mutation": "width-low"
+  },
+  {
+   "len": 62,
+   "mutation": "width-relation"
+  },
+  {
+   "len": 64,
+   "mutation": "height-low"
+  },
+  {
+   "len": 60,
+   "mutation": "bitdepth"
+  },
+  {
+   "len": 62,
+   "mutation": "color-type"
+  },
+  {
+   "len": 64,
+   "mutation": "compression"
+  },
+  {
+   "len": 60,
+   "mutation": "filter-method"
+  },
+  {
+   "len": 62,
+   "mutation": "interlace"
+  },
+  {
+   "len": 64,
+   "mutation": "ihdr-crc-0"
+  },
+  {
+   "len": 60,
+   "mutation": "ihdr-crc-3"
+  },
+  {
+   "len": 62,
+   "mutation": "idat-length-low"
+  },
+  {
+   "len": 64,
+   "mutation": "idat-length-relation"
+  },
+  {
+   "len": 60,
+   "mutation": "idat-type-I"
+  },
+  {
+   "len": 62,
+   "mutation": "idat-type-T"
+  },
+  {
+   "len": 64,
+   "mutation": "idat-crc-0"
+  },
+  {
+   "len": 60,
+   "mutation": "idat-crc-3"
+  },
+  {
+   "len": 62,
+   "mutation": "zlib-cmf"
+  },
+  {
+   "len": 64,
+   "mutation": "scanline-filter"
+  },
+  {
+   "len": 60,
+   "mutation": "adler-0"
+  },
+  {
+   "len": 62,
+   "mutation": "stored-len"
+  },
+  {
+   "len": 64,
+   "mutation": "stored-nlen"
+  },
+  {
+   "len": 60,
+   "mutation": "adler-3"
+  },
+  {
+   "len": 62,
+   "mutation": "pixel"
+  },
+  {
+   "len": 64,
+   "mutation": "row1-filter"
+  }
+ ],
+ "lengths_image_sub_up_rows2": [
+  60,
+  61,
+  62,
+  63,
+  64
+ ],
+ "random_image_sub_up_rows2_cases": 4,
+ "invalid_image_sub_up_rows2_cases": [
+  {
+   "len": 60,
+   "mutation": "signature-0"
+  },
+  {
+   "len": 62,
+   "mutation": "signature-7"
+  },
+  {
+   "len": 64,
+   "mutation": "ihdr-length-low"
+  },
+  {
+   "len": 60,
+   "mutation": "ihdr-length-relation"
+  },
+  {
+   "len": 62,
+   "mutation": "ihdr-type-I"
+  },
+  {
+   "len": 64,
+   "mutation": "ihdr-type-H"
+  },
+  {
+   "len": 60,
+   "mutation": "ihdr-type-D"
+  },
+  {
+   "len": 62,
+   "mutation": "ihdr-type-R"
+  },
+  {
+   "len": 64,
+   "mutation": "width-high"
+  },
+  {
+   "len": 60,
+   "mutation": "width-low"
+  },
+  {
+   "len": 62,
+   "mutation": "width-relation"
+  },
+  {
+   "len": 64,
+   "mutation": "height-low"
+  },
+  {
+   "len": 60,
+   "mutation": "bitdepth"
+  },
+  {
+   "len": 62,
+   "mutation": "color-type"
+  },
+  {
+   "len": 64,
+   "mutation": "compression"
+  },
+  {
+   "len": 60,
+   "mutation": "filter-method"
+  },
+  {
+   "len": 62,
+   "mutation": "interlace"
+  },
+  {
+   "len": 64,
+   "mutation": "ihdr-crc-0"
+  },
+  {
+   "len": 60,
+   "mutation": "ihdr-crc-3"
+  },
+  {
+   "len": 62,
+   "mutation": "idat-length-low"
+  },
+  {
+   "len": 64,
+   "mutation": "idat-length-relation"
+  },
+  {
+   "len": 60,
+   "mutation": "idat-type-I"
+  },
+  {
+   "len": 62,
+   "mutation": "idat-type-T"
+  },
+  {
+   "len": 64,
+   "mutation": "idat-crc-0"
+  },
+  {
+   "len": 60,
+   "mutation": "idat-crc-3"
+  },
+  {
+   "len": 62,
+   "mutation": "zlib-cmf"
+  },
+  {
+   "len": 64,
+   "mutation": "scanline-filter"
+  },
+  {
+   "len": 60,
+   "mutation": "adler-0"
+  },
+  {
+   "len": 62,
+   "mutation": "stored-len"
+  },
+  {
+   "len": 64,
+   "mutation": "stored-nlen"
+  },
+  {
+   "len": 60,
+   "mutation": "adler-3"
+  },
+  {
+   "len": 62,
+   "mutation": "pixel"
+  },
+  {
+   "len": 64,
+   "mutation": "row1-filter"
+  }
+ ],
+ "lengths_image_sub_avg_rows2": [
+  60,
+  61,
+  62,
+  63,
+  64
+ ],
+ "random_image_sub_avg_rows2_cases": 4,
+ "invalid_image_sub_avg_rows2_cases": [
+  {
+   "len": 60,
+   "mutation": "signature-0"
+  },
+  {
+   "len": 62,
+   "mutation": "signature-7"
+  },
+  {
+   "len": 64,
+   "mutation": "ihdr-length-low"
+  },
+  {
+   "len": 60,
+   "mutation": "ihdr-length-relation"
+  },
+  {
+   "len": 62,
+   "mutation": "ihdr-type-I"
+  },
+  {
+   "len": 64,
+   "mutation": "ihdr-type-H"
+  },
+  {
+   "len": 60,
+   "mutation": "ihdr-type-D"
+  },
+  {
+   "len": 62,
+   "mutation": "ihdr-type-R"
+  },
+  {
+   "len": 64,
+   "mutation": "width-high"
+  },
+  {
+   "len": 60,
+   "mutation": "width-low"
+  },
+  {
+   "len": 62,
+   "mutation": "width-relation"
+  },
+  {
+   "len": 64,
+   "mutation": "height-low"
+  },
+  {
+   "len": 60,
+   "mutation": "bitdepth"
+  },
+  {
+   "len": 62,
+   "mutation": "color-type"
+  },
+  {
+   "len": 64,
+   "mutation": "compression"
+  },
+  {
+   "len": 60,
+   "mutation": "filter-method"
+  },
+  {
+   "len": 62,
+   "mutation": "interlace"
+  },
+  {
+   "len": 64,
+   "mutation": "ihdr-crc-0"
+  },
+  {
+   "len": 60,
+   "mutation": "ihdr-crc-3"
+  },
+  {
+   "len": 62,
+   "mutation": "idat-length-low"
+  },
+  {
+   "len": 64,
+   "mutation": "idat-length-relation"
+  },
+  {
+   "len": 60,
+   "mutation": "idat-type-I"
+  },
+  {
+   "len": 62,
+   "mutation": "idat-type-T"
+  },
+  {
+   "len": 64,
+   "mutation": "idat-crc-0"
+  },
+  {
+   "len": 60,
+   "mutation": "idat-crc-3"
+  },
+  {
+   "len": 62,
+   "mutation": "zlib-cmf"
+  },
+  {
+   "len": 64,
+   "mutation": "scanline-filter"
+  },
+  {
+   "len": 60,
+   "mutation": "adler-0"
+  },
+  {
+   "len": 62,
+   "mutation": "stored-len"
+  },
+  {
+   "len": 64,
+   "mutation": "stored-nlen"
+  },
+  {
+   "len": 60,
+   "mutation": "adler-3"
+  },
+  {
+   "len": 62,
+   "mutation": "pixel"
+  },
+  {
+   "len": 64,
+   "mutation": "row1-filter"
+  }
+ ],
+ "lengths_image_up_paeth_rows2": [
+  60,
+  61,
+  62,
+  63,
+  64
+ ],
+ "random_image_up_paeth_rows2_cases": 4,
+ "invalid_image_up_paeth_rows2_cases": [
+  {
+   "len": 60,
+   "mutation": "signature-0"
+  },
+  {
+   "len": 62,
+   "mutation": "signature-7"
+  },
+  {
+   "len": 64,
+   "mutation": "ihdr-length-low"
+  },
+  {
+   "len": 60,
+   "mutation": "ihdr-length-relation"
+  },
+  {
+   "len": 62,
+   "mutation": "ihdr-type-I"
+  },
+  {
+   "len": 64,
+   "mutation": "ihdr-type-H"
+  },
+  {
+   "len": 60,
+   "mutation": "ihdr-type-D"
+  },
+  {
+   "len": 62,
+   "mutation": "ihdr-type-R"
+  },
+  {
+   "len": 64,
+   "mutation": "width-high"
+  },
+  {
+   "len": 60,
+   "mutation": "width-low"
+  },
+  {
+   "len": 62,
+   "mutation": "width-relation"
+  },
+  {
+   "len": 64,
+   "mutation": "height-low"
+  },
+  {
+   "len": 60,
+   "mutation": "bitdepth"
+  },
+  {
+   "len": 62,
+   "mutation": "color-type"
+  },
+  {
+   "len": 64,
+   "mutation": "compression"
+  },
+  {
+   "len": 60,
+   "mutation": "filter-method"
+  },
+  {
+   "len": 62,
+   "mutation": "interlace"
+  },
+  {
+   "len": 64,
+   "mutation": "ihdr-crc-0"
+  },
+  {
+   "len": 60,
+   "mutation": "ihdr-crc-3"
+  },
+  {
+   "len": 62,
+   "mutation": "idat-length-low"
+  },
+  {
+   "len": 64,
+   "mutation": "idat-length-relation"
+  },
+  {
+   "len": 60,
+   "mutation": "idat-type-I"
+  },
+  {
+   "len": 62,
+   "mutation": "idat-type-T"
+  },
+  {
+   "len": 64,
+   "mutation": "idat-crc-0"
+  },
+  {
+   "len": 60,
+   "mutation": "idat-crc-3"
+  },
+  {
+   "len": 62,
+   "mutation": "zlib-cmf"
+  },
+  {
+   "len": 64,
+   "mutation": "scanline-filter"
+  },
+  {
+   "len": 60,
+   "mutation": "adler-0"
+  },
+  {
+   "len": 62,
+   "mutation": "stored-len"
+  },
+  {
+   "len": 64,
+   "mutation": "stored-nlen"
+  },
+  {
+   "len": 60,
+   "mutation": "adler-3"
+  },
+  {
+   "len": 62,
+   "mutation": "pixel"
+  },
+  {
+   "len": 64,
+   "mutation": "row1-filter"
+  }
+ ],
+ "lengths_image_sub_paeth_rows2": [
+  60,
+  61,
+  62,
+  63,
+  64
+ ],
+ "random_image_sub_paeth_rows2_cases": 4,
+ "invalid_image_sub_paeth_rows2_cases": [
+  {
+   "len": 60,
+   "mutation": "signature-0"
+  },
+  {
+   "len": 62,
+   "mutation": "signature-7"
+  },
+  {
+   "len": 64,
+   "mutation": "ihdr-length-low"
+  },
+  {
+   "len": 60,
+   "mutation": "ihdr-length-relation"
+  },
+  {
+   "len": 62,
+   "mutation": "ihdr-type-I"
+  },
+  {
+   "len": 64,
+   "mutation": "ihdr-type-H"
+  },
+  {
+   "len": 60,
+   "mutation": "ihdr-type-D"
+  },
+  {
+   "len": 62,
+   "mutation": "ihdr-type-R"
+  },
+  {
+   "len": 64,
+   "mutation": "width-high"
+  },
+  {
+   "len": 60,
+   "mutation": "width-low"
+  },
+  {
+   "len": 62,
+   "mutation": "width-relation"
+  },
+  {
+   "len": 64,
+   "mutation": "height-low"
+  },
+  {
+   "len": 60,
+   "mutation": "bitdepth"
+  },
+  {
+   "len": 62,
+   "mutation": "color-type"
+  },
+  {
+   "len": 64,
+   "mutation": "compression"
+  },
+  {
+   "len": 60,
+   "mutation": "filter-method"
+  },
+  {
+   "len": 62,
+   "mutation": "interlace"
+  },
+  {
+   "len": 64,
+   "mutation": "ihdr-crc-0"
+  },
+  {
+   "len": 60,
+   "mutation": "ihdr-crc-3"
+  },
+  {
+   "len": 62,
+   "mutation": "idat-length-low"
+  },
+  {
+   "len": 64,
+   "mutation": "idat-length-relation"
+  },
+  {
+   "len": 60,
+   "mutation": "idat-type-I"
+  },
+  {
+   "len": 62,
+   "mutation": "idat-type-T"
+  },
+  {
+   "len": 64,
+   "mutation": "idat-crc-0"
+  },
+  {
+   "len": 60,
+   "mutation": "idat-crc-3"
+  },
+  {
+   "len": 62,
+   "mutation": "zlib-cmf"
+  },
+  {
+   "len": 64,
+   "mutation": "scanline-filter"
+  },
+  {
+   "len": 60,
+   "mutation": "adler-0"
+  },
+  {
+   "len": 62,
+   "mutation": "stored-len"
+  },
+  {
+   "len": 64,
+   "mutation": "stored-nlen"
+  },
+  {
+   "len": 60,
+   "mutation": "adler-3"
+  },
+  {
+   "len": 62,
+   "mutation": "pixel"
+  },
+  {
+   "len": 64,
+   "mutation": "row1-filter"
+  }
+ ],
+ "lengths_image_up_avg_rows2": [
+  60,
+  61,
+  62,
+  63,
+  64
+ ],
+ "random_image_up_avg_rows2_cases": 4,
+ "invalid_image_up_avg_rows2_cases": [
+  {
+   "len": 60,
+   "mutation": "signature-0"
+  },
+  {
+   "len": 62,
+   "mutation": "signature-7"
+  },
+  {
+   "len": 64,
+   "mutation": "ihdr-length-low"
+  },
+  {
+   "len": 60,
+   "mutation": "ihdr-length-relation"
+  },
+  {
+   "len": 62,
+   "mutation": "ihdr-type-I"
+  },
+  {
+   "len": 64,
+   "mutation": "ihdr-type-H"
+  },
+  {
+   "len": 60,
+   "mutation": "ihdr-type-D"
+  },
+  {
+   "len": 62,
+   "mutation": "ihdr-type-R"
+  },
+  {
+   "len": 64,
+   "mutation": "width-high"
+  },
+  {
+   "len": 60,
+   "mutation": "width-low"
+  },
+  {
+   "len": 62,
+   "mutation": "width-relation"
+  },
+  {
+   "len": 64,
+   "mutation": "height-low"
+  },
+  {
+   "len": 60,
+   "mutation": "bitdepth"
+  },
+  {
+   "len": 62,
+   "mutation": "color-type"
+  },
+  {
+   "len": 64,
+   "mutation": "compression"
+  },
+  {
+   "len": 60,
+   "mutation": "filter-method"
+  },
+  {
+   "len": 62,
+   "mutation": "interlace"
+  },
+  {
+   "len": 64,
+   "mutation": "ihdr-crc-0"
+  },
+  {
+   "len": 60,
+   "mutation": "ihdr-crc-3"
+  },
+  {
+   "len": 62,
+   "mutation": "idat-length-low"
+  },
+  {
+   "len": 64,
+   "mutation": "idat-length-relation"
+  },
+  {
+   "len": 60,
+   "mutation": "idat-type-I"
+  },
+  {
+   "len": 62,
+   "mutation": "idat-type-T"
+  },
+  {
+   "len": 64,
+   "mutation": "idat-crc-0"
+  },
+  {
+   "len": 60,
+   "mutation": "idat-crc-3"
+  },
+  {
+   "len": 62,
+   "mutation": "zlib-cmf"
+  },
+  {
+   "len": 64,
+   "mutation": "scanline-filter"
+  },
+  {
+   "len": 60,
+   "mutation": "adler-0"
+  },
+  {
+   "len": 62,
+   "mutation": "stored-len"
+  },
+  {
+   "len": 64,
+   "mutation": "stored-nlen"
+  },
+  {
+   "len": 60,
+   "mutation": "adler-3"
+  },
+  {
+   "len": 62,
+   "mutation": "pixel"
+  },
+  {
+   "len": 64,
+   "mutation": "row1-filter"
+  }
+ ],
+ "lengths_image_avg_paeth_rows2": [
+  60,
+  61,
+  62,
+  63,
+  64
+ ],
+ "random_image_avg_paeth_rows2_cases": 4,
+ "invalid_image_avg_paeth_rows2_cases": [
+  {
+   "len": 60,
+   "mutation": "signature-0"
+  },
+  {
+   "len": 62,
+   "mutation": "signature-7"
+  },
+  {
+   "len": 64,
+   "mutation": "ihdr-length-low"
+  },
+  {
+   "len": 60,
+   "mutation": "ihdr-length-relation"
+  },
+  {
+   "len": 62,
+   "mutation": "ihdr-type-I"
+  },
+  {
+   "len": 64,
+   "mutation": "ihdr-type-H"
+  },
+  {
+   "len": 60,
+   "mutation": "ihdr-type-D"
+  },
+  {
+   "len": 62,
+   "mutation": "ihdr-type-R"
+  },
+  {
+   "len": 64,
+   "mutation": "width-high"
+  },
+  {
+   "len": 60,
+   "mutation": "width-low"
+  },
+  {
+   "len": 62,
+   "mutation": "width-relation"
+  },
+  {
+   "len": 64,
+   "mutation": "height-low"
+  },
+  {
+   "len": 60,
+   "mutation": "bitdepth"
+  },
+  {
+   "len": 62,
+   "mutation": "color-type"
+  },
+  {
+   "len": 64,
+   "mutation": "compression"
+  },
+  {
+   "len": 60,
+   "mutation": "filter-method"
+  },
+  {
+   "len": 62,
+   "mutation": "interlace"
+  },
+  {
+   "len": 64,
+   "mutation": "ihdr-crc-0"
+  },
+  {
+   "len": 60,
+   "mutation": "ihdr-crc-3"
+  },
+  {
+   "len": 62,
+   "mutation": "idat-length-low"
+  },
+  {
+   "len": 64,
+   "mutation": "idat-length-relation"
+  },
+  {
+   "len": 60,
+   "mutation": "idat-type-I"
+  },
+  {
+   "len": 62,
+   "mutation": "idat-type-T"
+  },
+  {
+   "len": 64,
+   "mutation": "idat-crc-0"
+  },
+  {
+   "len": 60,
+   "mutation": "idat-crc-3"
+  },
+  {
+   "len": 62,
+   "mutation": "zlib-cmf"
+  },
+  {
+   "len": 64,
+   "mutation": "scanline-filter"
+  },
+  {
+   "len": 60,
+   "mutation": "adler-0"
+  },
+  {
+   "len": 62,
+   "mutation": "stored-len"
+  },
+  {
+   "len": 64,
+   "mutation": "stored-nlen"
+  },
+  {
+   "len": 60,
+   "mutation": "adler-3"
+  },
+  {
+   "len": 62,
+   "mutation": "pixel"
+  },
+  {
+   "len": 64,
+   "mutation": "row1-filter"
+  }
+ ],
+ "lengths_image_sub_sub_rows2": [
+  60,
+  61,
+  62,
+  63,
+  64
+ ],
+ "random_image_sub_sub_rows2_cases": 4,
+ "invalid_image_sub_sub_rows2_cases": [
+  {
+   "len": 60,
+   "mutation": "signature-0"
+  },
+  {
+   "len": 62,
+   "mutation": "signature-7"
+  },
+  {
+   "len": 64,
+   "mutation": "ihdr-length-low"
+  },
+  {
+   "len": 60,
+   "mutation": "ihdr-length-relation"
+  },
+  {
+   "len": 62,
+   "mutation": "ihdr-type-I"
+  },
+  {
+   "len": 64,
+   "mutation": "ihdr-type-H"
+  },
+  {
+   "len": 60,
+   "mutation": "ihdr-type-D"
+  },
+  {
+   "len": 62,
+   "mutation": "ihdr-type-R"
+  },
+  {
+   "len": 64,
+   "mutation": "width-high"
+  },
+  {
+   "len": 60,
+   "mutation": "width-low"
+  },
+  {
+   "len": 62,
+   "mutation": "width-relation"
+  },
+  {
+   "len": 64,
+   "mutation": "height-low"
+  },
+  {
+   "len": 60,
+   "mutation": "bitdepth"
+  },
+  {
+   "len": 62,
+   "mutation": "color-type"
+  },
+  {
+   "len": 64,
+   "mutation": "compression"
+  },
+  {
+   "len": 60,
+   "mutation": "filter-method"
+  },
+  {
+   "len": 62,
+   "mutation": "interlace"
+  },
+  {
+   "len": 64,
+   "mutation": "ihdr-crc-0"
+  },
+  {
+   "len": 60,
+   "mutation": "ihdr-crc-3"
+  },
+  {
+   "len": 62,
+   "mutation": "idat-length-low"
+  },
+  {
+   "len": 64,
+   "mutation": "idat-length-relation"
+  },
+  {
+   "len": 60,
+   "mutation": "idat-type-I"
+  },
+  {
+   "len": 62,
+   "mutation": "idat-type-T"
+  },
+  {
+   "len": 64,
+   "mutation": "idat-crc-0"
+  },
+  {
+   "len": 60,
+   "mutation": "idat-crc-3"
+  },
+  {
+   "len": 62,
+   "mutation": "zlib-cmf"
+  },
+  {
+   "len": 64,
+   "mutation": "scanline-filter"
+  },
+  {
+   "len": 60,
+   "mutation": "adler-0"
+  },
+  {
+   "len": 62,
+   "mutation": "stored-len"
+  },
+  {
+   "len": 64,
+   "mutation": "stored-nlen"
+  },
+  {
+   "len": 60,
+   "mutation": "adler-3"
+  },
+  {
+   "len": 62,
+   "mutation": "pixel"
+  },
+  {
+   "len": 64,
+   "mutation": "row1-filter"
+  }
+ ],
+ "lengths_image_avg_avg_rows2": [
+  60,
+  61,
+  62,
+  63,
+  64
+ ],
+ "random_image_avg_avg_rows2_cases": 4,
+ "invalid_image_avg_avg_rows2_cases": [
+  {
+   "len": 60,
+   "mutation": "signature-0"
+  },
+  {
+   "len": 62,
+   "mutation": "signature-7"
+  },
+  {
+   "len": 64,
+   "mutation": "ihdr-length-low"
+  },
+  {
+   "len": 60,
+   "mutation": "ihdr-length-relation"
+  },
+  {
+   "len": 62,
+   "mutation": "ihdr-type-I"
+  },
+  {
+   "len": 64,
+   "mutation": "ihdr-type-H"
+  },
+  {
+   "len": 60,
+   "mutation": "ihdr-type-D"
+  },
+  {
+   "len": 62,
+   "mutation": "ihdr-type-R"
+  },
+  {
+   "len": 64,
+   "mutation": "width-high"
+  },
+  {
+   "len": 60,
+   "mutation": "width-low"
+  },
+  {
+   "len": 62,
+   "mutation": "width-relation"
+  },
+  {
+   "len": 64,
+   "mutation": "height-low"
+  },
+  {
+   "len": 60,
+   "mutation": "bitdepth"
+  },
+  {
+   "len": 62,
+   "mutation": "color-type"
+  },
+  {
+   "len": 64,
+   "mutation": "compression"
+  },
+  {
+   "len": 60,
+   "mutation": "filter-method"
+  },
+  {
+   "len": 62,
+   "mutation": "interlace"
+  },
+  {
+   "len": 64,
+   "mutation": "ihdr-crc-0"
+  },
+  {
+   "len": 60,
+   "mutation": "ihdr-crc-3"
+  },
+  {
+   "len": 62,
+   "mutation": "idat-length-low"
+  },
+  {
+   "len": 64,
+   "mutation": "idat-length-relation"
+  },
+  {
+   "len": 60,
+   "mutation": "idat-type-I"
+  },
+  {
+   "len": 62,
+   "mutation": "idat-type-T"
+  },
+  {
+   "len": 64,
+   "mutation": "idat-crc-0"
+  },
+  {
+   "len": 60,
+   "mutation": "idat-crc-3"
+  },
+  {
+   "len": 62,
+   "mutation": "zlib-cmf"
+  },
+  {
+   "len": 64,
+   "mutation": "scanline-filter"
+  },
+  {
+   "len": 60,
+   "mutation": "adler-0"
+  },
+  {
+   "len": 62,
+   "mutation": "stored-len"
+  },
+  {
+   "len": 64,
+   "mutation": "stored-nlen"
+  },
+  {
+   "len": 60,
+   "mutation": "adler-3"
+  },
+  {
+   "len": 62,
+   "mutation": "pixel"
+  },
+  {
+   "len": 64,
+   "mutation": "row1-filter"
+  }
+ ],
+ "lengths_image_paeth_paeth_rows2": [
+  60,
+  61,
+  62,
+  63,
+  64
+ ],
+ "random_image_paeth_paeth_rows2_cases": 4,
+ "invalid_image_paeth_paeth_rows2_cases": [
+  {
+   "len": 60,
+   "mutation": "signature-0"
+  },
+  {
+   "len": 62,
+   "mutation": "signature-7"
+  },
+  {
+   "len": 64,
+   "mutation": "ihdr-length-low"
+  },
+  {
+   "len": 60,
+   "mutation": "ihdr-length-relation"
+  },
+  {
+   "len": 62,
+   "mutation": "ihdr-type-I"
+  },
+  {
+   "len": 64,
+   "mutation": "ihdr-type-H"
+  },
+  {
+   "len": 60,
+   "mutation": "ihdr-type-D"
+  },
+  {
+   "len": 62,
+   "mutation": "ihdr-type-R"
+  },
+  {
+   "len": 64,
+   "mutation": "width-high"
+  },
+  {
+   "len": 60,
+   "mutation": "width-low"
+  },
+  {
+   "len": 62,
+   "mutation": "width-relation"
+  },
+  {
+   "len": 64,
+   "mutation": "height-low"
+  },
+  {
+   "len": 60,
+   "mutation": "bitdepth"
+  },
+  {
+   "len": 62,
+   "mutation": "color-type"
+  },
+  {
+   "len": 64,
+   "mutation": "compression"
+  },
+  {
+   "len": 60,
+   "mutation": "filter-method"
+  },
+  {
+   "len": 62,
+   "mutation": "interlace"
+  },
+  {
+   "len": 64,
+   "mutation": "ihdr-crc-0"
+  },
+  {
+   "len": 60,
+   "mutation": "ihdr-crc-3"
+  },
+  {
+   "len": 62,
+   "mutation": "idat-length-low"
+  },
+  {
+   "len": 64,
+   "mutation": "idat-length-relation"
+  },
+  {
+   "len": 60,
+   "mutation": "idat-type-I"
+  },
+  {
+   "len": 62,
+   "mutation": "idat-type-T"
+  },
+  {
+   "len": 64,
+   "mutation": "idat-crc-0"
+  },
+  {
+   "len": 60,
+   "mutation": "idat-crc-3"
+  },
+  {
+   "len": 62,
+   "mutation": "zlib-cmf"
+  },
+  {
+   "len": 64,
+   "mutation": "scanline-filter"
+  },
+  {
+   "len": 60,
+   "mutation": "adler-0"
+  },
+  {
+   "len": 62,
+   "mutation": "stored-len"
+  },
+  {
+   "len": 64,
+   "mutation": "stored-nlen"
+  },
+  {
+   "len": 60,
+   "mutation": "adler-3"
+  },
+  {
+   "len": 62,
+   "mutation": "pixel"
+  },
+  {
+   "len": 64,
+   "mutation": "row1-filter"
+  }
+ ]
 }
