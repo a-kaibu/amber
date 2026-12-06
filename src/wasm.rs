@@ -180,6 +180,7 @@ pub enum Op {
     I32Xor,
     I32ShrU,
     I32LeU,
+    I32LtU,
     Select,
     I64Add,
     I64Sub,
@@ -419,6 +420,11 @@ fn encode_line(
                 || custom_form(role, "i32.le_u") =>
         {
             &[0x4d]
+        }
+        "i32.lt_u"
+            if matches!(role, Role::Custom(_)) && custom_form(role, "i32.lt_u") =>
+        {
+            &[0x49]
         }
         "select"
             if role.is_png_paeth()
@@ -1013,6 +1019,13 @@ fn body(
                 validation.pop(Type::I32, offset)?;
                 validation.push(Type::I32);
                 Op::I32LeU
+            }
+            0x49 if matches!(role, Role::Custom(_)) && custom_form(role, "i32.lt_u") =>
+            {
+                validation.pop(Type::I32, offset)?;
+                validation.pop(Type::I32, offset)?;
+                validation.push(Type::I32);
+                Op::I32LtU
             }
             0x1b if role.is_png_paeth()
                 || role.is_zlib_stored()

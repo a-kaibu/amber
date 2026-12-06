@@ -1058,6 +1058,12 @@ impl Bv {
         if left == right {
             return Ok(Self::const32(u32::from(!strict)));
         }
+        if strict && left.constant_value() == Some(0) && right.is_zero_one() {
+            // 0<x for a zero/one x is exactly x: the strict comparison
+            // against literal zero is the nonzero test, and a value already
+            // known zero-or-one is its own nonzero condition.
+            return Ok(right.clone());
+        }
         Ok(Self::binary32(
             left,
             right,

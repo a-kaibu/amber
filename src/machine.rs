@@ -2486,6 +2486,7 @@ fn wasm_run(
                     lhs.bitvector_add32(&rhs).map_err(unsupported)?
                 } else if (root.is_png_paeth()
                     || root.is_zlib_stored()
+                    || matches!(root, Role::Custom(_))
                     || (root.is_png_idat() || root.is_png_zlib_family()))
                     && matches!(insn.op, I32Sub)
                     && (matches!(lhs, Value::BitVector(_)) || matches!(rhs, Value::BitVector(_)))
@@ -2525,7 +2526,7 @@ fn wasm_run(
                     }
                     let rhs = pop(&mut stack)?;
                     let lhs = pop(&mut stack)?;
-                    let value = if root.is_png_idat() || root.is_png_zlib_family() {
+                    let value = if root.is_png_idat() || root.is_png_zlib_family() || matches!(root, Role::Custom(_)) {
                         match insn.op {
                             I32And => lhs.bitvector_and32(&rhs),
                             I32Xor => lhs.bitvector_xor32(&rhs),
@@ -2545,7 +2546,8 @@ fn wasm_run(
             I32LeU => {
                 if !(root.is_png_paeth()
                     || root.is_zlib_stored()
-                    || (root.is_png_idat() || root.is_png_zlib_family()))
+                    || (root.is_png_idat() || root.is_png_zlib_family())
+                    || matches!(root, Role::Custom(_)))
                 {
                     return Err(unsupported(
                         "unsigned comparison outside paeth/zlib/png-idat spans",
@@ -2559,10 +2561,25 @@ fn wasm_run(
                     Bv::ule32(&lhs, &rhs).map_err(unsupported)?,
                 )));
             }
+            I32LtU => {
+                if !matches!(root, Role::Custom(_)) {
+                    return Err(unsupported(
+                        "strict unsigned comparison outside custom entries",
+                    ));
+                }
+                let rhs = pop(&mut stack)?;
+                let lhs = pop(&mut stack)?;
+                let lhs = lhs.bitvector32().map_err(unsupported)?;
+                let rhs = rhs.bitvector32().map_err(unsupported)?;
+                stack.push(Value::BitVector(Box::new(
+                    Bv::ult32(&lhs, &rhs).map_err(unsupported)?,
+                )));
+            }
             Select => {
                 if !(root.is_png_paeth()
                     || root.is_zlib_stored()
-                    || (root.is_png_idat() || root.is_png_zlib_family()))
+                    || (root.is_png_idat() || root.is_png_zlib_family())
+                    || matches!(root, Role::Custom(_)))
                 {
                     return Err(unsupported(
                         "dataflow select outside paeth/zlib/png-idat spans",
