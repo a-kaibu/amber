@@ -1543,6 +1543,15 @@ fn artifact_filename(stage: Stage, target: Target) -> &'static str {
         (Stage::PngIdat, Target::Wasm) => "png-idat.wasm",
         (Stage::PngZlib, Target::Native) => "png-zlib.elf",
         (Stage::PngZlib, Target::Wasm) => "png-zlib.wasm",
+        // Custom packages name their artifacts after the package itself;
+        // the interned package name is already static, and the concatenated
+        // filename is leaked once per package exactly as stably.
+        (Stage::Custom(name), Target::Native) => {
+            Box::leak(format!("{}.elf", name.trim_start_matches("amber-")).into_boxed_str())
+        }
+        (Stage::Custom(name), Target::Wasm) => {
+            Box::leak(format!("{}.wasm", name.trim_start_matches("amber-")).into_boxed_str())
+        }
         _ => target.filename(),
     }
 }
