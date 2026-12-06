@@ -147,6 +147,114 @@ jobs:
           path: |
             target/zlib-stored-stream-linux
             examples/zlib-stored-stream.amber
+  up-paeth-rows2-stream-linux:
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '26.14.0'
+      - uses: actions/download-artifact@v4
+        with:
+          name: amber-binaries
+          path: target/release
+      - name: Restore executable permissions
+        run: chmod +x target/release/amber-machine target/release/amber-prover
+      - name: Verify and execute the migrated up-paeth-rows2-stream package
+        run: |
+          python3 tests/up_paeth_rows2_stream.py             --tool target/release/amber-machine             --prover target/release/amber-prover             --node "$(command -v node)" --out target/up-paeth-rows2-stream-linux
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: amber-machine-up-paeth-rows2-stream-linux
+          path: |
+            target/up-paeth-rows2-stream-linux
+            examples/up-paeth-rows2-stream.amber
+  sub-paeth-rows2-stream-linux:
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '26.14.0'
+      - uses: actions/download-artifact@v4
+        with:
+          name: amber-binaries
+          path: target/release
+      - name: Restore executable permissions
+        run: chmod +x target/release/amber-machine target/release/amber-prover
+      - name: Verify and execute the migrated sub-paeth-rows2-stream package
+        run: |
+          python3 tests/sub_paeth_rows2_stream.py             --tool target/release/amber-machine             --prover target/release/amber-prover             --node "$(command -v node)" --out target/sub-paeth-rows2-stream-linux
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: amber-machine-sub-paeth-rows2-stream-linux
+          path: |
+            target/sub-paeth-rows2-stream-linux
+            examples/sub-paeth-rows2-stream.amber
+  avg-paeth-rows2-stream-linux:
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '26.14.0'
+      - uses: actions/download-artifact@v4
+        with:
+          name: amber-binaries
+          path: target/release
+      - name: Restore executable permissions
+        run: chmod +x target/release/amber-machine target/release/amber-prover
+      - name: Verify and execute the migrated avg-paeth-rows2-stream package
+        run: |
+          python3 tests/avg_paeth_rows2_stream.py             --tool target/release/amber-machine             --prover target/release/amber-prover             --node "$(command -v node)" --out target/avg-paeth-rows2-stream-linux
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: amber-machine-avg-paeth-rows2-stream-linux
+          path: |
+            target/avg-paeth-rows2-stream-linux
+            examples/avg-paeth-rows2-stream.amber
+  paeth-paeth-rows2-stream-linux:
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '26.14.0'
+      - uses: actions/download-artifact@v4
+        with:
+          name: amber-binaries
+          path: target/release
+      - name: Restore executable permissions
+        run: chmod +x target/release/amber-machine target/release/amber-prover
+      - name: Verify and execute the migrated paeth-paeth-rows2-stream package
+        run: |
+          python3 tests/paeth_paeth_rows2_stream.py             --tool target/release/amber-machine             --prover target/release/amber-prover             --node "$(command -v node)" --out target/paeth-paeth-rows2-stream-linux
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: amber-machine-paeth-paeth-rows2-stream-linux
+          path: |
+            target/paeth-paeth-rows2-stream-linux
+            examples/paeth-paeth-rows2-stream.amber
   avg-avg-rows2-stream-linux:
     needs: build
     runs-on: ubuntu-latest
