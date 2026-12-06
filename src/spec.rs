@@ -1,0 +1,1000 @@
+//! User-defined contract specifications.
+//!
+//! A spec is the declarative meaning of a contract: for every concrete input
+//! length in the declared domain and every output byte index it lowers to the
+//! same canonical `Bv` expression family that the hand-written verifiers in
+//! `bits.rs` construct.  The evidence checker is unchanged: it compares the
+//! artifact's actual symbolic output against these expressions structurally.
+//!
+//! Design constraints carried over from the engine:
+//!
+//! 1. Finiteness: evaluation happens at concrete lengths only; folds have
+//!    declaratively visible bounds and unroll into finite DAGs.
+//! 2. No user-defined recursion: bounded folds are the only iteration.
+//! 3. Canonical DAGs: lowering uses the exact `Bv` constructors, so constant
+//!    folding, operand ordering, and node sharing match the machine model.
+//! 4. Exact output discipline: every byte of the physical output region must
+//!    be assigned by an expression, zero-filled, or explicitly preserved.
+
+use crate::bits::Bv;
+use crate::common::CAP;
+use crate::machine::Region;
+use std::collections::BTreeMap;
+
+#[derive(Debug, Clone, Eq, PartialEq)]
+pub enum Index {
+    Const(i64),
+    Len,
+    Loop(String),
+    Add(Box<Index>, Box<Index>),
+    Sub(Box<Index>, Box<Index>),
+    Mul(Box<Index>, i64),
+}
+
+impl Index {
+    pub fn eval(&self, len: usize, loops: &BTreeMap<String, i64>) -> Result<usize, String> {
+        let value: i64 = match self {
+            Self::Const(value) => *value,
+            Self::Len => len as i64,
+            Self::Loop(name) => loops
+                .get(name)
+                .copied()
+                .ok_or_else(|| format!("unbound loop variable {name}"))?,
+            Self::Add(left, right) => {
+                left.eval(len, loops)? as i64 + right.eval(len, loops)? as i64
+            }
+            Self::Sub(left, right) => {
+                left.eval(len, loops)? as i64 - right.eval(len, loops)? as i64
+            }
+            Self::Mul(base, scale) => base.eval(len, loops)? as i64 * scale,
+        };
+        if value < 0 || value > CAP as i64 {
+            return Err(format!("index {value} outside the byte-addressable model"));
+        }
+        Ok(value as usize)
+    }
+
+    /// Resolve every occurrence of the named loop variable to a constant.
+    fn bind(&self, variable: &str, value: i64) -> Index {
+        match self {
+            Index::Loop(name) if name == variable => Index::Const(value),
+            Index::Add(left, right) => {
+                Index::Add(Box::new(left.bind(variable, value)), Box::new(right.bind(variable, value)))
+            }
+            Index::Sub(left, right) => {
+                Index::Sub(Box::new(left.bind(variable, value)), Box::new(right.bind(variable, value)))
+            }
+            Index::Mul(base, scale) => Index::Mul(Box::new(base.bind(variable, value)), *scale),
+            other => other.clone(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Eq, PartialEq)]
+pub enum Expr {
+    Const32(u32),
+    Const8(u8),
+    Input(Index),
+    Previous(Index),
+    InitialOutput(Index),
+    Zext32(Box<Expr>),
+    Trunc8(Box<Expr>),
+    Shr32(Box<Expr>, u32),
+    Shr32One(Box<Expr>),
+    Add32(Box<Expr>, Box<Expr>),
+    Sub32(Box<Expr>, Box<Expr>),
+    Xor32(Box<Expr>, Box<Expr>),
+    And32(Box<Expr>, u32),
+    Ult32(Box<Expr>, Box<Expr>),
+    Ule32(Box<Expr>, Box<Expr>),
+    Select32(Box<Expr>, Box<Expr>, Box<Expr>),
+    Signbit32(Box<Expr>),
+    Nonzero32(Box<Expr>),
+    Fold {
+        variable: String,
+        low: Index,
+        high: Index,
+        init: Box<Expr>,
+        step: Box<Expr>,
+    },
+    Acc,
+    Ref(String),
+}
+
+impl Expr {
+    /// Resolve every occurrence of the named loop variable inside indices.
+    fn bind(&self, variable: &str, value: i64) -> Expr {
+        let recur = |inner: &Expr| inner.bind(variable, value);
+        match self {
+            Self::Input(index) => Self::Input(index.bind(variable, value)),
+            Self::Previous(index) => Self::Previous(index.bind(variable, value)),
+            Self::InitialOutput(index) => Self::InitialOutput(index.bind(variable, value)),
+            Self::Zext32(inner) => Self::Zext32(Box::new(recur(inner))),
+            Self::Trunc8(inner) => Self::Trunc8(Box::new(recur(inner))),
+            Self::Shr32(inner, count) => Self::Shr32(Box::new(recur(inner)), *count),
+            Self::Shr32One(inner) => Self::Shr32One(Box::new(recur(inner))),
+            Self::Add32(l, r) => Self::Add32(Box::new(recur(l)), Box::new(recur(r))),
+            Self::Sub32(l, r) => Self::Sub32(Box::new(recur(l)), Box::new(recur(r))),
+            Self::Xor32(l, r) => Self::Xor32(Box::new(recur(l)), Box::new(recur(r))),
+            Self::And32(inner, mask) => Self::And32(Box::new(recur(inner)), *mask),
+            Self::Ult32(l, r) => Self::Ult32(Box::new(recur(l)), Box::new(recur(r))),
+            Self::Ule32(l, r) => Self::Ule32(Box::new(recur(l)), Box::new(recur(r))),
+            Self::Select32(c, t, o) => {
+                Self::Select32(Box::new(recur(c)), Box::new(recur(t)), Box::new(recur(o)))
+            }
+            Self::Signbit32(inner) => Self::Signbit32(Box::new(recur(inner))),
+            Self::Nonzero32(inner) => Self::Nonzero32(Box::new(recur(inner))),
+            Self::Fold {
+                variable: inner_variable,
+                low,
+                high,
+                init,
+                step,
+            } => Self::Fold {
+                variable: inner_variable.clone(),
+                low: low.bind(variable, value),
+                high: high.bind(variable, value),
+                init: Box::new(recur(init)),
+                step: Box::new(if inner_variable == variable {
+                    // The inner fold shadows the outer variable.
+                    (**step).clone()
+                } else {
+                    recur(step)
+                }),
+            },
+            other => other.clone(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Eq, PartialEq)]
+enum OutputRule {
+    /// An expression assigned to the byte selected by the index. The index
+    /// may mention `len` but no loop variables.
+    Expr(Index, Expr),
+    /// Bytes `low..high` are the constant zero.
+    Zero(i64, i64),
+    /// Bytes `low..high` must retain their initial physical contents.
+    Preserve(i64, i64),
+}
+
+#[derive(Debug, Clone, Copy, Eq, PartialEq)]
+pub enum Abi {
+    /// (output, input, len) in the SysV or core Wasm argument order.
+    OutputInputLen,
+    /// (output, input, previous, len).
+    OutputInputPreviousLen,
+}
+
+#[derive(Debug, Clone)]
+pub struct Spec {
+    pub min_len: usize,
+    pub max_len: usize,
+    pub len_step: usize,
+    pub abi: Abi,
+    definitions: BTreeMap<String, Expr>,
+    outputs: Vec<OutputRule>,
+}
+
+impl Spec {
+    pub fn lengths(&self) -> impl Iterator<Item = usize> + '_ {
+        let (min, max, step) = (self.min_len, self.max_len, self.len_step.max(1));
+        (min..=max).filter(move |n| (n - min) % step == 0)
+    }
+
+    /// The canonical expected expression for output byte `at` at input length
+    /// `len`. Every byte of the physical output region is covered: either an
+    /// assigned expression, a zero fill, or the preservation atom.
+    pub fn output(&self, len: usize, at: usize) -> Result<Bv, String> {
+        if at >= CAP {
+            return Err(format!("output byte {at} outside the model capacity"));
+        }
+        let mut matched = None;
+        for rule in &self.outputs {
+            let applies = match rule {
+                OutputRule::Expr(index, _) => index.eval(len, &BTreeMap::new())? == at,
+                OutputRule::Zero(low, high) | OutputRule::Preserve(low, high) => {
+                    (*low..*high).contains(&(at as i64))
+                }
+            };
+            if applies {
+                if matched.is_some() {
+                    return Err(format!("output byte {at} assigned by two rules"));
+                }
+                matched = Some(rule);
+            }
+        }
+        match matched {
+            Some(OutputRule::Expr(_, expr)) => {
+                let lowered = self.lower(expr, len, None)?;
+                if lowered.width() != 8 {
+                    return Err(format!(
+                        "output byte {at} expression has width {}, expected 8",
+                        lowered.width()
+                    ));
+                }
+                Ok(lowered)
+            }
+            Some(OutputRule::Zero(_, _)) => Ok(Bv::const8(0)),
+            Some(OutputRule::Preserve(_, _)) => Ok(Bv::atom8(Region::Output, at)),
+            None => Err(format!(
+                "output byte {at} has no assignment, zero fill, or preservation rule"
+            )),
+        }
+    }
+
+    /// Lower an expression to the canonical DAG at one concrete length,
+    /// inlining definition references and unrolling bounded folds.  `acc` is
+    /// the already-lowered accumulator while a fold step is being lowered.
+    fn lower(&self, expr: &Expr, len: usize, acc: Option<&Bv>) -> Result<Bv, String> {
+        match expr {
+            Expr::Const32(value) => Ok(Bv::const32(*value)),
+            Expr::Const8(value) => Ok(Bv::const8(*value)),
+            Expr::Input(index) => {
+                let at = index.eval(len, &BTreeMap::new())?;
+                Ok(Bv::atom8(Region::Input, at))
+            }
+            Expr::Previous(index) => {
+                let at = index.eval(len, &BTreeMap::new())?;
+                Ok(Bv::atom8(Region::Previous, at))
+            }
+            Expr::InitialOutput(index) => {
+                let at = index.eval(len, &BTreeMap::new())?;
+                Ok(Bv::atom8(Region::Output, at))
+            }
+            Expr::Acc => acc
+                .cloned()
+                .ok_or_else(|| "accumulator reference outside its fold".to_string()),
+            Expr::Ref(name) => {
+                let definition = self
+                    .definitions
+                    .get(name)
+                    .ok_or_else(|| format!("unknown definition reference {name}"))?;
+                self.lower(&definition.clone(), len, acc)
+            }
+            Expr::Fold {
+                variable,
+                low,
+                high,
+                init,
+                step,
+            } => {
+                let lo = low.eval(len, &BTreeMap::new())?;
+                let hi = high.eval(len, &BTreeMap::new())?;
+                if hi < lo {
+                    return Err("fold upper bound below its lower bound".into());
+                }
+                let mut accumulator = self.lower(init, len, acc)?;
+                if accumulator.width() != 32 {
+                    return Err("fold accumulator must have width 32".into());
+                }
+                for i in lo..hi {
+                    let bound = step.bind(variable, i as i64);
+                    let value = self.lower(&bound, len, Some(&accumulator))?;
+                    if value.width() != 32 {
+                        return Err("fold step must produce width 32".into());
+                    }
+                    accumulator = value;
+                }
+                Ok(accumulator)
+            }
+            Expr::Zext32(inner) => self
+                .lower(inner, len, acc)?
+                .zext32()
+                .map_err(|e| e.to_string()),
+            Expr::Trunc8(inner) => self
+                .lower(inner, len, acc)?
+                .trunc8()
+                .map_err(|e| e.to_string()),
+            Expr::Shr32(inner, count) => self
+                .lower(inner, len, acc)?
+                .shr32(*count)
+                .map_err(|e| e.to_string()),
+            Expr::Shr32One(inner) => self
+                .lower(inner, len, acc)?
+                .shr32_one()
+                .map_err(|e| e.to_string()),
+            Expr::Add32(l, r) => Bv::add32(
+                &self.lower(l, len, acc)?,
+                &self.lower(r, len, acc)?,
+            )
+            .map_err(|e| e.to_string()),
+            Expr::Sub32(l, r) => Bv::sub32(
+                &self.lower(l, len, acc)?,
+                &self.lower(r, len, acc)?,
+            )
+            .map_err(|e| e.to_string()),
+            Expr::Xor32(l, r) => Bv::xor32(
+                &self.lower(l, len, acc)?,
+                &self.lower(r, len, acc)?,
+            )
+            .map_err(|e| e.to_string()),
+            Expr::And32(inner, mask) => self
+                .lower(inner, len, acc)?
+                .and32_const(*mask)
+                .map_err(|e| e.to_string()),
+            Expr::Ult32(l, r) => Bv::ult32(
+                &self.lower(l, len, acc)?,
+                &self.lower(r, len, acc)?,
+            )
+            .map_err(|e| e.to_string()),
+            Expr::Ule32(l, r) => Bv::ule32(
+                &self.lower(l, len, acc)?,
+                &self.lower(r, len, acc)?,
+            )
+            .map_err(|e| e.to_string()),
+            Expr::Select32(c, t, o) => Bv::select32(
+                &self.lower(c, len, acc)?,
+                &self.lower(t, len, acc)?,
+                &self.lower(o, len, acc)?,
+            )
+            .map_err(|e| e.to_string()),
+            Expr::Signbit32(inner) => self
+                .lower(inner, len, acc)?
+                .signbit32()
+                .map_err(|e| e.to_string()),
+            Expr::Nonzero32(inner) => self
+                .lower(inner, len, acc)?
+                .nonzero32()
+                .map_err(|e| e.to_string()),
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Text syntax
+// ---------------------------------------------------------------------------
+//
+// Inside a `contract <id> = spec { ... }` block the grammar is
+//
+//   statement := "length" INT ".." "=" INT ["step" INT]
+//              | "abi" ("output-input-len" | "output-input-previous-len")
+//              | "def" IDENT "=" expr
+//              | "output" "[" index "]" "=" expr
+//              | "output" "[" INT ".." INT "]" "=" ("preserve" | "zero")
+//
+//   expr     := INT | "const32" "(" INT ")" | "const8" "(" INT ")"
+//              | "input" "(" index ")" | "previous" "(" index ")"
+//              | "output0" "(" index ")"
+//              | "zext32" "(" expr ")" | "trunc8" "(" expr ")"
+//              | "shr32" "(" expr "," INT ")" | "shr32one" "(" expr ")"
+//              | "add32" "(" expr "," expr ")" | "sub32" "(" expr "," expr ")"
+//              | "xor32" "(" expr "," expr ")" | "and32" "(" expr "," INT ")"
+//              | "ult32" "(" expr "," expr ")" | "ule32" "(" expr "," expr ")"
+//              | "select32" "(" expr "," expr "," expr ")"
+//              | "signbit32" "(" expr ")" | "nonzero32" "(" expr ")"
+//              | "fold" "(" IDENT "," index "," index "," expr "," expr ")"
+//              | "acc" | IDENT
+//
+//   index    := INT | "len" | IDENT | index "+" index | index "-" index
+//              | index "*" INT | "(" index ")"
+//
+// A bare integer expression is a width-32 constant.  Expressions are total:
+// every construct evaluates at every concrete length in the declared domain.
+// Length ranges are inclusive (`..=`); output byte ranges are half-open
+// (`..`), matching the physical buffer descriptions elsewhere in the system.
+
+#[derive(Debug, Clone, PartialEq)]
+enum Token {
+    Ident(String),
+    Number(i64),
+    Open,
+    Close,
+    OpenBracket,
+    CloseBracket,
+    Comma,
+    Assign,
+    DotDot,
+    DotDotEq,
+    Plus,
+    Minus,
+    Star,
+}
+
+fn lex(text: &str) -> Result<Vec<Token>, String> {
+    let mut tokens = Vec::new();
+    let mut chars = text.chars().peekable();
+    while let Some(&c) = chars.peek() {
+        match c {
+            c if c.is_whitespace() => {
+                chars.next();
+            }
+            '#' => {
+                for c in chars.by_ref() {
+                    if c == '\n' {
+                        break;
+                    }
+                }
+            }
+            '(' => {
+                chars.next();
+                tokens.push(Token::Open);
+            }
+            ')' => {
+                chars.next();
+                tokens.push(Token::Close);
+            }
+            '[' => {
+                chars.next();
+                tokens.push(Token::OpenBracket);
+            }
+            ']' => {
+                chars.next();
+                tokens.push(Token::CloseBracket);
+            }
+            ',' => {
+                chars.next();
+                tokens.push(Token::Comma);
+            }
+            '+' => {
+                chars.next();
+                tokens.push(Token::Plus);
+            }
+            '-' => {
+                chars.next();
+                tokens.push(Token::Minus);
+            }
+            '*' => {
+                chars.next();
+                tokens.push(Token::Star);
+            }
+            '=' => {
+                chars.next();
+                tokens.push(Token::Assign);
+            }
+            '.' => {
+                chars.next();
+                if chars.next() != Some('.') {
+                    return Err("range operator is .. or ..=".into());
+                }
+                if chars.peek() == Some(&'=') {
+                    chars.next();
+                    tokens.push(Token::DotDotEq);
+                } else {
+                    tokens.push(Token::DotDot);
+                }
+            }
+            c if c.is_ascii_digit() => {
+                let mut text = String::new();
+                text.push(chars.next().expect("digit"));
+                if text == "0" && chars.peek() == Some(&'x') {
+                    chars.next();
+                    let mut hex = String::new();
+                    while let Some(&h) = chars.peek() {
+                        if h.is_ascii_hexdigit() {
+                            hex.push(h);
+                            chars.next();
+                        } else {
+                            break;
+                        }
+                    }
+                    if hex.is_empty() {
+                        return Err("0x must be followed by hex digits".into());
+                    }
+                    let value = i64::from_str_radix(&hex, 16)
+                        .map_err(|_| "hex literal out of range".to_string())?;
+                    tokens.push(Token::Number(value));
+                    continue;
+                }
+                while let Some(&d) = chars.peek() {
+                    if d.is_ascii_digit() {
+                        text.push(d);
+                        chars.next();
+                    } else {
+                        break;
+                    }
+                }
+                let value: i64 = text
+                    .parse()
+                    .map_err(|_| "integer literal out of range".to_string())?;
+                tokens.push(Token::Number(value));
+            }
+            c if c.is_ascii_alphabetic() || c == '_' => {
+                let mut name = String::new();
+                while let Some(&d) = chars.peek() {
+                    if d.is_ascii_alphanumeric() || d == '_' || d == '-' {
+                        name.push(d);
+                        chars.next();
+                    } else {
+                        break;
+                    }
+                }
+                tokens.push(Token::Ident(name));
+            }
+            other => return Err(format!("unexpected character {other:?}")),
+        }
+    }
+    Ok(tokens)
+}
+
+struct Parser {
+    tokens: Vec<Token>,
+    at: usize,
+}
+
+impl Parser {
+    fn peek(&self) -> Option<&Token> {
+        self.tokens.get(self.at)
+    }
+
+    fn next(&mut self) -> Result<Token, String> {
+        let token = self
+            .tokens
+            .get(self.at)
+            .cloned()
+            .ok_or_else(|| "unexpected end of specification".to_string())?;
+        self.at += 1;
+        Ok(token)
+    }
+
+    fn expect(&mut self, wanted: Token) -> Result<(), String> {
+        let got = self.next()?;
+        if got == wanted {
+            Ok(())
+        } else {
+            Err(format!("expected {wanted:?}, found {got:?}"))
+        }
+    }
+
+    fn ident(&mut self) -> Result<String, String> {
+        match self.next()? {
+            Token::Ident(name) => Ok(name),
+            other => Err(format!("expected identifier, found {other:?}")),
+        }
+    }
+
+    fn number(&mut self) -> Result<i64, String> {
+        match self.next()? {
+            Token::Number(value) => Ok(value),
+            other => Err(format!("expected number, found {other:?}")),
+        }
+    }
+
+    /// Parse an additive index expression.  Multiplication binds tighter and
+    /// requires a constant scale so trip counts stay declaratively visible.
+    fn index(&mut self) -> Result<Index, String> {
+        let mut base = self.index_term()?;
+        loop {
+            match self.peek() {
+                Some(Token::Plus) => {
+                    self.next()?;
+                    base = Index::Add(Box::new(base), Box::new(self.index_term()?));
+                }
+                Some(Token::Minus) => {
+                    self.next()?;
+                    base = Index::Sub(Box::new(base), Box::new(self.index_term()?));
+                }
+                _ => return Ok(base),
+            }
+        }
+    }
+
+    fn index_term(&mut self) -> Result<Index, String> {
+        let base = match self.next()? {
+            Token::Number(value) => Index::Const(value),
+            Token::Ident(name) if name == "len" => Index::Len,
+            Token::Ident(name) => Index::Loop(name),
+            Token::Open => {
+                let inner = self.index()?;
+                self.expect(Token::Close)?;
+                inner
+            }
+            other => return Err(format!("expected index expression, found {other:?}")),
+        };
+        if self.peek() == Some(&Token::Star) {
+            self.next()?;
+            let scale = self.number()?;
+            if scale < 1 {
+                return Err("index scaling must be a positive constant".into());
+            }
+            return Ok(Index::Mul(Box::new(base), scale));
+        }
+        Ok(base)
+    }
+
+    fn expr(&mut self) -> Result<Expr, String> {
+        match self.next()? {
+            Token::Number(value) => {
+                if value < 0 || value > u32::MAX as i64 {
+                    return Err("bare integer expressions must fit width 32".into());
+                }
+                Ok(Expr::Const32(value as u32))
+            }
+            Token::Ident(name) => {
+                let unary = |parser: &mut Self,
+                             make: fn(Box<Expr>) -> Expr|
+                 -> Result<Expr, String> {
+                    parser.expect(Token::Open)?;
+                    let inner = parser.expr()?;
+                    parser.expect(Token::Close)?;
+                    Ok(make(Box::new(inner)))
+                };
+                let binary = |parser: &mut Self,
+                              make: fn(Box<Expr>, Box<Expr>) -> Expr|
+                 -> Result<Expr, String> {
+                    parser.expect(Token::Open)?;
+                    let left = parser.expr()?;
+                    parser.expect(Token::Comma)?;
+                    let right = parser.expr()?;
+                    parser.expect(Token::Close)?;
+                    Ok(make(Box::new(left), Box::new(right)))
+                };
+                match name.as_str() {
+                    "const32" => {
+                        self.expect(Token::Open)?;
+                        let value = self.number()?;
+                        self.expect(Token::Close)?;
+                        if value < 0 || value > u32::MAX as i64 {
+                            return Err("const32 literal outside width 32".into());
+                        }
+                        Ok(Expr::Const32(value as u32))
+                    }
+                    "const8" => {
+                        self.expect(Token::Open)?;
+                        let value = self.number()?;
+                        self.expect(Token::Close)?;
+                        if value < 0 || value > u8::MAX as i64 {
+                            return Err("const8 literal outside width 8".into());
+                        }
+                        Ok(Expr::Const8(value as u8))
+                    }
+                    "input" => {
+                        self.expect(Token::Open)?;
+                        let index = self.index()?;
+                        self.expect(Token::Close)?;
+                        Ok(Expr::Input(index))
+                    }
+                    "previous" => {
+                        self.expect(Token::Open)?;
+                        let index = self.index()?;
+                        self.expect(Token::Close)?;
+                        Ok(Expr::Previous(index))
+                    }
+                    "output0" => {
+                        self.expect(Token::Open)?;
+                        let index = self.index()?;
+                        self.expect(Token::Close)?;
+                        Ok(Expr::InitialOutput(index))
+                    }
+                    "zext32" => unary(self, Expr::Zext32),
+                    "trunc8" => unary(self, Expr::Trunc8),
+                    "shr32one" => unary(self, Expr::Shr32One),
+                    "signbit32" => unary(self, Expr::Signbit32),
+                    "nonzero32" => unary(self, Expr::Nonzero32),
+                    "shr32" => {
+                        self.expect(Token::Open)?;
+                        let inner = self.expr()?;
+                        self.expect(Token::Comma)?;
+                        let count = self.number()?;
+                        self.expect(Token::Close)?;
+                        if !(1..=31).contains(&count) {
+                            return Err("shr32 count must be in 1..=31".into());
+                        }
+                        Ok(Expr::Shr32(Box::new(inner), count as u32))
+                    }
+                    "and32" => {
+                        self.expect(Token::Open)?;
+                        let inner = self.expr()?;
+                        self.expect(Token::Comma)?;
+                        let mask = self.number()?;
+                        self.expect(Token::Close)?;
+                        if mask < 0 || mask > u32::MAX as i64 {
+                            return Err("and32 mask outside width 32".into());
+                        }
+                        Ok(Expr::And32(Box::new(inner), mask as u32))
+                    }
+                    "add32" => binary(self, Expr::Add32),
+                    "sub32" => binary(self, Expr::Sub32),
+                    "xor32" => binary(self, Expr::Xor32),
+                    "ult32" => binary(self, Expr::Ult32),
+                    "ule32" => binary(self, Expr::Ule32),
+                    "select32" => {
+                        self.expect(Token::Open)?;
+                        let condition = self.expr()?;
+                        self.expect(Token::Comma)?;
+                        let then = self.expr()?;
+                        self.expect(Token::Comma)?;
+                        let otherwise = self.expr()?;
+                        self.expect(Token::Close)?;
+                        Ok(Expr::Select32(
+                            Box::new(condition),
+                            Box::new(then),
+                            Box::new(otherwise),
+                        ))
+                    }
+                    "fold" => {
+                        self.expect(Token::Open)?;
+                        let variable = self.ident()?;
+                        self.expect(Token::Comma)?;
+                        let low = self.index()?;
+                        self.expect(Token::Comma)?;
+                        let high = self.index()?;
+                        self.expect(Token::Comma)?;
+                        let init = self.expr()?;
+                        self.expect(Token::Comma)?;
+                        let step = self.expr()?;
+                        self.expect(Token::Close)?;
+                        Ok(Expr::Fold {
+                            variable,
+                            low,
+                            high,
+                            init: Box::new(init),
+                            step: Box::new(step),
+                        })
+                    }
+                    "acc" => Ok(Expr::Acc),
+                    _ => Ok(Expr::Ref(name)),
+                }
+            }
+            other => Err(format!("expected expression, found {other:?}")),
+        }
+    }
+}
+
+/// Parse the body of a `spec { ... }` contract block.
+pub fn parse_spec(text: &str) -> Result<Spec, String> {
+    let tokens = lex(text)?;
+    let mut parser = Parser { tokens, at: 0 };
+    let mut length = None;
+    let mut abi = None;
+    let mut definitions = BTreeMap::new();
+    let mut outputs = Vec::new();
+    while parser.peek().is_some() {
+        match parser.ident()?.as_str() {
+            "length" => {
+                if length.is_some() {
+                    return Err("duplicate length declaration".into());
+                }
+                let min = parser.number()?;
+                parser.expect(Token::DotDotEq)?;
+                let max = parser.number()?;
+                let mut step = 1i64;
+                if let Some(Token::Ident(word)) = parser.peek() {
+                    if word == "step" {
+                        parser.next()?;
+                        step = parser.number()?;
+                    }
+                }
+                if min < 0 || max < min || max > CAP as i64 || step < 1 {
+                    return Err(format!(
+                        "length domain must satisfy 0 <= min <= max <= {CAP} with step >= 1"
+                    ));
+                }
+                length = Some((min as usize, max as usize, step as usize));
+            }
+            "abi" => {
+                if abi.is_some() {
+                    return Err("duplicate abi declaration".into());
+                }
+                abi = Some(match parser.ident()?.as_str() {
+                    "output-input-len" => Abi::OutputInputLen,
+                    "output-input-previous-len" => Abi::OutputInputPreviousLen,
+                    other => return Err(format!("unsupported abi shape {other}")),
+                });
+            }
+            "def" => {
+                let name = parser.ident()?;
+                parser.expect(Token::Assign)?;
+                let expr = parser.expr()?;
+                if definitions.insert(name.clone(), expr).is_some() {
+                    return Err(format!("duplicate definition {name}"));
+                }
+            }
+            "output" => {
+                parser.expect(Token::OpenBracket)?;
+                let first = parser.index()?;
+                if parser.peek() == Some(&Token::DotDot) {
+                    // Half-open byte range fill or preservation.
+                    parser.next()?;
+                    let high = parser.number()?;
+                    parser.expect(Token::CloseBracket)?;
+                    parser.expect(Token::Assign)?;
+                    let low = match first {
+                        Index::Const(value) => value,
+                        _ => return Err("range fills require constant bounds".into()),
+                    };
+                    if low < 0 || high <= low || high > CAP as i64 {
+                        return Err(format!("output range must satisfy 0 <= low < high <= {CAP}"));
+                    }
+                    outputs.push(match parser.ident()?.as_str() {
+                        "preserve" => OutputRule::Preserve(low, high),
+                        "zero" => OutputRule::Zero(low, high),
+                        other => return Err(format!("unsupported range fill {other}")),
+                    });
+                } else {
+                    parser.expect(Token::CloseBracket)?;
+                    parser.expect(Token::Assign)?;
+                    let expr = parser.expr()?;
+                    outputs.push(OutputRule::Expr(first, expr));
+                }
+            }
+            other => return Err(format!("unsupported spec statement {other}")),
+        }
+    }
+    let (min_len, max_len, len_step) = length.ok_or("missing length declaration")?;
+    let abi = abi.ok_or("missing abi declaration")?;
+    if outputs.is_empty() {
+        return Err("spec assigns no output bytes".into());
+    }
+    Ok(Spec {
+        min_len,
+        max_len,
+        len_step,
+        abi,
+        definitions,
+        outputs,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn byte_sum_spec() -> Spec {
+        // output[0..4] = little-endian wrapping-u32 sum of input[0..len);
+        // output[4..64] preserved.
+        let mut definitions = BTreeMap::new();
+        definitions.insert(
+            "sum".into(),
+            Expr::Fold {
+                variable: "i".into(),
+                low: Index::Const(0),
+                high: Index::Len,
+                init: Box::new(Expr::Const32(0)),
+                step: Box::new(Expr::Add32(
+                    Box::new(Expr::Acc),
+                    Box::new(Expr::Zext32(Box::new(Expr::Input(Index::Loop("i".into()))))),
+                )),
+            },
+        );
+        let shift = |amount: u32| {
+            Expr::Trunc8(Box::new(if amount == 0 {
+                Expr::Ref("sum".into())
+            } else {
+                Expr::Shr32(Box::new(Expr::Ref("sum".into())), amount)
+            }))
+        };
+        Spec {
+            min_len: 0,
+            max_len: 64,
+            len_step: 1,
+            abi: Abi::OutputInputLen,
+            definitions,
+            outputs: vec![
+                OutputRule::Expr(Index::Const(0), shift(0)),
+                OutputRule::Expr(Index::Const(1), shift(8)),
+                OutputRule::Expr(Index::Const(2), shift(16)),
+                OutputRule::Expr(Index::Const(3), shift(24)),
+                OutputRule::Preserve(4, 64),
+            ],
+        }
+    }
+
+    #[test]
+    fn byte_sum_lowers_and_evaluates() {
+        let spec = byte_sum_spec();
+        let input: Vec<u8> = (0..64).map(|i| (i * 3 + 1) as u8).collect();
+        let output: Vec<u8> = (0..64).map(|i| 200u8.wrapping_add(i as u8)).collect();
+        for len in [0usize, 1, 7, 64] {
+            let sum: u32 = input[..len].iter().map(|&b| u32::from(b)).sum();
+            for byte in 0..4 {
+                let expr = spec.output(len, byte).expect("lowering succeeds");
+                let value = expr.eval(&input, &[], &output).expect("all atoms in range");
+                assert_eq!(value as u8, (sum >> (8 * byte)) as u8, "len {len} byte {byte}");
+            }
+            for byte in 4..64 {
+                let expr = spec.output(len, byte).expect("preservation byte lowers");
+                let value = expr.eval(&input, &[], &output).expect("atom in range");
+                assert_eq!(value as u8, output[byte], "preserved byte {byte}");
+            }
+        }
+    }
+
+    #[test]
+    fn empty_fold_is_the_constant_zero() {
+        let spec = byte_sum_spec();
+        let expr = spec.output(0, 0).expect("len zero lowers");
+        assert_eq!(expr.constant_value(), Some(0));
+    }
+
+    #[test]
+    fn length_domain_iterates() {
+        let spec = byte_sum_spec();
+        assert_eq!(spec.lengths().count(), 65);
+    }
+
+    #[test]
+    fn uncovered_bytes_are_rejected() {
+        let mut spec = byte_sum_spec();
+        spec.outputs.truncate(4);
+        assert!(spec.output(3, 10).is_err());
+    }
+
+    #[test]
+    fn overlapping_rules_are_rejected() {
+        let mut spec = byte_sum_spec();
+        spec.outputs.push(OutputRule::Zero(3, 6));
+        assert!(spec.output(3, 3).is_err());
+        assert!(spec.output(3, 5).is_err());
+    }
+
+    const BYTE_SUM_TEXT: &str = "
+        length 0..=64
+        abi output-input-len
+        def sum = fold(i, 0, len, const32(0), add32(acc, zext32(input(i))))
+        output[0] = trunc8(sum)
+        output[1] = trunc8(shr32(sum, 8))
+        output[2] = trunc8(shr32(sum, 16))
+        output[3] = trunc8(shr32(sum, 24))
+        output[4..64] = preserve
+    ";
+
+    #[test]
+    fn parses_byte_sum_text() {
+        let parsed = parse_spec(BYTE_SUM_TEXT).expect("byte sum spec parses");
+        let built = byte_sum_spec();
+        assert_eq!(parsed.min_len, built.min_len);
+        assert_eq!(parsed.max_len, built.max_len);
+        // The parsed specification lowers to the same canonical DAGs as the
+        // programmatically constructed one.
+        for len in [0usize, 3, 64] {
+            for at in [0usize, 1, 3, 4, 63] {
+                assert_eq!(
+                    parsed.output(len, at).expect("parsed lowering"),
+                    built.output(len, at).expect("built lowering"),
+                    "len {len} byte {at}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn parser_rejects_bad_input() {
+        assert!(parse_spec("abi output-input-len").is_err());
+        assert!(parse_spec("length 0..=64").is_err());
+        assert!(parse_spec("length 3..=2 abi output-input-len output[0..1] = zero").is_err());
+        assert!(parse_spec(&BYTE_SUM_TEXT.replace("preserve", "freeze")).is_err());
+        assert!(parse_spec(&BYTE_SUM_TEXT.replace("zext32", "sext32")).is_err());
+    }
+
+    #[test]
+    fn index_arithmetic_evaluates() {
+        let text = "
+            length 4..=64 step 4
+            abi output-input-len
+            output[0] = trunc8(zext32(input(len - 1)))
+            output[1] = trunc8(zext32(input((len - 4) / 1)))
+            output[2..64] = zero
+        ";
+        // division is not part of the index algebra; this must fail to parse
+        assert!(parse_spec(text).is_err());
+        let ok = "
+            length 4..=64 step 4
+            abi output-input-len
+            output[0] = trunc8(zext32(input(len - 1)))
+            output[1] = trunc8(zext32(input(len * 1 - 4)))
+            output[2..64] = zero
+        ";
+        let spec = parse_spec(ok).expect("scaled index spec parses");
+        assert_eq!(spec.lengths().count(), 16);
+        let input = [7u8; 64];
+        let output = [0u8; 64];
+        let byte0 = spec.output(8, 0).expect("len 8 byte 0");
+        assert_eq!(byte0.eval(&input, &[], &output), Some(7));
+    }
+
+    #[test]
+    fn fold_step_shapes_are_canonical() {
+        // The lowered recurrence must be the same canonical DAG a hand-written
+        // construction produces, so structural evidence matching applies.
+        let spec = byte_sum_spec();
+        let lowered = spec.output(2, 0).expect("len two lowers");
+        let mut manual = Bv::const32(0);
+        for i in 0..2 {
+            let byte = Bv::atom8(Region::Input, i).zext32().expect("atom width 8");
+            manual = Bv::add32(&manual, &byte).expect("width 32 addition");
+        }
+        let manual = manual.trunc8().expect("width 32 truncation");
+        assert_eq!(lowered, manual);
+    }
+}

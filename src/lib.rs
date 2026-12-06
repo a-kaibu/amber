@@ -9,6 +9,7 @@ pub mod metrics;
 pub mod native;
 mod native_stream;
 pub mod source;
+pub mod spec;
 pub mod stream_proof;
 pub mod up;
 pub mod wasi;
