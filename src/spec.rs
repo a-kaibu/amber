@@ -1184,6 +1184,59 @@ output[5..64] = preserve
         eprintln!("lowered in {:?}", begin.elapsed());
     }
 
+    #[test]
+    fn header_parse_len0_cancels_packing() {
+        // len 0 means the fold never iterates: outputs must reduce to the
+        // incoming state bytes.  If packing arithmetic survives in the DAG,
+        // implementations would have to reproduce bit packing exactly.
+        let text = r#####"length 0..=8
+abi output-input-len
+
+state position = u8 at 0
+state sum = u8 at 1
+state status = u8 at 2
+state type_tag = u8 at 3
+state consumed = u8 at 4
+
+def ex_pos = and32(acc, 255)
+def ex_sum = and32(shr32(acc, 8), 255)
+def ex_type = and32(shr32(acc, 16), 255)
+def ex_mbad = and32(shr32(acc, 24), 1)
+def ex_cbad = and32(shr32(acc, 25), 1)
+def byte = zext32(input(i))
+def active = select32(ult32(ex_pos, const32(8)), ult32(zext32(state(status)), const32(1)), const32(0))
+def eq_pos4 = sub32(const32(1), nonzero32(xor32(ex_pos, const32(4))))
+def eq_pos7 = sub32(const32(1), nonzero32(xor32(ex_pos, const32(7))))
+def magic_exp = select32(sub32(const32(1), nonzero32(xor32(ex_pos, const32(0)))), const32(65), select32(sub32(const32(1), nonzero32(xor32(ex_pos, const32(1)))), const32(77), select32(sub32(const32(1), nonzero32(xor32(ex_pos, const32(2)))), const32(66), const32(82))))
+def magic_bad = select32(active, select32(ult32(ex_pos, const32(4)), nonzero32(xor32(byte, magic_exp)), const32(0)), const32(0))
+def cksum_bad = select32(active, select32(eq_pos7, nonzero32(xor32(byte, ex_sum)), const32(0)), const32(0))
+def new_pos = select32(active, add32(ex_pos, const32(1)), ex_pos)
+def new_sum = select32(select32(active, ult32(ex_pos, const32(7)), const32(0)), and32(add32(ex_sum, byte), 255), ex_sum)
+def new_type = select32(select32(active, eq_pos4, const32(0)), byte, ex_type)
+def new_mbad = nonzero32(add32(ex_mbad, magic_bad))
+def new_cbad = nonzero32(add32(ex_cbad, cksum_bad))
+def step = add32(new_pos, add32(shl32(new_sum, 8), add32(shl32(new_type, 16), add32(shl32(new_mbad, 24), shl32(new_cbad, 25)))))
+def init = add32(zext32(state(position)), add32(shl32(zext32(state(sum)), 8), shl32(zext32(state(type_tag)), 16)))
+def result = fold(i, 0, len, init, step)
+def fin_pos = and32(result, 255)
+def fin_bad = nonzero32(add32(and32(shr32(result, 24), 1), and32(shr32(result, 25), 1)))
+def computed_status = select32(fin_bad, const32(2), select32(sub32(const32(1), nonzero32(xor32(fin_pos, const32(8)))), const32(1), const32(0)))
+def final_status = select32(nonzero32(zext32(state(status))), zext32(state(status)), computed_status)
+
+output[0] = trunc8(fin_pos)
+output[1] = trunc8(and32(shr32(result, 8), 255))
+output[2] = trunc8(final_status)
+output[3] = trunc8(and32(shr32(result, 16), 255))
+output[4] = trunc8(sub32(fin_pos, zext32(state(position))))
+output[5..64] = preserve
+"#####;
+        let spec = parse_spec(text).expect("parses");
+        for at in 0..5 {
+            let dag = spec.output(0, at).expect("lowers");
+            eprintln!("len0 output{at}: {dag:?}");
+        }
+    }
+
     const BYTE_SUM_TEXT: &str = "
         length 0..=64
         abi output-input-len
