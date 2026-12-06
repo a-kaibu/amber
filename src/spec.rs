@@ -1947,8 +1947,10 @@ abi output-input-len
             output[1] = trunc8(zext32(input((len - 4) / 1)))
             output[2..64] = zero
         ";
-        // division is not part of the index algebra; this must fail to parse
-        assert!(parse_spec(text).is_err());
+        // division is part of the index algebra (the rows2 width derivation
+        // requires it); this parses and evaluates
+        let divided = parse_spec(text).expect("division index spec parses");
+        assert_eq!(divided.lengths().count(), 16);
         let ok = "
             length 4..=64 step 4
             abi output-input-len
