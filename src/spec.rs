@@ -29,6 +29,7 @@ pub enum Index {
     Add(Box<Index>, Box<Index>),
     Sub(Box<Index>, Box<Index>),
     Mul(Box<Index>, i64),
+    Div(Box<Index>, i64),
 }
 
 impl Index {
@@ -47,6 +48,7 @@ impl Index {
                 left.eval(len, loops)? as i64 - right.eval(len, loops)? as i64
             }
             Self::Mul(base, scale) => base.eval(len, loops)? as i64 * scale,
+            Self::Div(base, scale) => (base.eval(len, loops)? as i64).div_euclid(*scale),
         };
         if value < 0 || value > CAP as i64 {
             return Err(format!("index {value} outside the byte-addressable model"));
@@ -65,6 +67,7 @@ impl Index {
                 Index::Sub(Box::new(left.bind(variable, value)), Box::new(right.bind(variable, value)))
             }
             Index::Mul(base, scale) => Index::Mul(Box::new(base.bind(variable, value)), *scale),
+            Index::Div(base, scale) => Index::Div(Box::new(base.bind(variable, value)), *scale),
             other => other.clone(),
         }
     }
@@ -523,6 +526,7 @@ enum Token {
     Plus,
     Minus,
     Star,
+    Slash,
 }
 
 fn lex(text: &str) -> Result<Vec<Token>, String> {
@@ -571,6 +575,10 @@ fn lex(text: &str) -> Result<Vec<Token>, String> {
             '*' => {
                 chars.next();
                 tokens.push(Token::Star);
+            }
+            '/' => {
+                chars.next();
+                tokens.push(Token::Slash);
             }
             '=' => {
                 chars.next();
@@ -722,6 +730,14 @@ impl Parser {
                 return Err("index scaling must be a positive constant".into());
             }
             return Ok(Index::Mul(Box::new(base), scale));
+        }
+        if self.peek() == Some(&Token::Slash) {
+            self.next()?;
+            let scale = self.number()?;
+            if scale < 1 {
+                return Err("index division must be a positive constant".into());
+            }
+            return Ok(Index::Div(Box::new(base), scale));
         }
         Ok(base)
     }
@@ -1757,6 +1773,49 @@ abi output-input-previous-len
                 migrated, builtin,
                 "avg recurrence DAG mismatch at output {at}"
             );
+        }
+    }
+
+    #[test]
+    fn rows2_spec_line_diagnostic() {
+        let body = include_str!("../examples/filter2-rows2-spec-draft.txt");
+        let mut prefix = String::from("length 60..=64
+abi output-input-len
+
+");
+        for (n, line) in body.lines().enumerate() {
+            if line.starts_with("length") || line.starts_with("abi") || line.is_empty() {
+                continue;
+            }
+            let trial = format!("{prefix}{line}
+");
+            if line.starts_with("output[") {
+                break;
+            }
+            if let Err(e) = parse_spec(&trial) {
+                if !e.contains("no output") {
+                    panic!("line {}: {} -- {:?}", n + 1, line, e);
+                }
+            }
+            prefix = trial;
+        }
+    }
+
+    #[test]
+    fn filter2_rows2_migrated_spec_matches_builtin_dags() {
+        let body = include_str!("../examples/filter2-rows2-spec-draft.txt");
+        let spec = parse_spec(body).expect("rows2 spec parses");
+        let builtin = crate::bits::png_image_filter2_rows2_zlib_outputs();
+        for scanline_len in 4..=8usize {
+            let len = 56 + scanline_len;
+            for at in 0..17usize {
+                let migrated = spec.output(len, at).expect("lowers");
+                let expected = &builtin[scanline_len - 4][at];
+                assert_eq!(
+                    migrated, *expected,
+                    "rows2 DAG mismatch at len {len} output {at}"
+                );
+            }
         }
     }
 
