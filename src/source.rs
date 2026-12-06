@@ -402,3 +402,92 @@ pub fn exact(line: &Line, encoded: &[u8]) -> Answer<()> {
     }
     Ok(())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const BYTE_SUM: &str = "
+package amber-byte-sum
+
+contract byte_sum.bytes.v1 = spec {
+  length 0..=64
+  abi output-input-len
+  def sum = fold(i, 0, len, const32(0), add32(acc, zext32(input(i))))
+  output[0] = trunc8(sum)
+  output[1] = trunc8(shr32(sum, 8))
+  output[2] = trunc8(shr32(sum, 16))
+  output[3] = trunc8(shr32(sum, 24))
+  output[4..64] = preserve
+}
+
+require_target x86-64-linux
+require_target wasm32-core
+
+implementation x86-64-linux byte_sum implements byte_sum.bytes.v1 {
+  test rdx, rdx
+  jz done
+again:
+  movzx eax, byte [rsi]
+  add eax, eax
+  inc rsi
+  dec rdx
+  jnz again
+done:
+  ret
+}
+
+implementation wasm32-core byte_sum implements byte_sum.bytes.v1 {
+  local.get 2
+  i32.eqz
+  if
+    return
+  end
+  loop
+    local.get 0
+    local.get 1
+    i32.load8_u 0
+    i32.add
+    local.set 0
+  end
+  end
+}
+";
+
+    #[test]
+    fn parses_custom_byte_sum_package() {
+        let package = parse(BYTE_SUM).expect("custom package parses");
+        assert_eq!(package.stage, Stage::Custom("amber-byte-sum"));
+        let role = Role::Custom("byte_sum");
+        assert!(package.entries.contains_key(&(Target::Native, role)));
+        assert!(package.entries.contains_key(&(Target::Wasm, role)));
+        // Registration makes the entry visible with its spec and contract.
+        let entry = crate::registry::entry("byte_sum").expect("registered entry");
+        assert_eq!(entry.contract, "byte_sum.bytes.v1");
+        assert_eq!(entry.spec.min_len, 0);
+        assert_eq!(entry.spec.max_len, 64);
+        // The role list comes from declaration order in the registry.
+        assert_eq!(package.stage.roles(Target::Native), vec![role]);
+    }
+
+    #[test]
+    fn rejects_builtin_name_reuse() {
+        let bad = BYTE_SUM.replace("byte_sum implements", "copy implements");
+        assert!(parse(&bad).is_err());
+    }
+
+    #[test]
+    fn rejects_undeclared_contract() {
+        let bad = BYTE_SUM.replace(
+            "implements byte_sum.bytes.v1",
+            "implements byte_sum.other.v1",
+        );
+        assert!(parse(&bad).is_err());
+    }
+
+    #[test]
+    fn rejects_spec_in_builtin_package() {
+        let bad = BYTE_SUM.replace("amber-byte-sum", "amber-p0");
+        assert!(parse(&bad).is_err());
+    }
+}

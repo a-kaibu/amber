@@ -346,6 +346,16 @@ impl Stage {
         )
     }
     pub fn roles(self, target: Target) -> Vec<Role> {
+        if let Self::Custom(name) = self {
+            // Custom package entries come entirely from registered package
+            // data, in declaration order; there are no built-in
+            // infrastructure entries unless a future migration stage
+            // composes them explicitly.
+            return match crate::registry::package(name) {
+                Some(package) => package.roles(),
+                None => Vec::new(),
+            };
+        }
         if self == Self::WasiStdout {
             return match target {
                 Target::Wasm => vec![Role::WasiStart],
