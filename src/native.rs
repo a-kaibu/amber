@@ -1426,14 +1426,17 @@ fn decode(bytes: &[u8], start: usize, end: usize, role: Role, sse2: bool) -> Ans
                 )
             }
             [0xf7, 0xd9, ..]
-                if role.is_crc32() || (role.is_png_idat() || role.is_png_zlib_family()) =>
+                if role.is_crc32()
+                    || (role.is_png_idat() || role.is_png_zlib_family())
+                    || custom_form(role, "neg ecx") =>
             {
                 (Op::Neg32(Reg::C), 2)
             }
             [0xd1, 0xe8, ..]
                 if role.is_crc32()
                     || role.is_png_average()
-                    || (role.is_png_idat() || role.is_png_zlib_family()) =>
+                    || (role.is_png_idat() || role.is_png_zlib_family())
+                    || custom_form(role, "shr eax, 1") =>
             {
                 (Op::Shr32(Reg::A, 1), 2)
             }
@@ -1452,12 +1455,16 @@ fn decode(bytes: &[u8], start: usize, end: usize, role: Role, sse2: bool) -> Ans
                 (Op::Xor32(Reg::A, Reg::A), 2)
             }
             [0x31, 0xc8, ..]
-                if role.is_crc32() || (role.is_png_idat() || role.is_png_zlib_family()) =>
+                if role.is_crc32()
+                    || (role.is_png_idat() || role.is_png_zlib_family())
+                    || custom_form(role, "xor eax, ecx") =>
             {
                 (Op::Xor32(Reg::A, Reg::C), 2)
             }
             [0xf7, 0xd0, ..]
-                if role.is_crc32() || (role.is_png_idat() || role.is_png_zlib_family()) =>
+                if role.is_crc32()
+                    || (role.is_png_idat() || role.is_png_zlib_family())
+                    || custom_form(role, "not eax") =>
             {
                 (Op::Not32(Reg::A), 2)
             }
@@ -1702,7 +1709,14 @@ fn instruction(text: &str, role: Role, sse2: bool) -> Answer<Encoded<'_>> {
             let shift = value
                 .parse::<u8>()
                 .map_err(|_| "invalid eax shift count".to_owned())?;
-            require((2..32).contains(&shift), "unsupported eax shift count")?;
+            require((1..32).contains(&shift), "unsupported eax shift count")?;
+            if shift == 1 {
+                require(
+                    custom_form(role, "shr eax, 1"),
+                    "instruction shr eax, 1 is not declared by this entry",
+                )?;
+                return Ok(Encoded::Bytes(vec![0xd1, 0xe8]));
+            }
             require(
                 custom_form(role, "shr eax, imm8"),
                 "instruction shr eax, imm8 is not declared by this entry",
@@ -1801,23 +1815,28 @@ fn instruction(text: &str, role: Role, sse2: bool) -> Answer<Encoded<'_>> {
         "add eax, r8d" if role.is_png_average() || custom_form(role, "add eax, r8d") => {
             &[0x44, 0x01, 0xc0]
         }
-        "and ecx, 1" if role.is_crc32() || (role.is_png_idat() || role.is_png_zlib_family()) => {
+        "and ecx, 1" if role.is_crc32() || (role.is_png_idat() || role.is_png_zlib_family())
+                || custom_form(role, "and ecx, 1") => {
             &[0x83, 0xe1, 0x01]
         }
-        "neg ecx" if role.is_crc32() || (role.is_png_idat() || role.is_png_zlib_family()) => {
+        "neg ecx" if role.is_crc32() || (role.is_png_idat() || role.is_png_zlib_family())
+                || custom_form(role, "neg ecx") => {
             &[0xf7, 0xd9]
         }
         "shr eax, 1"
             if role.is_crc32()
                 || role.is_png_average()
-                || (role.is_png_idat() || role.is_png_zlib_family()) =>
+                || (role.is_png_idat() || role.is_png_zlib_family())
+                || custom_form(role, "shr eax, 1") =>
         {
             &[0xd1, 0xe8]
         }
-        "xor eax, ecx" if role.is_crc32() || (role.is_png_idat() || role.is_png_zlib_family()) => {
+        "xor eax, ecx" if role.is_crc32() || (role.is_png_idat() || role.is_png_zlib_family())
+                || custom_form(role, "xor eax, ecx") => {
             &[0x31, 0xc8]
         }
-        "not eax" if role.is_crc32() || (role.is_png_idat() || role.is_png_zlib_family()) => {
+        "not eax" if role.is_crc32() || (role.is_png_idat() || role.is_png_zlib_family())
+                || custom_form(role, "not eax") => {
             &[0xf7, 0xd0]
         }
         "mov byte [rdi+1], al"

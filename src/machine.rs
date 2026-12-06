@@ -2014,7 +2014,7 @@ fn native_run(
                 let index = reg as usize;
                 regs[index] = if role.is_crc32() {
                     regs[index].bitwise_negate().map_err(unsupported)?
-                } else if role.is_png_paeth() || (role.is_png_idat() || role.is_png_zlib_family()) {
+                } else if matches!(role, Role::Custom(_)) || role.is_png_paeth() || (role.is_png_idat() || role.is_png_zlib_family()) {
                     regs[index].bitvector_neg32().map_err(unsupported)?
                 } else {
                     return Err(unsupported("negation outside crc32_span or paeth_span"));
@@ -2077,11 +2077,11 @@ fn native_run(
                 zero = None;
             }
             Not32(reg) => {
-                if !(role.is_crc32() || role.is_png_idat() || role.is_png_zlib_family()) {
+                if !(role.is_crc32() || matches!(role, Role::Custom(_)) || role.is_png_idat() || role.is_png_zlib_family()) {
                     return Err(unsupported("bitwise NOT outside crc32/png-idat spans"));
                 }
                 let index = reg as usize;
-                regs[index] = if role.is_png_idat() || role.is_png_zlib_family() {
+                regs[index] = if matches!(role, Role::Custom(_)) || role.is_png_idat() || role.is_png_zlib_family() {
                     regs[index].bitvector_not32().map_err(unsupported)?
                 } else {
                     regs[index].bitwise_not().map_err(unsupported)?
