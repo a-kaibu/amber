@@ -1791,7 +1791,7 @@ fn native_run(
     let mut memory = memory;
     let mut role = root;
     let mut pc = *code[&role].first_key_value().expect("validated entry").0;
-    let mut regs: [Value; 9] = std::array::from_fn(|_| Value::Unspecified);
+    let mut regs: [Value; 10] = std::array::from_fn(|_| Value::Unspecified);
     for (reg, input) in [Reg::D, Reg::S, Reg::N, Reg::C].into_iter().zip(arguments) {
         regs[reg as usize] = input;
     }

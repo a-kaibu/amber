@@ -6,8 +6,10 @@ contract header_parse.step.v1 = spec {
   state position = u8 at 0
   state sum = u8 at 1
   state status = u8 at 2
+  state type_tag = u8 at 3
   def pos0 = zext32(state(position))
   def sum0 = zext32(state(sum))
+  def type0 = zext32(state(type_tag))
   def ok_in = ule32(zext32(state(status)), const32(0))
   def pi = add32(pos0, iter32)
   def le7 = ule32(pi, const32(7))
@@ -18,10 +20,14 @@ contract header_parse.step.v1 = spec {
   def sum_in = select32(le6, zext32(input(j)), const32(0))
   def sum_pre = fold(j, 0, len, sum0, add32(acc, sum_in))
   def sum_fin = select32(ok_in, sum_pre, sum0)
+  def type_in = select32(nonzero32(xor32(pi, const32(4))), acc, zext32(input(k)))
+  def type_pre = fold(k, 0, len, type0, type_in)
+  def type_fin = select32(ok_in, type_pre, type0)
   output[0] = trunc8(pos_fin)
   output[1] = trunc8(sum_fin)
+  output[3] = trunc8(type_fin)
   output[4] = trunc8(sub32(pos_fin, pos0))
-  output[2..4] = preserve
+  output[2..3] = preserve
   output[5..64] = preserve
 }
 
@@ -30,27 +36,37 @@ require_target x86-64-linux
 implementation x86-64-linux header_parse_step implements header_parse.step.v1 {
   movzx eax, byte [rdi]
   movzx r8d, byte [rdi+1]
+  movzx ebx, byte [rdi+3]
   xor r9d, r9d
   mov ecx, 7
   test rdx, rdx
   jz finish
 again:
-  movzx r10d, byte [rdi]
-  add r10d, r9d
-  cmp ecx, r10d
-  mov r10d, eax
-  inc r10
-  cmovae eax, r10d
-  movzx r10d, byte [rdi]
-  add r10d, r9d
-  mov ecx, 6
-  cmp ecx, r10d
-  mov ecx, 7
   movzx r10d, byte [rsi]
   inc rsi
+  movzx r11d, byte [rdi]
+  add r11d, r9d
+  cmp ecx, r11d
+  mov r11d, eax
+  inc r11
+  cmovae eax, r11d
+  movzx r11d, byte [rdi]
+  add r11d, r9d
+  mov ecx, 6
+  cmp ecx, r11d
+  mov ecx, 7
   mov r11d, 0
   cmovae r11d, r10d
   add r8d, r11d
+  movzx r11d, byte [rdi]
+  add r11d, r9d
+  mov ecx, 4
+  xor r11d, ecx
+  mov ecx, 7
+  test r11d, r11d
+  mov r11d, ebx
+  mov ebx, r10d
+  cmovnz ebx, r11d
   inc r9
   dec rdx
   jnz again
@@ -68,12 +84,17 @@ finish:
   mov r10d, r8d
   movzx r8d, byte [rdi+1]
   cmovnz r8d, r10d
+  mov r10d, ebx
+  movzx ebx, byte [rdi+3]
+  cmovnz ebx, r10d
   movzx r10d, byte [rdi]
   mov r11d, eax
   sub r11d, r10d
   mov byte [rdi], al
   mov eax, r8d
   mov byte [rdi+1], al
+  mov eax, ebx
+  mov byte [rdi+3], al
   mov eax, r11d
   mov byte [rdi+4], al
   ret

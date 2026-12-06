@@ -21,6 +21,7 @@ pub enum Reg {
     R9,
     R10,
     R11,
+    B,
 }
 
 #[derive(Debug, Copy, Clone, Eq, PartialEq)]
@@ -839,6 +840,7 @@ pub(crate) fn normalize_native_form(text: &str) -> String {
 fn reg_encoding(reg: Reg) -> Option<u8> {
     Some(match reg {
         Reg::A => 0,
+        Reg::B => 3,
         Reg::C => 1,
         Reg::N => 2,
         Reg::S => 6,
@@ -853,6 +855,7 @@ fn reg_encoding(reg: Reg) -> Option<u8> {
 fn reg_from_encoding(index: u8) -> Option<Reg> {
     Some(match index {
         0 => Reg::A,
+        3 => Reg::B,
         1 => Reg::C,
         2 => Reg::N,
         6 => Reg::S,
@@ -876,6 +879,7 @@ fn reg_text(reg: Reg) -> &'static str {
         Reg::R9 => "r9d",
         Reg::R10 => "r10d",
         Reg::R11 => "r11d",
+        Reg::B => "ebx",
     }
 }
 
@@ -888,6 +892,7 @@ fn reg_from_text(text: &str) -> Option<Reg> {
         "r9d" => Reg::R9,
         "r10d" => Reg::R10,
         "r11d" => Reg::R11,
+        "ebx" => Reg::B,
         _ => return None,
     })
 }
@@ -959,6 +964,30 @@ fn encode_custom_family(text: &str, role: Role) -> Option<Vec<u8>> {
         return None;
     }
     let (mnemonic, operands) = text.split_once(' ')?;
+    if mnemonic == "inc" || mnemonic == "dec" {
+        let wide = match operands {
+            "rax" => "eax",
+            "rbx" => "ebx",
+            "rcx" => "ecx",
+            "rdx" => "edx",
+            other => other,
+        };
+        let narrow = if wide.starts_with('r') && wide.len() <= 4 && !wide.ends_with('d') {
+            format!("{wide}d")
+        } else {
+            wide.to_string()
+        };
+        let at = reg_encoding(reg_from_text(&narrow)?)?;
+        let group: u8 = if mnemonic == "inc" { 0 } else { 1 };
+        let modrm = 0xc0 | (group << 3) | (at & 7);
+        let mut bytes = Vec::new();
+        if at >= 8 {
+            bytes.push(0x49);
+        }
+        bytes.push(0xff);
+        bytes.push(modrm);
+        return Some(bytes);
+    }
     let (first, second) = operands.split_once(", ")?;
     if mnemonic == "mov" && second.parse::<u32>().is_ok() {
         let value = second.parse::<u32>().ok()?;
