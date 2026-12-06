@@ -415,6 +415,13 @@ fn pointer_arithmetic_limit(role: Role, len: usize) -> usize {
         len.max(PNG_IDAT_OUTPUT_BYTES)
     } else if role.is_zlib_stored() {
         len.max(ZLIB_STORED_OUTPUT_BYTES)
+    } else if let Role::Custom(name) = role {
+        crate::registry::entry(name)
+            .map(|entry| {
+                len.max(entry.spec.write_prefix(len))
+                    .max(len + entry.spec.input_slack)
+            })
+            .unwrap_or(len)
     } else {
         len
     }
@@ -533,9 +540,11 @@ impl Value {
             Self::BitVector(expression) if expression.width() == 32 => Ok((**expression).clone()),
             Self::Word(word) => {
                 let value = word.constant().ok_or(INVALID_VALUE)?;
-                let value = u32::try_from(value)
-                    .map_err(|_| "width-64 value cannot be a width-32 bitvector constant")?;
-                Ok(Bv::const32(value))
+                // Thirty-two-bit machine operations architecturally consume
+                // the low half of their register: wrapping sixty-four-bit
+                // arithmetic (such as an underflowing countdown) truncates
+                // here rather than violating, exactly like the hardware.
+                Ok(Bv::const32(value as u32))
             }
             Self::Byte(byte) | Self::WideByte(byte) if byte.terms.is_empty() => {
                 Ok(Bv::const32(u32::from(byte.constant)))
@@ -1086,6 +1095,10 @@ impl Memory {
                 crate::registry::entry(name)
                     .map(|entry| entry.spec.write_prefix(self.len))
                     .unwrap_or(0)
+            } else if let (Role::Custom(name), Region::Input) = (role, region) {
+                crate::registry::entry(name)
+                    .map(|entry| self.len + entry.spec.input_slack)
+                    .unwrap_or(self.len)
             } else {
                 self.len
             };

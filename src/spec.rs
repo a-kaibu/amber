@@ -239,6 +239,10 @@ pub struct Spec {
     pub len_step: usize,
     pub abi: Abi,
     pub layout: BTreeMap<String, usize>,
+    /// Input bytes beyond the length parameter: the readable input region is
+    /// `len + input_slack` bytes, so streams whose envelope or trailer sits
+    /// outside the counted payload can declare their true shape.
+    pub input_slack: usize,
     definitions: BTreeMap<String, Expr>,
     outputs: Vec<OutputRule>,
 }
@@ -865,6 +869,7 @@ pub fn parse_spec(text: &str) -> Result<Spec, String> {
     let mut parser = Parser { tokens, at: 0 };
     let mut length = None;
     let mut abi = None;
+    let mut input_slack = None;
     let mut layout = BTreeMap::new();
     let mut definitions = BTreeMap::new();
     let mut outputs = Vec::new();
@@ -890,6 +895,17 @@ pub fn parse_spec(text: &str) -> Result<Spec, String> {
                     ));
                 }
                 length = Some((min as usize, max as usize, step as usize));
+            }
+            "input" => {
+                let word = parser.ident()?;
+                if word != "slack" {
+                    return Err(format!("unknown input declaration {word}"));
+                }
+                let slack = parser.number()?;
+                if slack < 0 || slack > CAP as i64 {
+                    return Err("input slack outside the byte-addressable model".into());
+                }
+                input_slack = Some(slack as usize);
             }
             "abi" => {
                 if abi.is_some() {
@@ -979,6 +995,7 @@ pub fn parse_spec(text: &str) -> Result<Spec, String> {
         len_step,
         abi,
         layout,
+        input_slack: input_slack.unwrap_or(0),
         definitions,
         outputs,
     })
@@ -1018,6 +1035,7 @@ mod tests {
             len_step: 1,
             abi: Abi::OutputInputLen,
             layout: BTreeMap::new(),
+            input_slack: 0,
             definitions,
             outputs: vec![
                 OutputRule::Expr(Index::Const(0), shift(0)),
@@ -1648,7 +1666,7 @@ output[5..64] = preserve"#####;
                 }
                 let expected = oracle(&data, payload_len);
                 for at in 0..17 {
-                    let dag = spec.output(payload_len, at).expect("lowers");
+                    let dag = spec.output(payload_len + 11, at).expect("lowers");
                     let got = dag.eval(&data, &[], &[0u8; 64]).expect("evaluatable") as u8;
                     assert_eq!(
                         got, expected[at],
@@ -1663,13 +1681,13 @@ output[5..64] = preserve"#####;
     fn zlib_stored_migrated_spec_matches_builtin_dags() {
         let body = include_str!("../examples/zlib-stored-spec-draft.txt");
         let spec = parse_spec(body).expect("zlib stored spec parses");
-        for payload_len in 0..=16usize {
+        for stream_len in 11..=27usize {
             for at in 0..17 {
-                let migrated = spec.output(payload_len, at).expect("lowers");
-                let builtin = crate::bits::zlib_stored_output(payload_len, at);
+                let migrated = spec.output(stream_len, at).expect("lowers");
+                let builtin = crate::bits::zlib_stored_output(stream_len - 11, at);
                 assert_eq!(
                     migrated, builtin,
-                    "canonical DAG mismatch at len {payload_len} output {at}"
+                    "canonical DAG mismatch at stream len {stream_len} output {at}"
                 );
             }
         }

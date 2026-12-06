@@ -880,6 +880,25 @@ fn reg_from_encoding(index: u8) -> Option<Reg> {
     })
 }
 
+fn reg_text64(reg: Reg) -> &'static str {
+    match reg {
+        Reg::A => "rax",
+        Reg::C => "rcx",
+        Reg::N => "rdx",
+        Reg::S => "rsi",
+        Reg::D => "rdi",
+        Reg::R8 => "r8",
+        Reg::R9 => "r9",
+        Reg::R10 => "r10",
+        Reg::R11 => "r11",
+        Reg::B => "rbx",
+        Reg::R12 => "r12",
+        Reg::R13 => "r13",
+        Reg::R14 => "r14",
+        Reg::R15 => "r15",
+    }
+}
+
 fn reg_text(reg: Reg) -> &'static str {
     match reg {
         Reg::A => "eax",
@@ -1043,6 +1062,34 @@ fn encode_custom_family(text: &str, role: Role) -> Option<Vec<u8>> {
         }
         return None;
     }
+    if mnemonic == "mov" && second.parse::<u32>().is_err() {
+        let wide = |name: &str| -> Option<Reg> {
+            let narrow = match name {
+                "rax" => "eax",
+                "rcx" => "ecx",
+                "rdx" => "edx",
+                "rsi" => "esi",
+                "rdi" => "edi",
+                "rbx" => "ebx",
+                "r8" => "r8d",
+                "r9" => "r9d",
+                "r10" => "r10d",
+                "r11" => "r11d",
+                "r12" => "r12d",
+                "r13" => "r13d",
+                "r14" => "r14d",
+                "r15" => "r15d",
+                _ => return None,
+            };
+            reg_from_text(narrow)
+        };
+        if let (Some(to), Some(from)) = (wide(first), wide(second)) {
+            let to_enc = reg_encoding(to)?;
+            let from_enc = reg_encoding(from)?;
+            let rex = 0x48 | (if from_enc >= 8 { 4u8 } else { 0 }) | (if to_enc >= 8 { 1u8 } else { 0 });
+            return Some(vec![rex, 0x89, 0xc0 | ((from_enc & 7) << 3) | (to_enc & 7)]);
+        }
+    }
     if mnemonic == "movzx" {
         // movzx r32, byte [base] or [base+disp8]
         let mem = second.strip_prefix("byte [")?.strip_suffix(']')?;
@@ -1051,8 +1098,20 @@ fn encode_custom_family(text: &str, role: Role) -> Option<Vec<u8>> {
             None => (mem, 0u8),
         };
         let base = match base_text {
+            "rax" => Reg::A,
+            "rcx" => Reg::C,
+            "rdx" => Reg::N,
             "rsi" => Reg::S,
             "rdi" => Reg::D,
+            "rbx" => Reg::B,
+            "r8" => Reg::R8,
+            "r9" => Reg::R9,
+            "r10" => Reg::R10,
+            "r11" => Reg::R11,
+            "r12" => Reg::R12,
+            "r13" => Reg::R13,
+            "r14" => Reg::R14,
+            "r15" => Reg::R15,
             _ => return None,
         };
         let to_enc = reg_encoding(reg_from_text(first)?)?;
@@ -1092,8 +1151,32 @@ fn encode_custom_family(text: &str, role: Role) -> Option<Vec<u8>> {
     encode_regpair(reg_field, rm_field, &opcode)
 }
 
+fn decode_regpair64(bytes: &[u8], opcode: u8) -> Option<(u8, u8, usize)> {
+    let rex = *bytes.first()?;
+    if !(0x48..0x50).contains(&rex) {
+        return None;
+    }
+    let rest = &bytes[1..];
+    if rest.len() < 2 || rest[0] != opcode {
+        return None;
+    }
+    let modrm = rest[1];
+    if modrm & 0xc0 != 0xc0 {
+        return None;
+    }
+    let reg = ((modrm >> 3) & 7) | if rex & 4 != 0 { 8 } else { 0 };
+    let rm = (modrm & 7) | if rex & 1 != 0 { 8 } else { 0 };
+    Some((reg, rm, 3))
+}
+
 fn decode_custom_family(bytes: &[u8], role: Role) -> Option<(Op, usize)> {
     let declare = |text: String| custom_form(role, &text);
+    if let Some((reg, rm, size)) = decode_regpair64(bytes, 0x89) {
+        let (to, from) = (reg_from_encoding(rm)?, reg_from_encoding(reg)?);
+        if declare(format!("mov {}, {}", reg_text64(to), reg_text64(from))) {
+            return Some((Op::Mov(to, from), size));
+        }
+    }
     // mov r32, r32: the modrm reg field is the source, rm the destination.
     if let Some((reg, rm, size)) = decode_regpair(bytes, &[0x89]) {
         let (to, from) = (reg_from_encoding(rm)?, reg_from_encoding(reg)?);
@@ -1188,11 +1271,7 @@ fn decode_custom_family(bytes: &[u8], role: Role) -> Option<(Op, usize)> {
     }
     // movzx r32, byte [base] and [base+disp8] for input/output bases.
     if let Some((to, base, displacement, size)) = decode_movzx(bytes) {
-        let base_text = match base {
-            Reg::S => "rsi",
-            Reg::D => "rdi",
-            _ => return None,
-        };
+        let base_text = reg_text64(base);
         let text = if displacement == 0 {
             format!("movzx {}, byte [{}]", reg_text(to), base_text)
         } else {
