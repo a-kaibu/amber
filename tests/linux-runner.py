@@ -161,6 +161,11 @@ png_image_sub_sub_rows2_zlib = (
     if "png_image_sub_sub_rows2_zlib_span" in layout
     else None
 )
+png_image_avg_avg_rows2_zlib = (
+    C.CFUNCTYPE(None, C.c_void_p, C.c_void_p, C.c_uint64)(address + layout["png_image_avg_avg_rows2_zlib_span"][0])
+    if "png_image_avg_avg_rows2_zlib_span" in layout
+    else None
+)
 
 
 def guarded(n, content, end):
@@ -210,6 +215,7 @@ def run_buffer(case):
     is_png_image_up_avg_rows2_zlib = case["input"] == "png_image_up_avg_rows2_zlib"
     is_png_image_avg_paeth_rows2_zlib = case["input"] == "png_image_avg_paeth_rows2_zlib"
     is_png_image_sub_sub_rows2_zlib = case["input"] == "png_image_sub_sub_rows2_zlib"
+    is_png_image_avg_avg_rows2_zlib = case["input"] == "png_image_avg_avg_rows2_zlib"
     is_avg = case["input"] == "avg"
     is_paeth = case["input"] == "paeth"
     is_avg4 = case["input"] == "avg4"
@@ -317,6 +323,8 @@ def run_buffer(case):
             result = {}
         elif is_png_image_sub_sub_rows2_zlib:
             png_image_sub_sub_rows2_zlib(dst, src, n)
+        elif is_png_image_avg_avg_rows2_zlib:
+            png_image_avg_avg_rows2_zlib(dst, src, n)
             result = {}
         else:
             copy(dst, src, n)

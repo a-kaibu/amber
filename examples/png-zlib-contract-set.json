@@ -5,7 +5,7 @@
   "copy": "copy.bytes64.v1",
   "copy_max": 64,
   "startup_status": 1,
-  "test_corpus": "30ec5b54a9836cd9a04b431b3e7810a251c108e3b0e8c91d1a63c71726f0d892",
+  "test_corpus": "e016c493aff0a7a39a72110d520219d090c004c7318879d09851bda4ec91b2e4",
   "targets": {
     "x86-64-linux": {
       "machine": "amd64-png-zlib-v17",
