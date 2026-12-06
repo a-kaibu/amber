@@ -1049,18 +1049,21 @@ fn encode_custom_family(text: &str, role: Role) -> Option<Vec<u8>> {
     }
     if mnemonic == "and" && second.parse::<u32>().is_ok() {
         let mask: u32 = second.parse().ok()?;
-        if mask <= 0xff {
-            let at = reg_encoding(reg_from_text(first)?)?;
-            let mut bytes = Vec::new();
-            if at >= 8 {
-                bytes.push(0x41);
-            }
+        let at = reg_encoding(reg_from_text(first)?)?;
+        let mut bytes = Vec::new();
+        if at >= 8 {
+            bytes.push(0x41);
+        }
+        if mask as u8 as i8 as i32 as u32 == mask {
             bytes.push(0x83);
             bytes.push(0xc0 | 0x20 | (at & 7));
             bytes.push(mask as u8);
-            return Some(bytes);
+        } else {
+            bytes.push(0x81);
+            bytes.push(0xc0 | 0x20 | (at & 7));
+            bytes.extend_from_slice(&mask.to_le_bytes());
         }
-        return None;
+        return Some(bytes);
     }
     if mnemonic == "mov" && second.parse::<u32>().is_err() {
         let wide = |name: &str| -> Option<Reg> {
@@ -1228,9 +1231,9 @@ fn decode_custom_family(bytes: &[u8], role: Role) -> Option<(Op, usize)> {
     }
     // and r32, imm8: 83 /4 with the register in the rm field.
     {
-        let (rex_b, rest, rex_len) = if bytes.first() == Some(&0x83) {
+        let (rex_b, rest, rex_len) = if matches!(bytes.first(), Some(&0x83) | Some(&0x81)) {
             (false, bytes, 0usize)
-        } else if bytes.len() > 1 && bytes[0] == 0x41 && bytes[1] == 0x83 {
+        } else if bytes.len() > 1 && bytes[0] == 0x41 && matches!(bytes[1], 0x83 | 0x81) {
             (true, &bytes[1..], 1usize)
         } else {
             (false, &[][..], 0usize)
@@ -1239,9 +1242,20 @@ fn decode_custom_family(bytes: &[u8], role: Role) -> Option<(Op, usize)> {
             let modrm = rest[1];
             if modrm & 0xc0 == 0xc0 && (modrm >> 3) & 7 == 4 {
                 if let Some(at) = reg_from_encoding((modrm & 7) | if rex_b { 8 } else { 0 }) {
-                    let mask = rest[2];
+                    let mask = i32::from(rest[2] as i8) as u32;
                     if declare(format!("and {}, {}", reg_text(at), mask)) {
-                        return Some((Op::And32Imm(at, mask as u32), rex_len + 3));
+                        return Some((Op::And32Imm(at, mask), rex_len + 3));
+                    }
+                }
+            }
+        }
+        if rest.len() >= 6 && rest[0] == 0x81 {
+            let modrm = rest[1];
+            if modrm & 0xc0 == 0xc0 && (modrm >> 3) & 7 == 4 {
+                if let Some(at) = reg_from_encoding((modrm & 7) | if rex_b { 8 } else { 0 }) {
+                    let mask = u32::from_le_bytes([rest[2], rest[3], rest[4], rest[5]]);
+                    if declare(format!("and {}, {}", reg_text(at), mask)) {
+                        return Some((Op::And32Imm(at, mask), rex_len + 6));
                     }
                 }
             }
