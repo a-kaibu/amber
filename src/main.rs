@@ -269,6 +269,24 @@ struct Expect {
     workspace_tests: Option<String>,
     #[serde(default)]
     require_attestation: bool,
+    #[serde(default)]
+    custom_entries: BTreeMap<String, CustomEntryPolicy>,
+}
+
+/// Contract-set policy for one user-defined entry.  The specification text
+/// travels in the approved contract set so verification reconstructs the
+/// exact obligations from trusted policy rather than from the artifact or
+/// any untrusted input; the digest pins the specification bytes, and the
+/// instruction forms bound what the artifact may contain.
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CustomEntryPolicy {
+    contract: String,
+    spec: String,
+    #[serde(default)]
+    native_forms: Vec<String>,
+    #[serde(default)]
+    wasm_forms: Vec<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -368,10 +386,29 @@ fn expect(bytes: &[u8]) -> Answer<Expect> {
             | Stage::PngZlib
             | Stage::WasiStdout,
         ) => true,
+        (None, Stage::Custom(_)) => true,
         _ => false,
     };
     let is_wasi = lock.stage == Stage::WasiStdout;
-    let contract_fields_valid = if is_wasi {
+    let is_custom = matches!(lock.stage, Stage::Custom(_));
+    let contract_fields_valid = if is_custom {
+        // Custom packages carry no built-in entry policy at all: every entry
+        // arrives through custom_entries, and the built-in fields must stay
+        // absent so a custom contract set cannot silently widen into the
+        // built-in vocabulary.
+        lock.add.is_none()
+            && lock.copy.is_none()
+            && lock.copy_max.is_none()
+            && lock.up_span.is_none()
+            && lock.up_commit.is_none()
+            && lock.sub_span.is_none()
+            && lock.startup_status.is_none()
+            && lock.wasi_stdout.is_none()
+            && lock.zlib_stored_span.is_none()
+            && lock.png_idat_span.is_none()
+            && lock.png_zlib_span.is_none()
+            && !lock.custom_entries.is_empty()
+    } else if is_wasi {
         lock.add.is_none()
             && lock.copy.is_none()
             && lock.copy_max.is_none()
@@ -632,6 +669,39 @@ fn expect(bytes: &[u8]) -> Answer<Expect> {
             format!("unsupported or changed model, ABI, loader or CPU features for {target:?}"),
         )?;
     }
+    if let Stage::Custom(name) = lock.stage {
+        // Verification reconstructs custom entry structure exclusively from
+        // the approved contract set: specification texts are parsed here and
+        // registered so decoding, obligation derivation and expected-output
+        // construction all read trusted policy.  Conflicting structure for an
+        // already-registered name is rejected by the registry itself.
+        let mut entries = Vec::new();
+        for (entry_name, policy) in &lock.custom_entries {
+            require(
+                Role::parse(entry_name).is_err(),
+                format!("custom entry {entry_name} collides with a built-in entry name"),
+            )?;
+            custom_identifier(entry_name)?;
+            let spec = amber_machine_poc::spec::parse_spec(&policy.spec)
+                .map_err(|error| format!("custom entry {entry_name}: {error}"))?;
+            require(
+                spec.min_len <= spec.max_len,
+                format!("custom entry {entry_name} has an empty length range"),
+            )?;
+            entries.push(amber_machine_poc::registry::CustomEntry {
+                name: intern(entry_name),
+                contract: intern(&policy.contract),
+                spec,
+                spec_text: policy.spec.clone(),
+                native_forms: policy.native_forms.clone(),
+                wasm_forms: policy.wasm_forms.clone(),
+            });
+        }
+        amber_machine_poc::registry::register_package(amber_machine_poc::registry::CustomPackage {
+            name,
+            entries,
+        })?;
+    }
     Ok(lock)
 }
 
@@ -731,6 +801,8 @@ fn candidate(artifact: &Path, layout_path: &Path, expected: &Path) -> Answer<Can
         &[
             include_bytes!("common.rs").as_slice(),
             include_bytes!("bits.rs").as_slice(),
+            include_bytes!("spec.rs").as_slice(),
+            include_bytes!("registry.rs").as_slice(),
             include_bytes!("workspace.rs").as_slice(),
             include_bytes!("source.rs").as_slice(),
             include_bytes!("workspace_test.rs").as_slice(),
