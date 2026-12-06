@@ -74,6 +74,7 @@ impl Index {
 pub enum Expr {
     Const32(u32),
     Const8(u8),
+    Len32,
     Input(Index),
     Previous(Index),
     InitialOutput(Index),
@@ -124,6 +125,7 @@ impl Expr {
                 .inline_refs(definitions, depth + 1)?,
             Self::Const32(value) => Self::Const32(*value),
             Self::Const8(value) => Self::Const8(*value),
+            Self::Len32 => Self::Len32,
             Self::Input(index) => Self::Input(index.clone()),
             Self::Previous(index) => Self::Previous(index.clone()),
             Self::InitialOutput(index) => Self::InitialOutput(index.clone()),
@@ -166,6 +168,7 @@ impl Expr {
     fn bind(&self, variable: &str, value: i64) -> Expr {
         let recur = |inner: &Expr| inner.bind(variable, value);
         match self {
+            Self::Len32 => Self::Len32,
             Self::Input(index) => Self::Input(index.bind(variable, value)),
             Self::Previous(index) => Self::Previous(index.bind(variable, value)),
             Self::InitialOutput(index) => Self::InitialOutput(index.bind(variable, value)),
@@ -318,6 +321,7 @@ impl Spec {
         match expr {
             Expr::Const32(value) => Ok(Bv::const32(*value)),
             Expr::Const8(value) => Ok(Bv::const8(*value)),
+            Expr::Len32 => Ok(Bv::const32(len as u32)),
             Expr::Input(index) => {
                 let at = index.eval(len, &BTreeMap::new())?;
                 Ok(Bv::atom8(Region::Input, at))
@@ -725,6 +729,7 @@ impl Parser {
                     Ok(make(Box::new(left), Box::new(right)))
                 };
                 match name.as_str() {
+                    "len32" => Ok(Expr::Len32),
                     "const32" => {
                         self.expect(Token::Open)?;
                         let value = self.number()?;
@@ -1567,6 +1572,105 @@ output[5..64] = preserve"#####;
                     );
                 }
                 layout = expected;
+            }
+        }
+    }
+
+    #[test]
+    fn zlib_stored_migrated_spec_matches_oracle() {
+        let body = include_str!("../examples/zlib-stored-spec-draft.txt");
+        let spec = parse_spec(body).expect("zlib stored spec parses");
+        fn oracle(data: &[u8], payload_len: usize) -> [u8; 17] {
+            let mut a: u32 = 1;
+            let mut b: u32 = 0;
+            for i in 0..payload_len {
+                a = a.wrapping_add(u32::from(data[7 + i]));
+                b = b.wrapping_add(a);
+            }
+            let mut valid = 1u8;
+            let fixed = [0x78u8, 0x01, 0x01, payload_len as u8, 0, 0xff - payload_len as u8, 0xff];
+            for (index, expected) in fixed.iter().enumerate() {
+                if data[index] != *expected {
+                    valid = 0;
+                }
+            }
+            let checksum = [
+                ((b >> 8) & 0xff) as u8,
+                (b & 0xff) as u8,
+                ((a >> 8) & 0xff) as u8,
+                (a & 0xff) as u8,
+            ];
+            for offset in 0..4 {
+                if data[7 + payload_len + offset] != checksum[offset] {
+                    valid = 0;
+                }
+            }
+            let mut out = [0u8; 17];
+            for p in 0..16 {
+                out[p] = if p < payload_len && valid == 1 { data[7 + p] } else { 0 };
+            }
+            out[16] = valid;
+            out
+        }
+        let mut state = 0x2c3f4e5au32;
+        let mut next = move || {
+            state = state.wrapping_mul(1103515245).wrapping_add(12345);
+            (state >> 16) as u8
+        };
+        for payload_len in [0usize, 1, 3, 8, 16] {
+            for corruption in 0..3 {
+                let mut data = vec![0u8; 7 + payload_len + 4];
+                for byte in data.iter_mut() {
+                    *byte = next();
+                }
+                data[0] = 0x78;
+                data[1] = 0x01;
+                data[2] = 0x01;
+                data[3] = payload_len as u8;
+                data[4] = 0;
+                data[5] = 0xff - payload_len as u8;
+                data[6] = 0xff;
+                let mut a: u32 = 1;
+                let mut b: u32 = 0;
+                for i in 0..payload_len {
+                    a = a.wrapping_add(u32::from(data[7 + i]));
+                    b = b.wrapping_add(a);
+                }
+                data[7 + payload_len] = ((b >> 8) & 0xff) as u8;
+                data[8 + payload_len] = (b & 0xff) as u8;
+                data[9 + payload_len] = ((a >> 8) & 0xff) as u8;
+                data[10 + payload_len] = (a & 0xff) as u8;
+                if corruption == 1 {
+                    data[2] = 0x02;
+                }
+                if corruption == 2 {
+                    data[8 + payload_len] ^= 0xff;
+                }
+                let expected = oracle(&data, payload_len);
+                for at in 0..17 {
+                    let dag = spec.output(payload_len, at).expect("lowers");
+                    let got = dag.eval(&data, &[], &[0u8; 64]).expect("evaluatable") as u8;
+                    assert_eq!(
+                        got, expected[at],
+                        "len {payload_len} corruption {corruption} output {at}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn zlib_stored_migrated_spec_matches_builtin_dags() {
+        let body = include_str!("../examples/zlib-stored-spec-draft.txt");
+        let spec = parse_spec(body).expect("zlib stored spec parses");
+        for payload_len in 0..=16usize {
+            for at in 0..17 {
+                let migrated = spec.output(payload_len, at).expect("lowers");
+                let builtin = crate::bits::zlib_stored_output(payload_len, at);
+                assert_eq!(
+                    migrated, builtin,
+                    "canonical DAG mismatch at len {payload_len} output {at}"
+                );
             }
         }
     }
