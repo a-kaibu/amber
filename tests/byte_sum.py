@@ -82,24 +82,6 @@ def main():
         assert report["proof"] == "verified", f"{target} not verified: {json.dumps(report)[:400]}"
         print(f"{target}: verified ({report['detail']['obligations']} obligations)")
 
-    # Execute the Wasm artifact in Node against the independent oracle.
-    runner = out / "exec.mjs"
-    runner.write_text("""import { readFileSync } from "node:fs";
-const instance = await WebAssembly.instantiate(readFileSync(process.argv[2]), {});
-const { byte_sum, memory } = instance.instance.exports;
-const mem = new Uint8Array(memory.buffer);
-const cases = JSON.parse(readFileSync(process.argv[3], "utf8"));
-const result = [];
-for (const c of cases) {
-  mem.fill(0x93);
-  c.input.forEach((b, i) => { mem[1024 + i] = b; });
-  byte_sum(0, 1024, c.input.length);
-  result.push({ output: [mem[0], mem[1], mem[2], mem[3]],
-                preserve: mem.slice(4, 64).every((b) => b === 0x93),
-                input_untouched: c.input.every((b, i) => mem[1024 + i] === b) });
-}
-console.log(JSON.stringify(result));
-""")
     # Cases come from the independently approved corpus: explicit boundary
     # cases plus deterministic random ones.  The corpus digest is pinned in
     # the contract set, so case selection is part of the approved policy.
@@ -113,28 +95,12 @@ console.log(JSON.stringify(result));
     for _ in range(spec["random_cases"]):
         length = rng.randrange(spec["random_len_max"] + 1)
         cases.append({"input": list(rng.randbytes(length))})
-    cases_file = out / "cases.json"
-    cases_file.write_text(json.dumps(cases), encoding="utf-8")
-    raw = subprocess.run(
-        [args.node, str(runner), str(artifacts["wasm32-core"]), str(cases_file)],
-        capture_output=True, text=True, check=True,
-    ).stdout.strip()
-    results = json.loads(raw)
-    expected = oracle([c["input"] for c in cases])
-    failures = 0
-    for i, (result, want) in enumerate(zip(results, expected)):
-        if result["output"] != want or not result["preserve"] or not result["input_untouched"]:
-            failures += 1
-            print(f"execution case {i}: got {result['output']} want {want}")
-    assert failures == 0, f"{failures} execution cases disagree with the oracle"
-    print(f"wasm execution: {len(results)}/{len(results)} cases match the oracle")
 
-    # Hardware execution must match the executable model: the proof links the
-    # model to the approved spec, so agreement closes hardware == spec.
+    # The executable model evaluates every corpus case first: its outputs are
+    # the expected memory effects the shared engine runner checks exactly.
     layout = out / "byte-sum.wasm.layout.json"
     model_outputs = []
-    mismatches = 0
-    for i, case in enumerate(cases):
+    for case in cases:
         source = list(case["input"]) + [0] * (64 - len(case["input"]))
         model_input = out / "model-input.json"
         model_input.write_text(json.dumps({
@@ -146,11 +112,42 @@ console.log(JSON.stringify(result));
             str(LOCK), str(model_input), timeout=60,
         )["detail"]
         model_outputs.append(detail["output"])
-        if detail["output"][:4] != results[i]["output"]:
-            mismatches += 1
-            print(f"model case {i}: engine {results[i]['output']} != model {detail['output'][:4]}")
-    assert mismatches == 0, f"{mismatches} engine executions disagree with the model"
-    print(f"model agreement: {len(cases)}/{len(cases)} engine executions match the verified model")
+
+    # Hardware execution in the Node engine through the shared runner: cases
+    # carry the model-evaluated expected output, and the runner compares the
+    # full linear memory afterwards, so any effect outside the verified
+    # contract fails instead of passing silently.
+    runner_cases = []
+    for i, case in enumerate(cases):
+        source = list(case["input"]) + [0] * (64 - len(case["input"]))
+        runner_cases.append({
+            "input": "custom", "entry": "byte_sum", "len": len(case["input"]),
+            "src": 1024, "dst": 0, "source": source,
+            "prior_output": [0x93] * 64, "expected_output": model_outputs[i],
+        })
+    inputs_file = out / "wasm-inputs.json"
+    inputs_file.write_text(json.dumps({"cases": runner_cases}), encoding="utf-8")
+    results = json.loads(subprocess.run(
+        [args.node, str(ROOT / "tests" / "wasm-runner.mjs"),
+         str(artifacts["wasm32-core"]), str(inputs_file)],
+        capture_output=True, text=True, check=True,
+    ).stdout.strip())
+
+    # Cross-check the hardware rows against both the model and an independent
+    # Python transcription of the specification semantics.
+    expected = oracle([c["input"] for c in cases])
+    failures = 0
+    for i, (result, want) in enumerate(zip(results, expected)):
+        if result["output"][:4] != want or not all(
+            byte == 0x93 for byte in result["output"][4:]
+        ):
+            failures += 1
+            print(f"oracle case {i}: got {result['output'][:4]} want {want}")
+        if result["output"] != model_outputs[i]:
+            failures += 1
+            print(f"model case {i}: engine {result['output'][:4]} != model {model_outputs[i][:4]}")
+    assert failures == 0, f"{failures} execution cases disagree"
+    print(f"wasm execution: {len(results)}/{len(results)} cases match model and oracle")
 
     # Execution receipts bind the artifact, contract set, model release and
     # corpus digests, so the release gate can re-audit this exact run.
@@ -216,15 +213,11 @@ console.log(JSON.stringify(result));
     data[at + 1] = 0x09
     mutant = out / "byte-sum-shift9.wasm"
     mutant.write_bytes(data)
-    raw_mutant = subprocess.run(
-        [args.node, str(runner), str(mutant), str(cases_file)],
-        capture_output=True, text=True, check=True,
-    ).stdout.strip()
-    mutant_results = json.loads(raw_mutant)
-    mutant_bad = sum(
-        1 for result, want in zip(mutant_results, expected) if result["output"] != want
+    mutant_run = subprocess.run(
+        [args.node, str(ROOT / "tests" / "wasm-runner.mjs"), str(mutant), str(inputs_file)],
+        capture_output=True, text=True, check=False,
     )
-    assert mutant_bad > 0, "mutant behaves correctly in the real engine?!"
+    assert mutant_run.returncode != 0,         "mutant memory effects match the model in the real engine?!"
     proof = out / "proof-shift9.json"
     report = cli(
         args.tool, "verify", str(mutant), str(out / "byte-sum.wasm.layout.json"),

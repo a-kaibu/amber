@@ -45,6 +45,7 @@ for (const c of cases) {
   const isPaeth4 = c.input === "paeth4";
   const isPng2 = c.input === "png2";
   const isSub = c.input === "sub" || isSub4;
+  const isCustom = c.input === "custom";
   const source = isUp ? c.filtered : c.source;
   function initialize(address, values) {
     mem.set(values.slice(0, mem.length - address), address);
@@ -1197,6 +1198,8 @@ for (const c of cases) {
     }
     crc = (crc ^ 0xffffffff) >>> 0;
     prefix = [crc & 255, (crc >>> 8) & 255, (crc >>> 16) & 255, (crc >>> 24) & 255];
+  } else if (isCustom) {
+    prefix = c.expected_output.slice(0, c.prior_output.length);
   } else {
     prefix = source.slice(0, c.len);
   }
@@ -1266,6 +1269,13 @@ for (const c of cases) {
     reverseDispatch[c.input](c.dst, c.src, c.len);
   } else if (isPngImagePaethPaethRows2Zlib) {
     png_image_paeth_paeth_rows2_zlib_span(c.dst, c.src, c.len);
+  } else if (isCustom) {
+    const entry = instance.instance.exports[c.entry];
+    if (c.previous !== undefined) {
+      entry(c.dst, c.src, c.prev, c.len);
+    } else {
+      entry(c.dst, c.src, c.len);
+    }
   } else {
     copy(c.dst, c.src, c.len);
   }
