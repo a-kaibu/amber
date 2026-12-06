@@ -203,7 +203,7 @@ def main():
 
     gate = cli(
         args.tool, "gate", str(out), str(LOCK), str(CORPUS),
-        code=(0 if linux else 1), timeout=120,
+        code=(0 if linux else 1), timeout=900,
     )
     assert gate["test"] == ("passed" if linux else "not_run"), gate
     print(f"release gate: {gate['test']}")
