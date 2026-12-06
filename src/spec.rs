@@ -1466,6 +1466,111 @@ output[5..64] = preserve
         }
     }
 
+    #[test]
+    fn header_parse_final_spec_matches_oracle() {
+        // The machine-shaped production spec - hoisted status guard,
+        // inverted-arm capture selects, derived completion and checksum -
+        // must evaluate to the same streaming semantics as the imperative
+        // oracle, even though its canonical shapes differ from v3.
+        let body = r#####"length 0..=8
+abi output-input-len
+state position = u8 at 0
+state sum = u8 at 1
+state status = u8 at 2
+state type_tag = u8 at 3
+def pos0 = zext32(state(position))
+def sum0 = zext32(state(sum))
+def status0 = zext32(state(status))
+def type0 = zext32(state(type_tag))
+def ok_in = ule32(status0, const32(0))
+def pi = add32(pos0, iter32)
+def le7 = ule32(pi, const32(7))
+def le6 = ule32(pi, const32(6))
+def le3 = ule32(pi, const32(3))
+def step = select32(le7, add32(acc, const32(1)), acc)
+def inner = fold(i, 0, len, pos0, step)
+def pos_fin = select32(ok_in, inner, pos0)
+def sum_in = select32(le6, zext32(input(j)), const32(0))
+def sum_pre = fold(j, 0, len, sum0, add32(acc, sum_in))
+def sum_fin = select32(ok_in, sum_pre, sum0)
+def type_in = select32(nonzero32(xor32(pi, const32(4))), acc, zext32(input(k)))
+def type_pre = fold(k, 0, len, type0, type_in)
+def type_fin = select32(ok_in, type_pre, type0)
+def neq0 = nonzero32(xor32(pi, const32(0)))
+def neq1 = nonzero32(xor32(pi, const32(1)))
+def neq2 = nonzero32(xor32(pi, const32(2)))
+def magic_exp = select32(neq0, select32(neq1, select32(neq2, const32(82), const32(66)), const32(77)), const32(65))
+def mism = nonzero32(xor32(zext32(input(m)), magic_exp))
+def mbit = select32(le3, mism, const32(0))
+def mbad_step = select32(mbit, const32(1), acc)
+def mbad_pre = fold(m, 0, len, const32(0), mbad_step)
+def mbad_fin = select32(ok_in, mbad_pre, const32(0))
+def b7_in = select32(nonzero32(xor32(pi, const32(7))), acc, zext32(input(n)))
+def b7_pre = fold(n, 0, len, const32(0), b7_in)
+def b7_fin = select32(ok_in, b7_pre, const32(0))
+def pos_neq8 = nonzero32(xor32(pos_fin, const32(8)))
+def pos0_neq8 = nonzero32(xor32(pos0, const32(8)))
+def done7 = select32(pos_neq8, const32(0), pos0_neq8)
+def subpart = select32(done7, b7_fin, const32(0))
+def chk_fin = sub32(sum_fin, subpart)
+def chkbyte = and32(chk_fin, 255)
+def cbad = select32(done7, nonzero32(chkbyte), const32(0))
+def anybad = nonzero32(add32(mbad_fin, cbad))
+def computed = select32(anybad, const32(2), select32(done7, const32(1), const32(0)))
+output[0] = trunc8(pos_fin)
+output[1] = trunc8(sum_fin)
+output[2] = trunc8(select32(nonzero32(status0), status0, computed))
+output[3] = trunc8(type_fin)
+output[4] = trunc8(sub32(pos_fin, pos0))
+output[5..64] = preserve"#####;
+        let spec = parse_spec(body).expect("final spec parses");
+        let mut scenarios: Vec<Vec<Vec<u8>>> = Vec::new();
+        scenarios.push(vec![vec![65, 77, 66, 82, 9, 0, 0, 43]]);
+        for cut in 1..8 {
+            scenarios.push(vec![
+                vec![65, 77, 66, 82, 9, 0, 0, 43][..cut].to_vec(),
+                vec![65, 77, 66, 82, 9, 0, 0, 43][cut..].to_vec(),
+            ]);
+        }
+        scenarios.push(vec![
+            vec![65], vec![77], vec![66], vec![82], vec![9], vec![0], vec![0], vec![43],
+        ]);
+        scenarios.push(vec![vec![66, 77, 66, 82, 9, 0, 0, 43]]);
+        scenarios.push(vec![vec![65, 77, 66, 81, 9, 0, 0, 42]]);
+        scenarios.push(vec![vec![65, 77, 66, 82, 9, 0, 0, 44]]);
+        scenarios.push(vec![vec![65, 77, 66, 82, 9, 0, 0, 43, 99]]);
+        scenarios.push(vec![vec![65, 77], vec![], vec![66, 82, 9, 0, 0, 43]]);
+        let mut state = 0x12345678u32;
+        for _ in 0..24 {
+            let mut chunk = Vec::new();
+            let len = (state % 9) as usize;
+            for _ in 0..len {
+                state = state.wrapping_mul(1103515245).wrapping_add(12345);
+                chunk.push((state >> 16) as u8);
+            }
+            state = state.wrapping_mul(1103515245).wrapping_add(12345);
+            scenarios.push(vec![chunk]);
+        }
+        for (scenario_index, chunks) in scenarios.iter().enumerate() {
+            let mut layout = [0u8; 5];
+            for chunk in chunks {
+                let len = chunk.len();
+                let mut initial = [0u8; 64];
+                initial[..5].copy_from_slice(&layout);
+                let expected = oracle_step(chunk, layout);
+                for at in 0..5 {
+                    let dag = spec.output(len, at).expect("lowers");
+                    let got = dag.eval(chunk, &[], &initial).expect("evaluatable") as u8;
+                    assert_eq!(
+                        got, expected[at],
+                        "scenario {scenario_index} len {len} output {at}: chunk {chunk:?} state {layout:?}"
+                    );
+                }
+                layout = expected;
+            }
+        }
+    }
+
     const BYTE_SUM_TEXT: &str = "
         length 0..=64
         abi output-input-len
