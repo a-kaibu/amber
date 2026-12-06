@@ -153,7 +153,8 @@ def main():
         for i, case in enumerate(cases):
             rows.append({
                 "input": "custom", "entry": "avg_span_stream", "len": case["len"],
-                "source": list(case["data"]), "prior_output": [0x93] * 64,
+                "source": list(case["data"]), "previous": case["previous"],
+                "prior_output": [0x93] * 64,
                 "src": 65536 if i % 2 else 0, "dst": 0 if i % 2 else 65536,
             })
         inputs_file = out / "linux-inputs.json"

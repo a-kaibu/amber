@@ -345,6 +345,7 @@ pub enum Input {
         entry: Role,
         len: usize,
         source: Vec<u8>,
+        #[serde(default)]
         previous: Vec<u8>,
         prior_output: Vec<u8>,
     },
