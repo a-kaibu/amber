@@ -3386,8 +3386,7 @@ pub fn counterexample_value_pair(
                 prior_output,
             },
         ) if Some(*len) == condition.length
-            && (PNG_IMAGE_SUB_SUB_ROWS2_ZLIB_MIN_LEN
-                ..=PNG_IMAGE_SUB_SUB_ROWS2_ZLIB_MAX_LEN)
+            && (PNG_IMAGE_SUB_SUB_ROWS2_ZLIB_MIN_LEN..=PNG_IMAGE_SUB_SUB_ROWS2_ZLIB_MAX_LEN)
                 .contains(len) =>
         {
             bv_byte_values(actual, expected, source, &[], prior_output)?

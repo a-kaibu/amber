@@ -37,8 +37,7 @@ pub const PNG_IMAGE_SUB_PAETH_ROWS2_ZLIB_SPAN: &str =
 pub const PNG_IMAGE_UP_AVG_ROWS2_ZLIB_SPAN: &str = "png.image-gray8-up-avg-rows2-zlib-stored8.v1";
 pub const PNG_IMAGE_AVG_PAETH_ROWS2_ZLIB_SPAN: &str =
     "png.image-gray8-avg-paeth-rows2-zlib-stored8.v1";
-pub const PNG_IMAGE_SUB_SUB_ROWS2_ZLIB_SPAN: &str =
-    "png.image-gray8-sub-sub-rows2-zlib-stored8.v1";
+pub const PNG_IMAGE_SUB_SUB_ROWS2_ZLIB_SPAN: &str = "png.image-gray8-sub-sub-rows2-zlib-stored8.v1";
 pub const CRC32_OUTPUT_BYTES: usize = 4;
 pub const CRC32_CHUNK_TYPE_BYTES: usize = 4;
 pub const SUB4_BPP: usize = 4;

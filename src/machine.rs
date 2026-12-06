@@ -3960,8 +3960,7 @@ impl Program {
                     "png image sub sub rows2 zlib model requires the 64-byte profile",
                 )?;
                 require(
-                    (PNG_IMAGE_SUB_SUB_ROWS2_ZLIB_MIN_LEN
-                        ..=PNG_IMAGE_SUB_SUB_ROWS2_ZLIB_MAX_LEN)
+                    (PNG_IMAGE_SUB_SUB_ROWS2_ZLIB_MIN_LEN..=PNG_IMAGE_SUB_SUB_ROWS2_ZLIB_MAX_LEN)
                         .contains(len),
                     "png image sub sub rows2 zlib total length must be in 60..=64",
                 )?;
