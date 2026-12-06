@@ -7,6 +7,8 @@ mutation with replayable counterexample evidence.
 """
 import argparse
 import json
+import hashlib
+import platform
 import random
 import subprocess
 import sys
@@ -28,6 +30,25 @@ def oracle(inputs):
         total = sum(data)
         out.append([(total >> (8 * i)) & 0xFF for i in range(4)])
     return out
+
+
+def checksum(path):
+    return hashlib.sha256(Path(path).read_bytes()).hexdigest()
+
+
+def receipt(artifact, layout, lock, corpus, target, tag, runner, environment, count, out):
+    proof = Path(str(artifact) + ".proof.json")
+    model_release = json.loads(proof.read_bytes())["binding"]["model_release"]
+    payload = {
+        "schema": "amber-machine-test-v3",
+        "model_release": model_release,
+        "artifact": checksum(artifact), "layout": checksum(layout), "target": target,
+        "expected_contract_set": checksum(lock),
+        "runner": runner, "environment": environment,
+        "corpus": checksum(corpus), "test": "passed", "cases": count,
+    }
+    Path(str(artifact) + f".{tag}.json").write_text(
+        json.dumps(payload, indent=2) + "\n", encoding="utf-8")
 
 
 def main():
@@ -53,7 +74,7 @@ def main():
         layout = out / f"{artifact.name}.layout.json"
         if not layout.exists():
             layout = artifact.with_suffix(artifact.suffix + ".layout.json")
-        proof = out / f"proof-{target}.json"
+        proof = Path(str(artifact) + ".proof.json")
         report = cli(
             args.tool, "verify", str(artifact), str(layout), str(LOCK),
             args.prover, str(proof), timeout=120,
@@ -128,6 +149,24 @@ console.log(JSON.stringify(result));
             print(f"model case {i}: engine {results[i]['output']} != model {detail['output'][:4]}")
     assert mismatches == 0, f"{mismatches} engine executions disagree with the model"
     print(f"model agreement: {len(cases)}/{len(cases)} engine executions match the verified model")
+
+    # Execution receipts bind the artifact, contract set, model release and
+    # corpus digests, so the release gate can re-audit this exact run.
+    corpus_file = EXAMPLES / "byte-sum-corpus.json"
+    wasm_layout = out / "byte-sum.wasm.layout.json"
+    node_info = subprocess.run(
+        [args.node, "--version"], capture_output=True, text=True, check=True,
+    ).stdout.strip()
+    receipt(artifacts["wasm32-core"], wasm_layout, LOCK, corpus_file,
+            "wasm32-core", "model", "amber-model", platform.platform(), len(cases), out)
+    receipt(artifacts["wasm32-core"], wasm_layout, LOCK, corpus_file,
+            "wasm32-core", "engine", "node-webassembly", node_info, len(cases), out)
+    # The native model receipt evidences the concrete execution chain; the
+    # native engine receipt requires a Linux host and is written there.
+    elf_layout = out / "byte-sum.elf.layout.json"
+    receipt(artifacts["x86-64-linux"], elf_layout, LOCK, corpus_file,
+            "x86-64-linux", "model", "amber-model", platform.platform(), len(cases), out)
+    print("execution receipts written")
 
     # A semantic mutation inside the declared forms must refute, and the
     # mutant must genuinely misbehave in the real engine.
