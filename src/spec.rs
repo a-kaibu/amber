@@ -1893,6 +1893,105 @@ abi output-input-len
     }
 
     #[test]
+    fn avg_up_rows2_migrated_spec_matches_builtin_dags() {
+        let body = include_str!("../examples/avg-up-rows2-spec-draft.txt");
+        let spec = parse_spec(body).expect("avg up rows2 spec parses");
+        let builtin = crate::bits::png_image_avg_up_rows2_zlib_outputs();
+        for scanline_len in 4..=8usize {
+            let len = 56 + scanline_len;
+            for at in 0..17usize {
+                let migrated = spec.output(len, at).expect("lowers");
+                let expected = &builtin[scanline_len - 4][at];
+                assert_eq!(
+                    migrated, *expected,
+                    "avg up rows2 DAG mismatch at len {len} output {at}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn up_avg_rows2_migrated_spec_matches_builtin_dags() {
+        let body = include_str!("../examples/up-avg-rows2-spec-draft.txt");
+        let spec = parse_spec(body).expect("up avg rows2 spec parses");
+        let builtin = crate::bits::png_image_up_avg_rows2_zlib_outputs();
+        for scanline_len in 4..=8usize {
+            let len = 56 + scanline_len;
+            for at in 0..17usize {
+                let migrated = spec.output(len, at).expect("lowers");
+                let expected = &builtin[scanline_len - 4][at];
+                assert_eq!(
+                    migrated, *expected,
+                    "up avg rows2 DAG mismatch at len {len} output {at}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn avg_sub_rows2_migrated_spec_matches_builtin_dags() {
+        let body = include_str!("../examples/avg-sub-rows2-spec-draft.txt");
+        let spec = parse_spec(body).expect("avg sub rows2 spec parses");
+        let builtin = crate::bits::png_image_avg_sub_rows2_zlib_outputs();
+        for scanline_len in 4..=8usize {
+            let len = 56 + scanline_len;
+            for at in 0..17usize {
+                let migrated = spec.output(len, at).expect("lowers");
+                let expected = &builtin[scanline_len - 4][at];
+                assert_eq!(
+                    migrated, *expected,
+                    "avg sub rows2 DAG mismatch at len {len} output {at}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn paeth_up_rows2_migrated_spec_matches_builtin_dags() {
+        let body = include_str!("../examples/paeth-up-rows2-spec-draft.txt");
+        let spec = parse_spec(body).expect("paeth up rows2 spec parses");
+        let builtin = crate::bits::png_image_paeth_up_rows2_zlib_outputs();
+        for scanline_len in 4..=8usize {
+            let len = 56 + scanline_len;
+            for at in 0..17usize {
+                let migrated = spec.output(len, at).expect("lowers");
+                let expected = &builtin[scanline_len - 4][at];
+                assert_eq!(migrated, *expected, "paeth up rows2 DAG mismatch at len {len} output {at}");
+            }
+        }
+    }
+
+    #[test]
+    fn paeth_sub_rows2_migrated_spec_matches_builtin_dags() {
+        let body = include_str!("../examples/paeth-sub-rows2-spec-draft.txt");
+        let spec = parse_spec(body).expect("paeth sub rows2 spec parses");
+        let builtin = crate::bits::png_image_paeth_sub_rows2_zlib_outputs();
+        for scanline_len in 4..=8usize {
+            let len = 56 + scanline_len;
+            for at in 0..17usize {
+                let migrated = spec.output(len, at).expect("lowers");
+                let expected = &builtin[scanline_len - 4][at];
+                assert_eq!(migrated, *expected, "paeth sub rows2 DAG mismatch at len {len} output {at}");
+            }
+        }
+    }
+
+    #[test]
+    fn sub_avg_rows2_migrated_spec_matches_builtin_dags() {
+        let body = include_str!("../examples/sub-avg-rows2-spec-draft.txt");
+        let spec = parse_spec(body).expect("sub avg rows2 spec parses");
+        let builtin = crate::bits::png_image_sub_avg_rows2_zlib_outputs();
+        for scanline_len in 4..=8usize {
+            let len = 56 + scanline_len;
+            for at in 0..17usize {
+                let migrated = spec.output(len, at).expect("lowers");
+                let expected = &builtin[scanline_len - 4][at];
+                assert_eq!(migrated, *expected, "sub avg rows2 DAG mismatch at len {len} output {at}");
+            }
+        }
+    }
+
+    #[test]
     fn png_zlib_migrated_spec_matches_builtin_dags() {
         let body = include_str!("../examples/png-zlib-stream-spec-draft.txt");
         let spec = parse_spec(body).expect("png zlib spec parses");

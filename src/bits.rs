@@ -4028,7 +4028,7 @@ fn png_image_up_paeth_rows2_zlib_outputs() -> Vec<Vec<Bv>> {
     rows
 }
 
-fn png_image_up_avg_rows2_zlib_outputs() -> Vec<Vec<Bv>> {
+pub fn png_image_up_avg_rows2_zlib_outputs() -> Vec<Vec<Bv>> {
     let mut rows = Vec::with_capacity(5);
     for scanline_len in 4..=8usize {
         // Each row has one filter byte and width pixels. Width is a scalar
@@ -4386,7 +4386,7 @@ fn png_image_avg_avg_rows2_zlib_outputs() -> Vec<Vec<Bv>> {
     rows
 }
 
-fn png_image_sub_avg_rows2_zlib_outputs() -> Vec<Vec<Bv>> {
+pub fn png_image_sub_avg_rows2_zlib_outputs() -> Vec<Vec<Bv>> {
     let mut rows = Vec::with_capacity(5);
     for scanline_len in 4..=8usize {
         // Each row has one filter byte and width pixels. Width is a scalar
@@ -5077,7 +5077,7 @@ pub fn png_image_up_sub_rows2_zlib_outputs() -> Vec<Vec<Bv>> {
     rows
 }
 
-fn png_image_avg_sub_rows2_zlib_outputs() -> Vec<Vec<Bv>> {
+pub fn png_image_avg_sub_rows2_zlib_outputs() -> Vec<Vec<Bv>> {
     let mut rows = Vec::with_capacity(5);
     for scanline_len in 4..=8usize {
         // Each row has one filter byte and width pixels. Width is a scalar
@@ -5254,7 +5254,7 @@ fn png_image_avg_sub_rows2_zlib_outputs() -> Vec<Vec<Bv>> {
     rows
 }
 
-fn png_image_avg_up_rows2_zlib_outputs() -> Vec<Vec<Bv>> {
+pub fn png_image_avg_up_rows2_zlib_outputs() -> Vec<Vec<Bv>> {
     let mut rows = Vec::with_capacity(5);
     for scanline_len in 4..=8usize {
         // Each row has one filter byte and width pixels. Width is a scalar
@@ -5424,7 +5424,7 @@ fn png_image_avg_up_rows2_zlib_outputs() -> Vec<Vec<Bv>> {
     rows
 }
 
-fn png_image_paeth_sub_rows2_zlib_outputs() -> Vec<Vec<Bv>> {
+pub fn png_image_paeth_sub_rows2_zlib_outputs() -> Vec<Vec<Bv>> {
     let mut rows = Vec::with_capacity(5);
     for scanline_len in 4..=8usize {
         // Each row has one filter byte and width pixels. Width is a scalar
@@ -5597,7 +5597,7 @@ fn png_image_paeth_sub_rows2_zlib_outputs() -> Vec<Vec<Bv>> {
     rows
 }
 
-fn png_image_paeth_up_rows2_zlib_outputs() -> Vec<Vec<Bv>> {
+pub fn png_image_paeth_up_rows2_zlib_outputs() -> Vec<Vec<Bv>> {
     let mut rows = Vec::with_capacity(5);
     for scanline_len in 4..=8usize {
         // Each row has one filter byte and width pixels. Width is a scalar
