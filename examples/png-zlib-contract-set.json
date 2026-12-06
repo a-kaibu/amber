@@ -8,14 +8,14 @@
   "test_corpus": "30ec5b54a9836cd9a04b431b3e7810a251c108e3b0e8c91d1a63c71726f0d892",
   "targets": {
     "x86-64-linux": {
-      "machine": "amd64-png-zlib-v16",
+      "machine": "amd64-png-zlib-v17",
       "abi": "sysv-amd64-linux-entry-v1",
       "loader": "elf64-fixed-rx-v1"
     },
     "wasm32-core": {
-      "machine": "wasm-core-png-zlib-v16",
-      "abi": "wasm32-png-zlib-signatures-v16",
-      "loader": "wasm-module-png-zlib-v16"
+      "machine": "wasm-core-png-zlib-v17",
+      "abi": "wasm32-png-zlib-signatures-v17",
+      "loader": "wasm-module-png-zlib-v17"
     }
   },
   "stage": "png_zlib",
@@ -66,5 +66,8 @@
   "png_image_avg_paeth_rows2_zlib_max_len": 64,
   "png_image_sub_sub_rows2_zlib_span": "png.image-gray8-sub-sub-rows2-zlib-stored8.v1",
   "png_image_sub_sub_rows2_zlib_min_len": 60,
-  "png_image_sub_sub_rows2_zlib_max_len": 64
+  "png_image_sub_sub_rows2_zlib_max_len": 64,
+  "png_image_avg_avg_rows2_zlib_span": "png.image-gray8-avg-avg-rows2-zlib-stored8.v1",
+  "png_image_avg_avg_rows2_zlib_min_len": 60,
+  "png_image_avg_avg_rows2_zlib_max_len": 64
 }
