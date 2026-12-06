@@ -1805,7 +1805,7 @@ fn native_run(
     // The SysV UpCommit entry has its caller's return address at rsp and an
     // exclusive stack frame below it. Only admitted push, pop and call use it.
     let mut continuation = None;
-    let mut call_result = [false; 9];
+    let mut call_result = [false; 10];
     let mut called_add = false;
     let mut saved = Vec::new();
     let (a, d, s, n) = (
@@ -2047,10 +2047,14 @@ fn native_run(
                     // entry may use, regardless of role.
                     regs[to] = Value::number(0);
                 } else {
-                    if !(role.is_crc32() || role.is_png_idat() || role.is_png_zlib_family()) {
+                    if !(role.is_crc32()
+                        || role.is_png_idat()
+                        || role.is_png_zlib_family()
+                        || matches!(role, Role::Custom(_)))
+                    {
                         return Err(unsupported("bitwise XOR outside crc32/png-idat spans"));
                     }
-                    regs[to] = if role.is_png_idat() || role.is_png_zlib_family() {
+                    regs[to] = if role.is_png_idat() || role.is_png_zlib_family() || matches!(role, Role::Custom(_)) {
                         regs[to].bitvector_xor32(&regs[from]).map_err(unsupported)?
                     } else {
                         regs[to].bitwise_xor(&regs[from]).map_err(unsupported)?
@@ -2220,7 +2224,7 @@ fn native_run(
                     };
                     memory.callee(role, callee, arguments, pc)?;
                     regs = std::array::from_fn(|_| Value::Unspecified);
-                    call_result = [false; 9];
+                    call_result = [false; 10];
                     zero = None;
                     below = None;
                     cmov_sign = None;
