@@ -785,12 +785,6 @@ impl Diagnostic {
                     | Role::PngImagePaethSubRows2ZlibSpan
                     | Role::PngImagePaethUpRows2ZlibSpan
                     | Role::PngImagePaethAvgRows2ZlibSpan
-                    | Role::PngImageUpSubRows2ZlibSpan
-                    | Role::PngImageAvgSubRows2ZlibSpan
-                    | Role::PngImageAvgUpRows2ZlibSpan
-                    | Role::PngImagePaethSubRows2ZlibSpan
-                    | Role::PngImagePaethUpRows2ZlibSpan
-                    | Role::PngImagePaethAvgRows2ZlibSpan
                     | Role::PngImageAvgAvgRows2ZlibSpan
                     | Role::UpSpan
                     | Role::UpCommit
@@ -914,12 +908,6 @@ impl Memory {
                     | Role::PngImagePaethSubRows2ZlibSpan
                     | Role::PngImagePaethUpRows2ZlibSpan
                     | Role::PngImagePaethAvgRows2ZlibSpan
-                    | Role::PngImageUpSubRows2ZlibSpan
-                    | Role::PngImageAvgSubRows2ZlibSpan
-                    | Role::PngImageAvgUpRows2ZlibSpan
-                    | Role::PngImagePaethSubRows2ZlibSpan
-                    | Role::PngImagePaethUpRows2ZlibSpan
-                    | Role::PngImagePaethAvgRows2ZlibSpan
                     | Role::PngImageAvgAvgRows2ZlibSpan
                     | Role::UpSpan,
                     true,
@@ -961,12 +949,6 @@ impl Memory {
                     | Role::PngImagePaethSubRows2ZlibSpan
                     | Role::PngImagePaethUpRows2ZlibSpan
                     | Role::PngImagePaethAvgRows2ZlibSpan
-                    | Role::PngImageUpSubRows2ZlibSpan
-                    | Role::PngImageAvgSubRows2ZlibSpan
-                    | Role::PngImageAvgUpRows2ZlibSpan
-                    | Role::PngImagePaethSubRows2ZlibSpan
-                    | Role::PngImagePaethUpRows2ZlibSpan
-                    | Role::PngImagePaethAvgRows2ZlibSpan
                     | Role::PngImageAvgAvgRows2ZlibSpan
                     | Role::UpSpan,
                     false,
@@ -1001,12 +983,6 @@ impl Memory {
                     | Role::PngImageAvgPaethRows2ZlibSpan
                     | Role::PngImageSubSubRows2ZlibSpan
                     | Role::PngImagePaethPaethRows2ZlibSpan
-                    | Role::PngImageUpSubRows2ZlibSpan
-                    | Role::PngImageAvgSubRows2ZlibSpan
-                    | Role::PngImageAvgUpRows2ZlibSpan
-                    | Role::PngImagePaethSubRows2ZlibSpan
-                    | Role::PngImagePaethUpRows2ZlibSpan
-                    | Role::PngImagePaethAvgRows2ZlibSpan
                     | Role::PngImageUpSubRows2ZlibSpan
                     | Role::PngImageAvgSubRows2ZlibSpan
                     | Role::PngImageAvgUpRows2ZlibSpan

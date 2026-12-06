@@ -45,7 +45,8 @@ def sign_in_place(tool, file, secret):
 def write_receipt(tool, artifact, layout, target, tag, runner, secret):
     file = sidecar(artifact, f".{tag}.json")
     write(file, {
-        "schema": "amber-machine-test-v2",
+        "schema": "amber-machine-test-v3",
+        "model_release": json.loads(sidecar(artifact, ".proof.json").read_bytes())["binding"]["model_release"],
         "artifact": digest(artifact),
         "layout": digest(layout),
         "expected_contract_set": digest(LOCK),

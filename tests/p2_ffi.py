@@ -269,9 +269,17 @@ def validate_linked_mutations(tool, prover, host, layout, work, lock):
     code[at:at + 4] = bytes.fromhex("660ff8c1")
     mutant = work / "N01-linked-subtract"
     mutant.write_bytes(code)
+    # Rejection test: substituting subtraction for the additive vector step
+    # must be rejected, and for the intended reason.  Subtraction is outside
+    # the additive stream composition, so the verifier reports the candidate
+    # as unsupported rather than producing a replayable counterexample;
+    # counterexample generation for in-model deviations is covered by the
+    # stream negatives in tests/p1_stream.py.
     failure = cli(tool, "verify", mutant, layout, lock, prover, sidecar(mutant, ".proof.json"), code=1)
-    assert failure["proof"] == "refuted" and failure["diagnostic"]["obligation"] == "up_span.length-16.byte-0"
-    assert cli(tool, "replay", mutant, layout, lock, failure["detail"]["replay"])["detail"]["model_replayed"]
+    assert failure["proof"] == "unsupported", failure
+    assert failure["diagnostic"]["obligation"] == "up-stream-transition", failure
+    assert "vector subtraction is outside the additive stream composition" in failure["diagnostic"]["message"], failure
+    assert "replay" not in failure.get("detail", {}), "unsupported candidates do not produce counterexamples"
 
     mappings = bytearray(original)
     phoff = struct.unpack_from("<Q", mappings, 32)[0]

@@ -911,3 +911,33 @@ pub fn write_json<T: Serialize>(path: &Path, value: &T) -> Answer<()> {
     bytes.push(b'\n');
     fs::write(path, bytes).map_err(|e| format!("{}: {e}", path.display()))
 }
+
+pub fn write_secret_json<T: Serialize>(path: &Path, value: &T) -> Answer<()> {
+    // Secret key material must never exist with permissions wider than the
+    // owner's, not even transiently between creation and a later chmod.
+    // Create the file with its final restrictive permissions atomically and
+    // refuse to replace an existing key: overwriting key material is a
+    // deliberate separate operation.
+    let mut bytes = serde_json::to_vec_pretty(value).map_err(|e| e.to_string())?;
+    bytes.push(b'\n');
+    let mut options = fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    let mut file = options.open(path).map_err(|e| {
+        if e.kind() == std::io::ErrorKind::AlreadyExists {
+            format!(
+                "{}: secret key already exists; remove it explicitly to rotate",
+                path.display()
+            )
+        } else {
+            format!("{}: {e}", path.display())
+        }
+    })?;
+    use std::io::Write;
+    file.write_all(&bytes)
+        .map_err(|e| format!("{}: {e}", path.display()))
+}

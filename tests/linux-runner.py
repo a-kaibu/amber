@@ -272,6 +272,7 @@ def run_buffer(case):
         return base, width
 
     try:
+        result = {}
         src, src_width = reserve("src", source, False)
         dst, dst_width = reserve("dst", output, True)
         if is_up:
@@ -281,7 +282,7 @@ def run_buffer(case):
             fn(dst, src, prev, n)
             if n == 0:
                 fn(None, None, None, n)
-            result = {"previous": restored(prev, prev_width, previous)}
+            result["previous"] = restored(prev, prev_width, previous)
         elif is_sub or is_avg or is_paeth or is_avg4 or is_paeth4:
             if is_avg or is_paeth or is_avg4 or is_paeth4:
                 previous = case["previous"]
@@ -295,86 +296,61 @@ def run_buffer(case):
                 fn(dst, src, n)
                 if n == 0:
                     fn(None, None, n)
-            result = {}
         elif is_png2:
             png2(dst, src, n)
-            result = {}
         elif is_crc32:
             crc32(dst, src, n)
-            result = {}
         elif is_crc32_chunk:
             crc32_chunk(dst, src, n)
-            result = {}
         elif is_zlib_stored:
             zlib_stored(dst, src, n)
-            result = {}
         elif is_zlib2:
             zlib2(dst, src, n)
-            result = {}
         elif is_png_idat:
             png_idat(dst, src, n)
-            result = {}
         elif is_png_zlib:
             png_zlib(dst, src, n)
-            result = {}
         elif is_png_zlib2:
             png_zlib2(dst, src, n)
-            result = {}
         elif is_png_zlib_split:
             png_zlib_split(dst, src, n)
-            result = {}
         elif is_png_zlib3:
             png_zlib3(dst, src, n)
-            result = {}
         elif is_png_zlib4:
             png_zlib4(dst, src, n)
-            result = {}
         elif is_png_image_zlib:
             png_image_zlib(dst, src, n)
-            result = {}
         elif is_png_image_filter1_zlib:
             png_image_filter1_zlib(dst, src, n)
-            result = {}
         elif is_png_image_filter3_zlib:
             png_image_filter3_zlib(dst, src, n)
-            result = {}
         elif is_png_image_filter2_rows2_zlib:
             png_image_filter2_rows2_zlib(dst, src, n)
-            result = {}
         elif is_png_image_sub_up_rows2_zlib:
             png_image_sub_up_rows2_zlib(dst, src, n)
-            result = {}
         elif is_png_image_sub_avg_rows2_zlib:
             png_image_sub_avg_rows2_zlib(dst, src, n)
-            result = {}
         elif is_png_image_up_paeth_rows2_zlib:
             png_image_up_paeth_rows2_zlib(dst, src, n)
-            result = {}
         elif is_png_image_sub_paeth_rows2_zlib:
             png_image_sub_paeth_rows2_zlib(dst, src, n)
-            result = {}
         elif is_png_image_up_avg_rows2_zlib:
             png_image_up_avg_rows2_zlib(dst, src, n)
-            result = {}
         elif is_png_image_avg_paeth_rows2_zlib:
             png_image_avg_paeth_rows2_zlib(dst, src, n)
-            result = {}
         elif is_png_image_sub_sub_rows2_zlib:
             png_image_sub_sub_rows2_zlib(dst, src, n)
         elif is_png_image_avg_avg_rows2_zlib:
             png_image_avg_avg_rows2_zlib(dst, src, n)
         elif is_png_image_paeth_paeth_rows2_zlib:
             png_image_paeth_paeth_rows2_zlib(dst, src, n)
-            result = {}
         elif is_reverse_rows2:
             reverse_dispatch = {"png_image_up_sub_rows2_zlib":png_image_up_sub_rows2_zlib,"png_image_avg_sub_rows2_zlib":png_image_avg_sub_rows2_zlib,"png_image_avg_up_rows2_zlib":png_image_avg_up_rows2_zlib,"png_image_paeth_sub_rows2_zlib":png_image_paeth_sub_rows2_zlib,"png_image_paeth_up_rows2_zlib":png_image_paeth_up_rows2_zlib,"png_image_paeth_avg_rows2_zlib":png_image_paeth_avg_rows2_zlib}
             reverse_dispatch[case["input"]](dst, src, n)
-            result = {}
         else:
             copy(dst, src, n)
             if n == 0:
                 copy(None, None, n)
-            result = {}
         assert restored(src, src_width, source) == source
         result["output"] = restored(dst, dst_width, output)
         return result

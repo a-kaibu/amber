@@ -120,7 +120,8 @@ def receipt(file, target, kind, runner, env, binding, input_path, trace, lock):
     trace_file = sidecar(file, f".{kind}.trace.json")
     frozen(trace_file, trace)
     frozen(sidecar(file, f".{kind}.json"), {
-        "schema": "amber-machine-test-v2",
+        "schema": "amber-machine-test-v3",
+        "model_release": json.loads(sidecar(file, ".proof.json").read_bytes())["binding"]["model_release"],
         "artifact": digest(file),
         "layout": digest(sidecar(file, ".layout.json")),
         "expected_contract_set": digest(lock),

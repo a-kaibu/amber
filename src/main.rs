@@ -1396,6 +1396,7 @@ struct Receipt {
     artifact: String,
     layout: String,
     expected_contract_set: String,
+    model_release: String,
     target: Target,
     runner: String,
     environment: String,
@@ -1487,6 +1488,7 @@ fn gate(
                 | Stage::P2Stream
                 | Stage::ZlibStored
                 | Stage::PngIdat
+                | Stage::PngZlib
                 | Stage::WasiStdout
         ),
         "release requires verified entry points and execution receipts",
@@ -1561,10 +1563,11 @@ fn gate(
             )?;
             let receipt: Receipt = parse_json(&receipt_bytes)?;
             require(
-                receipt.schema == "amber-machine-test-v2"
+                receipt.schema == "amber-machine-test-v3"
                     && receipt.artifact == c.binding.artifact
                     && receipt.layout == c.binding.layout
                     && receipt.expected_contract_set == c.binding.expected_contract_set
+                    && receipt.model_release == c.binding.model_release
                     && receipt.target == target
                     && receipt.runner == runner
                     && receipt.corpus == corpus_digest
@@ -2030,13 +2033,7 @@ fn run(args: &[String]) -> Answer<Report> {
                 }
             }
             let (secret_key, verification_key) = attestation::generate(roles)?;
-            write_json(&path(secret), &secret_key)?;
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::PermissionsExt;
-                fs::set_permissions(&path(secret), fs::Permissions::from_mode(0o600))
-                    .map_err(|e| e.to_string())?;
-            }
+            write_secret_json(&path(secret), &secret_key)?;
             write_json(&path(public), &verification_key)?;
             Ok(Report::success(Status::Unknown, "not_run", json!({
                 "key_id": verification_key.key_id,

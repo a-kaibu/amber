@@ -132,7 +132,8 @@ def oracle(row):
 
 def receipt(path, layout, target, tag, runner, environment, count):
     write(sidecar(path, f".{tag}.json"), {
-        "schema": "amber-machine-test-v2",
+        "schema": "amber-machine-test-v3",
+        "model_release": json.loads(sidecar(path, ".proof.json").read_bytes())["binding"]["model_release"],
         "artifact": checksum(path), "layout": checksum(layout), "target": target,
         "expected_contract_set": checksum(LOCK),
         "runner": runner, "environment": environment,

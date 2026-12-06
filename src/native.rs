@@ -1699,4 +1699,164 @@ mod tests {
         );
         assert!(instruction("dec r10", Role::PngZlib3Span, false).is_err());
     }
+
+    #[test]
+    fn and_imm8_masks_use_exact_machine_encodings() {
+        fn bytes(encoded: Encoded<'_>) -> Vec<u8> {
+            match encoded {
+                Encoded::Bytes(bytes) => bytes,
+                _ => panic!("expected byte encoding"),
+            }
+        }
+        // 255 is not representable as a sign-extended imm8, so the short 83
+        // form cannot encode `and edx, 255` on real hardware: 83 e2 ff is
+        // `and edx, 0xffffffff` on a CPU.  The encoder must therefore select
+        // the imm32 form, and the decoder must agree with the hardware on the
+        // meaning of every accepted byte sequence.
+        let edx = bytes(instruction("and edx, 255", Role::PngZlibSpan, false).unwrap());
+        assert_eq!(edx, [0x81, 0xe2, 0xff, 0x00, 0x00, 0x00]);
+        let r9 = bytes(instruction("and r9d, 255", Role::PngZlibSpan, false).unwrap());
+        assert_eq!(r9, [0x41, 0x81, 0xe1, 0xff, 0x00, 0x00, 0x00]);
+        let code = decode(&edx, 0, edx.len(), Role::PngZlibSpan, false).unwrap();
+        assert_eq!(code[&0].0, Op::And32Imm(Reg::N, 255));
+        let code = decode(&r9, 0, r9.len(), Role::PngZlibSpan, false).unwrap();
+        assert_eq!(code[&0].0, Op::And32Imm(Reg::R9, 255));
+
+        // The sign-extended imm8 form decodes to the value a CPU computes.
+        // 83 e1 ff is `and ecx, 0xffffffff`, not `and ecx, 255`.
+        let short = [0x83, 0xe1, 0xff];
+        let code = decode(&short, 0, short.len(), Role::PngZlibSpan, false).unwrap();
+        assert_eq!(code[&0].0, Op::And32Imm(Reg::C, 0xffff_ffff));
+        let positive = [0x83, 0xe1, 0x7f];
+        let code = decode(&positive, 0, positive.len(), Role::PngZlibSpan, false).unwrap();
+        assert_eq!(code[&0].0, Op::And32Imm(Reg::C, 0x7f));
+
+        // Small immediates are identical in both encodings, so the compact
+        // form remains correct for them.
+        let one = bytes(instruction("and ecx, 1", Role::PngZlibSpan, false).unwrap());
+        assert_eq!(one, [0x83, 0xe1, 0x01]);
+        let code = decode(&one, 0, one.len(), Role::PngZlibSpan, false).unwrap();
+        assert_eq!(code[&0].0, Op::And32Imm(Reg::C, 1));
+    }
+    #[test]
+    fn whitelisted_encodings_match_independent_decoder() {
+        use iced_x86::{Decoder, DecoderOptions, Formatter, NasmFormatter};
+        fn normalize(text: &str) -> String {
+            // Canonicalize whitespace, size keywords, and integer literals so
+            // that comparisons express semantics rather than formatting.
+            let mut out = String::new();
+            for token in text.to_ascii_lowercase().split([',', ' ', '+', '[', ']']) {
+                if token.is_empty() {
+                    continue;
+                }
+                let value = if let Some(hex) = token.strip_prefix("0x") {
+                    u64::from_str_radix(hex, 16).ok()
+                } else if token.len() > 1 && token.ends_with('h') {
+                    // iced-x86 renders immediates in the nasm `10h`/`0ffh` style
+                    u64::from_str_radix(&token[..token.len() - 1], 16).ok()
+                } else if token.chars().all(|c| c.is_ascii_digit()) && !token.is_empty() {
+                    token.parse::<u64>().ok()
+                } else {
+                    None
+                };
+                if let Some(v) = value {
+                    out.push_str(&v.to_string());
+                } else {
+                    // Condition-code mnemonics have interchangeable aliases in
+                    // x86 assembly; canonicalize them so the comparison does
+                    // not depend on the spelling each side happens to use.
+                    let canonical = match token {
+                        "cmovne" => "cmovnz",
+                        "cmove" => "cmovz",
+                        "cmovae" | "cmovnc" => "cmovnb",
+                        "cmovc" | "cmovnae" => "cmovb",
+                        "cmovna" => "cmovbe",
+                        "cmovnbe" => "cmova",
+                        "jne" => "jnz",
+                        "je" => "jz",
+                        other => other,
+                    };
+                    out.push_str(canonical);
+                }
+            }
+            out
+        }
+        fn cross_check(name: &str, bytes: &[u8]) {
+            let mut decoder = Decoder::new(64, bytes, DecoderOptions::NONE);
+            let mut formatter = NasmFormatter::new();
+            let mut disassembly = String::new();
+            let mut count = 0;
+            for instruction in decoder.iter() {
+                formatter.format(&instruction, &mut disassembly);
+                count += 1;
+            }
+            assert_eq!(count, 1, "{name}: expected exactly one instruction");
+            let strict = normalize(&disassembly) == normalize(name);
+            if !strict {
+                // nasm omits operand-size keywords that the register operands
+                // already imply (`mov [rdi],al` for `mov byte [rdi],al`),
+                // while movzx keeps its meaningful source width.  Compare
+                // again with size keywords removed from both sides, which is
+                // exact for the redundant cases and still sound here because
+                // movzx memory references are the only size-carrying operands
+                // in the whitelist and iced-x86 always prints their width.
+                let strip_sizes = |text: &str| {
+                    normalize(text)
+                        .replace("byte", "")
+                        .replace("xmmword", "")
+                        .replace("qword", "")
+                        .replace("dword", "")
+                        .replace("word", "")
+                };
+                assert_eq!(
+                    strip_sizes(&disassembly),
+                    strip_sizes(name),
+                    "{name}: independent decoder reads `{disassembly}`"
+                );
+            }
+        }
+        let tables: [&[(&str, &[u8], Op)]; 3] = [SSE2, PAETH_INSTRUCTIONS, ZLIB_INSTRUCTIONS];
+        let mut checked = 0;
+        for table in tables {
+            for (name, bytes, _) in table {
+                cross_check(name, bytes);
+                checked += 1;
+            }
+        }
+        assert!(checked >= 100, "cross-checked {checked} encodings");
+    }
+
+    #[test]
+    fn independent_decoder_confirms_sign_extension_boundaries() {
+        use iced_x86::{Decoder, DecoderOptions, Formatter};
+        // For every immediate boundary, the immediate iced-x86 recovers from
+        // the sign-extended 83 form must equal the immediate our decoder
+        // stores in the model.  This is the exact mismatch that produced
+        // machine-level divergence on hardware.
+        for mask in [0x00u8, 0x01, 0x7f, 0x80, 0xfe, 0xff] {
+            let bytes = [0x83, 0xe1, mask];
+            let mut iced = Decoder::new(64, &bytes, DecoderOptions::NONE);
+            let instruction = iced.decode();
+            // iced-x86 stores the raw immediate field; the sign extension to
+            // the operand width that the CPU performs is exposed through the
+            // formatter, so recover the effective value from the disassembly.
+            let mut formatted = String::new();
+            iced_x86::NasmFormatter::new().format(&instruction, &mut formatted);
+            let immediate = formatted
+                .rsplit(',')
+                .next()
+                .unwrap()
+                .trim()
+                .trim_end_matches('h');
+            let reference = u32::from_str_radix(immediate, 16).unwrap() as u32;
+            let code = decode(&bytes, 0, bytes.len(), Role::PngZlibSpan, false).unwrap();
+            let Op::And32Imm(Reg::C, model) = code[&0].0 else {
+                panic!("unexpected decode for mask {mask:#x}");
+            };
+            assert_eq!(
+                model, reference,
+                "mask {mask:#x}: model {model:#x} vs reference {reference:#x}"
+            );
+        }
+    }
 }
