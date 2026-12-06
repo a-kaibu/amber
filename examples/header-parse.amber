@@ -13,7 +13,9 @@ contract header_parse.step.v1 = spec {
   def inner = fold(i, 0, len, pos0, step)
   def pos_fin = select32(ok_in, inner, pos0)
   output[0] = trunc8(pos_fin)
-  output[1..64] = preserve
+  output[4] = trunc8(sub32(pos_fin, pos0))
+  output[1..4] = preserve
+  output[5..64] = preserve
 }
 
 require_target x86-64-linux
@@ -47,5 +49,9 @@ finish:
   cmovnz eax, r10d
 done:
   mov byte [rdi], al
+  mov r10d, eax
+  sub r10d, r11d
+  mov eax, r10d
+  mov byte [rdi+4], al
   ret
 }

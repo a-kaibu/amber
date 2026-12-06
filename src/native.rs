@@ -971,6 +971,14 @@ fn encode_custom_family(text: &str, role: Role) -> Option<Vec<u8>> {
         bytes.extend_from_slice(&value.to_le_bytes());
         return Some(bytes);
     }
+    if text.starts_with("mov byte [rdi+") && text.ends_with("], al") {
+        let middle = &text["mov byte [rdi+".len()..text.len() - "], al".len()];
+        let disp: u8 = middle.parse().ok()?;
+        if (1..=16).contains(&disp) {
+            return Some(vec![0x88, 0x47, disp]);
+        }
+        return None;
+    }
     if mnemonic == "movzx" {
         // movzx r32, byte [base] or [base+disp8]
         let mem = second.strip_prefix("byte [")?.strip_suffix(']')?;
@@ -1214,7 +1222,7 @@ fn decode(bytes: &[u8], start: usize, end: usize, role: Role, sse2: bool) -> Ans
             [0x88, 0x47, displacement, ..]
                 if (role.is_crc32() && (1..=3).contains(displacement))
                     || (matches!(role, Role::AvgSpan | Role::PaethSpan) && *displacement == 1)
-                    || ((1..=3).contains(displacement) && custom_form(role, "mov byte [rdi+imm8], al")) =>
+                    || ((1..=16).contains(displacement) && custom_form(role, "mov byte [rdi+imm8], al")) =>
             {
                 (Op::StoreDisp(*displacement), 3)
             }
