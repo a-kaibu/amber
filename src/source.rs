@@ -234,6 +234,10 @@ pub(crate) fn contract_definition(id: &str, definition: &str) -> bool {
                 "png-image-gray8-sub-sub-rows2-zlib-stored8-signature-ihdr-idat-crc32be-adler32-sub-sub-reconstruct-two-rows-branchless-preserve-17-to-64"
             )
             | (
+                PNG_IMAGE_PAETH_PAETH_ROWS2_ZLIB_SPAN,
+                "png-image-gray8-paeth-paeth-rows2-zlib-stored8-signature-ihdr-idat-crc32be-adler32-paeth-paeth-reconstruct-two-rows-branchless-preserve-17-to-64"
+            )
+            | (
                 PNG_IMAGE_AVG_AVG_ROWS2_ZLIB_SPAN,
                 "png-image-gray8-avg-avg-rows2-zlib-stored8-signature-ihdr-idat-crc32be-adler32-average-average-reconstruct-two-rows-branchless-preserve-17-to-64"
             )

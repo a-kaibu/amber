@@ -392,6 +392,7 @@ fn pointer_arithmetic_limit(role: Role, len: usize) -> usize {
         || role.is_png_image_up_avg_rows2_zlib()
         || role.is_png_image_avg_paeth_rows2_zlib()
         || role.is_png_image_sub_sub_rows2_zlib()
+        || role.is_png_image_paeth_paeth_rows2_zlib()
     {
         len.max(PNG_IMAGE_ZLIB_OUTPUT_BYTES)
     } else if role.is_png_zlib4() {
@@ -771,6 +772,7 @@ impl Diagnostic {
                     | Role::PngImageUpAvgRows2ZlibSpan
                     | Role::PngImageAvgPaethRows2ZlibSpan
                     | Role::PngImageSubSubRows2ZlibSpan
+                    | Role::PngImagePaethPaethRows2ZlibSpan
                     | Role::PngImageAvgAvgRows2ZlibSpan
                     | Role::UpSpan
                     | Role::UpCommit
@@ -887,6 +889,7 @@ impl Memory {
                     | Role::PngImageUpAvgRows2ZlibSpan
                     | Role::PngImageAvgPaethRows2ZlibSpan
                     | Role::PngImageSubSubRows2ZlibSpan
+                    | Role::PngImagePaethPaethRows2ZlibSpan
                     | Role::PngImageAvgAvgRows2ZlibSpan
                     | Role::UpSpan,
                     true,
@@ -921,6 +924,7 @@ impl Memory {
                     | Role::PngImageUpAvgRows2ZlibSpan
                     | Role::PngImageAvgPaethRows2ZlibSpan
                     | Role::PngImageSubSubRows2ZlibSpan
+                    | Role::PngImagePaethPaethRows2ZlibSpan
                     | Role::PngImageAvgAvgRows2ZlibSpan
                     | Role::UpSpan,
                     false,
@@ -954,6 +958,7 @@ impl Memory {
                     | Role::PngImageUpAvgRows2ZlibSpan
                     | Role::PngImageAvgPaethRows2ZlibSpan
                     | Role::PngImageSubSubRows2ZlibSpan
+                    | Role::PngImagePaethPaethRows2ZlibSpan
                     | Role::PngImageAvgAvgRows2ZlibSpan,
                     false,
                     Region::Output,
@@ -1006,6 +1011,8 @@ impl Memory {
                 PNG_IMAGE_SUB_SUB_ROWS2_ZLIB_OUTPUT_BYTES
             } else if role == Role::PngImageAvgAvgRows2ZlibSpan && region == Region::Output {
                 PNG_IMAGE_AVG_AVG_ROWS2_ZLIB_OUTPUT_BYTES
+            } else if role == Role::PngImagePaethPaethRows2ZlibSpan && region == Region::Output {
+                PNG_IMAGE_PAETH_PAETH_ROWS2_ZLIB_OUTPUT_BYTES
             } else if role == Role::PngZlib4Span && region == Region::Output {
                 PNG_ZLIB4_OUTPUT_BYTES
             } else if role == Role::PngZlib2Span && region == Region::Output {
@@ -1307,6 +1314,8 @@ impl Memory {
             PNG_IMAGE_SUB_SUB_ROWS2_ZLIB_OUTPUT_BYTES
         } else if role == Role::PngImageAvgAvgRows2ZlibSpan {
             PNG_IMAGE_AVG_AVG_ROWS2_ZLIB_OUTPUT_BYTES
+        } else if role == Role::PngImagePaethPaethRows2ZlibSpan {
+            PNG_IMAGE_PAETH_PAETH_ROWS2_ZLIB_OUTPUT_BYTES
         } else if role == Role::PngZlib4Span {
             PNG_ZLIB4_OUTPUT_BYTES
         } else if role == Role::PngZlib2Span {
@@ -1349,6 +1358,7 @@ impl Memory {
                 | Role::PngImageUpAvgRows2ZlibSpan
                 | Role::PngImageAvgPaethRows2ZlibSpan
                 | Role::PngImageSubSubRows2ZlibSpan
+                | Role::PngImagePaethPaethRows2ZlibSpan
                 | Role::PngImageAvgAvgRows2ZlibSpan
                 | Role::UpSpan
                 | Role::UpCommit
@@ -1396,6 +1406,7 @@ fn arguments(role: Role, len: usize) -> Vec<Value> {
         | Role::PngImageUpAvgRows2ZlibSpan
         | Role::PngImageAvgPaethRows2ZlibSpan
         | Role::PngImageSubSubRows2ZlibSpan
+        | Role::PngImagePaethPaethRows2ZlibSpan
         | Role::PngImageAvgAvgRows2ZlibSpan => vec![
             Pointer(Output, 0),
             Pointer(Input, 0),
@@ -2875,11 +2886,17 @@ impl Program {
                     PNG_IMAGE_SUB_SUB_ROWS2_ZLIB_MAX_LEN,
                     "png_image_sub_sub_rows2_zlib_span is defined only for len in 60..=64",
                 )
-            } else {
+            } else if role == Role::PngImageAvgAvgRows2ZlibSpan {
                 (
                     PNG_IMAGE_AVG_AVG_ROWS2_ZLIB_MIN_LEN,
                     PNG_IMAGE_AVG_AVG_ROWS2_ZLIB_MAX_LEN,
                     "png_image_avg_avg_rows2_zlib_span is defined only for len in 60..=64",
+                )
+            } else {
+                (
+                    PNG_IMAGE_PAETH_PAETH_ROWS2_ZLIB_MIN_LEN,
+                    PNG_IMAGE_PAETH_PAETH_ROWS2_ZLIB_MAX_LEN,
+                    "png_image_paeth_paeth_rows2_zlib_span is defined only for len in 60..=64",
                 )
             };
             if !(min..=max).contains(&len) {
@@ -2954,8 +2971,10 @@ impl Program {
                         crate::bits::png_image_avg_paeth_rows2_zlib_output(len - min + 4, at)
                     } else if role == Role::PngImageSubSubRows2ZlibSpan {
                         crate::bits::png_image_sub_sub_rows2_zlib_output(len - min + 4, at)
-                    } else {
+                    } else if role == Role::PngImageAvgAvgRows2ZlibSpan {
                         crate::bits::png_image_avg_avg_rows2_zlib_output(len - min + 4, at)
+                    } else {
+                        crate::bits::png_image_paeth_paeth_rows2_zlib_output(len - min + 4, at)
                     }
                 } else {
                     Bv::atom8(Region::Output, at)
@@ -3272,6 +3291,7 @@ impl Program {
             Role::PngImageAvgPaethRows2ZlibSpan,
             Role::PngImageSubSubRows2ZlibSpan,
             Role::PngImageAvgAvgRows2ZlibSpan,
+            Role::PngImagePaethPaethRows2ZlibSpan,
             Role::UpCommit,
         ] {
             if has_role(role) {
@@ -3401,6 +3421,13 @@ impl Program {
                 if role == Role::PngImageAvgAvgRows2ZlibSpan
                     && !(PNG_IMAGE_AVG_AVG_ROWS2_ZLIB_MIN_LEN
                         ..=PNG_IMAGE_AVG_AVG_ROWS2_ZLIB_MAX_LEN)
+                        .contains(&n)
+                {
+                    continue;
+                }
+                if role == Role::PngImagePaethPaethRows2ZlibSpan
+                    && !(PNG_IMAGE_PAETH_PAETH_ROWS2_ZLIB_MIN_LEN
+                        ..=PNG_IMAGE_PAETH_PAETH_ROWS2_ZLIB_MAX_LEN)
                         .contains(&n)
                 {
                     continue;
@@ -4017,6 +4044,30 @@ impl Program {
                 shape(*len, &[source, prior_output])?;
                 concrete(
                     Role::PngImageAvgAvgRows2ZlibSpan,
+                    *len,
+                    source,
+                    &[],
+                    prior_output,
+                )
+                .map(|value| json!({"output":stored_bytes(&value.memory.output[..cap])}))
+            }
+            Input::PngImagePaethPaethRows2Zlib {
+                len,
+                source,
+                prior_output,
+            } => {
+                require(
+                    cap == CAP,
+                    "png image paeth paeth rows2 zlib model requires the 64-byte profile",
+                )?;
+                require(
+                    (PNG_IMAGE_PAETH_PAETH_ROWS2_ZLIB_MIN_LEN..=PNG_IMAGE_PAETH_PAETH_ROWS2_ZLIB_MAX_LEN)
+                        .contains(len),
+                    "png image paeth paeth rows2 zlib total length must be in 60..=64",
+                )?;
+                shape(*len, &[source, prior_output])?;
+                concrete(
+                    Role::PngImagePaethPaethRows2ZlibSpan,
                     *len,
                     source,
                     &[],
