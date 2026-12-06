@@ -1,0 +1,27 @@
+{
+  "schema": "amber-machine-contract-set-v1",
+  "package": "amber-byte-sum",
+  "test_corpus": "0000000000000000000000000000000000000000000000000000000000000000",
+  "targets": {
+    "x86-64-linux": {
+      "machine": "amd64-custom-v1",
+      "abi": "sysv-amd64-linux-entry-v1",
+      "loader": "elf64-fixed-rx-v1"
+    }
+  },
+  "stage": "amber-byte-sum",
+  "custom_entries": {
+    "byte_sum": {
+      "contract": "byte_sum.bytes.v1",
+      "spec": "length 0..=64\nabi output-input-len\ndef sum = fold(i, 0, len, const32(0), add32(acc, zext32(input(i))))\noutput[0] = trunc8(sum)\noutput[1] = trunc8(shr32(sum, 8))\noutput[2] = trunc8(shr32(sum, 16))\noutput[3] = trunc8(shr32(sum, 24))\noutput[4..64] = preserve\n",
+      "native_forms": [
+        "xor eax, eax",
+        "movzx r8d, byte [rsi]",
+        "add eax, r8d",
+        "shr eax, imm8",
+        "mov byte [rdi+imm8], al"
+      ],
+      "wasm_forms": []
+    }
+  }
+}

@@ -54,6 +54,9 @@ impl CustomEntry {
 pub struct CustomPackage {
     pub name: &'static str,
     pub entries: Vec<CustomEntry>,
+    /// Targets the package declares, in declaration order.  Unlike built-in
+    /// packages the target set is package data rather than a fixed profile.
+    pub targets: Vec<Target>,
 }
 
 impl CustomPackage {
@@ -98,6 +101,7 @@ fn equivalent(existing: &CustomPackage, new: &CustomPackage) -> bool {
     // CustomPackage cannot derive PartialEq because Spec contains no equality
     // implementation; compare the canonical serialized structure instead.
     existing.name == new.name
+        && existing.targets == new.targets
         && existing.entries.len() == new.entries.len()
         && existing
             .entries

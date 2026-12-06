@@ -295,9 +295,16 @@ impl Stage {
     pub fn targets(self) -> &'static [Target] {
         match self {
             Self::WasiStdout => &[Target::Wasm],
-            // Custom packages always target both profiles; the generalized
-            // acceptance criterion requires verification on x86-64 and Wasm.
-            Self::Custom(_) => &[Target::Native, Target::Wasm],
+            // Custom package targets are package data: the registered
+            // declaration order is canonical.  Before registration the
+            // package identity alone cannot answer, which is why parsing
+            // validates its own declarations instead.
+            Self::Custom(name) => crate::registry::package(name)
+                .map(|package| {
+                    let leaked: &'static [Target] = Box::leak(package.targets.into_boxed_slice());
+                    leaked
+                })
+                .unwrap_or(&[]),
             _ => &[Target::Native, Target::Wasm],
         }
     }

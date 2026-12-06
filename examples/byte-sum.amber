@@ -1,0 +1,35 @@
+package amber-byte-sum
+
+contract byte_sum.bytes.v1 = spec {
+  length 0..=64
+  abi output-input-len
+  def sum = fold(i, 0, len, const32(0), add32(acc, zext32(input(i))))
+  output[0] = trunc8(sum)
+  output[1] = trunc8(shr32(sum, 8))
+  output[2] = trunc8(shr32(sum, 16))
+  output[3] = trunc8(shr32(sum, 24))
+  output[4..64] = preserve
+}
+
+require_target x86-64-linux
+
+implementation x86-64-linux byte_sum implements byte_sum.bytes.v1 {
+  xor eax, eax @ 31c0
+  test rdx, rdx @ 4885d2
+  jz store
+again:
+  movzx r8d, byte [rsi] @ 440fb606
+  add eax, r8d @ 4401c0
+  inc rsi @ 48ffc6
+  dec rdx @ 48ffca
+  jnz again
+store:
+  mov byte [rdi], al @ 8807
+  shr eax, 8 @ c1e808
+  mov byte [rdi+1], al @ 884701
+  shr eax, 8 @ c1e808
+  mov byte [rdi+2], al @ 884702
+  shr eax, 8 @ c1e808
+  mov byte [rdi+3], al @ 884703
+  ret @ c3
+}

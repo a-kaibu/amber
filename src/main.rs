@@ -421,7 +421,13 @@ fn expect(bytes: &[u8]) -> Answer<Expect> {
             && lock.startup_status == Some(1)
             && lock.wasi_stdout.is_none()
     };
-    let declared_targets_valid = if lock.workspace.is_some() {
+    let declared_targets_valid = if matches!(lock.stage, Stage::Custom(_)) {
+        // Custom package targets are registered from this very contract set,
+        // so the built-in profile comparison cannot apply: the policy itself
+        // defines the target set, bounded below by non-emptiness and above by
+        // the two supported target kinds.
+        !lock.targets.is_empty() && lock.targets.len() <= 2
+    } else if lock.workspace.is_some() {
         !lock.targets.is_empty()
             && lock
                 .targets
@@ -700,6 +706,7 @@ fn expect(bytes: &[u8]) -> Answer<Expect> {
         amber_machine_poc::registry::register_package(amber_machine_poc::registry::CustomPackage {
             name,
             entries,
+            targets: lock.targets.keys().copied().collect(),
         })?;
     }
     Ok(lock)

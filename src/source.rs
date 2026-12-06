@@ -202,14 +202,7 @@ pub fn parse(source: &str) -> Answer<Package> {
                 let mut forms = Vec::new();
                 if let Some(lines) = entries.get(&key) {
                     for line in lines {
-                        let text = line.text.clone();
-                        let normalized = if text.starts_with("shr eax, ") {
-                            "shr eax, imm8".to_string()
-                        } else if text.starts_with("mov byte [rdi+") && text.ends_with("], al") {
-                            "mov byte [rdi+imm8], al".to_string()
-                        } else {
-                            text
-                        };
+                        let normalized = crate::native::normalize_native_form(&line.text);
                         if !forms.contains(&normalized) {
                             forms.push(normalized);
                         }
@@ -224,6 +217,7 @@ pub fn parse(source: &str) -> Answer<Package> {
         crate::registry::register_package(crate::registry::CustomPackage {
             name,
             entries: registered,
+            targets: targets.iter().copied().collect(),
         })?;
     }
     require(
@@ -499,6 +493,7 @@ implementation wasm32-core byte_sum implements byte_sum.bytes.v1 {
         // The role list comes from declaration order in the registry.
         assert_eq!(package.stage.roles(Target::Native), vec![role]);
     }
+
 
     #[test]
     fn rejects_builtin_name_reuse() {

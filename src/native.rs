@@ -820,10 +820,26 @@ fn target(next: usize, displacement: i64) -> Answer<usize> {
 /// load/store, test/inc/dec, jumps) needs no declaration because it is part
 /// of every span contract's portable instruction vocabulary; gated forms
 /// extend it exactly as the built-in role families extend it.
+/// Normalize an instruction text to its declared form: immediate positions
+/// collapse to their wildcard shapes so registration, encoding and decoding
+/// all compare the same canonical form identity.
+pub(crate) fn normalize_native_form(text: &str) -> String {
+    if text.starts_with("shr eax, ") {
+        "shr eax, imm8".to_string()
+    } else if text.starts_with("mov byte [rdi+") && text.ends_with("], al") {
+        "mov byte [rdi+imm8], al".to_string()
+    } else {
+        text.to_string()
+    }
+}
+
 fn custom_form(role: Role, form: &str) -> bool {
     match role {
         Role::Custom(name) => crate::registry::entry(name)
-            .map(|entry| entry.native_forms.iter().any(|declared| declared == form))
+            .map(|entry| {
+                let form = normalize_native_form(form);
+                entry.native_forms.iter().any(|declared| *declared == form)
+            })
             .unwrap_or(false),
         _ => false,
     }
