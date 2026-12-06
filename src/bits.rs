@@ -836,6 +836,26 @@ impl Bv {
         self.nodes.len()
     }
 
+    /// Every constant in the DAG small enough to appear in a byte lane,
+    /// deduplicated.  Counterexample search uses these as trial bytes so
+    /// constant-corrupting mutations can be witnessed with the exact values
+    /// the artifact compares against.
+    pub fn byte_constants(&self) -> Vec<u8> {
+        let mut out: Vec<u8> = Vec::new();
+        for node in &self.nodes {
+            let value = match node {
+                BvNode::Const8(value) => u32::from(*value),
+                BvNode::Const32(value) if *value <= 255 => *value,
+                _ => continue,
+            };
+            let byte = value as u8;
+            if !out.contains(&byte) {
+                out.push(byte);
+            }
+        }
+        out
+    }
+
     pub fn const8(value: u8) -> Self {
         Self {
             nodes: vec![BvNode::Const8(value)],

@@ -2569,8 +2569,22 @@ fn bv_counterexample(role: Role, actual: &Bv, expected: &Bv, len: usize) -> Answ
         let [source, previous, prior_output] = inputs;
         return bv_input(role, len, source, previous, prior_output);
     }
+    // Distinguishing inputs for constant-corrupting mutations need the
+    // constants themselves: a mutated magic byte only differs when the input
+    // carries exactly the original or mutated value, which fixed small
+    // trial bytes almost never hit.  Harvest every byte-range constant from
+    // both bitvectors so the trials cover the comparisons the artifact
+    // actually performs.
+    let mut trial_bytes: Vec<u8> = vec![1u8, 2, 128, 255];
+    for bv in [actual, expected] {
+        for byte in bv.byte_constants() {
+            if !trial_bytes.contains(&byte) {
+                trial_bytes.push(byte);
+            }
+        }
+    }
     for atom in atoms.iter().copied() {
-        for byte in [1u8, 2, 128, 255] {
+        for byte in trial_bytes.iter().copied() {
             let mut trial = zero();
             let bank = match atom.region {
                 Region::Input => 0,

@@ -1,0 +1,199 @@
+{
+ "schema": "amber-machine-corpus-v1",
+ "case_count": 33,
+ "seed": 1,
+ "custom": {
+  "header_parse_step": {
+   "scenarios": [
+    {
+     "steps": [
+      {
+       "len": 8,
+       "source": "414d42520900002b"
+      }
+     ]
+    },
+    {
+     "steps": [
+      {
+       "len": 1,
+       "source": "41"
+      },
+      {
+       "len": 1,
+       "source": "4d"
+      },
+      {
+       "len": 1,
+       "source": "42"
+      },
+      {
+       "len": 1,
+       "source": "52"
+      },
+      {
+       "len": 1,
+       "source": "09"
+      },
+      {
+       "len": 1,
+       "source": "00"
+      },
+      {
+       "len": 1,
+       "source": "00"
+      },
+      {
+       "len": 1,
+       "source": "2b"
+      }
+     ]
+    },
+    {
+     "steps": [
+      {
+       "len": 1,
+       "source": "41"
+      },
+      {
+       "len": 7,
+       "source": "4d42520900002b"
+      }
+     ]
+    },
+    {
+     "steps": [
+      {
+       "len": 2,
+       "source": "414d"
+      },
+      {
+       "len": 6,
+       "source": "42520900002b"
+      }
+     ]
+    },
+    {
+     "steps": [
+      {
+       "len": 3,
+       "source": "414d42"
+      },
+      {
+       "len": 5,
+       "source": "520900002b"
+      }
+     ]
+    },
+    {
+     "steps": [
+      {
+       "len": 4,
+       "source": "414d4252"
+      },
+      {
+       "len": 4,
+       "source": "0900002b"
+      }
+     ]
+    },
+    {
+     "steps": [
+      {
+       "len": 5,
+       "source": "414d425209"
+      },
+      {
+       "len": 3,
+       "source": "00002b"
+      }
+     ]
+    },
+    {
+     "steps": [
+      {
+       "len": 6,
+       "source": "414d42520900"
+      },
+      {
+       "len": 2,
+       "source": "002b"
+      }
+     ]
+    },
+    {
+     "steps": [
+      {
+       "len": 7,
+       "source": "414d4252090000"
+      },
+      {
+       "len": 1,
+       "source": "2b"
+      }
+     ]
+    },
+    {
+     "steps": [
+      {
+       "len": 8,
+       "source": "424d42520900002a"
+      }
+     ]
+    },
+    {
+     "steps": [
+      {
+       "len": 8,
+       "source": "414d42520900002c"
+      }
+     ]
+    },
+    {
+     "steps": [
+      {
+       "len": 8,
+       "source": "414d42520900002b"
+      },
+      {
+       "len": 3,
+       "source": "aabbcc"
+      }
+     ]
+    },
+    {
+     "steps": [
+      {
+       "len": 2,
+       "source": "414d"
+      },
+      {
+       "len": 0,
+       "source": ""
+      },
+      {
+       "len": 6,
+       "source": "42520900002b"
+      }
+     ]
+    },
+    {
+     "steps": [
+      {
+       "len": 4,
+       "source": "424d4252"
+      },
+      {
+       "len": 4,
+       "source": "0900002a"
+      },
+      {
+       "len": 2,
+       "source": "ffff"
+      }
+     ]
+    }
+   ]
+  }
+ }
+}
