@@ -1,0 +1,51 @@
+package amber-header-parse
+
+contract header_parse.step.v1 = spec {
+  length 0..=8
+  abi output-input-len
+  state position = u8 at 0
+  state status = u8 at 2
+  def pos0 = zext32(state(position))
+  def ok_in = ule32(zext32(state(status)), const32(0))
+  def pi = add32(pos0, iter32)
+  def le7 = ule32(pi, const32(7))
+  def step = select32(le7, add32(acc, const32(1)), acc)
+  def inner = fold(i, 0, len, pos0, step)
+  def pos_fin = select32(ok_in, inner, pos0)
+  output[0] = trunc8(pos_fin)
+  output[1..64] = preserve
+}
+
+require_target x86-64-linux
+
+implementation x86-64-linux header_parse_step implements header_parse.step.v1 {
+  movzx ecx, byte [rdi+2]
+  movzx r11d, byte [rdi]
+  mov eax, r11d
+  xor r9d, r9d
+  cmp r9d, ecx
+  mov r8d, 0
+  mov ecx, 1
+  cmovae r8d, ecx
+  mov ecx, 7
+  test rdx, rdx
+  jz finish
+again:
+  mov r10d, r11d
+  add r10d, r9d
+  cmp ecx, r10d
+  mov r10d, eax
+  inc r10
+  cmovae eax, r10d
+  inc r9
+  dec rdx
+  jnz again
+finish:
+  mov r10d, eax
+  mov eax, r11d
+  test r8d, r8d
+  cmovnz eax, r10d
+done:
+  mov byte [rdi], al
+  ret
+}

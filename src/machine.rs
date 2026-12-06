@@ -1012,6 +1012,10 @@ impl Memory {
                 // the specification's write prefix.
                 (Role::Custom(_), true, Region::Output) => true,
                 (Role::Custom(_), false, Region::Input) => true,
+                // Stateful entries read their incoming state out of the
+                // output region: the layout bytes are initialized memory by
+                // the contract's construction, not by this execution.
+                (Role::Custom(_), false, Region::Output) => true,
                 _ => false,
             };
             // CRC32 has a fixed four-byte little-endian output independent of
@@ -1085,11 +1089,47 @@ impl Memory {
             } else {
                 self.len
             };
+            // Reads of a custom entry's output region reach the whole
+            // declared state layout even past the write prefix: state bytes
+            // are inputs to the step, while writes stay bounded by the
+            // specification's write positions.
+            let extent = if !write && region == Region::Output {
+                if let Role::Custom(name) = role {
+                    crate::registry::entry(name)
+                        .map(|entry| {
+                            let layout_end = entry
+                                .spec
+                                .layout
+                                .values()
+                                .map(|at| at + 1)
+                                .max()
+                                .unwrap_or(0);
+                            extent.max(layout_end)
+                        })
+                        .unwrap_or(extent)
+                } else {
+                    extent
+                }
+            } else {
+                extent
+            };
             if allowed
                 && let Some(index) = offset.checked_add(displacement as usize)
                 && index < extent
             {
-                if !write && region == Region::Output && !self.initialized[index] {
+                let state_initialized = matches!(role, Role::Custom(_))
+                    && region == Region::Output
+                    && match role {
+                        Role::Custom(name) => crate::registry::entry(name)
+                            .map(|entry| entry.spec.layout.values().any(|at| *at == index))
+                            .unwrap_or(false),
+                        _ => false,
+                    };
+                if !write
+                    && region == Region::Output
+                    && !self.initialized[index]
+                    && !state_initialized
+                {
                     return Err(self.fault(
                         "initialization",
                         role,
@@ -1836,14 +1876,23 @@ fn native_run(
             Test(reg) => zero = Some(regs[reg as usize].constant().map_err(unsupported)? == 0),
             Inc(reg) => {
                 let index = reg as usize;
-                regs[index] = regs[index]
-                    .arithmetic(
-                        &Value::number(1),
-                        false,
-                        u64::MAX,
-                        pointer_arithmetic_limit(role, len),
-                    )
-                    .map_err(unsupported)?;
+                regs[index] = if matches!(regs[index], Value::BitVector(_)) {
+                    // Dataflow values increment in the bitvector algebra like
+                    // any width-32 addition; the generic arithmetic path is
+                    // for pointers and affine bytes.
+                    regs[index]
+                        .bitvector_add32(&Value::number(1))
+                        .map_err(unsupported)?
+                } else {
+                    regs[index]
+                        .arithmetic(
+                            &Value::number(1),
+                            false,
+                            u64::MAX,
+                            pointer_arithmetic_limit(role, len),
+                        )
+                        .map_err(unsupported)?
+                };
                 call_result[index] = false;
                 // Valid regions do not wrap. For abstract bases, the zero flag
                 // is unavailable rather than guessing the pointer's bits.

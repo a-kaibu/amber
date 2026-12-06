@@ -960,9 +960,17 @@ fn encode_custom_family(text: &str, role: Role) -> Option<Vec<u8>> {
     }
     let (mnemonic, operands) = text.split_once(' ')?;
     let (first, second) = operands.split_once(", ")?;
-    let (a, b) = (reg_from_text(first)?, reg_from_text(second)?);
-    // Register-direct pair encodings; the modrm field assignment follows the
-    // architectural operand direction for each operation.
+    if mnemonic == "mov" && second.parse::<u32>().is_ok() {
+        let value = second.parse::<u32>().ok()?;
+        let index = reg_encoding(reg_from_text(first)?)?;
+        let mut bytes = Vec::new();
+        if index >= 8 {
+            bytes.push(0x41);
+        }
+        bytes.push(0xb8 | (index & 7));
+        bytes.extend_from_slice(&value.to_le_bytes());
+        return Some(bytes);
+    }
     if mnemonic == "movzx" {
         // movzx r32, byte [base] or [base+disp8]
         let mem = second.strip_prefix("byte [")?.strip_suffix(']')?;
@@ -975,7 +983,7 @@ fn encode_custom_family(text: &str, role: Role) -> Option<Vec<u8>> {
             "rdi" => Reg::D,
             _ => return None,
         };
-        let to_enc = reg_encoding(a)?;
+        let to_enc = reg_encoding(reg_from_text(first)?)?;
         let base_enc = reg_encoding(base)?;
         let mut bytes = Vec::new();
         let rex = (if to_enc >= 8 { 4u8 } else { 0 }) | (if base_enc >= 8 { 1u8 } else { 0 });
@@ -991,17 +999,9 @@ fn encode_custom_family(text: &str, role: Role) -> Option<Vec<u8>> {
         }
         return Some(bytes);
     }
-    if mnemonic == "mov" && reg_from_text(first).is_some() && second.parse::<u32>().is_ok() {
-        let value = second.parse::<u32>().ok()?;
-        let index = reg_encoding(a)?;
-        let mut bytes = Vec::new();
-        if index >= 8 {
-            bytes.push(0x41);
-        }
-        bytes.push(0xb8 | (index & 7));
-        bytes.extend_from_slice(&value.to_le_bytes());
-        return Some(bytes);
-    }
+    let (a, b) = (reg_from_text(first)?, reg_from_text(second)?);
+    // Register-direct pair encodings; the modrm field assignment follows the
+    // architectural operand direction for each operation.
     let (opcode, reg_field, rm_field) = match mnemonic {
         // mov/add/sub/xor: rm field is the destination (first operand).
         "mov" => (vec![0x89], b, a),
@@ -1068,6 +1068,28 @@ fn decode_custom_family(bytes: &[u8], role: Role) -> Option<(Op, usize)> {
             let (to, from) = (reg_from_encoding(reg)?, reg_from_encoding(rm)?);
             if declare(format!("{mnemonic} {}, {}", reg_text(to), reg_text(from))) {
                 return Some((Op::Cmov32(condition, to, from), size));
+            }
+        }
+    }
+    // inc/dec r32: ff /0 and ff /1 with the register in the rm field.  The
+    // 64-bit forms of these encodings decode through the portable literal
+    // arms; the 32-bit custom vocabulary uses the same operation.
+    if bytes.first() == Some(&0xff) || (bytes.len() > 1 && (0x48..0x50).contains(&bytes[0]) && bytes[1] == 0xff) {
+        let (rex_b, rest, rex_len) = if bytes[0] == 0xff {
+            (false, bytes, 0usize)
+        } else {
+            (bytes[0] & 1 != 0, &bytes[1..], 1usize)
+        };
+        if rest.len() >= 2 && rest[0] == 0xff {
+            let modrm = rest[1];
+            let group = (modrm >> 3) & 7;
+            if modrm & 0xc0 == 0xc0 && (group == 0 || group == 1) {
+                if let Some(at) = reg_from_encoding((modrm & 7) | if rex_b { 8 } else { 0 }) {
+                    return Some((
+                        if group == 0 { Op::Inc(at) } else { Op::Dec(at) },
+                        rex_len + 2,
+                    ));
+                }
             }
         }
     }
