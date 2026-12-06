@@ -813,6 +813,7 @@ for (const c of cases) {
       const row1 = reconstructRow(row1type, Array.from(source.slice(50 + width, 50 + 2 * width)), row0);
       for (let index = 0; index < 2 * width; index += 1) prefix[index] = index < width ? row0[index] : row1[index - width];
     }
+    prefix.push(valid ? 1 : 0);
   } else if (isPngImagePaethPaethRows2Zlib) {
     const n = c.len - 56;
     const width = Math.floor((n - 2) / 2);

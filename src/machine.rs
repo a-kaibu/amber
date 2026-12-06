@@ -491,9 +491,12 @@ impl Value {
         match self {
             Self::Bits32(word) => Ok((**word).clone()),
             Self::BitByte(byte) => Ok(BitWord::from_byte(byte)),
-            Self::Byte(byte) | Self::WideByte(byte) => {
-                Ok(BitWord::from_byte(&bits_from_affine(byte)?))
-            }
+            // A plain byte value denotes exactly those eight bits, so zero
+            // extension is faithful.  A WideByte instead arises from
+            // truncating 32-bit arithmetic to its low byte; its upper bits
+            // are unknown rather than zero, so widening it would invent
+            // bits the machine never proved.
+            Self::Byte(byte) => Ok(BitWord::from_byte(&bits_from_affine(byte)?)),
             Self::Word(word) => word
                 .constant()
                 .map(|n| BitWord::constant(n as u32))
