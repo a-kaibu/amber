@@ -1717,6 +1717,22 @@ output[5..64] = preserve"#####;
 
     #[test]
     #[test]
+    fn png_zlib_migrated_spec_matches_builtin_dags() {
+        let body = include_str!("../examples/png-zlib-stream-spec-draft.txt");
+        let spec = parse_spec(body).expect("png zlib spec parses");
+        for stream_len in 23..=39usize {
+            for at in 0..17 {
+                let migrated = spec.output(stream_len, at).expect("lowers");
+                let builtin = crate::bits::png_zlib_output(stream_len - 23, at);
+                assert_eq!(
+                    migrated, builtin,
+                    "canonical DAG mismatch at stream len {stream_len} output {at}"
+                );
+            }
+        }
+    }
+
+    #[test]
     fn png_idat_migrated_spec_matches_builtin_dags() {
         let body = include_str!("../examples/png-idat-spec-draft.txt");
         let spec = parse_spec(body).expect("png idat spec parses");
