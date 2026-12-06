@@ -30,6 +30,12 @@ pub fn parse(source: &str) -> Answer<Package> {
     let mut contracts = BTreeSet::new();
     let mut package = None;
     let mut open: Option<(Target, Role)> = None;
+    // Custom package state: contract identifiers bound to their specification
+    // texts, plus entry declarations in order of first appearance.
+    let mut custom_specs: BTreeMap<String, (String, crate::spec::Spec)> = BTreeMap::new();
+    let mut custom_entries: Vec<Role> = Vec::new();
+    let mut custom_contracts: BTreeMap<Role, String> = BTreeMap::new();
+    let mut open_spec: Option<(String, String)> = None;
     for (index, source_line) in source.lines().enumerate() {
         let number = index + 1;
         let line = source_line.split('#').next().unwrap_or_default().trim();
@@ -37,6 +43,20 @@ pub fn parse(source: &str) -> Answer<Package> {
             continue;
         }
         let result = (|| -> Answer<()> {
+            if open_spec.is_some() {
+                let (id, text) = open_spec.take().expect("open spec");
+                if line == "}" {
+                    let spec = crate::spec::parse_spec(&text)
+                        .map_err(|error| format!("contract {id}: {error}"))?;
+                    custom_specs.insert(id, (text, spec));
+                } else {
+                    let mut text = text;
+                    text.push_str(line);
+                    text.push('\n');
+                    open_spec = Some((id, text));
+                }
+                return Ok(());
+            }
             if let Some(key) = open {
                 if line == "}" {
                     open = None;
@@ -52,7 +72,27 @@ pub fn parse(source: &str) -> Answer<Package> {
             match tokens.as_slice() {
                 ["package", name] => {
                     require(package.is_none(), "duplicate package declaration")?;
-                    package = Some(Stage::parse(name)?);
+                    package = Some(match Stage::parse(name) {
+                        Ok(stage) => stage,
+                        Err(_) => {
+                            // Unknown package names declare custom profiles.
+                            // The name becomes the stage identity; all further
+                            // package structure arrives as data below.
+                            require_package_name(name)?;
+                            Stage::Custom(intern(name))
+                        }
+                    });
+                }
+                ["contract", id, "=", "spec", "{"] => {
+                    require(
+                        matches!(package, Some(Stage::Custom(_))),
+                        "spec contracts require a custom package declaration",
+                    )?;
+                    require(
+                        !custom_specs.contains_key(*id) && contracts.insert(*id),
+                        "duplicate contract declaration",
+                    )?;
+                    open_spec = Some(((*id).to_string(), String::new()));
                 }
                 ["contract", id, "=", definition] => {
                     require(
@@ -75,13 +115,34 @@ pub fn parse(source: &str) -> Answer<Package> {
                     open = Some((Target::Native, Role::Start));
                 }
                 ["implementation", target, role, "implements", id, "{"] => {
-                    let role = Role::parse(role)?;
-                    require(
-                        role.contract(package.ok_or("declare package before implementations")?)
-                            == Some(*id),
-                        "contract does not match entry ABI",
-                    )?;
-                    open = Some((Target::parse(target)?, role));
+                    let stage = package.ok_or("declare package before implementations")?;
+                    if let Stage::Custom(_) = stage {
+                        // Custom entries are user-named data.  The contract
+                        // must be a specification declared in this package,
+                        // and names must never shadow the built-in entries.
+                        require(
+                            Role::parse(role).is_err(),
+                            "custom entry names must not reuse built-in entry names",
+                        )?;
+                        custom_identifier(role)?;
+                        require(
+                            custom_specs.contains_key(*id),
+                            "custom entry implements an undeclared spec contract",
+                        )?;
+                        let role = Role::Custom(intern(role));
+                        if !custom_entries.contains(&role) {
+                            custom_entries.push(role);
+                            custom_contracts.insert(role, (*id).to_string());
+                        }
+                        open = Some((Target::parse(target)?, role));
+                    } else {
+                        let role = Role::parse(role)?;
+                        require(
+                            role.contract(stage) == Some(*id),
+                            "contract does not match entry ABI",
+                        )?;
+                        open = Some((Target::parse(target)?, role));
+                    }
                 }
                 _ => return Err("unsupported declaration".into()),
             }
@@ -96,8 +157,45 @@ pub fn parse(source: &str) -> Answer<Package> {
         })();
         result.map_err(|error| format!("line {number}: {error}"))?;
     }
+    require(open_spec.is_none(), "unterminated spec contract")?;
     require(open.is_none(), "unterminated implementation")?;
     let stage = package.ok_or("missing package declaration")?;
+    if let Stage::Custom(name) = stage {
+        // Register the package structure before any role-keyed lookup: the
+        // standard validation below reads entry contracts and role lists
+        // through the registry exactly as the audit path does after loading
+        // the approved contract set.
+        let mut registered = Vec::new();
+        for role in &custom_entries {
+            let id = custom_contracts
+                .get(role)
+                .expect("custom entry contract recorded at declaration");
+            let entry_name = match role {
+                Role::Custom(entry_name) => entry_name,
+                _ => unreachable!("custom entries carry custom roles"),
+            };
+            let (text, spec) = custom_specs
+                .get(id)
+                .expect("custom contract checked at implementation")
+                .clone();
+            registered.push(crate::registry::CustomEntry {
+                name: entry_name,
+                contract: intern(id),
+                spec,
+                spec_text: text,
+                native_forms: Vec::new(),
+                wasm_forms: Vec::new(),
+            });
+        }
+        require(
+            !registered.is_empty(),
+            "custom package declares no implementations",
+        )?;
+        crate::registry::register_package(crate::registry::CustomPackage {
+            name,
+            entries: registered,
+        })?;
+    }
     require(
         targets == stage.targets().iter().copied().collect(),
         "required targets differ from the package profile",
