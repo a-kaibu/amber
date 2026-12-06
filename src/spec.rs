@@ -1717,6 +1717,22 @@ output[5..64] = preserve"#####;
 
     #[test]
     #[test]
+    fn png_idat_migrated_spec_matches_builtin_dags() {
+        let body = include_str!("../examples/png-idat-spec-draft.txt");
+        let spec = parse_spec(body).expect("png idat spec parses");
+        for stream_len in 12..=28usize {
+            for at in 0..17 {
+                let migrated = spec.output(stream_len, at).expect("lowers");
+                let builtin = crate::bits::png_idat_output(stream_len - 12, at);
+                assert_eq!(
+                    migrated, builtin,
+                    "canonical DAG mismatch at stream len {stream_len} output {at}"
+                );
+            }
+        }
+    }
+
+    #[test]
     fn png_idat_crc32_repeat32_transcription_matches_builtin_dags() {
         let body = "
             length 12..=28
