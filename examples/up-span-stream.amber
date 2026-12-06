@@ -1,0 +1,134 @@
+package amber-up-span
+
+contract up.stream.v1 = spec {
+  length 0..=64
+  abi output-input-previous-len
+  
+  output[0] = trunc8(select32(ult32(const32(0), len32), zext32(trunc8(add32(zext32(input(0)), zext32(previous(0))))), zext32(output0(0))))
+  output[1] = trunc8(select32(ult32(const32(1), len32), zext32(trunc8(add32(zext32(input(1)), zext32(previous(1))))), zext32(output0(1))))
+  output[2] = trunc8(select32(ult32(const32(2), len32), zext32(trunc8(add32(zext32(input(2)), zext32(previous(2))))), zext32(output0(2))))
+  output[3] = trunc8(select32(ult32(const32(3), len32), zext32(trunc8(add32(zext32(input(3)), zext32(previous(3))))), zext32(output0(3))))
+  output[4] = trunc8(select32(ult32(const32(4), len32), zext32(trunc8(add32(zext32(input(4)), zext32(previous(4))))), zext32(output0(4))))
+  output[5] = trunc8(select32(ult32(const32(5), len32), zext32(trunc8(add32(zext32(input(5)), zext32(previous(5))))), zext32(output0(5))))
+  output[6] = trunc8(select32(ult32(const32(6), len32), zext32(trunc8(add32(zext32(input(6)), zext32(previous(6))))), zext32(output0(6))))
+  output[7] = trunc8(select32(ult32(const32(7), len32), zext32(trunc8(add32(zext32(input(7)), zext32(previous(7))))), zext32(output0(7))))
+  output[8] = trunc8(select32(ult32(const32(8), len32), zext32(trunc8(add32(zext32(input(8)), zext32(previous(8))))), zext32(output0(8))))
+  output[9] = trunc8(select32(ult32(const32(9), len32), zext32(trunc8(add32(zext32(input(9)), zext32(previous(9))))), zext32(output0(9))))
+  output[10] = trunc8(select32(ult32(const32(10), len32), zext32(trunc8(add32(zext32(input(10)), zext32(previous(10))))), zext32(output0(10))))
+  output[11] = trunc8(select32(ult32(const32(11), len32), zext32(trunc8(add32(zext32(input(11)), zext32(previous(11))))), zext32(output0(11))))
+  output[12] = trunc8(select32(ult32(const32(12), len32), zext32(trunc8(add32(zext32(input(12)), zext32(previous(12))))), zext32(output0(12))))
+  output[13] = trunc8(select32(ult32(const32(13), len32), zext32(trunc8(add32(zext32(input(13)), zext32(previous(13))))), zext32(output0(13))))
+  output[14] = trunc8(select32(ult32(const32(14), len32), zext32(trunc8(add32(zext32(input(14)), zext32(previous(14))))), zext32(output0(14))))
+  output[15] = trunc8(select32(ult32(const32(15), len32), zext32(trunc8(add32(zext32(input(15)), zext32(previous(15))))), zext32(output0(15))))
+  output[16] = trunc8(select32(ult32(const32(16), len32), zext32(trunc8(add32(zext32(input(16)), zext32(previous(16))))), zext32(output0(16))))
+  output[17] = trunc8(select32(ult32(const32(17), len32), zext32(trunc8(add32(zext32(input(17)), zext32(previous(17))))), zext32(output0(17))))
+  output[18] = trunc8(select32(ult32(const32(18), len32), zext32(trunc8(add32(zext32(input(18)), zext32(previous(18))))), zext32(output0(18))))
+  output[19] = trunc8(select32(ult32(const32(19), len32), zext32(trunc8(add32(zext32(input(19)), zext32(previous(19))))), zext32(output0(19))))
+  output[20] = trunc8(select32(ult32(const32(20), len32), zext32(trunc8(add32(zext32(input(20)), zext32(previous(20))))), zext32(output0(20))))
+  output[21] = trunc8(select32(ult32(const32(21), len32), zext32(trunc8(add32(zext32(input(21)), zext32(previous(21))))), zext32(output0(21))))
+  output[22] = trunc8(select32(ult32(const32(22), len32), zext32(trunc8(add32(zext32(input(22)), zext32(previous(22))))), zext32(output0(22))))
+  output[23] = trunc8(select32(ult32(const32(23), len32), zext32(trunc8(add32(zext32(input(23)), zext32(previous(23))))), zext32(output0(23))))
+  output[24] = trunc8(select32(ult32(const32(24), len32), zext32(trunc8(add32(zext32(input(24)), zext32(previous(24))))), zext32(output0(24))))
+  output[25] = trunc8(select32(ult32(const32(25), len32), zext32(trunc8(add32(zext32(input(25)), zext32(previous(25))))), zext32(output0(25))))
+  output[26] = trunc8(select32(ult32(const32(26), len32), zext32(trunc8(add32(zext32(input(26)), zext32(previous(26))))), zext32(output0(26))))
+  output[27] = trunc8(select32(ult32(const32(27), len32), zext32(trunc8(add32(zext32(input(27)), zext32(previous(27))))), zext32(output0(27))))
+  output[28] = trunc8(select32(ult32(const32(28), len32), zext32(trunc8(add32(zext32(input(28)), zext32(previous(28))))), zext32(output0(28))))
+  output[29] = trunc8(select32(ult32(const32(29), len32), zext32(trunc8(add32(zext32(input(29)), zext32(previous(29))))), zext32(output0(29))))
+  output[30] = trunc8(select32(ult32(const32(30), len32), zext32(trunc8(add32(zext32(input(30)), zext32(previous(30))))), zext32(output0(30))))
+  output[31] = trunc8(select32(ult32(const32(31), len32), zext32(trunc8(add32(zext32(input(31)), zext32(previous(31))))), zext32(output0(31))))
+  output[32] = trunc8(select32(ult32(const32(32), len32), zext32(trunc8(add32(zext32(input(32)), zext32(previous(32))))), zext32(output0(32))))
+  output[33] = trunc8(select32(ult32(const32(33), len32), zext32(trunc8(add32(zext32(input(33)), zext32(previous(33))))), zext32(output0(33))))
+  output[34] = trunc8(select32(ult32(const32(34), len32), zext32(trunc8(add32(zext32(input(34)), zext32(previous(34))))), zext32(output0(34))))
+  output[35] = trunc8(select32(ult32(const32(35), len32), zext32(trunc8(add32(zext32(input(35)), zext32(previous(35))))), zext32(output0(35))))
+  output[36] = trunc8(select32(ult32(const32(36), len32), zext32(trunc8(add32(zext32(input(36)), zext32(previous(36))))), zext32(output0(36))))
+  output[37] = trunc8(select32(ult32(const32(37), len32), zext32(trunc8(add32(zext32(input(37)), zext32(previous(37))))), zext32(output0(37))))
+  output[38] = trunc8(select32(ult32(const32(38), len32), zext32(trunc8(add32(zext32(input(38)), zext32(previous(38))))), zext32(output0(38))))
+  output[39] = trunc8(select32(ult32(const32(39), len32), zext32(trunc8(add32(zext32(input(39)), zext32(previous(39))))), zext32(output0(39))))
+  output[40] = trunc8(select32(ult32(const32(40), len32), zext32(trunc8(add32(zext32(input(40)), zext32(previous(40))))), zext32(output0(40))))
+  output[41] = trunc8(select32(ult32(const32(41), len32), zext32(trunc8(add32(zext32(input(41)), zext32(previous(41))))), zext32(output0(41))))
+  output[42] = trunc8(select32(ult32(const32(42), len32), zext32(trunc8(add32(zext32(input(42)), zext32(previous(42))))), zext32(output0(42))))
+  output[43] = trunc8(select32(ult32(const32(43), len32), zext32(trunc8(add32(zext32(input(43)), zext32(previous(43))))), zext32(output0(43))))
+  output[44] = trunc8(select32(ult32(const32(44), len32), zext32(trunc8(add32(zext32(input(44)), zext32(previous(44))))), zext32(output0(44))))
+  output[45] = trunc8(select32(ult32(const32(45), len32), zext32(trunc8(add32(zext32(input(45)), zext32(previous(45))))), zext32(output0(45))))
+  output[46] = trunc8(select32(ult32(const32(46), len32), zext32(trunc8(add32(zext32(input(46)), zext32(previous(46))))), zext32(output0(46))))
+  output[47] = trunc8(select32(ult32(const32(47), len32), zext32(trunc8(add32(zext32(input(47)), zext32(previous(47))))), zext32(output0(47))))
+  output[48] = trunc8(select32(ult32(const32(48), len32), zext32(trunc8(add32(zext32(input(48)), zext32(previous(48))))), zext32(output0(48))))
+  output[49] = trunc8(select32(ult32(const32(49), len32), zext32(trunc8(add32(zext32(input(49)), zext32(previous(49))))), zext32(output0(49))))
+  output[50] = trunc8(select32(ult32(const32(50), len32), zext32(trunc8(add32(zext32(input(50)), zext32(previous(50))))), zext32(output0(50))))
+  output[51] = trunc8(select32(ult32(const32(51), len32), zext32(trunc8(add32(zext32(input(51)), zext32(previous(51))))), zext32(output0(51))))
+  output[52] = trunc8(select32(ult32(const32(52), len32), zext32(trunc8(add32(zext32(input(52)), zext32(previous(52))))), zext32(output0(52))))
+  output[53] = trunc8(select32(ult32(const32(53), len32), zext32(trunc8(add32(zext32(input(53)), zext32(previous(53))))), zext32(output0(53))))
+  output[54] = trunc8(select32(ult32(const32(54), len32), zext32(trunc8(add32(zext32(input(54)), zext32(previous(54))))), zext32(output0(54))))
+  output[55] = trunc8(select32(ult32(const32(55), len32), zext32(trunc8(add32(zext32(input(55)), zext32(previous(55))))), zext32(output0(55))))
+  output[56] = trunc8(select32(ult32(const32(56), len32), zext32(trunc8(add32(zext32(input(56)), zext32(previous(56))))), zext32(output0(56))))
+  output[57] = trunc8(select32(ult32(const32(57), len32), zext32(trunc8(add32(zext32(input(57)), zext32(previous(57))))), zext32(output0(57))))
+  output[58] = trunc8(select32(ult32(const32(58), len32), zext32(trunc8(add32(zext32(input(58)), zext32(previous(58))))), zext32(output0(58))))
+  output[59] = trunc8(select32(ult32(const32(59), len32), zext32(trunc8(add32(zext32(input(59)), zext32(previous(59))))), zext32(output0(59))))
+  output[60] = trunc8(select32(ult32(const32(60), len32), zext32(trunc8(add32(zext32(input(60)), zext32(previous(60))))), zext32(output0(60))))
+  output[61] = trunc8(select32(ult32(const32(61), len32), zext32(trunc8(add32(zext32(input(61)), zext32(previous(61))))), zext32(output0(61))))
+  output[62] = trunc8(select32(ult32(const32(62), len32), zext32(trunc8(add32(zext32(input(62)), zext32(previous(62))))), zext32(output0(62))))
+  output[63] = trunc8(select32(ult32(const32(63), len32), zext32(trunc8(add32(zext32(input(63)), zext32(previous(63))))), zext32(output0(63))))
+}
+
+require_target x86-64-linux
+require_target wasm32-core
+
+implementation x86-64-linux up_span_stream implements up.stream.v1 {
+  test rcx, rcx
+  jz done
+again:
+  movzx eax, byte [rsi]
+  movzx r8d, byte [rdx]
+  add eax, r8d
+  mov byte [rdi], al
+  inc rsi
+  inc rdx
+  inc rdi
+  dec rcx
+  jnz again
+done:
+  ret
+}
+
+implementation wasm32-core up_span_stream implements up.stream.v1 {
+  local.get 3
+  i32.eqz
+  if
+    return
+  end
+  local.get 0
+  local.set 4
+  local.get 1
+  local.set 5
+  local.get 2
+  local.set 6
+  local.get 3
+  local.set 7
+  loop
+    local.get 4
+    local.get 5
+    i32.load8_u 0
+    local.get 6
+    i32.load8_u 0
+    i32.add
+    i32.store8 0
+    local.get 4
+    i32.const 1
+    i32.add
+    local.set 4
+    local.get 5
+    i32.const 1
+    i32.add
+    local.set 5
+    local.get 6
+    i32.const 1
+    i32.add
+    local.set 6
+    local.get 7
+    i32.const 1
+    i32.sub
+    local.tee 7
+    br_if 0
+  end
+  end
+}

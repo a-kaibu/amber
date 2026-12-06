@@ -1,0 +1,64 @@
+{
+  "schema": "amber-machine-contract-set-v1",
+  "package": "amber-up-span",
+  "targets": {
+    "x86-64-linux": {
+      "machine": "amd64-custom-v1",
+      "abi": "sysv-amd64-linux-entry-v1",
+      "loader": "elf64-fixed-rx-v1"
+    },
+    "wasm32-core": {
+      "machine": "wasm-core-custom-v1",
+      "abi": "wasm32-custom-signatures-v1",
+      "loader": "wasm-module-custom-v1"
+    }
+  },
+  "stage": "amber-up-span",
+  "test_corpus": "7ac89103f73fd62b943969737e85ddbe9dd3bf34561b692047c2c624f6b498da",
+  "custom_entries": {
+    "up_span_stream": {
+      "contract": "up.stream.v1",
+      "spec": "length 0..=64\nabi output-input-previous-len\n\noutput[0] = trunc8(select32(ult32(const32(0), len32), zext32(trunc8(add32(zext32(input(0)), zext32(previous(0))))), zext32(output0(0))))\noutput[1] = trunc8(select32(ult32(const32(1), len32), zext32(trunc8(add32(zext32(input(1)), zext32(previous(1))))), zext32(output0(1))))\noutput[2] = trunc8(select32(ult32(const32(2), len32), zext32(trunc8(add32(zext32(input(2)), zext32(previous(2))))), zext32(output0(2))))\noutput[3] = trunc8(select32(ult32(const32(3), len32), zext32(trunc8(add32(zext32(input(3)), zext32(previous(3))))), zext32(output0(3))))\noutput[4] = trunc8(select32(ult32(const32(4), len32), zext32(trunc8(add32(zext32(input(4)), zext32(previous(4))))), zext32(output0(4))))\noutput[5] = trunc8(select32(ult32(const32(5), len32), zext32(trunc8(add32(zext32(input(5)), zext32(previous(5))))), zext32(output0(5))))\noutput[6] = trunc8(select32(ult32(const32(6), len32), zext32(trunc8(add32(zext32(input(6)), zext32(previous(6))))), zext32(output0(6))))\noutput[7] = trunc8(select32(ult32(const32(7), len32), zext32(trunc8(add32(zext32(input(7)), zext32(previous(7))))), zext32(output0(7))))\noutput[8] = trunc8(select32(ult32(const32(8), len32), zext32(trunc8(add32(zext32(input(8)), zext32(previous(8))))), zext32(output0(8))))\noutput[9] = trunc8(select32(ult32(const32(9), len32), zext32(trunc8(add32(zext32(input(9)), zext32(previous(9))))), zext32(output0(9))))\noutput[10] = trunc8(select32(ult32(const32(10), len32), zext32(trunc8(add32(zext32(input(10)), zext32(previous(10))))), zext32(output0(10))))\noutput[11] = trunc8(select32(ult32(const32(11), len32), zext32(trunc8(add32(zext32(input(11)), zext32(previous(11))))), zext32(output0(11))))\noutput[12] = trunc8(select32(ult32(const32(12), len32), zext32(trunc8(add32(zext32(input(12)), zext32(previous(12))))), zext32(output0(12))))\noutput[13] = trunc8(select32(ult32(const32(13), len32), zext32(trunc8(add32(zext32(input(13)), zext32(previous(13))))), zext32(output0(13))))\noutput[14] = trunc8(select32(ult32(const32(14), len32), zext32(trunc8(add32(zext32(input(14)), zext32(previous(14))))), zext32(output0(14))))\noutput[15] = trunc8(select32(ult32(const32(15), len32), zext32(trunc8(add32(zext32(input(15)), zext32(previous(15))))), zext32(output0(15))))\noutput[16] = trunc8(select32(ult32(const32(16), len32), zext32(trunc8(add32(zext32(input(16)), zext32(previous(16))))), zext32(output0(16))))\noutput[17] = trunc8(select32(ult32(const32(17), len32), zext32(trunc8(add32(zext32(input(17)), zext32(previous(17))))), zext32(output0(17))))\noutput[18] = trunc8(select32(ult32(const32(18), len32), zext32(trunc8(add32(zext32(input(18)), zext32(previous(18))))), zext32(output0(18))))\noutput[19] = trunc8(select32(ult32(const32(19), len32), zext32(trunc8(add32(zext32(input(19)), zext32(previous(19))))), zext32(output0(19))))\noutput[20] = trunc8(select32(ult32(const32(20), len32), zext32(trunc8(add32(zext32(input(20)), zext32(previous(20))))), zext32(output0(20))))\noutput[21] = trunc8(select32(ult32(const32(21), len32), zext32(trunc8(add32(zext32(input(21)), zext32(previous(21))))), zext32(output0(21))))\noutput[22] = trunc8(select32(ult32(const32(22), len32), zext32(trunc8(add32(zext32(input(22)), zext32(previous(22))))), zext32(output0(22))))\noutput[23] = trunc8(select32(ult32(const32(23), len32), zext32(trunc8(add32(zext32(input(23)), zext32(previous(23))))), zext32(output0(23))))\noutput[24] = trunc8(select32(ult32(const32(24), len32), zext32(trunc8(add32(zext32(input(24)), zext32(previous(24))))), zext32(output0(24))))\noutput[25] = trunc8(select32(ult32(const32(25), len32), zext32(trunc8(add32(zext32(input(25)), zext32(previous(25))))), zext32(output0(25))))\noutput[26] = trunc8(select32(ult32(const32(26), len32), zext32(trunc8(add32(zext32(input(26)), zext32(previous(26))))), zext32(output0(26))))\noutput[27] = trunc8(select32(ult32(const32(27), len32), zext32(trunc8(add32(zext32(input(27)), zext32(previous(27))))), zext32(output0(27))))\noutput[28] = trunc8(select32(ult32(const32(28), len32), zext32(trunc8(add32(zext32(input(28)), zext32(previous(28))))), zext32(output0(28))))\noutput[29] = trunc8(select32(ult32(const32(29), len32), zext32(trunc8(add32(zext32(input(29)), zext32(previous(29))))), zext32(output0(29))))\noutput[30] = trunc8(select32(ult32(const32(30), len32), zext32(trunc8(add32(zext32(input(30)), zext32(previous(30))))), zext32(output0(30))))\noutput[31] = trunc8(select32(ult32(const32(31), len32), zext32(trunc8(add32(zext32(input(31)), zext32(previous(31))))), zext32(output0(31))))\noutput[32] = trunc8(select32(ult32(const32(32), len32), zext32(trunc8(add32(zext32(input(32)), zext32(previous(32))))), zext32(output0(32))))\noutput[33] = trunc8(select32(ult32(const32(33), len32), zext32(trunc8(add32(zext32(input(33)), zext32(previous(33))))), zext32(output0(33))))\noutput[34] = trunc8(select32(ult32(const32(34), len32), zext32(trunc8(add32(zext32(input(34)), zext32(previous(34))))), zext32(output0(34))))\noutput[35] = trunc8(select32(ult32(const32(35), len32), zext32(trunc8(add32(zext32(input(35)), zext32(previous(35))))), zext32(output0(35))))\noutput[36] = trunc8(select32(ult32(const32(36), len32), zext32(trunc8(add32(zext32(input(36)), zext32(previous(36))))), zext32(output0(36))))\noutput[37] = trunc8(select32(ult32(const32(37), len32), zext32(trunc8(add32(zext32(input(37)), zext32(previous(37))))), zext32(output0(37))))\noutput[38] = trunc8(select32(ult32(const32(38), len32), zext32(trunc8(add32(zext32(input(38)), zext32(previous(38))))), zext32(output0(38))))\noutput[39] = trunc8(select32(ult32(const32(39), len32), zext32(trunc8(add32(zext32(input(39)), zext32(previous(39))))), zext32(output0(39))))\noutput[40] = trunc8(select32(ult32(const32(40), len32), zext32(trunc8(add32(zext32(input(40)), zext32(previous(40))))), zext32(output0(40))))\noutput[41] = trunc8(select32(ult32(const32(41), len32), zext32(trunc8(add32(zext32(input(41)), zext32(previous(41))))), zext32(output0(41))))\noutput[42] = trunc8(select32(ult32(const32(42), len32), zext32(trunc8(add32(zext32(input(42)), zext32(previous(42))))), zext32(output0(42))))\noutput[43] = trunc8(select32(ult32(const32(43), len32), zext32(trunc8(add32(zext32(input(43)), zext32(previous(43))))), zext32(output0(43))))\noutput[44] = trunc8(select32(ult32(const32(44), len32), zext32(trunc8(add32(zext32(input(44)), zext32(previous(44))))), zext32(output0(44))))\noutput[45] = trunc8(select32(ult32(const32(45), len32), zext32(trunc8(add32(zext32(input(45)), zext32(previous(45))))), zext32(output0(45))))\noutput[46] = trunc8(select32(ult32(const32(46), len32), zext32(trunc8(add32(zext32(input(46)), zext32(previous(46))))), zext32(output0(46))))\noutput[47] = trunc8(select32(ult32(const32(47), len32), zext32(trunc8(add32(zext32(input(47)), zext32(previous(47))))), zext32(output0(47))))\noutput[48] = trunc8(select32(ult32(const32(48), len32), zext32(trunc8(add32(zext32(input(48)), zext32(previous(48))))), zext32(output0(48))))\noutput[49] = trunc8(select32(ult32(const32(49), len32), zext32(trunc8(add32(zext32(input(49)), zext32(previous(49))))), zext32(output0(49))))\noutput[50] = trunc8(select32(ult32(const32(50), len32), zext32(trunc8(add32(zext32(input(50)), zext32(previous(50))))), zext32(output0(50))))\noutput[51] = trunc8(select32(ult32(const32(51), len32), zext32(trunc8(add32(zext32(input(51)), zext32(previous(51))))), zext32(output0(51))))\noutput[52] = trunc8(select32(ult32(const32(52), len32), zext32(trunc8(add32(zext32(input(52)), zext32(previous(52))))), zext32(output0(52))))\noutput[53] = trunc8(select32(ult32(const32(53), len32), zext32(trunc8(add32(zext32(input(53)), zext32(previous(53))))), zext32(output0(53))))\noutput[54] = trunc8(select32(ult32(const32(54), len32), zext32(trunc8(add32(zext32(input(54)), zext32(previous(54))))), zext32(output0(54))))\noutput[55] = trunc8(select32(ult32(const32(55), len32), zext32(trunc8(add32(zext32(input(55)), zext32(previous(55))))), zext32(output0(55))))\noutput[56] = trunc8(select32(ult32(const32(56), len32), zext32(trunc8(add32(zext32(input(56)), zext32(previous(56))))), zext32(output0(56))))\noutput[57] = trunc8(select32(ult32(const32(57), len32), zext32(trunc8(add32(zext32(input(57)), zext32(previous(57))))), zext32(output0(57))))\noutput[58] = trunc8(select32(ult32(const32(58), len32), zext32(trunc8(add32(zext32(input(58)), zext32(previous(58))))), zext32(output0(58))))\noutput[59] = trunc8(select32(ult32(const32(59), len32), zext32(trunc8(add32(zext32(input(59)), zext32(previous(59))))), zext32(output0(59))))\noutput[60] = trunc8(select32(ult32(const32(60), len32), zext32(trunc8(add32(zext32(input(60)), zext32(previous(60))))), zext32(output0(60))))\noutput[61] = trunc8(select32(ult32(const32(61), len32), zext32(trunc8(add32(zext32(input(61)), zext32(previous(61))))), zext32(output0(61))))\noutput[62] = trunc8(select32(ult32(const32(62), len32), zext32(trunc8(add32(zext32(input(62)), zext32(previous(62))))), zext32(output0(62))))\noutput[63] = trunc8(select32(ult32(const32(63), len32), zext32(trunc8(add32(zext32(input(63)), zext32(previous(63))))), zext32(output0(63))))",
+      "native_forms": [
+        "add eax, r8d",
+        "dec rcx",
+        "inc rdi",
+        "inc rdx",
+        "inc rsi",
+        "jnz again",
+        "jz done",
+        "mov byte [rdi], al",
+        "movzx eax, byte [rsi]",
+        "movzx r8d, byte [rdx]",
+        "ret",
+        "test rcx, rcx"
+      ],
+      "wasm_forms": [
+        "br_if 0",
+        "end",
+        "i32.add",
+        "i32.const 1",
+        "i32.eqz",
+        "i32.load8_u 0",
+        "i32.store8 0",
+        "i32.sub",
+        "if",
+        "local.get 0",
+        "local.get 1",
+        "local.get 2",
+        "local.get 3",
+        "local.get 4",
+        "local.get 5",
+        "local.get 6",
+        "local.get 7",
+        "local.set 4",
+        "local.set 5",
+        "local.set 6",
+        "local.set 7",
+        "local.tee 7",
+        "loop",
+        "return"
+      ]
+    }
+  }
+}

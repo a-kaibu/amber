@@ -1,0 +1,43 @@
+{
+  "schema": "amber-machine-corpus-v1",
+  "case_count": 6,
+  "seed": 1,
+  "custom": {
+    "up_span_stream": {
+      "cases": [
+        {
+          "len": 0,
+          "source": "63",
+          "previous": "b7ef186d7193f86ca8e0248262522de3bb62f1a67aced86a20dcef9b6c38a888cac275d827cfd603ed6e30b00bbdb804864e11dd5c8e214dcfb9f355ff9f5c03"
+        },
+        {
+          "len": 1,
+          "source": "4b",
+          "previous": "b7565dc495db165ec1e274412b1b5ee2714afbd2f5237e2faac163dadccb4455ba6a247996dd41e188a1f0e46ac87d6853bd18cb3df2589d25c482d4586da1e5"
+        },
+        {
+          "len": 3,
+          "source": "e96e27",
+          "previous": "3ec3ecad3cfa2a43710c16733641965dd1d4747f2cbc676ff380906eeb629715f64a43d78133f6b2312e9cf83f30c4950af4c9c3e386215ae316a697057a7970"
+        },
+        {
+          "len": 8,
+          "source": "0a6574c8a9034008",
+          "previous": "55354b3c27a8bc1f6783c8a55799d114eee47c845c1433133f5381d4af24b3663014ecf443704c5b5d14c1104aec526ce22b1f4e2405427c3f25f1d5f460dc9e"
+        },
+        {
+          "len": 16,
+          "source": "b237019fab9553b2544b33cab356dcc5",
+          "previous": "ebfe745d9f801fa73bb75fc8fbc1933fd6b794864138f6c8b60761681d5fa3d9e755102627b69d897bbad39a2a3937fb55dfae2c7d16926f783dba5f6c8a8e3c"
+        },
+        {
+          "len": 64,
+          "source": "f508f31d842060fcbadfe69072ef8ef7465c8cbafbb32693b2a95b47dd2b132fa4335dbfe29e80fee4d97a4e48fb684f7d60a46d43a18943b6e7c46dd77abcc7",
+          "previous": "c5475211b12130f5fd70066e30d63abe73966c400b229d8e34a9ec01db67379a8b159400f96d925511a60250aca63e1188113c61bfd419b0a366ec78a1b6c703"
+        }
+      ],
+      "random_cases": 0,
+      "random_len_max": 64
+    }
+  }
+}
