@@ -12,6 +12,7 @@ contract byte_sum.bytes.v1 = spec {
 }
 
 require_target x86-64-linux
+require_target wasm32-core
 
 implementation x86-64-linux byte_sum implements byte_sum.bytes.v1 {
   xor eax, eax @ 31c0
@@ -32,4 +33,45 @@ store:
   shr eax, 8 @ c1e808
   mov byte [rdi+3], al @ 884703
   ret @ c3
+}
+
+implementation wasm32-core byte_sum implements byte_sum.bytes.v1 {
+  local.get 2
+  if
+    loop
+      local.get 3
+      local.get 1
+      i32.load8_u 0
+      i32.add
+      local.set 3
+      local.get 1
+      i32.const 1
+      i32.add
+      local.set 1
+      local.get 2
+      i32.const 1
+      i32.sub
+      local.tee 2
+      br_if 0
+    end
+  end
+  local.get 0
+  local.get 3
+  i32.store8 0
+  local.get 0
+  local.get 3
+  i32.const 8
+  i32.shr_u
+  i32.store8 1
+  local.get 0
+  local.get 3
+  i32.const 16
+  i32.shr_u
+  i32.store8 2
+  local.get 0
+  local.get 3
+  i32.const 24
+  i32.shr_u
+  i32.store8 3
+  end
 }

@@ -311,6 +311,18 @@ impl<'a> Reader<'a> {
     }
 }
 
+/// A custom entry declares its instruction forms in its approved
+/// implementation; the forms carry no immediates for these bare mnemonics,
+/// so the text matches the declaration exactly.
+fn custom_form(role: Role, form: &str) -> bool {
+    match role {
+        Role::Custom(name) => crate::registry::entry(name)
+            .map(|entry| entry.wasm_forms.iter().any(|declared| declared == form))
+            .unwrap_or(false),
+        _ => false,
+    }
+}
+
 fn encode_line(
     line: &Line,
     roles: &[Role],
@@ -385,31 +397,34 @@ fn encode_line(
         "i32.add" => &[0x6a],
         "i32.sub" => &[0x6b],
         "i32.eqz" => &[0x45],
-        "i32.and" if role.is_crc32() || (role.is_png_idat() || role.is_png_zlib_family()) => {
+        "i32.and" if role.is_crc32() || (role.is_png_idat() || role.is_png_zlib_family()) || custom_form(role, "i32.and") => {
             &[0x71]
         }
-        "i32.xor" if role.is_crc32() || (role.is_png_idat() || role.is_png_zlib_family()) => {
+        "i32.xor" if role.is_crc32() || (role.is_png_idat() || role.is_png_zlib_family()) || custom_form(role, "i32.xor") => {
             &[0x73]
         }
         "i32.shr_u"
             if role.is_crc32()
                 || role.is_png_average()
                 || role.is_zlib_stored()
-                || (role.is_png_idat() || role.is_png_zlib_family()) =>
+                || (role.is_png_idat() || role.is_png_zlib_family())
+                || custom_form(role, "i32.shr_u") =>
         {
             &[0x76]
         }
         "i32.le_u"
             if role.is_png_paeth()
                 || role.is_zlib_stored()
-                || (role.is_png_idat() || role.is_png_zlib_family()) =>
+                || (role.is_png_idat() || role.is_png_zlib_family())
+                || custom_form(role, "i32.le_u") =>
         {
             &[0x4d]
         }
         "select"
             if role.is_png_paeth()
                 || role.is_zlib_stored()
-                || (role.is_png_idat() || role.is_png_zlib_family()) =>
+                || (role.is_png_idat() || role.is_png_zlib_family())
+                || custom_form(role, "select") =>
         {
             &[0x1b]
         }
@@ -482,8 +497,15 @@ pub fn link(package: &Package) -> Answer<(Vec<u8>, BuildTiming)> {
     let imported_functions = shape.imported_functions();
     let mut functions = Vec::with_capacity(roles.len());
     for &role in &roles {
-        let mut body = local_declarations(role).to_vec();
-        for line in &package.entries[&(Target::Wasm, role)] {
+        let lines = &package.entries[&(Target::Wasm, role)];
+        let mut body = match role {
+            Role::Custom(_) => {
+                let (parameters, _) = signature(role);
+                infer_custom_locals(lines, parameters.len())?
+            }
+            _ => local_declarations(role).to_vec(),
+        };
+        for line in lines {
             body.extend(encode_line(line, &roles, role, imported_functions)?);
             require(body.len() <= 4096, "Wasm entry exceeds 4096 bytes")?;
         }
@@ -602,6 +624,45 @@ const STREAM_NUMBERS: &[StreamNumber] = &[
         output: I64,
     },
 ];
+
+/// Local declarations for a custom entry, inferred from its implementation:
+/// every local index the body references must exist, indices below the
+/// parameter count are the parameters themselves, and custom entries use
+/// only i32 locals.  The encoding is deterministic given the instruction
+/// stream, so the decoder can validate the artifact's self-declared locals
+/// against exactly the same rule.
+fn infer_custom_locals(lines: &[Line], parameters: usize) -> Answer<Vec<u8>> {
+    let mut highest = None;
+    for line in lines {
+        let text = line.text.as_str();
+        for prefix in ["local.get ", "local.set ", "local.tee "] {
+            if let Some(value) = text.strip_prefix(prefix) {
+                let index: usize = value
+                    .trim()
+                    .parse()
+                    .map_err(|_| format!("invalid local index in {text}"))?;
+                highest = Some(highest.map_or(index, |seen: usize| seen.max(index)));
+            }
+        }
+    }
+    let needed = match highest {
+        Some(index) if index >= parameters => index + 1 - parameters,
+        Some(index) => {
+            return Err(format!(
+                "local index {index} overlaps the {parameters} parameters;                  custom entry locals start at the parameter count"
+            )
+            .into())
+        }
+        None => 0,
+    };
+    require(needed <= 16, "custom entries are limited to 16 locals")?;
+    // Run-length encoding: one group of `needed` i32 locals, or no groups.
+    Ok(if needed == 0 {
+        vec![0]
+    } else {
+        vec![1, needed as u8, 0x7f]
+    })
+}
 
 fn local_declarations(role: Role) -> &'static [u8] {
     match role {
@@ -831,14 +892,41 @@ fn body(
     roles: &[Role],
     imported_functions: usize,
 ) -> Answer<Code> {
-    let declared = local_declarations(role);
-    require(
-        reader.data.len() <= 4096 && reader.take(declared.len())? == declared,
-        "unsupported Wasm locals or body size",
-    )?;
+    require(reader.data.len() <= 4096, "unsupported Wasm body size")?;
+    let declared: Vec<u8> = match role {
+        Role::Custom(_) => {
+            // Custom entries declare their own locals in the artifact: parse
+            // the groups generically (bounded count, i32 and i64 only) and
+            // let the validation stack check every use against them.  The
+            // encoder infers the same declarations deterministically, so an
+            // artifact whose body disagrees with its header fails typing.
+            let start = reader.pos;
+            let groups = reader.number()?;
+            require(groups <= 16, "unsupported Wasm local group count")?;
+            let mut total = 0u32;
+            for _ in 0..groups {
+                let count = reader.number()?;
+                let ty = reader.byte()?;
+                require(ty == 0x7f || ty == 0x7e, "unsupported Wasm local type")?;
+                total = total
+                    .checked_add(count)
+                    .ok_or("unsupported Wasm local count")?;
+            }
+            require(total <= 16, "custom entries are limited to 16 locals")?;
+            reader.data[start..reader.pos].to_vec()
+        }
+        _ => {
+            let declared = local_declarations(role);
+            require(
+                reader.take(declared.len())? == declared,
+                "unsupported Wasm locals",
+            )?;
+            declared.to_vec()
+        }
+    };
     let (parameters, result) = signature(role);
     let mut locals = parameters.to_vec();
-    locals.extend(declared_locals(declared)?);
+    locals.extend(declared_locals(&declared)?);
     let mut validation = ValidationStack::new();
     let mut code: Code = Vec::new();
     while !reader.done() {
@@ -895,7 +983,7 @@ fn body(
                 validation.push(Type::I32);
                 Op::I32Eqz
             }
-            0x71 | 0x73 if role.is_crc32() || (role.is_png_idat() || role.is_png_zlib_family()) => {
+            0x71 | 0x73 if role.is_crc32() || (role.is_png_idat() || role.is_png_zlib_family()) || custom_form(role, if opcode == 0x71 { "i32.and" } else { "i32.xor" }) => {
                 validation.pop(Type::I32, offset)?;
                 validation.pop(Type::I32, offset)?;
                 validation.push(Type::I32);
@@ -908,7 +996,8 @@ fn body(
             0x76 if role.is_crc32()
                 || role.is_png_average()
                 || role.is_zlib_stored()
-                || (role.is_png_idat() || role.is_png_zlib_family()) =>
+                || (role.is_png_idat() || role.is_png_zlib_family())
+                || custom_form(role, "i32.shr_u") =>
             {
                 validation.pop(Type::I32, offset)?;
                 validation.pop(Type::I32, offset)?;
@@ -917,7 +1006,8 @@ fn body(
             }
             0x4d if role.is_png_paeth()
                 || role.is_zlib_stored()
-                || (role.is_png_idat() || role.is_png_zlib_family()) =>
+                || (role.is_png_idat() || role.is_png_zlib_family())
+                || custom_form(role, "i32.le_u") =>
             {
                 validation.pop(Type::I32, offset)?;
                 validation.pop(Type::I32, offset)?;
@@ -926,7 +1016,8 @@ fn body(
             }
             0x1b if role.is_png_paeth()
                 || role.is_zlib_stored()
-                || (role.is_png_idat() || role.is_png_zlib_family()) =>
+                || (role.is_png_idat() || role.is_png_zlib_family())
+                || custom_form(role, "select") =>
             {
                 validation.pop(Type::I32, offset)?;
                 validation.pop(Type::I32, offset)?;

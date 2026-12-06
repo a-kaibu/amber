@@ -2367,6 +2367,24 @@ fn wasm_run(
     if root.is_zlib_stored() || (root.is_png_idat() || root.is_png_zlib_family()) {
         locals.resize(15, Value::number(0));
     }
+    if matches!(root, Role::Custom(_)) {
+        // Custom entries declare their own locals, zero initialized like every
+        // WebAssembly local.  The decoder has already validated every index
+        // against the artifact's declarations, so covering the largest index
+        // the code references reproduces the declared frame exactly.
+        let highest = code
+            .iter()
+            .filter_map(|insn| match insn.op {
+                Get(i) | Set(i) | Tee(i) => Some(i),
+                _ => None,
+            })
+            .max();
+        if let Some(index) = highest {
+            if index + 1 > locals.len() {
+                locals.resize(index + 1, Value::number(0));
+            }
+        }
+    }
     for _ in 0..fuel {
         let insn = &code[pc];
         let at = insn.offset;
@@ -2428,6 +2446,7 @@ fn wasm_run(
             I32And | I32Xor | I32ShrU => {
                 if (root.is_png_average()
                     || root.is_zlib_stored()
+                    || matches!(root, Role::Custom(_))
                     || (root.is_png_idat() || root.is_png_zlib_family()))
                     && matches!(insn.op, I32ShrU)
                 {
@@ -2436,7 +2455,11 @@ fn wasm_run(
                     let value = lhs.bitvector_shift_right(&rhs).map_err(unsupported)?;
                     stack.push(value);
                 } else {
-                    if !(root.is_crc32() || root.is_png_idat() || root.is_png_zlib_family()) {
+                    if !(root.is_crc32()
+                        || root.is_png_idat()
+                        || root.is_png_zlib_family()
+                        || matches!(root, Role::Custom(_)))
+                    {
                         return Err(unsupported(
                             "bitwise i32 operation outside crc32/png-idat spans",
                         ));
