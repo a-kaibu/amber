@@ -836,6 +836,73 @@ impl Bv {
         self.nodes.len()
     }
 
+    /// Evaluate every node under concrete input banks, returning the width-
+    /// aware value of each node in topological order.  Counterexample search
+    /// uses the per-node values to solve input-equality constraints.
+    pub fn eval_all(&self, input: &[u8], previous: &[u8], output: &[u8]) -> Option<Vec<u32>> {
+        let mut values: Vec<u32> = Vec::with_capacity(self.nodes.len());
+        for node in self.nodes.iter().copied() {
+            let value = match node {
+                BvNode::Const8(value) => u32::from(value),
+                BvNode::Const32(value) => value,
+                BvNode::Atom8(atom) => {
+                    let bank = match atom.region {
+                        Region::Input => input,
+                        Region::Previous => previous,
+                        Region::Output => output,
+                    };
+                    u32::from(*bank.get(atom.index)?)
+                }
+                BvNode::Zext32(inner) => values[inner] & 0xff,
+                BvNode::Add32(left, right) => values[left].wrapping_add(values[right]),
+                BvNode::Shr32One(inner) => values[inner] >> 1,
+                BvNode::Trunc8(inner) => values[inner] & 0xff,
+                BvNode::Sub32(left, right) => values[left].wrapping_sub(values[right]),
+                BvNode::Ult32(left, right) => u32::from(values[left] < values[right]),
+                BvNode::Ule32(left, right) => u32::from(values[left] <= values[right]),
+                BvNode::Select32(cond, then, otherwise) => {
+                    if values[cond] != 0 { values[then] } else { values[otherwise] }
+                }
+                BvNode::Xor32(left, right) => values[left] ^ values[right],
+                BvNode::And32(left, right) => values[left] & values[right],
+            };
+            values.push(value);
+        }
+        Some(values)
+    }
+
+    /// Input positions unsigned-compared against a companion expression, as
+    /// (input byte index, companion node) pairs.  Equality validations compare
+    /// input bytes against envelope constants or computed checksum lanes;
+    /// counterexample search solves these constraints iteratively.
+    pub fn input_comparisons(&self) -> Vec<(usize, usize)> {
+        let mut out = Vec::new();
+        let zext_input = |node: usize| -> Option<usize> {
+            if let BvNode::Zext32(inner) = self.nodes[node] {
+                if let BvNode::Atom8(atom) = self.nodes[inner] {
+                    if atom.region == Region::Input {
+                        return Some(atom.index);
+                    }
+                }
+            }
+            None
+        };
+        for (at, node) in self.nodes.iter().copied().enumerate() {
+            let (left, right) = match node {
+                BvNode::Ult32(left, right) | BvNode::Ule32(left, right) => (left, right),
+                _ => continue,
+            };
+            if let Some(index) = zext_input(left) {
+                out.push((index, right));
+            }
+            if let Some(index) = zext_input(right) {
+                out.push((index, left));
+            }
+            let _ = at;
+        }
+        out
+    }
+
     /// Every constant in the DAG small enough to appear in a byte lane,
     /// deduplicated.  Counterexample search uses these as trial bytes so
     /// constant-corrupting mutations can be witnessed with the exact values

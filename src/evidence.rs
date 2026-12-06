@@ -2601,6 +2601,36 @@ fn bv_counterexample(role: Role, actual: &Bv, expected: &Bv, len: usize) -> Answ
     // Bounded deterministic pseudorandom search catches carry-dependent
     // differences that one-hot byte tests can miss. It is deliberately small
     // and incomplete; failure is a generator error/fail-closed outcome.
+    // Validation-style proofs compare input bytes against envelope constants
+    // or computed checksum lanes: a distinguishing stream must satisfy most of
+    // those equalities at once, which random or single-byte trials essentially
+    // never construct.  Solve the comparison constraints iteratively instead:
+    // assign every compared input byte its companion expression's current
+    // value, re-evaluate, and repeat - a few rounds converge onto streams the
+    // specification accepts, which is exactly where constant-corrupting
+    // mutants diverge.
+    let mut guided = zero();
+    for _ in 0..8 {
+        let mut changed = false;
+        if let Some(values) = expected.eval_all(&guided[0], &guided[1], &guided[2]) {
+            for (index, companion) in expected.input_comparisons() {
+                if index < guided[0].len() {
+                    let byte = values[companion] as u8;
+                    if guided[0][index] != byte {
+                        guided[0][index] = byte;
+                        changed = true;
+                    }
+                }
+            }
+        }
+        if bv_differs(actual, expected, &guided) {
+            let [source, previous, prior_output] = guided;
+            return bv_input(role, len, source, previous, prior_output);
+        }
+        if !changed {
+            break;
+        }
+    }
     let atoms: Vec<_> = atoms.iter().copied().collect();
     let mut state = 0x9e37_79b9_7f4a_7c15u64;
     for _ in 0..64 {

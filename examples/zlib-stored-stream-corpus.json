@@ -1,0 +1,53 @@
+{
+ "schema": "amber-machine-corpus-v1",
+ "case_count": 10,
+ "seed": 1,
+ "custom": {
+  "zlib_stored_stream": {
+   "cases": [
+    {
+     "len": 11,
+     "source": "7801010000ffff00000001"
+    },
+    {
+     "len": 11,
+     "source": "7801fe0000ffff00000001"
+    },
+    {
+     "len": 12,
+     "source": "7801010100feff4100420042"
+    },
+    {
+     "len": 12,
+     "source": "7801fe0100feff4100420042"
+    },
+    {
+     "len": 14,
+     "source": "7801010300fcff414243018d00c7"
+    },
+    {
+     "len": 14,
+     "source": "7801fe0300fcff414243018d00c7"
+    },
+    {
+     "len": 19,
+     "source": "7801010800f7ff010203040506070800800025"
+    },
+    {
+     "len": 19,
+     "source": "7801fe0800f7ff010203040506070800800025"
+    },
+    {
+     "len": 27,
+     "source": "7801011000efff000102030405060708090a0b0c0d0e0f02b80079"
+    },
+    {
+     "len": 27,
+     "source": "7801fe1000efff000102030405060708090a0b0c0d0e0f02b80079"
+    }
+   ],
+   "random_cases": 0,
+   "random_len_max": 27
+  }
+ }
+}
