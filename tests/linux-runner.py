@@ -19,8 +19,16 @@ with elf.open("rb") as file:
     size = os.fstat(file.fileno()).st_size
     address = libc.mmap(None, size, mmap.PROT_READ | mmap.PROT_EXEC, mmap.MAP_PRIVATE, file.fileno(), 0)
 assert address != C.c_void_p(-1).value
-add = C.CFUNCTYPE(C.c_uint64, C.c_uint64, C.c_uint64)(address + layout["add"][0])
-copy = C.CFUNCTYPE(None, C.c_void_p, C.c_void_p, C.c_uint64)(address + layout["copy"][0])
+add = (
+    C.CFUNCTYPE(C.c_uint64, C.c_uint64, C.c_uint64)(address + layout["add"][0])
+    if "add" in layout
+    else None
+)
+copy = (
+    C.CFUNCTYPE(None, C.c_void_p, C.c_void_p, C.c_uint64)(address + layout["copy"][0])
+    if "copy" in layout
+    else None
+)
 sub = (
     C.CFUNCTYPE(None, C.c_void_p, C.c_void_p, C.c_uint64)(address + layout["sub_span"][0])
     if "sub_span" in layout
@@ -260,12 +268,14 @@ def run_buffer(case):
     is_paeth4 = case["input"] == "paeth4"
     is_png2 = case["input"] == "png2"
     is_sub = case["input"] == "sub" or is_sub4
+    is_custom = case["input"] == "custom"
     source = case["filtered"] if is_up else case["source"]
     output = case["prior_output"]
     regions = []
 
     def reserve(key, content, writable):
-        mapping, base, width = guarded(64 if is_png2 else n, content, case[key] + len(content) >= 65536)
+        width = len(content) if is_custom else (64 if is_png2 else n)
+        mapping, base, width = guarded(width, content, case[key] + len(content) >= 65536)
         regions.append(mapping)
         if not writable:
             assert libc.mprotect(mapping + page, page, mmap.PROT_READ) == 0
@@ -347,6 +357,15 @@ def run_buffer(case):
         elif is_reverse_rows2:
             reverse_dispatch = {"png_image_up_sub_rows2_zlib":png_image_up_sub_rows2_zlib,"png_image_avg_sub_rows2_zlib":png_image_avg_sub_rows2_zlib,"png_image_avg_up_rows2_zlib":png_image_avg_up_rows2_zlib,"png_image_paeth_sub_rows2_zlib":png_image_paeth_sub_rows2_zlib,"png_image_paeth_up_rows2_zlib":png_image_paeth_up_rows2_zlib,"png_image_paeth_avg_rows2_zlib":png_image_paeth_avg_rows2_zlib}
             reverse_dispatch[case["input"]](dst, src, n)
+        elif is_custom:
+            entry = case["entry"]
+            if "previous" in case:
+                prev, _ = reserve("prev", case["previous"], False)
+                fn = C.CFUNCTYPE(None, C.c_void_p, C.c_void_p, C.c_void_p, C.c_uint64)(address + layout[entry][0])
+                fn(dst, src, prev, n)
+            else:
+                fn = C.CFUNCTYPE(None, C.c_void_p, C.c_void_p, C.c_uint64)(address + layout[entry][0])
+                fn(dst, src, n)
         else:
             copy(dst, src, n)
             if n == 0:

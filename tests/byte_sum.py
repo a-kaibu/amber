@@ -15,7 +15,7 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from p0 import ROOT, cli, write
+from p0 import ROOT, cli, execute, write
 
 EXAMPLES = ROOT / "examples"
 SOURCE = EXAMPLES / "byte-sum.amber"
@@ -132,18 +132,20 @@ console.log(JSON.stringify(result));
     # Hardware execution must match the executable model: the proof links the
     # model to the approved spec, so agreement closes hardware == spec.
     layout = out / "byte-sum.wasm.layout.json"
+    model_outputs = []
     mismatches = 0
     for i, case in enumerate(cases):
         source = list(case["input"]) + [0] * (64 - len(case["input"]))
         model_input = out / "model-input.json"
         model_input.write_text(json.dumps({
             "input": "custom", "entry": "byte_sum", "len": len(case["input"]),
-            "source": source, "prior_output": [0] * 64,
+            "source": source, "prior_output": [0x93] * 64,
         }), encoding="utf-8")
         detail = cli(
             args.tool, "model", str(artifacts["wasm32-core"]), str(layout),
             str(LOCK), str(model_input), timeout=60,
         )["detail"]
+        model_outputs.append(detail["output"])
         if detail["output"][:4] != results[i]["output"]:
             mismatches += 1
             print(f"model case {i}: engine {results[i]['output']} != model {detail['output'][:4]}")
@@ -167,6 +169,44 @@ console.log(JSON.stringify(result));
     receipt(artifacts["x86-64-linux"], elf_layout, LOCK, corpus_file,
             "x86-64-linux", "model", "amber-model", platform.platform(), len(cases), out)
     print("execution receipts written")
+
+    linux = platform.system() == "Linux"
+    if linux:
+        # Hardware execution of the exact ELF: input regions are guarded at
+        # exactly the case length and output regions at the 64-byte capacity,
+        # so any out-of-contract access faults instead of passing silently.
+        rows = []
+        for i, case in enumerate(cases):
+            rows.append({
+                "input": "custom", "entry": "byte_sum", "len": len(case["input"]),
+                "source": list(case["input"]), "prior_output": [0x93] * 64,
+                "src": 65536 if i % 2 else 0, "dst": 0 if i % 2 else 65536,
+            })
+        inputs_file = out / "linux-inputs.json"
+        inputs_file.write_text(json.dumps({"cases": rows}), encoding="utf-8")
+        engine_rows = json.loads(execute([
+            sys.executable, ROOT / "tests" / "linux-runner.py",
+            artifacts["x86-64-linux"], elf_layout, inputs_file,
+        ], timeout=120))
+        bad = 0
+        for i, row in enumerate(engine_rows):
+            if row["output"] != model_outputs[i]:
+                bad += 1
+                print(f"linux case {i}: hardware {row['output'][:4]} != model {model_outputs[i][:4]}")
+        assert bad == 0, f"{bad} linux executions disagree with the model"
+        receipt(artifacts["x86-64-linux"], elf_layout, LOCK, corpus_file,
+                "x86-64-linux", "engine", "linux-x86-64", platform.platform(), len(cases), out)
+        print(f"linux execution: {len(engine_rows)}/{len(engine_rows)} cases match the model")
+
+    # The release gate re-audits the proofs and the execution receipts.  On
+    # Linux both engine receipts exist and the release passes; elsewhere the
+    # native engine receipt is absent and the gate must refuse the release.
+    gate = cli(
+        args.tool, "gate", str(out), str(LOCK), str(corpus_file),
+        code=(0 if linux else 1), timeout=120,
+    )
+    assert gate["test"] == ("passed" if linux else "not_run"), gate
+    print(f"release gate: {gate['test']}")
 
     # A semantic mutation inside the declared forms must refute, and the
     # mutant must genuinely misbehave in the real engine.
