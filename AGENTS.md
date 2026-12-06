@@ -32,7 +32,9 @@ NODE=/c/Users/kota/.vite-plus/bin/node.exe
 "$PY" tests/workspace_runner.py --regressions --tool target/release/amber-machine.exe --prover target/release/amber-prover.exe --node "$NODE" --out target/workspace-check
 "$PY" tests/p2_ffi.py --workspace --release --tool target/release/amber-machine.exe --prover target/release/amber-prover.exe --cxx 'C:/Strawberry/c/bin/g++.exe' --go 'C:/Program Files/Go/bin/go.exe' --out target/p2-ffi-check
 "$PY" tests/p3_sub.py --tool target/release/amber-machine.exe --prover target/release/amber-prover.exe --node "$NODE" --out target/p3-check
+"$PY" tests/zlib_stored.py --tool target/release/amber-machine.exe --prover target/release/amber-prover.exe --node "$NODE" --out target/zlib-stored-check
 "$PY" tests/png_idat.py --tool target/release/amber-machine.exe --prover target/release/amber-prover.exe --node "$NODE" --out target/png-idat-check
+"$PY" tests/png_zlib.py --tool target/release/amber-machine.exe --prover target/release/amber-prover.exe --node "$NODE" --out target/png-zlib-check
 "$PY" tests/wasi_stdout.py --tool target/release/amber-machine.exe --prover target/release/amber-prover.exe --node "$NODE" --out target/wasi-check
 "$PY" tests/attestation.py --tool target/release/amber-machine.exe --prover target/release/amber-prover.exe --out target/attestation-check
 ```

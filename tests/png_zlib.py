@@ -2139,11 +2139,12 @@ def negatives(tool, prover, node, work, artifacts):
     assert replay["detail"]["input"]["input"] == "png_image_filter2_rows2_zlib"
 
     # The mixed Sub/Up row contract has the same distinct row1 type equality.
-    # The later Sub/Average role uses type 3, so the last type-2 comparison is
-    # still the Sub/Up row1 check.
+    # The same comparison shape also occurs in the filter2, Average/Up and
+    # Paeth/Up entries, in that order; the Sub/Up row1 check is occurrence
+    # index 1 in the combined module.
     sub_up_type = work / "n31-sub-up-type.wasm"
-    change_last(wasm, sub_up_type,
-                bytes.fromhex("2d000021054102210e"), bytes.fromhex("2d000021054101210e"))
+    change_nth(wasm, sub_up_type,
+               bytes.fromhex("2d000021054102210e"), bytes.fromhex("2d000021054101210e"), 1)
     outcome = verify(sub_up_type, wasm, "refuted", "N31-sub-up-type-wasm")
     assert outcome["diagnostic"]["entry"] == "png_image_sub_up_rows2_zlib_span"
     replay = cli_replay(tool, "replay", sub_up_type, sidecar(wasm, ".layout.json"), LOCK,
@@ -2251,12 +2252,13 @@ def negatives(tool, prover, node, work, artifacts):
     assert replay["detail"]["input"]["input"] == "png_image_sub_paeth_rows2_zlib"
 
     # The final mixed row contract requires PNG Up type 2 on row0.  The same
-    # comparison shape occurs in earlier Up-row roles, so the last occurrence
-    # is the final Up/Average implementation.  Changing it to type 1 rejects
-    # valid inputs at the first output byte obligation.
+    # comparison shape occurs in the filter2, Up/Paeth, Up/Average and
+    # reverse Up/Sub entries in that order, so the Up/Average implementation
+    # is occurrence index 2.  Changing it to type 1 rejects valid inputs at
+    # the first output byte obligation.
     up_avg_type = work / "n39-up-avg-type.wasm"
-    change_last(wasm, up_avg_type,
-                bytes.fromhex("2d000721054102210e"), bytes.fromhex("2d000721054101210e"))
+    change_nth(wasm, up_avg_type,
+               bytes.fromhex("2d000721054102210e"), bytes.fromhex("2d000721054101210e"), 2)
     outcome = verify(up_avg_type, wasm, "refuted", "N39-up-avg-type-wasm")
     assert outcome["diagnostic"]["entry"] == "png_image_up_avg_rows2_zlib_span"
     assert outcome["diagnostic"]["obligation"] == "png_image_up_avg_rows2_zlib_span.length-60.bv-byte-0"
@@ -2331,8 +2333,11 @@ def negatives(tool, prover, node, work, artifacts):
     # Replacing the cursor increment with inc r10 rereads the first residual
     # for later pixels and breaks the recurrence at widths at least two.
     sub_sub_cursor = work / "n44-sub-sub-cursor.elf"
-    change_last(elf, sub_sub_cursor,
-                bytes.fromhex("880748ffc648ffc748ffc9"), bytes.fromhex("880749ffc248ffc748ffc9"))
+    # The loop-tail sequence also occurs in the later reverse-order entries,
+    # so the Sub/Sub row1 loop is occurrence index 6 (the second Sub/Sub
+    # occurrence), not the last occurrence in the combined module.
+    change_nth(elf, sub_sub_cursor,
+               bytes.fromhex("880748ffc648ffc748ffc9"), bytes.fromhex("880749ffc248ffc748ffc9"), 6)
     outcome = verify(sub_sub_cursor, elf, "refuted", "N44-sub-sub-cursor-elf")
     assert outcome["diagnostic"]["entry"] == "png_image_sub_sub_rows2_zlib_span"
     assert outcome["diagnostic"]["obligation"] == "png_image_sub_sub_rows2_zlib_span.length-62.bv-byte-3"
