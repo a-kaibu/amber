@@ -9,8 +9,9 @@ contract header_parse.step.v1 = spec {
   state type_tag = u8 at 3
   def pos0 = zext32(state(position))
   def sum0 = zext32(state(sum))
+  def status0 = zext32(state(status))
   def type0 = zext32(state(type_tag))
-  def ok_in = ule32(zext32(state(status)), const32(0))
+  def ok_in = ule32(status0, const32(0))
   def pi = add32(pos0, iter32)
   def le7 = ule32(pi, const32(7))
   def le6 = ule32(pi, const32(6))
@@ -33,13 +34,24 @@ contract header_parse.step.v1 = spec {
   def mbad_step = select32(mbit, const32(1), acc)
   def mbad_pre = fold(m, 0, len, const32(0), mbad_step)
   def mbad_fin = select32(ok_in, mbad_pre, const32(0))
+  def b7_in = select32(nonzero32(xor32(pi, const32(7))), acc, zext32(input(n)))
+  def b7_pre = fold(n, 0, len, const32(0), b7_in)
+  def b7_fin = select32(ok_in, b7_pre, const32(0))
+  def pos_neq8 = nonzero32(xor32(pos_fin, const32(8)))
+  def pos0_neq8 = nonzero32(xor32(pos0, const32(8)))
+  def done7 = select32(pos_neq8, const32(0), pos0_neq8)
+  def subpart = select32(done7, b7_fin, const32(0))
+  def chk_fin = sub32(sum_fin, subpart)
+  def chkbyte = and32(chk_fin, 255)
+  def cbad = select32(done7, nonzero32(chkbyte), const32(0))
+  def anybad = nonzero32(add32(mbad_fin, cbad))
+  def computed = select32(anybad, const32(2), select32(done7, const32(1), const32(0)))
   output[0] = trunc8(pos_fin)
   output[1] = trunc8(sum_fin)
+  output[2] = trunc8(select32(nonzero32(status0), status0, computed))
   output[3] = trunc8(type_fin)
   output[4] = trunc8(sub32(pos_fin, pos0))
-  output[5] = trunc8(mbad_fin)
-  output[2..3] = preserve
-  output[6..64] = preserve
+  output[5..64] = preserve
 }
 
 require_target x86-64-linux
@@ -50,6 +62,7 @@ implementation x86-64-linux header_parse_step implements header_parse.step.v1 {
   movzx ebx, byte [rdi+3]
   xor r9d, r9d
   xor r12d, r12d
+  xor r14d, r14d
   test rdx, rdx
   jz near finish
 again:
@@ -75,6 +88,13 @@ again:
   mov ebx, r10d
   cmovnz ebx, r11d
   mov r11d, r13d
+  mov ecx, 7
+  xor r11d, ecx
+  test r11d, r11d
+  mov r11d, r14d
+  mov r14d, r10d
+  cmovnz r14d, r11d
+  mov r11d, r13d
   mov ecx, 2
   xor r11d, ecx
   test r11d, r11d
@@ -82,13 +102,14 @@ again:
   mov ecx, 82
   cmovnz r11d, ecx
   mov ecx, r13d
-  mov r14d, 1
-  xor ecx, r14d
+  mov r15d, 1
+  xor ecx, r15d
   test ecx, ecx
   mov ecx, r11d
   mov r11d, 77
   cmovnz r11d, ecx
-  test r13d, r13d
+  mov ecx, r13d
+  test ecx, ecx
   mov ecx, r11d
   mov r11d, 65
   cmovnz r11d, ecx
@@ -127,17 +148,61 @@ finish:
   mov r10d, r12d
   mov r12d, 0
   cmovnz r12d, r10d
+  mov r10d, r14d
+  mov r14d, 0
+  cmovnz r14d, r10d
   movzx r10d, byte [rdi]
-  mov r11d, eax
-  sub r11d, r10d
+  mov r9d, eax
+  sub r9d, r10d
+  mov r10d, eax
+  mov r11d, 8
+  xor r10d, r11d
+  movzx r13d, byte [rdi]
+  xor r13d, r11d
+  test r13d, r13d
+  mov r13d, 0
+  mov ecx, 1
+  cmovnz r13d, ecx
+  test r10d, r10d
+  mov ecx, 0
+  cmovnz r13d, ecx
+  test r13d, r13d
+  mov ecx, 0
+  cmovnz ecx, r14d
+  mov r10d, r8d
+  sub r10d, ecx
+  and r10d, 255
+  test r10d, r10d
+  mov r10d, 0
+  mov ecx, 1
+  cmovnz r10d, ecx
+  test r13d, r13d
+  mov ecx, 0
+  cmovnz ecx, r10d
+  mov r10d, r12d
+  add r10d, ecx
+  test r10d, r10d
+  mov r10d, 0
+  mov ecx, 1
+  cmovnz r10d, ecx
+  test r13d, r13d
+  mov ecx, 0
+  mov r11d, 1
+  cmovnz ecx, r11d
+  test r10d, r10d
+  mov r11d, 2
+  cmovnz ecx, r11d
+  movzx r10d, byte [rdi+2]
+  test r10d, r10d
+  cmovnz ecx, r10d
   mov byte [rdi], al
   mov eax, r8d
   mov byte [rdi+1], al
+  mov eax, ecx
+  mov byte [rdi+2], al
   mov eax, ebx
   mov byte [rdi+3], al
-  mov eax, r11d
+  mov eax, r9d
   mov byte [rdi+4], al
-  mov eax, r12d
-  mov byte [rdi+5], al
   ret
 }

@@ -1985,7 +1985,7 @@ fn native_run(
                     return Err(unsupported("bitwise AND outside crc32/png-idat spans"));
                 }
                 let index = reg as usize;
-                regs[index] = if role.is_png_idat() || role.is_png_zlib_family() {
+                regs[index] = if role.is_png_idat() || role.is_png_zlib_family() || matches!(role, Role::Custom(_)) {
                     regs[index]
                         .bitvector_and32(&Value::number(mask.into()))
                         .map_err(unsupported)?
