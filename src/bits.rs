@@ -1807,7 +1807,7 @@ fn png_idat_crc32_at(type_base: usize, payload_len: usize) -> Bv {
     Bv::xor32(&crc, &Bv::const32(0xffff_ffff)).expect("png idat crc inversion has width 32")
 }
 
-fn png_idat_crc32(payload_len: usize) -> Bv {
+pub(crate) fn png_idat_crc32(payload_len: usize) -> Bv {
     png_idat_crc32_at(4, payload_len)
 }
 

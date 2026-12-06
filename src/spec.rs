@@ -106,6 +106,10 @@ pub enum Expr {
     /// for the iteration, so lowering never observes it.
     Iter32,
     Ref(String),
+    /// Fixed-count iteration with `acc` rebound each round: lowers to
+    /// `body` applied `count` times starting from `init`, sharing the DAG
+    /// across rounds instead of multiplying the source text.
+    Repeat32(u32, Box<Expr>, Box<Expr>),
 }
 
 impl Expr {
@@ -132,6 +136,11 @@ impl Expr {
             Self::State(field) => Self::State(field.clone()),
             Self::Acc => Self::Acc,
             Self::Iter32 => Self::Iter32,
+            Self::Repeat32(count, init, body) => Self::Repeat32(
+                *count,
+                Box::new(recur(init)?),
+                Box::new(recur(body)?),
+            ),
             Self::Zext32(inner) => Self::Zext32(Box::new(recur(inner)?)),
             Self::Trunc8(inner) => Self::Trunc8(Box::new(recur(inner)?)),
             Self::Shr32(inner, count) => Self::Shr32(Box::new(recur(inner)?), *count),
@@ -208,6 +217,11 @@ impl Expr {
                 }),
             },
             Self::Iter32 => Self::Const32(value as u32),
+            Self::Repeat32(count, init, body) => Self::Repeat32(
+                *count,
+                Box::new(init.bind(variable, value)),
+                Box::new(body.bind(variable, value)),
+            ),
             other => other.clone(),
         }
     }
@@ -347,6 +361,13 @@ impl Spec {
                 Ok(Bv::atom8(Region::Output, at))
             }
             Expr::Iter32 => Err("iter32 outside a fold step".into()),
+            Expr::Repeat32(count, init, body) => {
+                let mut value = self.lower(init, len, acc)?;
+                for _ in 0..*count {
+                    value = self.lower(body, len, Some(&value))?;
+                }
+                Ok(value)
+            }
             Expr::Acc => acc
                 .cloned()
                 .ok_or_else(|| "accumulator reference outside its fold".to_string()),
@@ -813,6 +834,23 @@ impl Parser {
                             return Err("and32 mask outside width 32".into());
                         }
                         Ok(Expr::And32(Box::new(inner), mask as u32))
+                    }
+                    "repeat32" => {
+                        self.expect(Token::Open)?;
+                        let count = self.number()?;
+                        if !(1..=64).contains(&count) {
+                            return Err("repeat32 count must be in 1..=64".into());
+                        }
+                        self.expect(Token::Comma)?;
+                        let init = self.expr()?;
+                        self.expect(Token::Comma)?;
+                        let body = self.expr()?;
+                        self.expect(Token::Close)?;
+                        Ok(Expr::Repeat32(
+                            count as u32,
+                            Box::new(init),
+                            Box::new(body),
+                        ))
                     }
                     "add32" => binary(self, Expr::Add32),
                     "sub32" => binary(self, Expr::Sub32),
@@ -1678,6 +1716,39 @@ output[5..64] = preserve"#####;
     }
 
     #[test]
+    #[test]
+    fn png_idat_crc32_repeat32_transcription_matches_builtin_dags() {
+        let body = "
+            length 12..=28
+            abi output-input-len
+            def crc_fin = fold(i, 0, len - 8, const32(4294967295), repeat32(8, xor32(acc, zext32(input(i + 4))), xor32(shr32one(acc), and32(sub32(const32(0), and32(acc, 1)), 3988292384))))
+            def crc_out = xor32(crc_fin, const32(4294967295))
+            output[0] = trunc8(shr32(crc_out, 24))
+            output[1] = trunc8(shr32(crc_out, 16))
+            output[2] = trunc8(shr32(crc_out, 8))
+            output[3] = trunc8(crc_out)
+            output[4..64] = preserve
+        ";
+        let spec = parse_spec(body).expect("png idat crc spec parses");
+        for stream_len in 12..=28usize {
+            let payload_len = stream_len - 12;
+            let crc = crate::bits::png_idat_crc32(payload_len);
+            for (at, shift) in [(0usize, 24u32), (1, 16), (2, 8), (3, 0)] {
+                let migrated = spec.output(stream_len, at).expect("lowers");
+                let shifted = if shift == 0 {
+                    crc.clone()
+                } else {
+                    crc.shr32(shift).expect("width 32")
+                };
+                let builtin = shifted.trunc8().expect("byte width");
+                assert_eq!(
+                    migrated, builtin,
+                    "crc DAG mismatch at stream len {stream_len} byte {at}"
+                );
+            }
+        }
+    }
+
     fn zlib_stored_migrated_spec_matches_builtin_dags() {
         let body = include_str!("../examples/zlib-stored-spec-draft.txt");
         let spec = parse_spec(body).expect("zlib stored spec parses");
