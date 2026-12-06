@@ -3,7 +3,7 @@ import { readFileSync } from "node:fs";
 const [file, corpus] = process.argv.slice(2);
 const { cases } = JSON.parse(readFileSync(corpus, "utf8"));
 const instance = await WebAssembly.instantiate(readFileSync(file), {});
-const { add, copy, memory, sub_span, sub4_span, avg_span, paeth_span, avg4_span, paeth4_span, png2_span, crc32_span, crc32_chunk_span, zlib_stored_span, zlib2_span, png_idat_span, png_zlib_span, png_zlib2_span, png_zlib_split_span, png_zlib3_span, png_zlib4_span, png_image_zlib_span, png_image_filter1_zlib_span, png_image_filter3_zlib_span, png_image_filter2_rows2_zlib_span, png_image_sub_up_rows2_zlib_span, png_image_sub_avg_rows2_zlib_span, png_image_up_paeth_rows2_zlib_span, png_image_sub_paeth_rows2_zlib_span, png_image_up_avg_rows2_zlib_span, png_image_avg_paeth_rows2_zlib_span, png_image_sub_sub_rows2_zlib_span, png_image_avg_avg_rows2_zlib_span, png_image_paeth_paeth_rows2_zlib_span, up_span, up_commit } = instance.instance.exports;
+const { add, copy, memory, sub_span, sub4_span, avg_span, paeth_span, avg4_span, paeth4_span, png2_span, crc32_span, crc32_chunk_span, zlib_stored_span, zlib2_span, png_idat_span, png_zlib_span, png_zlib2_span, png_zlib_split_span, png_zlib3_span, png_zlib4_span, png_image_zlib_span, png_image_filter1_zlib_span, png_image_filter3_zlib_span, png_image_filter2_rows2_zlib_span, png_image_sub_up_rows2_zlib_span, png_image_sub_avg_rows2_zlib_span, png_image_up_paeth_rows2_zlib_span, png_image_sub_paeth_rows2_zlib_span, png_image_up_avg_rows2_zlib_span, png_image_avg_paeth_rows2_zlib_span, png_image_sub_sub_rows2_zlib_span, png_image_avg_avg_rows2_zlib_span, png_image_paeth_paeth_rows2_zlib_span, png_image_up_sub_rows2_zlib_span, png_image_avg_sub_rows2_zlib_span, png_image_avg_up_rows2_zlib_span, png_image_paeth_sub_rows2_zlib_span, png_image_paeth_up_rows2_zlib_span, png_image_paeth_avg_rows2_zlib_span, up_span, up_commit } = instance.instance.exports;
 const result = [];
 for (const c of cases) {
   if (c.input === "add") {
@@ -37,6 +37,8 @@ for (const c of cases) {
   const isPngImageSubSubRows2Zlib = c.input === "png_image_sub_sub_rows2_zlib";
   const isPngImageAvgAvgRows2Zlib = c.input === "png_image_avg_avg_rows2_zlib";
   const isPngImagePaethPaethRows2Zlib = c.input === "png_image_paeth_paeth_rows2_zlib";
+  const reverseRows2Types = { png_image_up_sub_rows2_zlib: [2, 1], png_image_avg_sub_rows2_zlib: [3, 1], png_image_avg_up_rows2_zlib: [3, 2], png_image_paeth_sub_rows2_zlib: [4, 1], png_image_paeth_up_rows2_zlib: [4, 2], png_image_paeth_avg_rows2_zlib: [4, 3] };
+  const isReverseRows2 = c.input in reverseRows2Types;
   const isAvg = c.input === "avg";
   const isPaeth = c.input === "paeth";
   const isAvg4 = c.input === "avg4";
@@ -745,6 +747,72 @@ for (const c of cases) {
       }
     }
     prefix.push(valid ? 1 : 0);
+  } else if (isReverseRows2) {
+    const [row0type, row1type] = reverseRows2Types[c.input];
+    const n = c.len - 56;
+    const width = Math.floor((n - 2) / 2);
+    function crc32(bytes) {
+      let crc = 0xffffffff;
+      for (const byte of bytes) {
+        crc ^= byte;
+        for (let bit = 0; bit < 8; bit += 1) crc = (crc >>> 1) ^ (0xedb88320 & -(crc & 1));
+      }
+      return (crc ^ 0xffffffff) >>> 0;
+    }
+    const ihdrCrc = crc32(source.slice(12, 29));
+    const idatCrc = crc32(source.slice(37, 52 + n));
+    const ihdrChecksum = [(ihdrCrc >>> 24) & 255, (ihdrCrc >>> 16) & 255, (ihdrCrc >>> 8) & 255, ihdrCrc & 255];
+    const idatChecksum = [(idatCrc >>> 24) & 255, (idatCrc >>> 16) & 255, (idatCrc >>> 8) & 255, idatCrc & 255];
+    const payload = source.slice(48, 48 + n);
+    let a = 1;
+    let b = 0;
+    for (const byte of payload) {
+      a += byte;
+      b += a;
+    }
+    const adler = [(b >>> 8) & 255, b & 255, (a >>> 8) & 255, a & 255];
+    const signature = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a];
+    const ihdrData = [0, 0, 0, width, 0, 0, 0, 2, 8, 0, 0, 0, 0];
+    let valid = true;
+    for (let index = 0; index < 8; index += 1) valid &&= source[index] === signature[index];
+    valid &&= source[8] === 0 && source[9] === 0 && source[10] === 0 && source[11] === 13 &&
+      source[12] === 0x49 && source[13] === 0x48 && source[14] === 0x44 && source[15] === 0x52;
+    for (let index = 0; index < 13; index += 1) valid &&= source[16 + index] === ihdrData[index];
+    for (let index = 0; index < 4; index += 1) valid &&= source[29 + index] === ihdrChecksum[index];
+    valid &&= source[33] === 0 && source[34] === 0 && source[35] === 0 && source[36] === 11 + n &&
+      source[37] === 0x49 && source[38] === 0x44 && source[39] === 0x41 && source[40] === 0x54 &&
+      source[41] === 0x78 && source[42] === 1 && source[43] === 1 && source[44] === n &&
+      source[45] === 0 && source[46] === 0xff - n && source[47] === 0xff && source[48] === row0type && source[49 + width] === row1type && n % 2 === 0;
+    for (let index = 0; index < 4; index += 1) {
+      valid &&= source[48 + n + index] === adler[index];
+      valid &&= source[52 + n + index] === idatChecksum[index];
+    }
+    function reconstructRow(filterType, residuals, above) {
+      const out = [];
+      for (let index = 0; index < residuals.length; index += 1) {
+        const left = index === 0 ? 0 : out[index - 1];
+        const up = above[index];
+        const upleft = index === 0 ? 0 : above[index - 1];
+        let predictor;
+        if (filterType === 1) predictor = left;
+        else if (filterType === 2) predictor = up;
+        else if (filterType === 3) predictor = Math.floor((left + up) / 2);
+        else {
+          const pa = Math.abs(up - upleft);
+          const pb = Math.abs(left - upleft);
+          const pc = Math.abs(left + up - 2 * upleft);
+          predictor = pa <= pb && pa <= pc ? left : pb <= pc ? up : upleft;
+        }
+        out.push((residuals[index] + predictor) & 255);
+      }
+      return out;
+    }
+    prefix = Array(16).fill(0);
+    if (valid) {
+      const row0 = reconstructRow(row0type, Array.from(source.slice(49, 49 + width)), Array(width).fill(0));
+      const row1 = reconstructRow(row1type, Array.from(source.slice(50 + width, 50 + 2 * width)), row0);
+      for (let index = 0; index < 2 * width; index += 1) prefix[index] = index < width ? row0[index] : row1[index - width];
+    }
   } else if (isPngImagePaethPaethRows2Zlib) {
     const n = c.len - 56;
     const width = Math.floor((n - 2) / 2);
@@ -1192,6 +1260,9 @@ for (const c of cases) {
     png_image_sub_sub_rows2_zlib_span(c.dst, c.src, c.len);
   } else if (isPngImageAvgAvgRows2Zlib) {
     png_image_avg_avg_rows2_zlib_span(c.dst, c.src, c.len);
+  } else if (isReverseRows2) {
+    const reverseDispatch = { png_image_up_sub_rows2_zlib: png_image_up_sub_rows2_zlib_span, png_image_avg_sub_rows2_zlib: png_image_avg_sub_rows2_zlib_span, png_image_avg_up_rows2_zlib: png_image_avg_up_rows2_zlib_span, png_image_paeth_sub_rows2_zlib: png_image_paeth_sub_rows2_zlib_span, png_image_paeth_up_rows2_zlib: png_image_paeth_up_rows2_zlib_span, png_image_paeth_avg_rows2_zlib: png_image_paeth_avg_rows2_zlib_span };
+    reverseDispatch[c.input](c.dst, c.src, c.len);
   } else if (isPngImagePaethPaethRows2Zlib) {
     png_image_paeth_paeth_rows2_zlib_span(c.dst, c.src, c.len);
   } else {

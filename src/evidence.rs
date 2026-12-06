@@ -3757,6 +3757,92 @@ pub fn counterexample_value_pair(
             bv_byte_values(actual, expected, source, &[], prior_output)?
         }
         (
+            Role::PngImageUpSubRows2ZlibSpan,
+            Claim::BvByte { actual, expected },
+            Input::PngImageUpSubRows2Zlib {
+                len,
+                source,
+                prior_output,
+            },
+        ) if Some(*len) == condition.length
+            && (PNG_IMAGE_UP_SUB_ROWS2_ZLIB_MIN_LEN..=PNG_IMAGE_UP_SUB_ROWS2_ZLIB_MAX_LEN)
+                .contains(len) =>
+        {
+            bv_byte_values(actual, expected, source, &[], prior_output)?
+        }
+        (
+            Role::PngImageAvgSubRows2ZlibSpan,
+            Claim::BvByte { actual, expected },
+            Input::PngImageAvgSubRows2Zlib {
+                len,
+                source,
+                prior_output,
+            },
+        ) if Some(*len) == condition.length
+            && (PNG_IMAGE_AVG_SUB_ROWS2_ZLIB_MIN_LEN..=PNG_IMAGE_AVG_SUB_ROWS2_ZLIB_MAX_LEN)
+                .contains(len) =>
+        {
+            bv_byte_values(actual, expected, source, &[], prior_output)?
+        }
+        (
+            Role::PngImageAvgUpRows2ZlibSpan,
+            Claim::BvByte { actual, expected },
+            Input::PngImageAvgUpRows2Zlib {
+                len,
+                source,
+                prior_output,
+            },
+        ) if Some(*len) == condition.length
+            && (PNG_IMAGE_AVG_UP_ROWS2_ZLIB_MIN_LEN..=PNG_IMAGE_AVG_UP_ROWS2_ZLIB_MAX_LEN)
+                .contains(len) =>
+        {
+            bv_byte_values(actual, expected, source, &[], prior_output)?
+        }
+        (
+            Role::PngImagePaethSubRows2ZlibSpan,
+            Claim::BvByte { actual, expected },
+            Input::PngImagePaethSubRows2Zlib {
+                len,
+                source,
+                prior_output,
+            },
+        ) if Some(*len) == condition.length
+            && (PNG_IMAGE_PAETH_SUB_ROWS2_ZLIB_MIN_LEN
+                ..=PNG_IMAGE_PAETH_SUB_ROWS2_ZLIB_MAX_LEN)
+                .contains(len) =>
+        {
+            bv_byte_values(actual, expected, source, &[], prior_output)?
+        }
+        (
+            Role::PngImagePaethUpRows2ZlibSpan,
+            Claim::BvByte { actual, expected },
+            Input::PngImagePaethUpRows2Zlib {
+                len,
+                source,
+                prior_output,
+            },
+        ) if Some(*len) == condition.length
+            && (PNG_IMAGE_PAETH_UP_ROWS2_ZLIB_MIN_LEN..=PNG_IMAGE_PAETH_UP_ROWS2_ZLIB_MAX_LEN)
+                .contains(len) =>
+        {
+            bv_byte_values(actual, expected, source, &[], prior_output)?
+        }
+        (
+            Role::PngImagePaethAvgRows2ZlibSpan,
+            Claim::BvByte { actual, expected },
+            Input::PngImagePaethAvgRows2Zlib {
+                len,
+                source,
+                prior_output,
+            },
+        ) if Some(*len) == condition.length
+            && (PNG_IMAGE_PAETH_AVG_ROWS2_ZLIB_MIN_LEN
+                ..=PNG_IMAGE_PAETH_AVG_ROWS2_ZLIB_MAX_LEN)
+                .contains(len) =>
+        {
+            bv_byte_values(actual, expected, source, &[], prior_output)?
+        }
+        (
             Role::Crc32Span,
             Claim::BitByte { actual, expected },
             Input::Crc32 {

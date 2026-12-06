@@ -779,6 +779,18 @@ impl Diagnostic {
                     | Role::PngImageAvgPaethRows2ZlibSpan
                     | Role::PngImageSubSubRows2ZlibSpan
                     | Role::PngImagePaethPaethRows2ZlibSpan
+                    | Role::PngImageUpSubRows2ZlibSpan
+                    | Role::PngImageAvgSubRows2ZlibSpan
+                    | Role::PngImageAvgUpRows2ZlibSpan
+                    | Role::PngImagePaethSubRows2ZlibSpan
+                    | Role::PngImagePaethUpRows2ZlibSpan
+                    | Role::PngImagePaethAvgRows2ZlibSpan
+                    | Role::PngImageUpSubRows2ZlibSpan
+                    | Role::PngImageAvgSubRows2ZlibSpan
+                    | Role::PngImageAvgUpRows2ZlibSpan
+                    | Role::PngImagePaethSubRows2ZlibSpan
+                    | Role::PngImagePaethUpRows2ZlibSpan
+                    | Role::PngImagePaethAvgRows2ZlibSpan
                     | Role::PngImageAvgAvgRows2ZlibSpan
                     | Role::UpSpan
                     | Role::UpCommit
@@ -896,6 +908,18 @@ impl Memory {
                     | Role::PngImageAvgPaethRows2ZlibSpan
                     | Role::PngImageSubSubRows2ZlibSpan
                     | Role::PngImagePaethPaethRows2ZlibSpan
+                    | Role::PngImageUpSubRows2ZlibSpan
+                    | Role::PngImageAvgSubRows2ZlibSpan
+                    | Role::PngImageAvgUpRows2ZlibSpan
+                    | Role::PngImagePaethSubRows2ZlibSpan
+                    | Role::PngImagePaethUpRows2ZlibSpan
+                    | Role::PngImagePaethAvgRows2ZlibSpan
+                    | Role::PngImageUpSubRows2ZlibSpan
+                    | Role::PngImageAvgSubRows2ZlibSpan
+                    | Role::PngImageAvgUpRows2ZlibSpan
+                    | Role::PngImagePaethSubRows2ZlibSpan
+                    | Role::PngImagePaethUpRows2ZlibSpan
+                    | Role::PngImagePaethAvgRows2ZlibSpan
                     | Role::PngImageAvgAvgRows2ZlibSpan
                     | Role::UpSpan,
                     true,
@@ -931,6 +955,18 @@ impl Memory {
                     | Role::PngImageAvgPaethRows2ZlibSpan
                     | Role::PngImageSubSubRows2ZlibSpan
                     | Role::PngImagePaethPaethRows2ZlibSpan
+                    | Role::PngImageUpSubRows2ZlibSpan
+                    | Role::PngImageAvgSubRows2ZlibSpan
+                    | Role::PngImageAvgUpRows2ZlibSpan
+                    | Role::PngImagePaethSubRows2ZlibSpan
+                    | Role::PngImagePaethUpRows2ZlibSpan
+                    | Role::PngImagePaethAvgRows2ZlibSpan
+                    | Role::PngImageUpSubRows2ZlibSpan
+                    | Role::PngImageAvgSubRows2ZlibSpan
+                    | Role::PngImageAvgUpRows2ZlibSpan
+                    | Role::PngImagePaethSubRows2ZlibSpan
+                    | Role::PngImagePaethUpRows2ZlibSpan
+                    | Role::PngImagePaethAvgRows2ZlibSpan
                     | Role::PngImageAvgAvgRows2ZlibSpan
                     | Role::UpSpan,
                     false,
@@ -965,6 +1001,18 @@ impl Memory {
                     | Role::PngImageAvgPaethRows2ZlibSpan
                     | Role::PngImageSubSubRows2ZlibSpan
                     | Role::PngImagePaethPaethRows2ZlibSpan
+                    | Role::PngImageUpSubRows2ZlibSpan
+                    | Role::PngImageAvgSubRows2ZlibSpan
+                    | Role::PngImageAvgUpRows2ZlibSpan
+                    | Role::PngImagePaethSubRows2ZlibSpan
+                    | Role::PngImagePaethUpRows2ZlibSpan
+                    | Role::PngImagePaethAvgRows2ZlibSpan
+                    | Role::PngImageUpSubRows2ZlibSpan
+                    | Role::PngImageAvgSubRows2ZlibSpan
+                    | Role::PngImageAvgUpRows2ZlibSpan
+                    | Role::PngImagePaethSubRows2ZlibSpan
+                    | Role::PngImagePaethUpRows2ZlibSpan
+                    | Role::PngImagePaethAvgRows2ZlibSpan
                     | Role::PngImageAvgAvgRows2ZlibSpan,
                     false,
                     Region::Output,
@@ -1019,6 +1067,18 @@ impl Memory {
                 PNG_IMAGE_AVG_AVG_ROWS2_ZLIB_OUTPUT_BYTES
             } else if role == Role::PngImagePaethPaethRows2ZlibSpan && region == Region::Output {
                 PNG_IMAGE_PAETH_PAETH_ROWS2_ZLIB_OUTPUT_BYTES
+            } else if role == Role::PngImageUpSubRows2ZlibSpan && region == Region::Output {
+                PNG_IMAGE_UP_SUB_ROWS2_ZLIB_OUTPUT_BYTES
+            } else if role == Role::PngImageAvgSubRows2ZlibSpan && region == Region::Output {
+                PNG_IMAGE_AVG_SUB_ROWS2_ZLIB_OUTPUT_BYTES
+            } else if role == Role::PngImageAvgUpRows2ZlibSpan && region == Region::Output {
+                PNG_IMAGE_AVG_UP_ROWS2_ZLIB_OUTPUT_BYTES
+            } else if role == Role::PngImagePaethSubRows2ZlibSpan && region == Region::Output {
+                PNG_IMAGE_PAETH_SUB_ROWS2_ZLIB_OUTPUT_BYTES
+            } else if role == Role::PngImagePaethUpRows2ZlibSpan && region == Region::Output {
+                PNG_IMAGE_PAETH_UP_ROWS2_ZLIB_OUTPUT_BYTES
+            } else if role == Role::PngImagePaethAvgRows2ZlibSpan && region == Region::Output {
+                PNG_IMAGE_PAETH_AVG_ROWS2_ZLIB_OUTPUT_BYTES
             } else if role == Role::PngZlib4Span && region == Region::Output {
                 PNG_ZLIB4_OUTPUT_BYTES
             } else if role == Role::PngZlib2Span && region == Region::Output {
@@ -1322,6 +1382,18 @@ impl Memory {
             PNG_IMAGE_AVG_AVG_ROWS2_ZLIB_OUTPUT_BYTES
         } else if role == Role::PngImagePaethPaethRows2ZlibSpan {
             PNG_IMAGE_PAETH_PAETH_ROWS2_ZLIB_OUTPUT_BYTES
+        } else if role == Role::PngImageUpSubRows2ZlibSpan {
+            PNG_IMAGE_UP_SUB_ROWS2_ZLIB_OUTPUT_BYTES
+        } else if role == Role::PngImageAvgSubRows2ZlibSpan {
+            PNG_IMAGE_AVG_SUB_ROWS2_ZLIB_OUTPUT_BYTES
+        } else if role == Role::PngImageAvgUpRows2ZlibSpan {
+            PNG_IMAGE_AVG_UP_ROWS2_ZLIB_OUTPUT_BYTES
+        } else if role == Role::PngImagePaethSubRows2ZlibSpan {
+            PNG_IMAGE_PAETH_SUB_ROWS2_ZLIB_OUTPUT_BYTES
+        } else if role == Role::PngImagePaethUpRows2ZlibSpan {
+            PNG_IMAGE_PAETH_UP_ROWS2_ZLIB_OUTPUT_BYTES
+        } else if role == Role::PngImagePaethAvgRows2ZlibSpan {
+            PNG_IMAGE_PAETH_AVG_ROWS2_ZLIB_OUTPUT_BYTES
         } else if role == Role::PngZlib4Span {
             PNG_ZLIB4_OUTPUT_BYTES
         } else if role == Role::PngZlib2Span {
@@ -1365,6 +1437,12 @@ impl Memory {
                 | Role::PngImageAvgPaethRows2ZlibSpan
                 | Role::PngImageSubSubRows2ZlibSpan
                 | Role::PngImagePaethPaethRows2ZlibSpan
+                | Role::PngImageUpSubRows2ZlibSpan
+                | Role::PngImageAvgSubRows2ZlibSpan
+                | Role::PngImageAvgUpRows2ZlibSpan
+                | Role::PngImagePaethSubRows2ZlibSpan
+                | Role::PngImagePaethUpRows2ZlibSpan
+                | Role::PngImagePaethAvgRows2ZlibSpan
                 | Role::PngImageAvgAvgRows2ZlibSpan
                 | Role::UpSpan
                 | Role::UpCommit
@@ -1413,7 +1491,13 @@ fn arguments(role: Role, len: usize) -> Vec<Value> {
         | Role::PngImageAvgPaethRows2ZlibSpan
         | Role::PngImageSubSubRows2ZlibSpan
         | Role::PngImagePaethPaethRows2ZlibSpan
-        | Role::PngImageAvgAvgRows2ZlibSpan => vec![
+        | Role::PngImageAvgAvgRows2ZlibSpan
+        | Role::PngImageUpSubRows2ZlibSpan
+        | Role::PngImageAvgSubRows2ZlibSpan
+        | Role::PngImageAvgUpRows2ZlibSpan
+        | Role::PngImagePaethSubRows2ZlibSpan
+        | Role::PngImagePaethUpRows2ZlibSpan
+        | Role::PngImagePaethAvgRows2ZlibSpan => vec![
             Pointer(Output, 0),
             Pointer(Input, 0),
             Value::number(len as u64),
@@ -3346,6 +3430,12 @@ impl Program {
             Role::PngImageSubSubRows2ZlibSpan,
             Role::PngImageAvgAvgRows2ZlibSpan,
             Role::PngImagePaethPaethRows2ZlibSpan,
+            Role::PngImageUpSubRows2ZlibSpan,
+            Role::PngImageAvgSubRows2ZlibSpan,
+            Role::PngImageAvgUpRows2ZlibSpan,
+            Role::PngImagePaethSubRows2ZlibSpan,
+            Role::PngImagePaethUpRows2ZlibSpan,
+            Role::PngImagePaethAvgRows2ZlibSpan,
             Role::UpCommit,
         ] {
             if has_role(role) {
@@ -3482,6 +3572,46 @@ impl Program {
                 if role == Role::PngImagePaethPaethRows2ZlibSpan
                     && !(PNG_IMAGE_PAETH_PAETH_ROWS2_ZLIB_MIN_LEN
                         ..=PNG_IMAGE_PAETH_PAETH_ROWS2_ZLIB_MAX_LEN)
+                        .contains(&n)
+                {
+                    continue;
+                }
+                if role == Role::PngImageUpSubRows2ZlibSpan
+                    && !(PNG_IMAGE_UP_SUB_ROWS2_ZLIB_MIN_LEN..=PNG_IMAGE_UP_SUB_ROWS2_ZLIB_MAX_LEN)
+                        .contains(&n)
+                {
+                    continue;
+                }
+                if role == Role::PngImageAvgSubRows2ZlibSpan
+                    && !(PNG_IMAGE_AVG_SUB_ROWS2_ZLIB_MIN_LEN
+                        ..=PNG_IMAGE_AVG_SUB_ROWS2_ZLIB_MAX_LEN)
+                        .contains(&n)
+                {
+                    continue;
+                }
+                if role == Role::PngImageAvgUpRows2ZlibSpan
+                    && !(PNG_IMAGE_AVG_UP_ROWS2_ZLIB_MIN_LEN..=PNG_IMAGE_AVG_UP_ROWS2_ZLIB_MAX_LEN)
+                        .contains(&n)
+                {
+                    continue;
+                }
+                if role == Role::PngImagePaethSubRows2ZlibSpan
+                    && !(PNG_IMAGE_PAETH_SUB_ROWS2_ZLIB_MIN_LEN
+                        ..=PNG_IMAGE_PAETH_SUB_ROWS2_ZLIB_MAX_LEN)
+                        .contains(&n)
+                {
+                    continue;
+                }
+                if role == Role::PngImagePaethUpRows2ZlibSpan
+                    && !(PNG_IMAGE_PAETH_UP_ROWS2_ZLIB_MIN_LEN
+                        ..=PNG_IMAGE_PAETH_UP_ROWS2_ZLIB_MAX_LEN)
+                        .contains(&n)
+                {
+                    continue;
+                }
+                if role == Role::PngImagePaethAvgRows2ZlibSpan
+                    && !(PNG_IMAGE_PAETH_AVG_ROWS2_ZLIB_MIN_LEN
+                        ..=PNG_IMAGE_PAETH_AVG_ROWS2_ZLIB_MAX_LEN)
                         .contains(&n)
                 {
                     continue;

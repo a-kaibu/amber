@@ -5,17 +5,17 @@
   "copy": "copy.bytes64.v1",
   "copy_max": 64,
   "startup_status": 1,
-  "test_corpus": "257549adbc47c22bab8a1edb9bf713dbfbebb53f4fe5376e18f21b8102cf9f4a",
+  "test_corpus": "5e6424bb06033e6d87567fe131f4a45dadc251d0917b30bc3de2ccd7f65a7c26",
   "targets": {
     "x86-64-linux": {
-      "machine": "amd64-png-zlib-v18",
+      "machine": "amd64-png-zlib-v19",
       "abi": "sysv-amd64-linux-entry-v1",
       "loader": "elf64-fixed-rx-v1"
     },
     "wasm32-core": {
-      "machine": "wasm-core-png-zlib-v18",
-      "abi": "wasm32-png-zlib-signatures-v18",
-      "loader": "wasm-module-png-zlib-v18"
+      "machine": "wasm-core-png-zlib-v19",
+      "abi": "wasm32-png-zlib-signatures-v19",
+      "loader": "wasm-module-png-zlib-v19"
     }
   },
   "stage": "png_zlib",
@@ -72,5 +72,23 @@
   "png_image_avg_avg_rows2_zlib_min_len": 60,
   "png_image_paeth_paeth_rows2_zlib_min_len": 60,
   "png_image_avg_avg_rows2_zlib_max_len": 64,
-  "png_image_paeth_paeth_rows2_zlib_max_len": 64
+  "png_image_paeth_paeth_rows2_zlib_max_len": 64,
+  "png_image_up_sub_rows2_zlib_span": "png.image-gray8-up-sub-rows2-zlib-stored8.v1",
+  "png_image_up_sub_rows2_zlib_min_len": 60,
+  "png_image_up_sub_rows2_zlib_max_len": 64,
+  "png_image_avg_sub_rows2_zlib_span": "png.image-gray8-avg-sub-rows2-zlib-stored8.v1",
+  "png_image_avg_sub_rows2_zlib_min_len": 60,
+  "png_image_avg_sub_rows2_zlib_max_len": 64,
+  "png_image_avg_up_rows2_zlib_span": "png.image-gray8-avg-up-rows2-zlib-stored8.v1",
+  "png_image_avg_up_rows2_zlib_min_len": 60,
+  "png_image_avg_up_rows2_zlib_max_len": 64,
+  "png_image_paeth_sub_rows2_zlib_span": "png.image-gray8-paeth-sub-rows2-zlib-stored8.v1",
+  "png_image_paeth_sub_rows2_zlib_min_len": 60,
+  "png_image_paeth_sub_rows2_zlib_max_len": 64,
+  "png_image_paeth_up_rows2_zlib_span": "png.image-gray8-paeth-up-rows2-zlib-stored8.v1",
+  "png_image_paeth_up_rows2_zlib_min_len": 60,
+  "png_image_paeth_up_rows2_zlib_max_len": 64,
+  "png_image_paeth_avg_rows2_zlib_span": "png.image-gray8-paeth-avg-rows2-zlib-stored8.v1",
+  "png_image_paeth_avg_rows2_zlib_min_len": 60,
+  "png_image_paeth_avg_rows2_zlib_max_len": 64
 }

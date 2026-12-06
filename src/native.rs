@@ -680,12 +680,12 @@ const ZLIB_INSTRUCTIONS: &[(&str, &[u8], Op)] = &[
     ),
     (
         "and r9d, 255",
-        &[0x41, 0x83, 0xe1, 0xff],
+        &[0x41, 0x81, 0xe1, 0xff, 0x00, 0x00, 0x00],
         Op::And32Imm(Reg::R9, 255),
     ),
     (
         "and edx, 255",
-        &[0x83, 0xe2, 0xff],
+        &[0x81, 0xe2, 0xff, 0x00, 0x00, 0x00],
         Op::And32Imm(Reg::N, 255),
     ),
     ("add edx, eax", &[0x01, 0xc2], Op::Add32(Reg::N, Reg::A)),
@@ -852,7 +852,9 @@ fn decode(bytes: &[u8], start: usize, end: usize, role: Role, sse2: bool) -> Ans
             [0x83, 0xe1, mask, ..]
                 if role.is_crc32() || (role.is_png_idat() || role.is_png_zlib_family()) =>
             {
-                (Op::And32Imm(Reg::C, u32::from(*mask)), 3)
+                // The 83 /4 ib encoding sign-extends its 8-bit immediate to the
+                // operand width, so decode it back to the exact machine value.
+                (Op::And32Imm(Reg::C, i32::from(*mask as i8) as u32), 3)
             }
             [0x81, 0xe1, a, b, c, d, ..]
                 if role.is_crc32() || (role.is_png_idat() || role.is_png_zlib_family()) =>
