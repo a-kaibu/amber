@@ -60,3 +60,70 @@ invariants the redesign must preserve.
 - instruction gates per role family: native.rs decode()/instruction()
 - test drivers: workspace_test.rs plus Python/JS runner branches
 - export allowlists: workspace.rs
+
+## The crux: specification expressions for expected behavior
+
+The verification engine compares, for each obligation, the artifact's
+*actual* symbolic output expression against an *expected* expression.  Today
+every expected expression is built by hand-written Rust in `bits.rs` /
+`evidence.rs` using the `Bv` bitvector term algebra:
+
+- atoms referencing input/previous/output bytes at concrete indices
+- width-32 arithmetic (add, sub, xor, masked and, logical shifts)
+- comparisons (`ult32`, `ule32`) and `select32` for dataflow validation
+- truncations/extensions connecting the width-8 and width-32 domains
+- folds over the input length (CRC recurrences, filter reconstructions)
+
+The semantic content of a contract *is* a family of such expressions,
+indexed by concrete length.  A user-facing specification language therefore
+needs exactly the expressive power of this algebra plus bounded iteration:
+
+```
+spec byte_sum(output, input, len):
+    # output[0..8) = little-endian sum of input[0..len)
+    for i in 0..len: acc = acc + zext32(input[i])   # bounded fold
+    output[j] = trunc8(acc >> (8*j))  for j in 0..8
+    output[j] = 0                     for j in 8..16
+    output[j] = output0[j]            for j in 16..64   # frame/preservation
+```
+
+Design constraints carried over from the current engine:
+
+1. **Finiteness.**  The DSL evaluates to concrete `Bv` DAGs at each concrete
+   length; there is no symbolic-length quantifier in the expression language
+   itself.  Symbolic lengths enter only later through loop-invariant
+   verification (migration stage 3), never through the expression language.
+2. **No user-defined recursion.**  Bounded folds with a declaratively
+   visible trip count keep evaluation total and the checker small.
+3. **The same canonical DAG.**  Lowering must produce the identical
+   canonical form the evidence checker already verifies, so the structural
+   equality rule and its documented incompleteness carry over unchanged.
+4. **Regions and frame.**  Byte-range assignments double as frame
+   declarations; unmentioned output prefixes must be declared preserved or
+   zero-filled explicitly, matching the current exact-output discipline.
+
+## What changes in the verifier (and what does not)
+
+| component | change |
+|---|---|
+| lexer/parser for `.amber` | add `contract` blocks with spec expressions |
+| lowering | new: spec expressions -> `Bv` families per length |
+| evidence generation | unchanged: consumes `Bv` DAGs as today |
+| evidence checker | unchanged: structural equality on canonical DAGs |
+| decoders / instruction models | unchanged |
+| runners | unchanged initially; oracle derivation later generated from specs |
+
+The instruction allowlist per entry moves from hardcoded role families into
+package declarations: each entry names the instruction forms it uses, and
+the decoder gates on the declaration rather than on `Role` membership.  This
+keeps the minimality property (no instruction is accepted beyond what the
+entry declares) while removing the application registry from the verifier.
+
+## Milestone acceptance tests
+
+1. **byte-sum**: variable-length checksum package; proves folds, length
+   indexing, cross-target equality; added without touching `src/*.rs`.
+2. **stateful header parser**: partial-input state machine with a custom
+   Layout; proves user-defined state representations and streaming.
+
+Only after both pass is PNG migrated, as migration stage 5.
