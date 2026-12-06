@@ -14,6 +14,7 @@ contract header_parse.step.v1 = spec {
   def pi = add32(pos0, iter32)
   def le7 = ule32(pi, const32(7))
   def le6 = ule32(pi, const32(6))
+  def le3 = ule32(pi, const32(3))
   def step = select32(le7, add32(acc, const32(1)), acc)
   def inner = fold(i, 0, len, pos0, step)
   def pos_fin = select32(ok_in, inner, pos0)
@@ -23,12 +24,22 @@ contract header_parse.step.v1 = spec {
   def type_in = select32(nonzero32(xor32(pi, const32(4))), acc, zext32(input(k)))
   def type_pre = fold(k, 0, len, type0, type_in)
   def type_fin = select32(ok_in, type_pre, type0)
+  def neq0 = nonzero32(xor32(pi, const32(0)))
+  def neq1 = nonzero32(xor32(pi, const32(1)))
+  def neq2 = nonzero32(xor32(pi, const32(2)))
+  def magic_exp = select32(neq0, select32(neq1, select32(neq2, const32(82), const32(66)), const32(77)), const32(65))
+  def mism = nonzero32(xor32(zext32(input(m)), magic_exp))
+  def mbit = select32(le3, mism, const32(0))
+  def mbad_step = select32(mbit, const32(1), acc)
+  def mbad_pre = fold(m, 0, len, const32(0), mbad_step)
+  def mbad_fin = select32(ok_in, mbad_pre, const32(0))
   output[0] = trunc8(pos_fin)
   output[1] = trunc8(sum_fin)
   output[3] = trunc8(type_fin)
   output[4] = trunc8(sub32(pos_fin, pos0))
+  output[5] = trunc8(mbad_fin)
   output[2..3] = preserve
-  output[5..64] = preserve
+  output[6..64] = preserve
 }
 
 require_target x86-64-linux
@@ -38,38 +49,64 @@ implementation x86-64-linux header_parse_step implements header_parse.step.v1 {
   movzx r8d, byte [rdi+1]
   movzx ebx, byte [rdi+3]
   xor r9d, r9d
-  mov ecx, 7
+  xor r12d, r12d
   test rdx, rdx
-  jz finish
+  jz near finish
 again:
+  movzx r13d, byte [rdi]
+  add r13d, r9d
   movzx r10d, byte [rsi]
   inc rsi
-  movzx r11d, byte [rdi]
-  add r11d, r9d
-  cmp ecx, r11d
+  mov ecx, 7
+  cmp ecx, r13d
   mov r11d, eax
   inc r11
   cmovae eax, r11d
-  movzx r11d, byte [rdi]
-  add r11d, r9d
   mov ecx, 6
-  cmp ecx, r11d
-  mov ecx, 7
+  cmp ecx, r13d
   mov r11d, 0
   cmovae r11d, r10d
   add r8d, r11d
-  movzx r11d, byte [rdi]
-  add r11d, r9d
+  mov r11d, r13d
   mov ecx, 4
   xor r11d, ecx
-  mov ecx, 7
   test r11d, r11d
   mov r11d, ebx
   mov ebx, r10d
   cmovnz ebx, r11d
+  mov r11d, r13d
+  mov ecx, 2
+  xor r11d, ecx
+  test r11d, r11d
+  mov r11d, 66
+  mov ecx, 82
+  cmovnz r11d, ecx
+  mov ecx, r13d
+  mov r14d, 1
+  xor ecx, r14d
+  test ecx, ecx
+  mov ecx, r11d
+  mov r11d, 77
+  cmovnz r11d, ecx
+  test r13d, r13d
+  mov ecx, r11d
+  mov r11d, 65
+  cmovnz r11d, ecx
+  xor r10d, r11d
+  test r10d, r10d
+  mov r10d, 0
+  mov ecx, 1
+  cmovnz r10d, ecx
+  mov ecx, 3
+  cmp ecx, r13d
+  mov r11d, 0
+  cmovae r11d, r10d
+  test r11d, r11d
+  mov ecx, 1
+  cmovnz r12d, ecx
   inc r9
   dec rdx
-  jnz again
+  jnz near again
 finish:
   movzx ecx, byte [rdi+2]
   xor r9d, r9d
@@ -87,6 +124,9 @@ finish:
   mov r10d, ebx
   movzx ebx, byte [rdi+3]
   cmovnz ebx, r10d
+  mov r10d, r12d
+  mov r12d, 0
+  cmovnz r12d, r10d
   movzx r10d, byte [rdi]
   mov r11d, eax
   sub r11d, r10d
@@ -97,5 +137,7 @@ finish:
   mov byte [rdi+3], al
   mov eax, r11d
   mov byte [rdi+4], al
+  mov eax, r12d
+  mov byte [rdi+5], al
   ret
 }

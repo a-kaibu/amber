@@ -1791,7 +1791,7 @@ fn native_run(
     let mut memory = memory;
     let mut role = root;
     let mut pc = *code[&role].first_key_value().expect("validated entry").0;
-    let mut regs: [Value; 10] = std::array::from_fn(|_| Value::Unspecified);
+    let mut regs: [Value; 15] = std::array::from_fn(|_| Value::Unspecified);
     for (reg, input) in [Reg::D, Reg::S, Reg::N, Reg::C].into_iter().zip(arguments) {
         regs[reg as usize] = input;
     }
@@ -1805,7 +1805,7 @@ fn native_run(
     // The SysV UpCommit entry has its caller's return address at rsp and an
     // exclusive stack frame below it. Only admitted push, pop and call use it.
     let mut continuation = None;
-    let mut call_result = [false; 10];
+    let mut call_result = [false; 15];
     let mut called_add = false;
     let mut saved = Vec::new();
     let (a, d, s, n) = (
@@ -2224,7 +2224,7 @@ fn native_run(
                     };
                     memory.callee(role, callee, arguments, pc)?;
                     regs = std::array::from_fn(|_| Value::Unspecified);
-                    call_result = [false; 10];
+                    call_result = [false; 15];
                     zero = None;
                     below = None;
                     cmov_sign = None;
@@ -2369,7 +2369,8 @@ fn native_run(
             NearJump(branch, to) => {
                 if !(role.is_crc32()
                     || role.is_png_nonlinear()
-                    || (role.is_png_idat() || role.is_png_zlib_family()))
+                    || (role.is_png_idat() || role.is_png_zlib_family())
+                    || matches!(role, Role::Custom(_)))
                 {
                     return Err(unsupported("no proof semantics for this near branch"));
                 }

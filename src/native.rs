@@ -22,6 +22,9 @@ pub enum Reg {
     R10,
     R11,
     B,
+    R12,
+    R13,
+    R14,
 }
 
 #[derive(Debug, Copy, Clone, Eq, PartialEq)]
@@ -849,6 +852,9 @@ fn reg_encoding(reg: Reg) -> Option<u8> {
         Reg::R9 => 9,
         Reg::R10 => 10,
         Reg::R11 => 11,
+        Reg::R12 => 12,
+        Reg::R13 => 13,
+        Reg::R14 => 14,
     })
 }
 
@@ -864,6 +870,9 @@ fn reg_from_encoding(index: u8) -> Option<Reg> {
         9 => Reg::R9,
         10 => Reg::R10,
         11 => Reg::R11,
+        12 => Reg::R12,
+        13 => Reg::R13,
+        14 => Reg::R14,
         _ => return None,
     })
 }
@@ -880,6 +889,9 @@ fn reg_text(reg: Reg) -> &'static str {
         Reg::R10 => "r10d",
         Reg::R11 => "r11d",
         Reg::B => "ebx",
+        Reg::R12 => "r12d",
+        Reg::R13 => "r13d",
+        Reg::R14 => "r14d",
     }
 }
 
@@ -893,6 +905,9 @@ fn reg_from_text(text: &str) -> Option<Reg> {
         "r10d" => Reg::R10,
         "r11d" => Reg::R11,
         "ebx" => Reg::B,
+        "r12d" => Reg::R12,
+        "r13d" => Reg::R13,
+        "r14d" => Reg::R14,
         _ => return None,
     })
 }
@@ -1315,7 +1330,8 @@ fn decode(bytes: &[u8], start: usize, end: usize, role: Role, sse2: bool) -> Ans
             [0x0f, opcode @ (0x84 | 0x85), a, b, c, d, ..]
                 if role.is_crc32()
                     || role.is_png_nonlinear()
-                    || (role.is_png_idat() || role.is_png_zlib_family()) =>
+                    || (role.is_png_idat() || role.is_png_zlib_family())
+                    || matches!(role, Role::Custom(_)) =>
             {
                 (
                     Op::NearJump(
@@ -1332,7 +1348,8 @@ fn decode(bytes: &[u8], start: usize, end: usize, role: Role, sse2: bool) -> Ans
             [0xe9, a, b, c, d, ..]
                 if role.is_crc32()
                     || role.is_png_nonlinear()
-                    || (role.is_png_idat() || role.is_png_zlib_family()) =>
+                    || (role.is_png_idat() || role.is_png_zlib_family())
+                    || matches!(role, Role::Custom(_)) =>
             {
                 (
                     Op::NearJump(
@@ -1599,6 +1616,7 @@ fn instruction(text: &str, role: Role, sse2: bool) -> Answer<Encoded<'_>> {
     if role.is_crc32()
         || role.is_png_nonlinear()
         || (role.is_png_idat() || role.is_png_zlib_family())
+        || matches!(role, Role::Custom(_))
     {
         if let Some(label) = text.strip_prefix("jz near ") {
             return Ok(Encoded::NearJump(Branch::Zero, label));
