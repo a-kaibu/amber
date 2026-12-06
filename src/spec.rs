@@ -82,6 +82,7 @@ pub enum Expr {
     Trunc8(Box<Expr>),
     Shr32(Box<Expr>, u32),
     Shr32One(Box<Expr>),
+    Shl32(Box<Expr>, u32),
     Add32(Box<Expr>, Box<Expr>),
     Sub32(Box<Expr>, Box<Expr>),
     Xor32(Box<Expr>, Box<Expr>),
@@ -103,6 +104,59 @@ pub enum Expr {
 }
 
 impl Expr {
+    /// Expand definition references ahead of loop-variable binding: a fold
+    /// step may reference shared definitions, and the iteration variable is
+    /// only meaningful once those bodies are part of the step expression
+    /// itself.  Expansion is depth-bounded as a guard against cycles.
+    fn inline_refs(&self, definitions: &BTreeMap<String, Expr>, depth: usize) -> Result<Expr, String> {
+        if depth > 32 {
+            return Err("definition expansion exceeds the depth bound".into());
+        }
+        let recur = |inner: &Expr| inner.inline_refs(definitions, depth);
+        Ok(match self {
+            Self::Ref(name) => definitions
+                .get(name)
+                .ok_or_else(|| format!("unknown definition reference {name}"))?
+                .inline_refs(definitions, depth + 1)?,
+            Self::Const32(value) => Self::Const32(*value),
+            Self::Const8(value) => Self::Const8(*value),
+            Self::Input(index) => Self::Input(index.clone()),
+            Self::Previous(index) => Self::Previous(index.clone()),
+            Self::InitialOutput(index) => Self::InitialOutput(index.clone()),
+            Self::State(field) => Self::State(field.clone()),
+            Self::Acc => Self::Acc,
+            Self::Zext32(inner) => Self::Zext32(Box::new(recur(inner)?)),
+            Self::Trunc8(inner) => Self::Trunc8(Box::new(recur(inner)?)),
+            Self::Shr32(inner, count) => Self::Shr32(Box::new(recur(inner)?), *count),
+            Self::Shr32One(inner) => Self::Shr32One(Box::new(recur(inner)?)),
+            Self::Shl32(inner, count) => Self::Shl32(Box::new(recur(inner)?), *count),
+            Self::Add32(l, r) => Self::Add32(Box::new(recur(l)?), Box::new(recur(r)?)),
+            Self::Sub32(l, r) => Self::Sub32(Box::new(recur(l)?), Box::new(recur(r)?)),
+            Self::Xor32(l, r) => Self::Xor32(Box::new(recur(l)?), Box::new(recur(r)?)),
+            Self::And32(inner, mask) => Self::And32(Box::new(recur(inner)?), *mask),
+            Self::Ult32(l, r) => Self::Ult32(Box::new(recur(l)?), Box::new(recur(r)?)),
+            Self::Ule32(l, r) => Self::Ule32(Box::new(recur(l)?), Box::new(recur(r)?)),
+            Self::Select32(c, t, o) => {
+                Self::Select32(Box::new(recur(c)?), Box::new(recur(t)?), Box::new(recur(o)?))
+            }
+            Self::Signbit32(inner) => Self::Signbit32(Box::new(recur(inner)?)),
+            Self::Nonzero32(inner) => Self::Nonzero32(Box::new(recur(inner)?)),
+            Self::Fold {
+                variable,
+                low,
+                high,
+                init,
+                step,
+            } => Self::Fold {
+                variable: variable.clone(),
+                low: low.clone(),
+                high: high.clone(),
+                init: Box::new(init.inline_refs(definitions, depth)?),
+                step: Box::new(step.inline_refs(definitions, depth)?),
+            },
+        })
+    }
+
     /// Resolve every occurrence of the named loop variable inside indices.
     fn bind(&self, variable: &str, value: i64) -> Expr {
         let recur = |inner: &Expr| inner.bind(variable, value);
@@ -115,6 +169,7 @@ impl Expr {
             Self::Trunc8(inner) => Self::Trunc8(Box::new(recur(inner))),
             Self::Shr32(inner, count) => Self::Shr32(Box::new(recur(inner)), *count),
             Self::Shr32One(inner) => Self::Shr32One(Box::new(recur(inner))),
+            Self::Shl32(inner, count) => Self::Shl32(Box::new(recur(inner)), *count),
             Self::Add32(l, r) => Self::Add32(Box::new(recur(l)), Box::new(recur(r))),
             Self::Sub32(l, r) => Self::Sub32(Box::new(recur(l)), Box::new(recur(r))),
             Self::Xor32(l, r) => Self::Xor32(Box::new(recur(l)), Box::new(recur(r))),
@@ -303,8 +358,9 @@ impl Spec {
                 if accumulator.width() != 32 {
                     return Err("fold accumulator must have width 32".into());
                 }
+                let expanded = step.inline_refs(&self.definitions, 0)?;
                 for i in lo..hi {
-                    let bound = step.bind(variable, i as i64);
+                    let bound = expanded.bind(variable, i as i64);
                     let value = self.lower(&bound, len, Some(&accumulator))?;
                     if value.width() != 32 {
                         return Err("fold step must produce width 32".into());
@@ -325,6 +381,13 @@ impl Spec {
                 .lower(inner, len, acc)?
                 .shr32(*count)
                 .map_err(|e| e.to_string()),
+            Expr::Shl32(inner, count) => {
+                let mut value = self.lower(inner, len, acc)?;
+                for _ in 0..*count {
+                    value = Bv::add32(&value, &value).map_err(|e| e.to_string())?;
+                }
+                Ok(value)
+            }
             Expr::Shr32One(inner) => self
                 .lower(inner, len, acc)?
                 .shr32_one()
@@ -713,6 +776,17 @@ impl Parser {
                         }
                         Ok(Expr::Shr32(Box::new(inner), count as u32))
                     }
+                    "shl32" => {
+                        self.expect(Token::Open)?;
+                        let inner = self.expr()?;
+                        self.expect(Token::Comma)?;
+                        let count = self.number()?;
+                        self.expect(Token::Close)?;
+                        if !(1..=31).contains(&count) {
+                            return Err("shl32 count must be in 1..=31".into());
+                        }
+                        Ok(Expr::Shl32(Box::new(inner), count as u32))
+                    }
                     "and32" => {
                         self.expect(Token::Open)?;
                         let inner = self.expr()?;
@@ -1050,6 +1124,64 @@ state a = u32le at 3
 output[0..64] = preserve
 ";
         assert!(parse_spec(wide).is_err(), "multi-byte fields are not yet supported");
+    }
+
+
+    #[test]
+    fn header_parse_spec_lowers() {
+        let text = r#####"length 0..=8
+abi output-input-len
+
+state position = u8 at 0
+state sum = u8 at 1
+state status = u8 at 2
+state type_tag = u8 at 3
+state consumed = u8 at 4
+
+def ex_pos = and32(acc, 255)
+def ex_sum = and32(shr32(acc, 8), 255)
+def ex_type = and32(shr32(acc, 16), 255)
+def ex_mbad = and32(shr32(acc, 24), 1)
+def ex_cbad = and32(shr32(acc, 25), 1)
+def byte = zext32(input(i))
+def active = select32(ult32(ex_pos, const32(8)), ult32(zext32(state(status)), const32(1)), const32(0))
+def eq_pos4 = sub32(const32(1), nonzero32(xor32(ex_pos, const32(4))))
+def eq_pos7 = sub32(const32(1), nonzero32(xor32(ex_pos, const32(7))))
+def magic_exp = select32(sub32(const32(1), nonzero32(xor32(ex_pos, const32(0)))), const32(65), select32(sub32(const32(1), nonzero32(xor32(ex_pos, const32(1)))), const32(77), select32(sub32(const32(1), nonzero32(xor32(ex_pos, const32(2)))), const32(66), const32(82))))
+def magic_bad = select32(active, select32(ult32(ex_pos, const32(4)), nonzero32(xor32(byte, magic_exp)), const32(0)), const32(0))
+def cksum_bad = select32(active, select32(eq_pos7, nonzero32(xor32(byte, ex_sum)), const32(0)), const32(0))
+def new_pos = select32(active, add32(ex_pos, const32(1)), ex_pos)
+def new_sum = select32(select32(active, ult32(ex_pos, const32(7)), const32(0)), and32(add32(ex_sum, byte), 255), ex_sum)
+def new_type = select32(select32(active, eq_pos4, const32(0)), byte, ex_type)
+def new_mbad = nonzero32(add32(ex_mbad, magic_bad))
+def new_cbad = nonzero32(add32(ex_cbad, cksum_bad))
+def step = add32(new_pos, add32(shl32(new_sum, 8), add32(shl32(new_type, 16), add32(shl32(new_mbad, 24), shl32(new_cbad, 25)))))
+def init = add32(zext32(state(position)), add32(shl32(zext32(state(sum)), 8), shl32(zext32(state(type_tag)), 16)))
+def result = fold(i, 0, len, init, step)
+def fin_pos = and32(result, 255)
+def fin_bad = nonzero32(add32(and32(shr32(result, 24), 1), and32(shr32(result, 25), 1)))
+def computed_status = select32(fin_bad, const32(2), select32(sub32(const32(1), nonzero32(xor32(fin_pos, const32(8)))), const32(1), const32(0)))
+def final_status = select32(nonzero32(zext32(state(status))), zext32(state(status)), computed_status)
+
+output[0] = trunc8(fin_pos)
+output[1] = trunc8(and32(shr32(result, 8), 255))
+output[2] = trunc8(final_status)
+output[3] = trunc8(and32(shr32(result, 16), 255))
+output[4] = trunc8(sub32(fin_pos, zext32(state(position))))
+output[5..64] = preserve
+"#####;
+        let spec = parse_spec(text).expect("header parse spec parses");
+        assert_eq!(spec.layout["position"], 0);
+        assert_eq!(spec.layout["consumed"], 4);
+        let begin = std::time::Instant::now();
+        for len in spec.lengths() {
+            for at in 0..5 {
+                spec.output(len, at).unwrap_or_else(|error| {
+                    panic!("len {len} output {at} must lower: {error}")
+                });
+            }
+        }
+        eprintln!("lowered in {:?}", begin.elapsed());
     }
 
     const BYTE_SUM_TEXT: &str = "
