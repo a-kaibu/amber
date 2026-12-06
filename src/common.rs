@@ -37,6 +37,8 @@ pub const PNG_IMAGE_SUB_PAETH_ROWS2_ZLIB_SPAN: &str =
 pub const PNG_IMAGE_UP_AVG_ROWS2_ZLIB_SPAN: &str = "png.image-gray8-up-avg-rows2-zlib-stored8.v1";
 pub const PNG_IMAGE_AVG_PAETH_ROWS2_ZLIB_SPAN: &str =
     "png.image-gray8-avg-paeth-rows2-zlib-stored8.v1";
+pub const PNG_IMAGE_SUB_SUB_ROWS2_ZLIB_SPAN: &str =
+    "png.image-gray8-sub-sub-rows2-zlib-stored8.v1";
 pub const CRC32_OUTPUT_BYTES: usize = 4;
 pub const CRC32_CHUNK_TYPE_BYTES: usize = 4;
 pub const SUB4_BPP: usize = 4;
@@ -97,6 +99,9 @@ pub const PNG_IMAGE_UP_AVG_ROWS2_ZLIB_MAX_LEN: usize = 64;
 pub const PNG_IMAGE_AVG_PAETH_ROWS2_ZLIB_OUTPUT_BYTES: usize = 17;
 pub const PNG_IMAGE_AVG_PAETH_ROWS2_ZLIB_MIN_LEN: usize = 60;
 pub const PNG_IMAGE_AVG_PAETH_ROWS2_ZLIB_MAX_LEN: usize = 64;
+pub const PNG_IMAGE_SUB_SUB_ROWS2_ZLIB_OUTPUT_BYTES: usize = 17;
+pub const PNG_IMAGE_SUB_SUB_ROWS2_ZLIB_MIN_LEN: usize = 60;
+pub const PNG_IMAGE_SUB_SUB_ROWS2_ZLIB_MAX_LEN: usize = 64;
 pub const UP_REQUIREMENTS: &str = "up.requirements.v1";
 pub const UP_INIT: &str = "up.init.v1";
 pub const UP_STEP: &str = "up.step.v1";
@@ -247,6 +252,7 @@ impl Stage {
             roles.push(Role::PngImageSubPaethRows2ZlibSpan);
             roles.push(Role::PngImageUpAvgRows2ZlibSpan);
             roles.push(Role::PngImageAvgPaethRows2ZlibSpan);
+            roles.push(Role::PngImageSubSubRows2ZlibSpan);
         }
         if self == Self::P3Sub {
             roles.extend([
@@ -331,6 +337,7 @@ pub enum Role {
     PngImageSubPaethRows2ZlibSpan,
     PngImageUpAvgRows2ZlibSpan,
     PngImageAvgPaethRows2ZlibSpan,
+    PngImageSubSubRows2ZlibSpan,
     UpSpan,
     UpCommit,
     UpRequirements,
@@ -373,6 +380,7 @@ impl Role {
             "png_image_sub_paeth_rows2_zlib_span" => Ok(Self::PngImageSubPaethRows2ZlibSpan),
             "png_image_up_avg_rows2_zlib_span" => Ok(Self::PngImageUpAvgRows2ZlibSpan),
             "png_image_avg_paeth_rows2_zlib_span" => Ok(Self::PngImageAvgPaethRows2ZlibSpan),
+            "png_image_sub_sub_rows2_zlib_span" => Ok(Self::PngImageSubSubRows2ZlibSpan),
             "up_span" => Ok(Self::UpSpan),
             "up_requirements" => Ok(Self::UpRequirements),
             "up_init" => Ok(Self::UpInit),
@@ -415,6 +423,7 @@ impl Role {
             Self::PngImageSubPaethRows2ZlibSpan => Some(PNG_IMAGE_SUB_PAETH_ROWS2_ZLIB_SPAN),
             Self::PngImageUpAvgRows2ZlibSpan => Some(PNG_IMAGE_UP_AVG_ROWS2_ZLIB_SPAN),
             Self::PngImageAvgPaethRows2ZlibSpan => Some(PNG_IMAGE_AVG_PAETH_ROWS2_ZLIB_SPAN),
+            Self::PngImageSubSubRows2ZlibSpan => Some(PNG_IMAGE_SUB_SUB_ROWS2_ZLIB_SPAN),
             Self::UpSpan => Some(SPAN),
             Self::UpRequirements => Some(UP_REQUIREMENTS),
             Self::UpInit => Some(UP_INIT),
@@ -519,6 +528,10 @@ impl Role {
         self == Self::PngImageAvgPaethRows2ZlibSpan
     }
 
+    pub fn is_png_image_sub_sub_rows2_zlib(self) -> bool {
+        self == Self::PngImageSubSubRows2ZlibSpan
+    }
+
     pub fn uses_compact_png_crc(self) -> bool {
         self.is_png_zlib4()
             || self.is_png_image_zlib()
@@ -531,6 +544,7 @@ impl Role {
             || self.is_png_image_sub_paeth_rows2_zlib()
             || self.is_png_image_up_avg_rows2_zlib()
             || self.is_png_image_avg_paeth_rows2_zlib()
+            || self.is_png_image_sub_sub_rows2_zlib()
     }
 
     pub fn is_png_zlib_family(self) -> bool {
@@ -549,6 +563,7 @@ impl Role {
             || self.is_png_image_sub_paeth_rows2_zlib()
             || self.is_png_image_up_avg_rows2_zlib()
             || self.is_png_image_avg_paeth_rows2_zlib()
+            || self.is_png_image_sub_sub_rows2_zlib()
     }
 
     /// Roles whose byte arithmetic is represented in the nonlinear width-32
@@ -591,6 +606,7 @@ impl Role {
             Self::PngImageSubPaethRows2ZlibSpan => "png_image_sub_paeth_rows2_zlib_span",
             Self::PngImageUpAvgRows2ZlibSpan => "png_image_up_avg_rows2_zlib_span",
             Self::PngImageAvgPaethRows2ZlibSpan => "png_image_avg_paeth_rows2_zlib_span",
+            Self::PngImageSubSubRows2ZlibSpan => "png_image_sub_sub_rows2_zlib_span",
             Self::UpSpan => "up_span",
             Self::UpRequirements => "up_requirements",
             Self::UpInit => "up_init",
@@ -719,15 +735,15 @@ pub fn machine_profiles(stage: Stage) -> Vec<(Target, &'static str, &'static str
         Stage::PngZlib => vec![
             (
                 Target::Native,
-                "amd64-png-zlib-v15",
+                "amd64-png-zlib-v16",
                 "sysv-amd64-linux-entry-v1",
                 "elf64-fixed-rx-v1",
             ),
             (
                 Target::Wasm,
-                "wasm-core-png-zlib-v15",
-                "wasm32-png-zlib-signatures-v15",
-                "wasm-module-png-zlib-v15",
+                "wasm-core-png-zlib-v16",
+                "wasm32-png-zlib-signatures-v16",
+                "wasm-module-png-zlib-v16",
             ),
         ],
         Stage::WasiStdout => vec![(
