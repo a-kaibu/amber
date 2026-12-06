@@ -4568,7 +4568,7 @@ fn png_image_sub_avg_rows2_zlib_outputs() -> Vec<Vec<Bv>> {
     rows
 }
 
-fn png_image_sub_sub_rows2_zlib_outputs() -> Vec<Vec<Bv>> {
+pub fn png_image_sub_sub_rows2_zlib_outputs() -> Vec<Vec<Bv>> {
     let mut rows = Vec::with_capacity(5);
     for scanline_len in 4..=8usize {
         // Each row has one filter byte and width pixels. Width is a scalar
@@ -4912,7 +4912,7 @@ pub fn png_image_sub_up_rows2_zlib_outputs() -> Vec<Vec<Bv>> {
 /// validity conjunction, and indexes 17..64 remain physical output
 /// preservation atoms. The scan payload length is 4..=8; odd lengths cannot
 /// satisfy the exact two-row relation and are invalid.
-fn png_image_up_sub_rows2_zlib_outputs() -> Vec<Vec<Bv>> {
+pub fn png_image_up_sub_rows2_zlib_outputs() -> Vec<Vec<Bv>> {
     let mut rows = Vec::with_capacity(5);
     for scanline_len in 4..=8usize {
         // Each row has one filter byte and width pixels. Width is a scalar
