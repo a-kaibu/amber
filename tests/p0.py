@@ -292,16 +292,23 @@ def negatives(tool, prover, node, work, artifacts, linux):
         results["N14-not-run"] = failed["diagnostic"]
     finally:
         receipt_path.write_bytes(saved)
+    # A receipt produced by a different instruction-model release must not
+    # satisfy the gate.  The native model receipt is the first receipt the
+    # gate examines and exists on every platform (the model runner is not
+    # OS-specific), so this rejection is exercised everywhere rather than
+    # only where the Linux engine receipt exists.
+    model_receipt_path = sidecar(elf, ".model.json")
+    saved_model = model_receipt_path.read_bytes()
     try:
-        receipt_json = json.loads(saved)
+        receipt_json = json.loads(saved_model)
         receipt_json["model_release"] = "0" * 64
-        write(receipt_path, receipt_json)
+        write(model_receipt_path, receipt_json)
         failed = cli(tool, "gate", artifacts, LOCK, CORPUS, code=1)
         assert failed["test"] == "not_run"
         assert "receipt" in failed["diagnostic"]["message"]
         results["N15-stale-model-release"] = failed["diagnostic"]
     finally:
-        receipt_path.write_bytes(saved)
+        model_receipt_path.write_bytes(saved_model)
     unapproved = work / "changed-corpus.json"
     write(unapproved, {"seed": 0})
     failure = cli(tool, "gate", artifacts, LOCK, unapproved, code=1)
