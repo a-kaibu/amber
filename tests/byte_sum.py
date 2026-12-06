@@ -100,6 +100,27 @@ console.log(JSON.stringify(result));
     assert failures == 0, f"{failures} execution cases disagree with the oracle"
     print(f"wasm execution: {len(results)}/{len(results)} cases match the oracle")
 
+    # Hardware execution must match the executable model: the proof links the
+    # model to the approved spec, so agreement closes hardware == spec.
+    layout = out / "byte-sum.wasm.layout.json"
+    mismatches = 0
+    for i, case in enumerate(cases):
+        source = list(case["input"]) + [0] * (64 - len(case["input"]))
+        model_input = out / "model-input.json"
+        model_input.write_text(json.dumps({
+            "input": "custom", "entry": "byte_sum", "len": len(case["input"]),
+            "source": source, "prior_output": [0] * 64,
+        }), encoding="utf-8")
+        detail = cli(
+            args.tool, "model", str(artifacts["wasm32-core"]), str(layout),
+            str(LOCK), str(model_input), timeout=60,
+        )["detail"]
+        if detail["output"][:4] != results[i]["output"]:
+            mismatches += 1
+            print(f"model case {i}: engine {results[i]['output']} != model {detail['output'][:4]}")
+    assert mismatches == 0, f"{mismatches} engine executions disagree with the model"
+    print(f"model agreement: {len(cases)}/{len(cases)} engine executions match the verified model")
+
     # A semantic mutation inside the declared forms must refute, and the
     # mutant must genuinely misbehave in the real engine.
     data = bytearray((out / "byte-sum.wasm").read_bytes())
