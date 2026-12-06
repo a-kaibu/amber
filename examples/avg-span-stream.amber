@@ -1,4 +1,4 @@
-package amber-avg-span
+package amber-avg-span-stream
 
 contract avg.stream.v1 = spec {
   length 0..=64

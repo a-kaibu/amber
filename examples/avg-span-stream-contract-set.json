@@ -1,6 +1,6 @@
 {
   "schema": "amber-machine-contract-set-v1",
-  "package": "amber-avg-span",
+  "package": "amber-avg-span-stream",
   "targets": {
     "x86-64-linux": {
       "machine": "amd64-custom-v1",
@@ -13,7 +13,7 @@
       "loader": "wasm-module-custom-v1"
     }
   },
-  "stage": "amber-avg-span",
+  "stage": "amber-avg-span-stream",
   "test_corpus": "f0ec194728c19bebd6a54e1c6d94991fb9ad42a9345965fd46826f5ca9db0a51",
   "custom_entries": {
     "avg_span_stream": {

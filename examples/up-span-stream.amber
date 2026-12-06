@@ -1,4 +1,4 @@
-package amber-up-span
+package amber-up-span-stream
 
 contract up.stream.v1 = spec {
   length 0..=64

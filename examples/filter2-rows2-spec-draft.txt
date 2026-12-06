@@ -162,3 +162,4 @@ output[13] = trunc8(const32(0))
 output[14] = trunc8(const32(0))
 output[15] = trunc8(const32(0))
 output[16] = trunc8(valid)
+output[17..64] = preserve

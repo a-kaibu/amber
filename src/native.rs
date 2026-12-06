@@ -1440,6 +1440,8 @@ fn decode(bytes: &[u8], start: usize, end: usize, role: Role, sse2: bool) -> Ans
             {
                 (Op::Shr32(Reg::A, 1), 2)
             }
+            [0xd1, 0xe9, ..] if custom_form(role, "shr ecx, 1") => (Op::Shr32(Reg::C, 1), 2),
+            [0xd1, 0xea, ..] if custom_form(role, "shr edx, 1") => (Op::Shr32(Reg::N, 1), 2),
             [0xc1, 0xe8, shift, ..]
                 if role.is_crc32()
                     || (role.is_png_idat() || role.is_png_zlib_family())
@@ -1722,6 +1724,18 @@ fn instruction(text: &str, role: Role, sse2: bool) -> Answer<Encoded<'_>> {
                 "instruction shr eax, imm8 is not declared by this entry",
             )?;
             return Ok(Encoded::Bytes(vec![0xc1, 0xe8, shift]));
+        }
+        for (name, byte, form) in [
+            ("shr ecx, 1", 0xe9u8, "shr ecx, 1"),
+            ("shr edx, 1", 0xeau8, "shr edx, 1"),
+        ] {
+            if text == name {
+                require(
+                    custom_form(role, form),
+                    "instruction shift form is not declared by this entry",
+                )?;
+                return Ok(Encoded::Bytes(vec![0xd1, byte]));
+            }
         }
     }
     if role.is_zlib_stored() || (role.is_png_idat() || role.is_png_zlib_family()) {

@@ -1,6 +1,6 @@
 {
   "schema": "amber-machine-contract-set-v1",
-  "package": "amber-up-span",
+  "package": "amber-up-span-stream",
   "targets": {
     "x86-64-linux": {
       "machine": "amd64-custom-v1",
@@ -13,7 +13,7 @@
       "loader": "wasm-module-custom-v1"
     }
   },
-  "stage": "amber-up-span",
+  "stage": "amber-up-span-stream",
   "test_corpus": "7ac89103f73fd62b943969737e85ddbe9dd3bf34561b692047c2c624f6b498da",
   "custom_entries": {
     "up_span_stream": {
