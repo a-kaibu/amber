@@ -3516,6 +3516,216 @@ fn png_image_sub_paeth_rows2_zlib_outputs() -> Vec<Vec<Bv>> {
     rows
 }
 
+fn png_image_paeth_paeth_rows2_zlib_outputs() -> Vec<Vec<Bv>> {
+    let mut rows = Vec::with_capacity(5);
+    for scanline_len in 4..=8usize {
+        // Each row has one filter byte and width pixels. Width is a scalar
+        // consequence of the concrete length domain; odd scan payloads cannot
+        // satisfy the exact two-row relation and have constant-zero validity.
+        let width = (scanline_len - 2) / 2;
+        let exact_rows = scanline_len % 2 == 0;
+        let ihdr_crc = png_idat_crc32_at(12, 13);
+        let idat_crc = png_idat_crc32_at(37, 11 + scanline_len);
+        let scalar = |value: usize| Bv::const32(value as u32);
+        let mut valid = Bv::const32(if exact_rows { 1 } else { 0 });
+        for (index, expected) in [
+            (0usize, 0x89usize),
+            (1, 0x50),
+            (2, 0x4e),
+            (3, 0x47),
+            (4, 0x0d),
+            (5, 0x0a),
+            (6, 0x1a),
+            (7, 0x0a),
+            (8, 0),
+            (9, 0),
+            (10, 0),
+            (11, 13),
+            (12, 0x49),
+            (13, 0x48),
+            (14, 0x44),
+            (15, 0x52),
+            (16, 0),
+            (17, 0),
+            (18, 0),
+            (19, width),
+            (20, 0),
+            (21, 0),
+            (22, 0),
+            (23, 2),
+            (24, 8),
+            (25, 0),
+            (26, 0),
+            (27, 0),
+            (28, 0),
+        ] {
+            valid = zlib_fold_eq(&valid, index, &scalar(expected));
+        }
+        let extracted = |crc: &Bv, shift: u32| {
+            crc.shr32(shift)
+                .expect("png image paeth paeth rows2 crc extraction has width 32")
+                .trunc8()
+                .expect("png image paeth paeth rows2 crc byte has width 32")
+                .zext32()
+                .expect("png image paeth paeth rows2 crc extracted byte has width 8")
+        };
+        for (offset, shift) in [(0, 24), (1, 16), (2, 8), (3, 0)] {
+            valid = zlib_fold_eq(&valid, 29 + offset, &extracted(&ihdr_crc, shift));
+        }
+        for (index, expected) in [
+            (33usize, 0usize),
+            (34, 0),
+            (35, 0),
+            (36, 11 + scanline_len),
+            (37, 0x49),
+            (38, 0x44),
+            (39, 0x41),
+            (40, 0x54),
+        ] {
+            valid = zlib_fold_eq(&valid, index, &scalar(expected));
+        }
+        for (offset, shift) in [(0, 24), (1, 16), (2, 8), (3, 0)] {
+            valid = zlib_fold_eq(
+                &valid,
+                52 + scanline_len + offset,
+                &extracted(&idat_crc, shift),
+            );
+        }
+        for (index, expected) in [
+            (41usize, 0x78usize),
+            (42, 0x01),
+            (43, 0x01),
+            (44, scanline_len),
+            (45, 0x00),
+            (46, 0xff - scanline_len),
+            (47, 0xff),
+            (48, 0x04),
+            (49 + width, 0x04),
+        ] {
+            valid = zlib_fold_eq(&valid, index, &scalar(expected));
+        }
+
+        let mut a = Bv::const32(1);
+        let mut b = Bv::const32(0);
+        for index in 0..scanline_len {
+            let byte = zlib_input32(48 + index);
+            a = Bv::add32(&a, &byte)
+                .expect("png image paeth paeth rows2 Adler a operands have width 32");
+            b = Bv::add32(&b, &a)
+                .expect("png image paeth paeth rows2 Adler b operands have width 32");
+        }
+        let low = |value: &Bv| {
+            value
+                .trunc8()
+                .expect("png image paeth paeth rows2 Adler value has width 32")
+                .zext32()
+                .expect("truncated png image paeth paeth rows2 Adler byte has width 8")
+        };
+        let high = |value: &Bv| {
+            value
+                .shr32(8)
+                .expect("png image paeth paeth rows2 Adler value has width 32")
+                .trunc8()
+                .expect("shifted png image paeth paeth rows2 Adler value has width 32")
+                .zext32()
+                .expect("truncated png image paeth paeth rows2 Adler high byte has width 8")
+        };
+        for (offset, expected) in [high(&b), low(&b), high(&a), low(&a)]
+            .into_iter()
+            .enumerate()
+        {
+            valid = zlib_fold_eq(&valid, 48 + scanline_len + offset, &expected);
+        }
+
+        let mut row0_pixels = Vec::with_capacity(width);
+        for index in 0..width {
+            let residual = zlib_input32(49 + index);
+            let pixel = if index == 0 {
+                residual
+            } else {
+                let sum = Bv::add32(&residual, &row0_pixels[index - 1])
+                    .expect("png image paeth paeth rows2 row0 reconstruction operands have width 32");
+                sum.trunc8()
+                    .expect("png image paeth paeth rows2 row0 reconstruction has width 32")
+                    .zext32()
+                    .expect("png image paeth paeth rows2 row0 byte has width 8")
+            };
+            row0_pixels.push(pixel);
+        }
+        let mut row = Vec::with_capacity(17);
+        for pixel in &row0_pixels {
+            row.push(
+                Bv::select32(&valid, pixel, &Bv::const32(0))
+                    .expect("png image paeth paeth rows2 row0 select operands have width 32")
+                    .trunc8()
+                    .expect("png image paeth paeth rows2 row0 select has width 32"),
+            );
+        }
+        let valid_byte = valid
+            .trunc8()
+            .expect("png image paeth paeth rows2 validity has width 32")
+            .zext32()
+            .expect("png image paeth paeth rows2 validity byte has width 8");
+        let mut row1_left = Bv::const32(0);
+        for index in 0..width {
+            let residual = zlib_input32(50 + width + index);
+            let predictor = if index == 0 {
+                row0_pixels[0].clone()
+            } else {
+                let a = row1_left.clone();
+                let b = row0_pixels[index].clone();
+                let c = row0_pixels[index - 1].clone();
+                let pa = Bv::absdiff32(&b, &c)
+                    .expect("png image paeth paeth rows2 pa operands have width 32");
+                let pb = Bv::absdiff32(&a, &c)
+                    .expect("png image paeth paeth rows2 pb operands have width 32");
+                let both = Bv::add32(&a, &b)
+                    .expect("png image paeth paeth rows2 predictor sum operands have width 32");
+                let twice_c = Bv::add32(&c, &c)
+                    .expect("png image paeth paeth rows2 doubled upper-left operands have width 32");
+                let pc = Bv::absdiff32(&both, &twice_c)
+                    .expect("png image paeth paeth rows2 pc operands have width 32");
+                let pa_le_pb = Bv::ule32(&pa, &pb)
+                    .expect("png image paeth paeth rows2 pa/pb comparison has width 32");
+                let pa_le_pc = Bv::ule32(&pa, &pc)
+                    .expect("png image paeth paeth rows2 pa/pc comparison has width 32");
+                let pb_le_pc = Bv::ule32(&pb, &pc)
+                    .expect("png image paeth paeth rows2 pb/pc comparison has width 32");
+                let choose_a = Bv::select32(&pa_le_pb, &pa_le_pc, &Bv::const32(0))
+                    .expect("png image paeth paeth rows2 choose-a select operands have width 32");
+                let b_or_c = Bv::select32(&pb_le_pc, &b, &c)
+                    .expect("png image paeth paeth rows2 b/c select operands have width 32");
+                Bv::select32(&choose_a, &a, &b_or_c)
+                    .expect("png image paeth paeth rows2 predictor select operands have width 32")
+            };
+            let pixel_sum = Bv::add32(&residual, &predictor)
+                .expect("png image paeth paeth rows2 row1 reconstruction operands have width 32");
+            let pixel_byte = pixel_sum
+                .trunc8()
+                .expect("png image paeth paeth rows2 row1 reconstruction has width 32")
+                .zext32()
+                .expect("png image paeth paeth rows2 row1 byte has width 8");
+            row.push(
+                Bv::select32(&valid_byte, &pixel_byte, &Bv::const32(0))
+                    .expect("png image paeth paeth rows2 row1 select operands have width 32")
+                    .trunc8()
+                    .expect("png image paeth paeth rows2 row1 select has width 32"),
+            );
+            row1_left = pixel_byte;
+        }
+        while row.len() < 16 {
+            row.push(Bv::const8(0));
+        }
+        row.push(
+            valid
+                .trunc8()
+                .expect("png image paeth paeth rows2 validity flag has width 32"),
+        );
+        rows.push(row);
+    }
+    rows
+}
+
 fn png_image_up_paeth_rows2_zlib_outputs() -> Vec<Vec<Bv>> {
     let mut rows = Vec::with_capacity(5);
     for scanline_len in 4..=8usize {
@@ -4667,6 +4877,26 @@ pub fn png_image_sub_paeth_rows2_zlib_output(scanline_len: usize, index: usize) 
     );
     static OUTPUTS: OnceLock<Vec<Vec<Bv>>> = OnceLock::new();
     OUTPUTS.get_or_init(png_image_sub_paeth_rows2_zlib_outputs)[scanline_len - 4][index].clone()
+}
+
+/// Canonical nonlinear expression for output byte `index` of the bounded
+/// grayscale PNG two-row container whose first row uses PNG Paeth filter
+/// type 4 and whose second row uses PNG Paeth filter type 4. Indexes 0..15 are
+/// conditional row-major reconstructed pixel bytes, index 16 is the zero/one
+/// validity conjunction, and indexes 17..64 remain physical output
+/// preservation atoms. The scan payload length is 4..=8; odd lengths cannot
+/// satisfy the exact two-row relation and are invalid.
+pub fn png_image_paeth_paeth_rows2_zlib_output(scanline_len: usize, index: usize) -> Bv {
+    assert!(
+        (4..=8).contains(&scanline_len),
+        "png image paeth paeth rows2 scan payload length outside 4..=8"
+    );
+    assert!(
+        index < 17,
+        "png image paeth paeth rows2 output index outside bytes 0..16"
+    );
+    static OUTPUTS: OnceLock<Vec<Vec<Bv>>> = OnceLock::new();
+    OUTPUTS.get_or_init(png_image_paeth_paeth_rows2_zlib_outputs)[scanline_len - 4][index].clone()
 }
 
 /// Canonical nonlinear expression for output byte `index` of the bounded
@@ -6627,6 +6857,176 @@ mod tests {
         assert!(
             reconstructed_nodes < BV_MAX_NODES,
             "png image sub paeth rows2 len64 pixel DAG has {reconstructed_nodes} nodes"
+        );
+    }
+
+    fn png_image_paeth_paeth_rows2_zlib_source(
+        scanline_len: usize,
+        reconstructed: &[u8],
+        corrupt: Option<usize>,
+    ) -> Vec<u8> {
+        assert!((4..=8).contains(&scanline_len));
+        let width = (scanline_len - 2) / 2;
+        assert_eq!(reconstructed.len(), 2 * width);
+        let row0 = &reconstructed[..width];
+        let row1 = &reconstructed[width..];
+        let mut scanline = vec![4u8];
+        scanline.push(row0[0]);
+        for index in 1..width {
+            scanline.push(row0[index].wrapping_sub(row0[index - 1]));
+        }
+        scanline.push(4);
+        let mut left = 0u8;
+        for index in 0..width {
+            let a = i32::from(left);
+            let b = i32::from(row0[index]);
+            let c = if index == 0 {
+                0
+            } else {
+                i32::from(row0[index - 1])
+            };
+            let predictor = if index == 0 {
+                b
+            } else {
+                let pa = (b - c).abs();
+                let pb = (a - c).abs();
+                let pc = (a + b - 2 * c).abs();
+                if pa <= pb && pa <= pc {
+                    a
+                } else if pb <= pc {
+                    b
+                } else {
+                    c
+                }
+            };
+            scanline.push(row1[index].wrapping_sub(predictor as u8));
+            left = row1[index];
+        }
+        while scanline.len() < scanline_len {
+            scanline.push(0);
+        }
+        let crc32 = |bytes: &[u8]| {
+            let mut crc = 0xffff_ffffu32;
+            for byte in bytes {
+                crc ^= u32::from(*byte);
+                for _ in 0..8 {
+                    crc = (crc >> 1) ^ (0xedb8_8320 & 0u32.wrapping_sub(crc & 1));
+                }
+            }
+            crc ^ 0xffff_ffff
+        };
+        let mut source = vec![0; CAP];
+        source[..8].copy_from_slice(&[0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+        source[8..12].copy_from_slice(&[0, 0, 0, 13]);
+        source[12..16].copy_from_slice(b"IHDR");
+        source[16..29].copy_from_slice(&[0, 0, 0, width as u8, 0, 0, 0, 2, 8, 0, 0, 0, 0]);
+        let ihdr_crc = crc32(&source[12..29]);
+        source[29..33].copy_from_slice(&ihdr_crc.to_be_bytes());
+        source[33..37].copy_from_slice(&[0, 0, 0, (11 + scanline_len) as u8]);
+        source[37..41].copy_from_slice(b"IDAT");
+        source[41..48].copy_from_slice(&[
+            0x78,
+            1,
+            1,
+            scanline_len as u8,
+            0,
+            0xff - scanline_len as u8,
+            0xff,
+        ]);
+        source[48..48 + scanline_len].copy_from_slice(&scanline);
+        let (mut a, mut b) = (1usize, 0usize);
+        for byte in &scanline {
+            a += usize::from(*byte);
+            b += a;
+        }
+        source[48 + scanline_len..52 + scanline_len].copy_from_slice(&[
+            (b >> 8) as u8,
+            b as u8,
+            (a >> 8) as u8,
+            a as u8,
+        ]);
+        let idat_crc = crc32(&source[37..52 + scanline_len]);
+        source[52 + scanline_len..56 + scanline_len].copy_from_slice(&idat_crc.to_be_bytes());
+        if let Some(index) = corrupt {
+            source[index] ^= 1;
+        }
+        source
+    }
+
+    #[test]
+    fn png_image_paeth_paeth_rows2_bitvectors_link_paeth_rows() {
+        let empty = vec![0; CAP];
+        for scanline_len in 4..=8usize {
+            let width = (scanline_len - 2) / 2;
+            let exact = scanline_len % 2 == 0;
+            let reconstructed = (0..2 * width)
+                .map(|index| (index * 61 + 17) as u8)
+                .collect::<Vec<_>>();
+            let source = png_image_paeth_paeth_rows2_zlib_source(scanline_len, &reconstructed, None);
+            for index in 0..17 {
+                let expression = png_image_paeth_paeth_rows2_zlib_output(scanline_len, index);
+                let encoded = serde_json::to_vec(&expression).unwrap();
+                assert_eq!(serde_json::from_slice::<Bv>(&encoded).unwrap(), expression);
+                let expected = if exact && index < 2 * width {
+                    reconstructed[index]
+                } else if index < 16 {
+                    0
+                } else {
+                    u8::from(exact)
+                };
+                assert_eq!(
+                    expression.eval(&source, &empty, &empty),
+                    Some(u64::from(expected)),
+                    "scanline_len {scanline_len}, output {index}"
+                );
+            }
+            if exact {
+                for corrupt in [
+                    0,
+                    8,
+                    12,
+                    19,
+                    23,
+                    24,
+                    29,
+                    33,
+                    37,
+                    41,
+                    44,
+                    46,
+                    48,
+                    49 + width,
+                    48 + scanline_len,
+                    52 + scanline_len,
+                ] {
+                    let invalid = png_image_paeth_paeth_rows2_zlib_source(
+                        scanline_len,
+                        &reconstructed,
+                        Some(corrupt),
+                    );
+                    assert_eq!(
+                        png_image_paeth_paeth_rows2_zlib_output(scanline_len, 16)
+                            .eval(&invalid, &empty, &empty),
+                        Some(0),
+                        "scanline_len {scanline_len}, corrupt index {corrupt}"
+                    );
+                    assert_eq!(
+                        png_image_paeth_paeth_rows2_zlib_output(scanline_len, 0)
+                            .eval(&invalid, &empty, &empty),
+                        Some(0)
+                    );
+                }
+            }
+        }
+        let nodes = png_image_paeth_paeth_rows2_zlib_output(8, 16).node_count();
+        assert!(
+            nodes < BV_MAX_NODES,
+            "png image paeth paeth rows2 len64 validity DAG has {nodes} nodes"
+        );
+        let reconstructed_nodes = png_image_paeth_paeth_rows2_zlib_output(8, 5).node_count();
+        assert!(
+            reconstructed_nodes < BV_MAX_NODES,
+            "png image paeth paeth rows2 len64 pixel DAG has {reconstructed_nodes} nodes"
         );
     }
 
