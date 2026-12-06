@@ -56,7 +56,7 @@ for (const c of cases) {
   }
   initialize(c.src, source);
   initialize(c.dst, c.prior_output);
-  if (isUp || isAvg || isPaeth || isAvg4 || isPaeth4) initialize(c.prev, c.previous);
+  if (isUp || isAvg || isPaeth || isAvg4 || isPaeth4 || c.previous !== undefined) initialize(c.prev, c.previous);
   const expectedMemory = mem.slice();
   let prefix;
   if (isPng2) {

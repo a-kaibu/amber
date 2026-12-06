@@ -3945,10 +3945,11 @@ impl Program {
                 entry,
                 len,
                 source,
+                previous,
                 prior_output,
             } => {
                 shape(*len, &[source, prior_output])?;
-                concrete(*entry, *len, source, &[], prior_output)
+                concrete(*entry, *len, source, previous, prior_output)
                     .map(|value| json!({"output":stored_bytes(&value.memory.output[..cap])}))
             }
             Input::Sub {

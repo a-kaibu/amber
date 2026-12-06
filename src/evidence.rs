@@ -345,6 +345,7 @@ pub enum Input {
         entry: Role,
         len: usize,
         source: Vec<u8>,
+        previous: Vec<u8>,
         prior_output: Vec<u8>,
     },
     Sub {
@@ -1280,6 +1281,7 @@ fn bv_input(
             entry: role,
             len,
             source,
+            previous,
             prior_output,
         });
     }
@@ -3947,10 +3949,11 @@ pub fn counterexample_value_pair(
                 entry,
                 len,
                 source,
+                previous,
                 prior_output,
             },
         ) if *entry == role && Some(*len) == condition.length => {
-            bv_byte_values(actual, expected, source, &[], prior_output)?
+            bv_byte_values(actual, expected, source, previous, prior_output)?
         }
         _ => {
             return Err(format!(

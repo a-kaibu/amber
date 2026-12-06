@@ -147,6 +147,33 @@ jobs:
           path: |
             target/zlib-stored-stream-linux
             examples/zlib-stored-stream.amber
+  avg-span-stream-linux:
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '26.14.0'
+      - uses: actions/download-artifact@v4
+        with:
+          name: amber-binaries
+          path: target/release
+      - name: Restore executable permissions
+        run: chmod +x target/release/amber-machine target/release/amber-prover
+      - name: Verify and execute the migrated avg-span-stream package
+        run: |
+          python3 tests/avg_span_stream.py             --tool target/release/amber-machine             --prover target/release/amber-prover             --node "$(command -v node)" --out target/avg-span-stream-linux
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: amber-machine-avg-span-stream-linux
+          path: |
+            target/avg-span-stream-linux
+            examples/avg-span-stream.amber
   png-idat-stream-linux:
     needs: build
     runs-on: ubuntu-latest
