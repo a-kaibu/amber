@@ -177,6 +177,30 @@ pub struct Spec {
 }
 
 impl Spec {
+    /// The approved output write prefix at a concrete length: one past the
+    /// highest index any output equation writes.  Positions at or beyond it
+    /// must be preserved, so artifact writes there are architectural
+    /// violations.  Length-dependent indices evaluate at the given length.
+    pub fn write_prefix(&self, len: usize) -> usize {
+        let mut prefix = 0;
+        for rule in &self.outputs {
+            match rule {
+                OutputRule::Expr(index, _) => {
+                    if let Ok(at) = index.eval(len, &BTreeMap::new()) {
+                        prefix = prefix.max(at + 1);
+                    }
+                }
+                OutputRule::Zero(_, high) | OutputRule::Preserve(_, high) => {
+                    // Zero writes are approved writes; preservation is not.
+                    if matches!(rule, OutputRule::Zero(..)) {
+                        prefix = prefix.max(*high as usize);
+                    }
+                }
+            }
+        }
+        prefix
+    }
+
     pub fn lengths(&self) -> impl Iterator<Item = usize> + '_ {
         let (min, max, step) = (self.min_len, self.max_len, self.len_step.max(1));
         (min..=max).filter(move |n| (n - min) % step == 0)

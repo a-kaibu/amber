@@ -1966,20 +1966,24 @@ fn native_run(
                 zero = None;
             }
             Xor32(to, from) => {
-                if !(role.is_crc32() || role.is_png_idat() || role.is_png_zlib_family()) {
-                    return Err(unsupported("bitwise XOR outside crc32/png-idat spans"));
-                }
                 let (to, from) = (to as usize, from as usize);
-                regs[to] = if to == from {
-                    // Architectural zeroing idiom. Keeping the result scalar
-                    // also matches the zero immediate it replaces; the value
-                    // is input-independent before any bitvector use.
-                    Value::number(0)
-                } else if role.is_png_idat() || role.is_png_zlib_family() {
-                    regs[to].bitvector_xor32(&regs[from]).map_err(unsupported)?
+                if to == from {
+                    // Architectural zeroing idiom: x^x = 0 is exact for every
+                    // width and input-independent, so no nonlinear modeling is
+                    // involved at all.  It is the scalar zero immediate in
+                    // another encoding and belongs to the portable core every
+                    // entry may use, regardless of role.
+                    regs[to] = Value::number(0);
                 } else {
-                    regs[to].bitwise_xor(&regs[from]).map_err(unsupported)?
-                };
+                    if !(role.is_crc32() || role.is_png_idat() || role.is_png_zlib_family()) {
+                        return Err(unsupported("bitwise XOR outside crc32/png-idat spans"));
+                    }
+                    regs[to] = if role.is_png_idat() || role.is_png_zlib_family() {
+                        regs[to].bitvector_xor32(&regs[from]).map_err(unsupported)?
+                    } else {
+                        regs[to].bitwise_xor(&regs[from]).map_err(unsupported)?
+                    };
+                }
                 call_result[to] = false;
                 zero = None;
             }
@@ -3431,7 +3435,9 @@ impl Program {
                 },
             })
         };
-        result.push(check_word(Role::Add, "add.all-u64", Word::sum())?);
+        if has_role(Role::Add) {
+            result.push(check_word(Role::Add, "add.all-u64", Word::sum())?);
+        }
         if matches!(self, Self::Native(entries) if entries.contains_key(&Role::Start)) {
             result.push(check_word(
                 Role::Start,
@@ -3439,7 +3445,10 @@ impl Program {
                 Word::literal(1),
             )?);
         }
-        let mut roles = vec![Role::Copy];
+        let mut roles = Vec::new();
+        if has_role(Role::Copy) {
+            roles.push(Role::Copy);
+        }
         for role in [
             Role::UpSpan,
             Role::SubSpan,
