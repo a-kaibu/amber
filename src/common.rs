@@ -3,6 +3,39 @@ use sha2::{Digest, Sha256};
 use std::{fs, path::Path};
 
 pub type Answer<T> = Result<T, String>;
+
+/// Intern a user-declared identifier as a `'static` string.  Custom package
+/// and entry identities are part of the verifier's data, not its code; each
+/// distinct name is leaked exactly once so identities can remain `Copy`.
+/// The number of distinct names in any verification run is bounded by the
+/// size of the package data that declared them.
+pub fn intern(name: &str) -> &'static str {
+    use std::collections::BTreeSet;
+    use std::sync::{Mutex, OnceLock};
+    static INTERNED: OnceLock<Mutex<BTreeSet<&'static str>>> = OnceLock::new();
+    let set = INTERNED.get_or_init(|| Mutex::new(BTreeSet::new()));
+    let mut guard = set.lock().expect("interner lock");
+    if let Some(found) = guard.get(name) {
+        return found;
+    }
+    let leaked: &'static str = Box::leak(name.to_string().into_boxed_str());
+    guard.insert(leaked);
+    leaked
+}
+
+/// Validate a user-declared identifier.  Names must be lowercase snake case
+/// so they can never collide with the built-in entry and package spellings
+/// reserved by the manual `Serialize`/`Deserialize` implementations below.
+pub fn custom_identifier(name: &str) -> Answer<&str> {
+    require(
+        !name.is_empty()
+            && name.len() <= 64
+            && name.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
+            && name.bytes().next().is_some_and(|b| b.is_ascii_lowercase()),
+        format!("invalid custom identifier {name:?}"),
+    )?;
+    Ok(name)
+}
 pub const ADD: &str = "add.u64.v1";
 pub const COPY: &str = "copy.bytes.v1";
 pub const COPY64: &str = "copy.bytes64.v1";
@@ -147,28 +180,82 @@ pub const CAP: usize = 64;
 pub const MAX_WIRE: usize = 32 * 1024 * 1024;
 pub const FUEL: usize = 8192;
 
-#[derive(Debug, Default, Copy, Clone, Eq, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
+#[derive(Debug, Default, Copy, Clone, Eq, PartialEq)]
 pub enum Stage {
     #[default]
     P0,
     P1,
-    #[serde(rename = "p1_stream")]
     P1Stream,
-    #[serde(rename = "p2_parts")]
     P2Parts,
-    #[serde(rename = "p2_stream")]
     P2Stream,
-    #[serde(rename = "p3_sub")]
     P3Sub,
-    #[serde(rename = "zlib_stored")]
     ZlibStored,
-    #[serde(rename = "png_idat")]
     PngIdat,
-    #[serde(rename = "png_zlib")]
     PngZlib,
-    #[serde(rename = "wasi_stdout")]
     WasiStdout,
+    /// A user-declared package profile.  The interned name is the declared
+    /// package identifier (for example `amber-byte-sum`); unlike the built-in
+    /// stages, custom profiles carry all of their structure in package data
+    /// rather than in the verifier.
+    Custom(&'static str),
+}
+
+impl Serialize for Stage {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let name = match self {
+            Self::P0 => "p0",
+            Self::P1 => "p1",
+            Self::P1Stream => "p1_stream",
+            Self::P2Parts => "p2_parts",
+            Self::P2Stream => "p2_stream",
+            Self::P3Sub => "p3_sub",
+            Self::ZlibStored => "zlib_stored",
+            Self::PngIdat => "png_idat",
+            Self::PngZlib => "png_zlib",
+            Self::WasiStdout => "wasi_stdout",
+            Self::Custom(name) => name,
+        };
+        serializer.serialize_str(name)
+    }
+}
+
+impl<'de> Deserialize<'de> for Stage {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let name = String::deserialize(deserializer)?;
+        Ok(match name.as_str() {
+            "p0" => Self::P0,
+            "p1" => Self::P1,
+            "p1_stream" => Self::P1Stream,
+            "p2_parts" => Self::P2Parts,
+            "p2_stream" => Self::P2Stream,
+            "p3_sub" => Self::P3Sub,
+            "zlib_stored" => Self::ZlibStored,
+            "png_idat" => Self::PngIdat,
+            "png_zlib" => Self::PngZlib,
+            "wasi_stdout" => Self::WasiStdout,
+            _ => {
+                // Unknown stage names in data files are user-declared package
+                // profiles.  They carry their declared package name verbatim.
+                require_package_name(&name).map_err(serde::de::Error::custom)?;
+                Self::Custom(intern(&name))
+            }
+        })
+    }
+}
+
+/// Validate a user-declared package identifier.  Package names follow the
+/// built-in convention: lowercase ASCII words joined by hyphens.
+pub fn require_package_name(name: &str) -> Answer<&str> {
+    require(
+        !name.is_empty()
+            && name.len() <= 96
+            && name
+                .bytes()
+                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+            && name.bytes().next().is_some_and(|b| b.is_ascii_lowercase()),
+        format!("invalid custom package name {name:?}"),
+    )?;
+    Ok(name)
 }
 
 impl Stage {
@@ -202,11 +289,15 @@ impl Stage {
             Self::PngIdat => "amber-png-idat",
             Self::PngZlib => "amber-png-zlib",
             Self::WasiStdout => "amber-wasi-stdout",
+            Self::Custom(name) => name,
         }
     }
     pub fn targets(self) -> &'static [Target] {
         match self {
             Self::WasiStdout => &[Target::Wasm],
+            // Custom packages always target both profiles; the generalized
+            // acceptance criterion requires verification on x86-64 and Wasm.
+            Self::Custom(_) => &[Target::Native, Target::Wasm],
             _ => &[Target::Native, Target::Wasm],
         }
     }
@@ -222,6 +313,9 @@ impl Stage {
             | Self::PngIdat
             | Self::PngZlib
             | Self::WasiStdout => COPY64,
+            // Custom packages declare their own contract identifiers as data;
+            // the built-in copy contracts are not part of their vocabulary.
+            Self::Custom(_) => COPY64,
         }
     }
     pub fn capacity(self) -> usize {
@@ -236,6 +330,7 @@ impl Stage {
             | Self::ZlibStored
             | Self::PngIdat
             | Self::PngZlib => CAP,
+            Self::Custom(_) => CAP,
         }
     }
     pub fn has_sse2(self) -> bool {
@@ -347,8 +442,7 @@ impl Target {
     }
 }
 
-#[derive(Debug, Copy, Clone, Eq, PartialEq, Ord, PartialOrd, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
+#[derive(Debug, Copy, Clone, Eq, PartialEq, Ord, PartialOrd)]
 pub enum Role {
     Start,
     Add,
@@ -396,6 +490,31 @@ pub enum Role {
     UpStep,
     UpReset,
     WasiStart,
+    /// A user-declared entry identity, interned from package data.  The name
+    /// is the identity: serialization writes it verbatim and deserialization
+    /// interns unknown names, so custom entries round-trip exactly like the
+    /// built-in roles without any registry lookup at the format layer.
+    Custom(&'static str),
+}
+
+impl Serialize for Role {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(self.name())
+    }
+}
+
+impl<'de> Deserialize<'de> for Role {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let name = String::deserialize(deserializer)?;
+        if let Ok(role) = Self::parse(&name) {
+            return Ok(role);
+        }
+        // Unknown entry names in data files are user-declared custom entries.
+        // Invalid identifier shapes are rejected so a malformed file cannot
+        // smuggle confusing identities into diagnostics or artifact names.
+        custom_identifier(&name).map_err(serde::de::Error::custom)?;
+        Ok(Self::Custom(intern(&name)))
+    }
 }
 
 impl Role {
@@ -498,6 +617,10 @@ impl Role {
             Self::UpReset => Some(UP_RESET),
             Self::UpCommit => Some(COMMIT),
             Self::WasiStart => Some(WASI_STDOUT),
+            // Custom entries carry their contract identifier in the package
+            // data registered from the approved contract set (audit) or the
+            // package source (build).
+            Self::Custom(name) => crate::registry::entry(name).map(|entry| entry.contract),
         }
     }
     pub fn is_stream(self) -> bool {
@@ -737,6 +860,7 @@ impl Role {
             Self::UpReset => "up_reset",
             Self::UpCommit => "up_commit",
             Self::WasiStart => "wasi_start",
+            Self::Custom(name) => name,
         }
     }
 }
@@ -875,6 +999,20 @@ pub fn machine_profiles(stage: Stage) -> Vec<(Target, &'static str, &'static str
             "wasi-preview1-fd-write-2iov-errno-guard-v1",
             "wasm-module-wasi-2iov-errno-guard-v1",
         )],
+            Stage::Custom(_) => vec![
+            (
+                Target::Native,
+                "amd64-custom-v1",
+                "sysv-amd64-linux-entry-v1",
+                "elf64-fixed-rx-v1",
+            ),
+            (
+                Target::Wasm,
+                "wasm-core-custom-v1",
+                "wasm32-custom-signatures-v1",
+                "wasm-module-custom-v1",
+            ),
+        ],
     }
 }
 

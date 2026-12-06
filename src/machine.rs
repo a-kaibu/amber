@@ -1492,6 +1492,26 @@ fn arguments(role: Role, len: usize) -> Vec<Value> {
             Pointer(Previous, 0),
             Value::number(len as u64),
         ],
+        Role::Custom(name) => {
+            // Custom entries use the scalar span ABI declared by their
+            // contract specification: output/input/(previous)/len.
+            match crate::registry::entry(name)
+                .map(|entry| entry.abi())
+                .unwrap_or(crate::spec::Abi::OutputInputLen)
+            {
+                crate::spec::Abi::OutputInputLen => vec![
+                    Pointer(Output, 0),
+                    Pointer(Input, 0),
+                    Value::number(len as u64),
+                ],
+                crate::spec::Abi::OutputInputPreviousLen => vec![
+                    Pointer(Output, 0),
+                    Pointer(Input, 0),
+                    Pointer(Previous, 0),
+                    Value::number(len as u64),
+                ],
+            }
+        }
         _ => unreachable!("no proof execution for stream entries"),
     }
 }
@@ -2726,6 +2746,49 @@ impl Program {
         let value = self.run(role, len, fuel)?;
         let capacity = self.capacity();
         let mut result = Vec::new();
+        if let Role::Custom(name) = role {
+            // The expected expressions come from the entry's contract
+            // specification rather than from verifier code.  Lowering uses
+            // the same canonical constructors as the machine model, so the
+            // evidence checker's structural equality rule applies unchanged.
+            let entry = crate::registry::entry(name).ok_or_else(|| {
+                Diagnostic::error(
+                    Status::Error,
+                    "custom-entry",
+                    format!("custom entry {name} is not registered"),
+                )
+            })?;
+            for at in 0..CAP {
+                let expected = entry.spec.output(len, at).map_err(|error| {
+                    Diagnostic::machine(
+                        Status::Unsupported,
+                        "specification",
+                        role,
+                        value.offset,
+                        len,
+                        &error,
+                    )
+                })?;
+                let actual = value.memory.output[at].bitvector().map_err(|error| {
+                    Diagnostic::machine(
+                        Status::Unsupported,
+                        "bitvector-value",
+                        role,
+                        value.offset,
+                        len,
+                        error,
+                    )
+                })?;
+                result.push(Obligation {
+                    id: format!("{}.length-{len}.bv-byte-{at}", role.name()),
+                    entry: role,
+                    offset: value.offset,
+                    length: Some(len),
+                    claim: Claim::BvByte { actual, expected },
+                });
+            }
+            return Ok((value, result));
+        }
         if role.is_crc32() {
             // The CRC contract uses a physical 64-byte output buffer but a
             // fixed four-byte little-endian result. Bytes 4..64 must retain
@@ -3421,10 +3484,36 @@ impl Program {
                 roles.push(role);
             }
         }
+        // Custom entries are user-declared data rather than verifier
+        // vocabulary, so they cannot appear in the static list above; collect
+        // them directly from the program in their declaration order.
+        let custom_roles: Vec<Role> = match self {
+            Self::Native(entries) => entries
+                .keys()
+                .filter(|role| matches!(role, Role::Custom(_)))
+                .copied()
+                .collect(),
+            Self::Wasm(entries) => entries
+                .keys()
+                .filter(|role| matches!(role, Role::Custom(_)))
+                .copied()
+                .collect(),
+        };
+        roles.extend(custom_roles);
         // Establish every callee's contract over the complete length domain
         // before including the commit obligations that apply their summaries.
         for &role in &roles {
             for n in 0..=self.capacity() {
+                if let Role::Custom(name) = role {
+                    // The declared length domain is part of the contract
+                    // specification: lengths outside it have no proof
+                    // obligations rather than vacuously verified claims,
+                    // exactly like the built-in bounded contracts.
+                    match crate::registry::entry(name) {
+                        Some(entry) if entry.spec.lengths().any(|len| len == n) => {}
+                        _ => continue,
+                    }
+                }
                 // The bpp=4 PNG row contract is defined only for lengths that
                 // are whole groups of four bytes. Other lengths have no proof
                 // obligations rather than vacuously verified claims.
