@@ -1,0 +1,33 @@
+{
+  "schema": "amber-machine-corpus-v1",
+  "case_count": 20,
+  "seed": 45406,
+  "custom": {
+    "byte_sum": {
+      "cases": [
+        {
+          "len": 0,
+          "source": ""
+        },
+        {
+          "len": 1,
+          "source": "ff"
+        },
+        {
+          "len": 2,
+          "source": "ffff"
+        },
+        {
+          "len": 3,
+          "source": "050a14"
+        },
+        {
+          "len": 64,
+          "source": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"
+        }
+      ],
+      "random_cases": 15,
+      "random_len_max": 64
+    }
+  }
+}

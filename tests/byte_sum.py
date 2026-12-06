@@ -79,11 +79,19 @@ for (const c of cases) {
 }
 console.log(JSON.stringify(result));
 """)
-    rng = random.Random(0xB17E)
-    cases = []
-    for length in [0, 1, 2, 3, 17, 64]:
-        for _ in range(8):
-            cases.append({"input": list(rng.randbytes(length))})
+    # Cases come from the independently approved corpus: explicit boundary
+    # cases plus deterministic random ones.  The corpus digest is pinned in
+    # the contract set, so case selection is part of the approved policy.
+    corpus = json.loads((EXAMPLES / "byte-sum-corpus.json").read_bytes())
+    rng = random.Random(corpus["seed"])
+    spec = corpus["custom"]["byte_sum"]
+    cases = [
+        {"input": list(bytes.fromhex(case["source"])[: case["len"]])}
+        for case in spec["cases"]
+    ]
+    for _ in range(spec["random_cases"]):
+        length = rng.randrange(spec["random_len_max"] + 1)
+        cases.append({"input": list(rng.randbytes(length))})
     cases_file = out / "cases.json"
     cases_file.write_text(json.dumps(cases), encoding="utf-8")
     raw = subprocess.run(

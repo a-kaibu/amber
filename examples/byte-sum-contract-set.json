@@ -1,7 +1,7 @@
 {
   "schema": "amber-machine-contract-set-v1",
   "package": "amber-byte-sum",
-  "test_corpus": "0000000000000000000000000000000000000000000000000000000000000000",
+  "test_corpus": "16094e0fd2f257c052ae0df415f4efdbe82d1dd204f8d1d909570b01683e14b4",
   "targets": {
     "x86-64-linux": {
       "machine": "amd64-custom-v1",
