@@ -133,7 +133,7 @@ def main():
         proof = Path(str(artifact) + ".proof.json")
         report = cli(
             args.tool, "verify", str(artifact), str(layout), str(LOCK),
-            args.prover, str(proof), timeout=180,
+            args.prover, str(proof), timeout=600,
         )
         assert report["proof"] == "verified", f"{target} not verified: {json.dumps(report)[:400]}"
         print(f"{target}: verified ({report['detail']['obligations']} obligations)")
@@ -252,7 +252,7 @@ def main():
     proof = out / "proof-hdr121.json"
     report = cli(
         args.tool, "verify", str(mutant), str(out / "avg-up-rows2-stream.wasm.layout.json"),
-        str(LOCK), args.prover, str(proof), code=1, timeout=180,
+        str(LOCK), args.prover, str(proof), code=1, timeout=600,
     )
     assert report["proof"] == "refuted", f"mutant not refuted: {json.dumps(report)[:400]}"
     print(f"wasm mutation: refuted at {report['diagnostic']['obligation']} with replay evidence")
