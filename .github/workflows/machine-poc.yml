@@ -5,8 +5,396 @@ on: [push, pull_request]
 permissions:
   contents: read
 
+# Every suite runs in its own job so that a failure in one suite can never
+# hide the results of the others.  Test jobs share the single build job's
+# binaries; evidence is uploaded even when a suite fails.
+
 jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Build the tool and external prover
+        run: |
+          rustup toolchain install 1.100.0 --profile minimal
+          cargo +1.100.0 build --release --locked
+      - name: Test the Up stream specification
+        run: cargo +1.100.0 test --release --locked
+      - uses: actions/upload-artifact@v4
+        with:
+          name: amber-binaries
+          path: |
+            target/release/amber-machine
+            target/release/amber-prover
+          retention-days: 1
+
   p0-linux:
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '26.14.0'
+      - uses: actions/download-artifact@v4
+        with:
+          name: amber-binaries
+          path: target/release
+      - name: Restore executable permissions
+        run: chmod +x target/release/amber-machine target/release/amber-prover
+      - name: Prove and execute the exact ELF and core Wasm
+        run: |
+          python3 tests/p0.py \
+            --tool target/release/amber-machine \
+            --prover target/release/amber-prover \
+            --node "$(command -v node)" --out target/p0-linux
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: amber-machine-p0-linux
+          path: |
+            target/p0-linux/artifacts
+            target/p0-linux/measurements-and-status.json
+            target/p0-linux/negative-results.json
+            target/p0-linux/n01.*
+            examples/contract-set.json
+            examples/corpus.json
+
+  attestation-linux:
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: amber-binaries
+          path: target/release
+      - name: Restore executable permissions
+        run: chmod +x target/release/amber-machine target/release/amber-prover
+      - name: Verify issuer authentication for proofs and records
+        run: |
+          python3 tests/attestation.py \
+            --tool target/release/amber-machine \
+            --prover target/release/amber-prover \
+            --out target/attestation
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: amber-machine-attestation-linux
+          path: target/attestation
+
+  p3-sub-linux:
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '26.14.0'
+      - uses: actions/download-artifact@v4
+        with:
+          name: amber-binaries
+          path: target/release
+      - name: Restore executable permissions
+        run: chmod +x target/release/amber-machine target/release/amber-prover
+      - name: Prove and exercise the PNG filter row slices
+        run: |
+          python3 tests/p3_sub.py \
+            --tool target/release/amber-machine \
+            --prover target/release/amber-prover \
+            --node "$(command -v node)" --out target/p3-sub-linux
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: amber-machine-p3-sub-linux
+          path: |
+            target/p3-sub-linux/artifacts/p3-sub.*
+            target/p3-sub-linux/measurements-and-status.json
+            target/p3-sub-linux/negative-results.json
+            examples/p3-sub-contract-set.json
+            examples/p3-sub-corpus.json
+
+  zlib-stored-linux:
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '26.14.0'
+      - uses: actions/download-artifact@v4
+        with:
+          name: amber-binaries
+          path: target/release
+      - name: Restore executable permissions
+        run: chmod +x target/release/amber-machine target/release/amber-prover
+      - name: Prove and exercise the zlib stored-block slice
+        run: |
+          python3 tests/zlib_stored.py \
+            --tool target/release/amber-machine \
+            --prover target/release/amber-prover \
+            --node "$(command -v node)" --out target/zlib-stored-linux
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: amber-machine-zlib-stored-linux
+          path: |
+            target/zlib-stored-linux/artifacts
+            target/zlib-stored-linux/measurements-and-status.json
+            target/zlib-stored-linux/negative-results.json
+
+  png-idat-linux:
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '26.14.0'
+      - uses: actions/download-artifact@v4
+        with:
+          name: amber-binaries
+          path: target/release
+      - name: Restore executable permissions
+        run: chmod +x target/release/amber-machine target/release/amber-prover
+      - name: Prove and exercise the PNG IDAT envelope slice
+        run: |
+          python3 tests/png_idat.py \
+            --tool target/release/amber-machine \
+            --prover target/release/amber-prover \
+            --node "$(command -v node)" --out target/png-idat-linux
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: amber-machine-png-idat-linux
+          path: |
+            target/png-idat-linux/artifacts
+            target/png-idat-linux/measurements-and-status.json
+            target/png-idat-linux/negative-results.json
+            examples/png-idat-contract-set.json
+            examples/png-idat-corpus.json
+
+  png-zlib-linux:
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '26.14.0'
+      - uses: actions/download-artifact@v4
+        with:
+          name: amber-binaries
+          path: target/release
+      - name: Restore executable permissions
+        run: chmod +x target/release/amber-machine target/release/amber-prover
+      - name: Prove and exercise the PNG zlib stored slice
+        run: |
+          python3 tests/png_zlib.py \
+            --tool target/release/amber-machine \
+            --prover target/release/amber-prover \
+            --node "$(command -v node)" --out target/png-zlib-linux
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: amber-machine-png-zlib-linux
+          path: |
+            target/png-zlib-linux/artifacts
+            target/png-zlib-linux/measurements-and-status.json
+            target/png-zlib-linux/negative-results.json
+            examples/png-zlib-contract-set.json
+            examples/png-zlib-corpus.json
+
+  wasi-stdout-linux:
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '26.14.0'
+      - uses: actions/download-artifact@v4
+        with:
+          name: amber-binaries
+          path: target/release
+      - name: Restore executable permissions
+        run: chmod +x target/release/amber-machine target/release/amber-prover
+      - name: Prove and execute the fixed WASI stdout request
+        run: |
+          python3 tests/wasi_stdout.py \
+            --tool target/release/amber-machine \
+            --prover target/release/amber-prover \
+            --node "$(command -v node)" --out target/wasi-stdout
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: amber-machine-wasi-stdout-linux
+          path: |
+            target/wasi-stdout/wasi-stdout.wasm*
+            target/wasi-stdout/negative-results.json
+            examples/wasi-stdout-contract-set.json
+            examples/wasi-stdout-corpus.json
+
+  p1-parts-linux:
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '26.14.0'
+      - uses: actions/download-artifact@v4
+        with:
+          name: amber-binaries
+          path: target/release
+      - name: Restore executable permissions
+        run: chmod +x target/release/amber-machine target/release/amber-prover
+      - name: Prove and exercise the linked Up filter components
+        run: |
+          python3 tests/p1_parts.py \
+            --tool target/release/amber-machine \
+            --prover target/release/amber-prover \
+            --node "$(command -v node)" --out target/p1-parts-linux
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: amber-machine-p1-parts-linux
+          path: |
+            target/p1-parts-linux/p1-parts.*
+            target/p1-parts-linux/measurements-and-status.json
+            target/p1-parts-linux/*.replay.json
+            examples/p1-parts-contract-set.json
+            examples/p1-parts-corpus.json
+
+  p2-parts-linux:
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '26.14.0'
+      - uses: actions/download-artifact@v4
+        with:
+          name: amber-binaries
+          path: target/release
+      - name: Restore executable permissions
+        run: chmod +x target/release/amber-machine target/release/amber-prover
+      - name: Prove and exercise SSE2 and scalar dispatch
+        run: |
+          python3 tests/p1_parts.py --simd \
+            --tool target/release/amber-machine \
+            --prover target/release/amber-prover \
+            --node "$(command -v node)" --out target/p2-parts-linux
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: amber-machine-sse2-parts-linux
+          path: |
+            target/p2-parts-linux/p2-parts.*
+            target/p2-parts-linux/measurements-and-status.json
+            target/p2-parts-linux/*.replay.json
+            examples/p2-parts-contract-set.json
+
+  p1-stream-linux:
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '26.14.0'
+      - uses: actions/download-artifact@v4
+        with:
+          name: amber-binaries
+          path: target/release
+      - name: Restore executable permissions
+        run: chmod +x target/release/amber-machine target/release/amber-prover
+      - name: Prove, exercise and gate the Linux and Wasm streams
+        run: |
+          python3 tests/p1_stream.py \
+            --tool target/release/amber-machine \
+            --prover target/release/amber-prover \
+            --node "$(command -v node)" --out target/p1-stream
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: amber-machine-p1-stream-linux
+          path: |
+            target/p1-stream/up-stream.wasm*
+            target/p1-stream/up-stream.elf*
+            target/p1-stream/oracle-operations.json
+            target/p1-stream/measurements-and-status.json
+            target/p1-stream/negative-results.json
+            examples/p1-stream-contract-set.json
+            examples/p1-stream-corpus.json
+
+  p2-stream-linux:
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '26.14.0'
+      - uses: actions/download-artifact@v4
+        with:
+          name: amber-binaries
+          path: target/release
+      - name: Restore executable permissions
+        run: chmod +x target/release/amber-machine target/release/amber-prover
+      - name: Prove and execute the SSE2 Up stream
+        run: |
+          python3 tests/p1_stream.py --simd \
+            --tool target/release/amber-machine \
+            --prover target/release/amber-prover \
+            --node "$(command -v node)" --out target/p2-stream
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: amber-machine-p2-stream-linux
+          path: |
+            target/p2-stream/
+            examples/p2-stream-contract-set.json
+
+  p2-ffi-linux:
+    needs: p2-stream-linux
     runs-on: ubuntu-latest
     timeout-minutes: 25
     steps:
@@ -20,108 +408,53 @@ jobs:
         with:
           go-version: '1.27.4'
           cache: false
-      - name: Build the tool and external prover
-        run: |
-          rustup toolchain install 1.100.0 --profile minimal
-          cargo +1.100.0 build --release --locked
-      - name: Test the Up stream specification
-        run: cargo +1.100.0 test --release --locked
-      - name: Prove and execute the exact ELF and core Wasm
-        run: |
-          python3 tests/p0.py \
-            --tool target/release/amber-machine \
-            --prover target/release/amber-prover \
-            --node "$(command -v node)" --out target/p0-linux
-      - name: Verify issuer authentication for proofs and records
-        run: |
-          python3 tests/attestation.py \
-            --tool target/release/amber-machine \
-            --prover target/release/amber-prover \
-            --out target/attestation
-      - name: Prove and exercise the PNG filter row slices
-        run: |
-          python3 tests/p3_sub.py \
-            --tool target/release/amber-machine \
-            --prover target/release/amber-prover \
-            --node "$(command -v node)" --out target/p3-sub-linux
-      - name: Prove and exercise the zlib stored-block slice
-        run: |
-          python3 tests/zlib_stored.py \
-            --tool target/release/amber-machine \
-            --prover target/release/amber-prover \
-            --node "$(command -v node)" --out target/zlib-stored-linux
-      - name: Prove and exercise the PNG IDAT envelope slice
-        run: |
-          python3 tests/png_idat.py \
-            --tool target/release/amber-machine \
-            --prover target/release/amber-prover \
-            --node "$(command -v node)" --out target/png-idat-linux
-      - name: Prove and exercise the PNG zlib stored slice
-        run: |
-          python3 tests/png_zlib.py \
-            --tool target/release/amber-machine \
-            --prover target/release/amber-prover \
-            --node "$(command -v node)" --out target/png-zlib-linux
-      - name: Prove and execute the fixed WASI stdout request
-        run: |
-          python3 tests/wasi_stdout.py \
-            --tool target/release/amber-machine \
-            --prover target/release/amber-prover \
-            --node "$(command -v node)" --out target/wasi-stdout
-      - uses: actions/upload-artifact@v4
+      - uses: actions/download-artifact@v4
         with:
-          name: amber-machine-p0-linux
-          path: |
-            target/p0-linux/artifacts
-            target/p0-linux/measurements-and-status.json
-            target/p0-linux/negative-results.json
-            target/p0-linux/n01.*
-            target/zlib-stored-linux/artifacts
-            target/zlib-stored-linux/measurements-and-status.json
-            target/zlib-stored-linux/negative-results.json
-            target/png-idat-linux/artifacts
-            target/png-idat-linux/measurements-and-status.json
-            target/png-idat-linux/negative-results.json
-            examples/png-idat-contract-set.json
-            examples/png-idat-corpus.json
-            target/png-zlib-linux/artifacts
-            target/png-zlib-linux/measurements-and-status.json
-            target/png-zlib-linux/negative-results.json
-            examples/png-zlib-contract-set.json
-            examples/png-zlib-corpus.json
-            target/attestation
-            examples/contract-set.json
-            examples/corpus.json
-      - name: Prove and exercise the linked Up filter components
-        run: |
-          python3 tests/p1_parts.py \
-            --tool target/release/amber-machine \
-            --prover target/release/amber-prover \
-            --node "$(command -v node)" --out target/p1-parts-linux
-      - name: Prove and exercise SSE2 and scalar dispatch
-        run: |
-          python3 tests/p1_parts.py --simd \
-            --tool target/release/amber-machine \
-            --prover target/release/amber-prover \
-            --node "$(command -v node)" --out target/p2-parts-linux
-      - name: Prove, exercise and gate the Linux and Wasm streams
-        run: |
-          python3 tests/p1_stream.py \
-            --tool target/release/amber-machine \
-            --prover target/release/amber-prover \
-            --node "$(command -v node)" --out target/p1-stream
-      - name: Prove and execute the SSE2 Up stream
-        run: |
-          python3 tests/p1_stream.py --simd \
-            --tool target/release/amber-machine \
-            --prover target/release/amber-prover \
-            --node "$(command -v node)" --out target/p2-stream
+          name: amber-binaries
+          path: target/release
+      - uses: actions/download-artifact@v4
+        with:
+          name: amber-machine-p2-stream-linux
+          path: target/p2-stream
+      - name: Restore executable permissions
+        run: chmod +x target/release/amber-machine target/release/amber-prover
       - name: Audit the component libraries and run three FFI clients
         run: |
           python3 tests/p2_ffi.py \
             --tool target/release/amber-machine \
             --prover target/release/amber-prover \
             --cxx "$(command -v g++)" --go "$(command -v go)" --out target/p2-stream --release
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: amber-machine-up-ffi-linux
+          path: |
+            target/p2-stream/libamber_up.*
+            target/p2-stream/static-client*
+            target/p2-stream/oracle-operations.json
+            target/p2-stream/expected.trace
+
+  workspace-linux:
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '26.14.0'
+      - uses: actions/setup-go@v6
+        with:
+          go-version: '1.27.4'
+          cache: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: amber-binaries
+          path: target/release
+      - name: Restore executable permissions
+        run: chmod +x target/release/amber-machine target/release/amber-prover
       - name: Resolve, prove and exercise workspace providers and declared tests
         run: |
           python3 tests/p1_stream.py --simd --workspace \
@@ -136,68 +469,8 @@ jobs:
             --tool target/release/amber-machine \
             --prover target/release/amber-prover \
             --cxx "$(command -v g++)" --go "$(command -v go)" --out target/p2-workspace
-      - name: Measure separate compiler, proof, engine and FFI phases
-        run: |
-          cargo +1.100.0 build --release --locked \
-            --features metrics --target-dir target/metrics
-          python3 tests/measure.py \
-            --tool target/metrics/release/amber-machine \
-            --prover target/metrics/release/amber-prover \
-            --node "$(command -v node)" --cxx "$(command -v g++)" --go "$(command -v go)" \
-            --rustc "$(rustup which --toolchain 1.100.0 rustc)" --evidence target/p2-workspace \
-            --out target/measure
       - uses: actions/upload-artifact@v4
-        with:
-          name: amber-machine-p3-wasi-linux
-          path: |
-            target/p3-sub-linux/artifacts/p3-sub.*
-            target/p3-sub-linux/measurements-and-status.json
-            target/p3-sub-linux/negative-results.json
-            target/wasi-stdout/wasi-stdout.wasm*
-            target/wasi-stdout/negative-results.json
-            examples/p3-sub-contract-set.json
-            examples/p3-sub-corpus.json
-            examples/wasi-stdout-contract-set.json
-            examples/wasi-stdout-corpus.json
-      - uses: actions/upload-artifact@v4
-        with:
-          name: amber-machine-p1-parts-linux
-          path: |
-            target/p1-parts-linux/p1-parts.*
-            target/p1-parts-linux/measurements-and-status.json
-            target/p1-parts-linux/*.replay.json
-            examples/p1-parts-contract-set.json
-            examples/p1-parts-corpus.json
-            target/p1-stream/up-stream.wasm*
-            target/p1-stream/up-stream.elf*
-            target/p1-stream/oracle-operations.json
-            target/p1-stream/measurements-and-status.json
-            target/p1-stream/negative-results.json
-            examples/p1-stream-contract-set.json
-            examples/p1-stream-corpus.json
-      - uses: actions/upload-artifact@v4
-        with:
-          name: amber-machine-sse2-parts-linux
-          path: |
-            target/p2-parts-linux/p2-parts.*
-            target/p2-parts-linux/measurements-and-status.json
-            target/p2-parts-linux/*.replay.json
-            examples/p2-parts-contract-set.json
-            target/p2-stream/up-stream.elf*
-            target/p2-stream/up-stream.wasm*
-            target/p2-stream/oracle-operations.json
-            target/p2-stream/measurements-and-status.json
-            target/p2-stream/negative-results.json
-            examples/p2-stream-contract-set.json
-      - uses: actions/upload-artifact@v4
-        with:
-          name: amber-machine-up-ffi-linux
-          path: |
-            target/p2-stream/libamber_up.*
-            target/p2-stream/static-client*
-            target/p2-stream/oracle-operations.json
-            target/p2-stream/expected.trace
-      - uses: actions/upload-artifact@v4
+        if: always()
         with:
           name: amber-machine-p2-workspace-linux
           path: |
@@ -209,7 +482,34 @@ jobs:
             target/p2-workspace/workspace-tests.*.json
             target/p2-workspace/workspace-negative-results.json
             examples/workspace/p2*.json
+
+  measure-linux:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '26.14.0'
+      - uses: actions/setup-go@v6
+        with:
+          go-version: '1.27.4'
+          cache: false
+      - name: Measure separate compiler, proof, engine and FFI phases
+        run: |
+          rustup toolchain install 1.100.0 --profile minimal
+          cargo +1.100.0 build --release --locked \
+            --features metrics --target-dir target/metrics
+          python3 tests/measure.py \
+            --tool target/metrics/release/amber-machine \
+            --prover target/metrics/release/amber-prover \
+            --node "$(command -v node)" --cxx "$(command -v g++)" --go "$(command -v go)" \
+            --rustc "$(rustup which --toolchain 1.100.0 rustc)" --evidence target/p2-workspace \
+            --out target/measure
       - uses: actions/upload-artifact@v4
+        if: always()
         with:
           name: amber-machine-performance-linux
           path: target/measure/report.json
