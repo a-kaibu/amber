@@ -1912,7 +1912,8 @@ fn native_run(
             } => {
                 if !(role.is_png_paeth()
                     || role.is_zlib_stored()
-                    || (role.is_png_idat() || role.is_png_zlib_family()))
+                    || (role.is_png_idat() || role.is_png_zlib_family())
+                    || matches!(role, Role::Custom(_)))
                 {
                     return Err(unsupported(
                         "zero-extending byte load outside paeth/zlib spans",
@@ -1927,7 +1928,11 @@ fn native_run(
                 memory.store(&regs[d], &regs[a], displacement.into(), role, pc)?
             }
             And32Imm(reg, mask) => {
-                if !(role.is_crc32() || role.is_png_idat() || role.is_png_zlib_family()) {
+                if !(role.is_crc32()
+                    || role.is_png_idat()
+                    || role.is_png_zlib_family()
+                    || matches!(role, Role::Custom(_)))
+                {
                     return Err(unsupported("bitwise AND outside crc32/png-idat spans"));
                 }
                 let index = reg as usize;

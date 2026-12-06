@@ -833,6 +833,108 @@ pub(crate) fn normalize_native_form(text: &str) -> String {
     }
 }
 
+/// Register index in the x86 encoding for the subset of the register file
+/// the verifier models: index four and five are the stack and frame pointer
+/// and three is not part of any verified vocabulary, so they are absent.
+fn reg_encoding(reg: Reg) -> Option<u8> {
+    Some(match reg {
+        Reg::A => 0,
+        Reg::C => 1,
+        Reg::N => 2,
+        Reg::S => 6,
+        Reg::D => 7,
+        Reg::R8 => 8,
+        Reg::R9 => 9,
+        Reg::R10 => 10,
+        Reg::R11 => 11,
+    })
+}
+
+fn reg_from_encoding(index: u8) -> Option<Reg> {
+    Some(match index {
+        0 => Reg::A,
+        1 => Reg::C,
+        2 => Reg::N,
+        6 => Reg::S,
+        7 => Reg::D,
+        8 => Reg::R8,
+        9 => Reg::R9,
+        10 => Reg::R10,
+        11 => Reg::R11,
+        _ => return None,
+    })
+}
+
+fn reg_text(reg: Reg) -> &'static str {
+    match reg {
+        Reg::A => "eax",
+        Reg::C => "ecx",
+        Reg::N => "edx",
+        Reg::S => "esi",
+        Reg::D => "edi",
+        Reg::R8 => "r8d",
+        Reg::R9 => "r9d",
+        Reg::R10 => "r10d",
+        Reg::R11 => "r11d",
+    }
+}
+
+fn reg_from_text(text: &str) -> Option<Reg> {
+    Some(match text {
+        "eax" => Reg::A,
+        "ecx" => Reg::C,
+        "edx" => Reg::N,
+        "r8d" => Reg::R8,
+        "r9d" => Reg::R9,
+        "r10d" => Reg::R10,
+        "r11d" => Reg::R11,
+        _ => return None,
+    })
+}
+
+/// Encode a register-direct register pair operation.  `opcode` is the raw
+/// opcode byte or the 0f-prefixed two byte opcode, and `reg_is_first` records
+/// which operand occupies the modrm reg field (the operation-specific
+/// direction the architecture mandates).
+fn encode_regpair(reg_field: Reg, rm_field: Reg, opcode: &[u8]) -> Option<Vec<u8>> {
+    let reg = reg_encoding(reg_field)?;
+    let rm = reg_encoding(rm_field)?;
+    let mut bytes = Vec::new();
+    let rex = (if reg >= 8 { 4u8 } else { 0 }) | (if rm >= 8 { 1u8 } else { 0 });
+    if rex != 0 {
+        bytes.push(0x40 | rex);
+    }
+    bytes.extend_from_slice(opcode);
+    bytes.push(0xc0 | ((reg & 7) << 3) | (rm & 7));
+    Some(bytes)
+}
+
+/// Decode a register-direct register pair operation at `bytes`, returning
+/// the reg and rm fields and the instruction size.  Handles the optional
+/// REX prefix; 64-bit forms (REX.W) are never part of this vocabulary.
+fn decode_regpair(bytes: &[u8], opcode: &[u8]) -> Option<(u8, u8, usize)> {
+    let (rex_r, rex_b, rest) = if bytes.first().is_some_and(|b| (0x40..0x50).contains(b)) {
+        let rex = bytes[0];
+        if rex & 8 != 0 {
+            return None;
+        }
+        (rex & 4 != 0, rex & 1 != 0, &bytes[1..])
+    } else {
+        (false, false, bytes)
+    };
+    if rest.len() < opcode.len() + 1 || rest[..opcode.len()] != *opcode {
+        return None;
+    }
+    let modrm = rest[opcode.len()];
+    if modrm & 0xc0 != 0xc0 {
+        return None;
+    }
+    let reg = ((modrm >> 3) & 7) | if rex_r { 8 } else { 0 };
+    let rm = (modrm & 7) | if rex_b { 8 } else { 0 };
+    let size = opcode.len() + 1 + (bytes.len() - rest.len());
+    Some((reg, rm, size))
+}
+
 fn custom_form(role: Role, form: &str) -> bool {
     match role {
         Role::Custom(name) => crate::registry::entry(name)
@@ -843,6 +945,217 @@ fn custom_form(role: Role, form: &str) -> bool {
             .unwrap_or(false),
         _ => false,
     }
+}
+
+/// Decode register-family instructions algorithmically for custom entries.
+/// Every instruction is re-rendered to its canonical text and checked
+/// against the entry's declared forms, so the verification surface remains
+/// exactly the declared set; the algorithmic decoder only removes the need
+/// to enumerate byte patterns for register combinations.
+/// Encode register-family instructions algorithmically for custom entries,
+/// mirroring decode_custom_family: the text is the declared form verbatim.
+fn encode_custom_family(text: &str, role: Role) -> Option<Vec<u8>> {
+    if !custom_form(role, text) {
+        return None;
+    }
+    let (mnemonic, operands) = text.split_once(' ')?;
+    let (first, second) = operands.split_once(", ")?;
+    let (a, b) = (reg_from_text(first)?, reg_from_text(second)?);
+    // Register-direct pair encodings; the modrm field assignment follows the
+    // architectural operand direction for each operation.
+    if mnemonic == "movzx" {
+        // movzx r32, byte [base] or [base+disp8]
+        let mem = second.strip_prefix("byte [")?.strip_suffix(']')?;
+        let (base_text, displacement) = match mem.split_once('+') {
+            Some((base, disp)) => (base, disp.parse::<u8>().ok()?),
+            None => (mem, 0u8),
+        };
+        let base = match base_text {
+            "rsi" => Reg::S,
+            "rdi" => Reg::D,
+            _ => return None,
+        };
+        let to_enc = reg_encoding(a)?;
+        let base_enc = reg_encoding(base)?;
+        let mut bytes = Vec::new();
+        let rex = (if to_enc >= 8 { 4u8 } else { 0 }) | (if base_enc >= 8 { 1u8 } else { 0 });
+        if rex != 0 {
+            bytes.push(0x40 | rex);
+        }
+        bytes.extend_from_slice(&[0x0f, 0xb6]);
+        if displacement == 0 {
+            bytes.push(((to_enc & 7) << 3) | (base_enc & 7));
+        } else {
+            bytes.push(0x40 | ((to_enc & 7) << 3) | (base_enc & 7));
+            bytes.push(displacement);
+        }
+        return Some(bytes);
+    }
+    if mnemonic == "mov" && reg_from_text(first).is_some() && second.parse::<u32>().is_ok() {
+        let value = second.parse::<u32>().ok()?;
+        let index = reg_encoding(a)?;
+        let mut bytes = Vec::new();
+        if index >= 8 {
+            bytes.push(0x41);
+        }
+        bytes.push(0xb8 | (index & 7));
+        bytes.extend_from_slice(&value.to_le_bytes());
+        return Some(bytes);
+    }
+    let (opcode, reg_field, rm_field) = match mnemonic {
+        // mov/add/sub/xor: rm field is the destination (first operand).
+        "mov" => (vec![0x89], b, a),
+        "add" => (vec![0x01], b, a),
+        "sub" => (vec![0x29], b, a),
+        "xor" => (vec![0x31], b, a),
+        // cmp/test share the same operand shape.
+        "cmp" => (vec![0x39], b, a),
+        "test" if a == b => (vec![0x85], b, a),
+        // cmov: the reg field is the destination (reversed direction).
+        "cmovae" => (vec![0x0f, 0x43], a, b),
+        "cmovnz" => (vec![0x0f, 0x45], a, b),
+        "cmovs" => (vec![0x0f, 0x48], a, b),
+        _ => return None,
+    };
+    encode_regpair(reg_field, rm_field, &opcode)
+}
+
+fn decode_custom_family(bytes: &[u8], role: Role) -> Option<(Op, usize)> {
+    let declare = |text: String| custom_form(role, &text);
+    // mov r32, r32: the modrm reg field is the source, rm the destination.
+    if let Some((reg, rm, size)) = decode_regpair(bytes, &[0x89]) {
+        let (to, from) = (reg_from_encoding(rm)?, reg_from_encoding(reg)?);
+        if declare(format!("mov {}, {}", reg_text(to), reg_text(from))) {
+            return Some((Op::Mov32(to, from), size));
+        }
+    }
+    // add/sub/xor r32, r32 share the mov operand direction.
+    for (opcode, make, mnemonic) in [
+        (0x01u8, Op::Add32 as fn(Reg, Reg) -> Op, "add"),
+        (0x29, Op::Sub32 as fn(Reg, Reg) -> Op, "sub"),
+        (0x31, Op::Xor32 as fn(Reg, Reg) -> Op, "xor"),
+    ] {
+        if let Some((reg, rm, size)) = decode_regpair(bytes, &[opcode]) {
+            let (to, from) = (reg_from_encoding(rm)?, reg_from_encoding(reg)?);
+            if declare(format!("{mnemonic} {}, {}", reg_text(to), reg_text(from))) {
+                return Some((make(to, from), size));
+            }
+        }
+    }
+    // cmp r32, r32: the first text operand is the rm field.
+    if let Some((reg, rm, size)) = decode_regpair(bytes, &[0x39]) {
+        let (left, right) = (reg_from_encoding(rm)?, reg_from_encoding(reg)?);
+        if declare(format!("cmp {}, {}", reg_text(left), reg_text(right))) {
+            return Some((Op::Cmp32(left, right), size));
+        }
+    }
+    // test r32, r32: only the same-register nonzero form is modeled.
+    if let Some((reg, rm, size)) = decode_regpair(bytes, &[0x85]) {
+        if reg == rm {
+            let at = reg_from_encoding(reg)?;
+            if declare(format!("test {}, {}", reg_text(at), reg_text(at))) {
+                return Some((Op::Test32(at), size));
+            }
+        }
+    }
+    // cmovcc r32, r32: the modrm reg field is the destination (reversed).
+    for (opcode, condition, mnemonic) in [
+        (0x43u8, CmovCondition::AboveEqual, "cmovae"),
+        (0x45, CmovCondition::Nonzero, "cmovnz"),
+        (0x48, CmovCondition::Sign, "cmovs"),
+    ] {
+        if let Some((reg, rm, size)) = decode_regpair(bytes, &[0x0f, opcode]) {
+            let (to, from) = (reg_from_encoding(reg)?, reg_from_encoding(rm)?);
+            if declare(format!("{mnemonic} {}, {}", reg_text(to), reg_text(from))) {
+                return Some((Op::Cmov32(condition, to, from), size));
+            }
+        }
+    }
+    // movzx r32, byte [base] and [base+disp8] for input/output bases.
+    if let Some((to, base, displacement, size)) = decode_movzx(bytes) {
+        let base_text = match base {
+            Reg::S => "rsi",
+            Reg::D => "rdi",
+            _ => return None,
+        };
+        let text = if displacement == 0 {
+            format!("movzx {}, byte [{}]", reg_text(to), base_text)
+        } else {
+            format!("movzx {}, byte [{}+{}]", reg_text(to), base_text, displacement)
+        };
+        if declare(text) {
+            return Some((
+                Op::LoadByte {
+                    to,
+                    base,
+                    displacement,
+                },
+                size,
+            ));
+        }
+    }
+    // mov r32, imm32: the opcode byte embeds the destination encoding.
+    if let Some((at, value, size)) = decode_movimm(bytes) {
+        if declare(format!("mov {}, {}", reg_text(at), value)) {
+            return Some((Op::Imm(at, value), size));
+        }
+    }
+    None
+}
+
+/// Decode a movzx byte load with an optional REX prefix, handling the
+/// modrm memory forms [base] and [base+disp8] for the modeled bases.
+fn decode_movzx(bytes: &[u8]) -> Option<(Reg, Reg, u8, usize)> {
+    let (rex_r, rex_b, rest) = if bytes.first().is_some_and(|b| (0x40..0x50).contains(b)) {
+        let rex = bytes[0];
+        if rex & 8 != 0 {
+            return None;
+        }
+        (rex & 4 != 0, rex & 1 != 0, &bytes[1..])
+    } else {
+        (false, false, bytes)
+    };
+    if rest.len() < 3 || rest[0] != 0x0f || rest[1] != 0xb6 {
+        return None;
+    }
+    let modrm = rest[2];
+    let rex_len = bytes.len() - rest.len();
+    let reg = (((modrm >> 3) & 7) | if rex_r { 8 } else { 0 }) as u8;
+    let to = reg_from_encoding(reg)?;
+    match modrm & 0xc0 {
+        // [base] with no displacement, except base encodings that require
+        // additional bytes the modeled subset never uses.
+        0x00 if (modrm & 7) != 4 && (modrm & 7) != 5 => {
+            let base = reg_from_encoding((modrm & 7) | if rex_b { 8 } else { 0 })?;
+            Some((to, base, 0, rex_len + 3))
+        }
+        // [base+disp8] with the displacement in the final byte.
+        0x40 if (modrm & 7) != 4 => {
+            let base = reg_from_encoding((modrm & 7) | if rex_b { 8 } else { 0 })?;
+            Some((to, base, rest[3], rex_len + 4))
+        }
+        _ => None,
+    }
+}
+
+/// Decode mov r32, imm32: opcode b8+r with an optional REX.B prefix.
+fn decode_movimm(bytes: &[u8]) -> Option<(Reg, u32, usize)> {
+    let (rex_b, rest) = if bytes.first().is_some_and(|b| (0x40..0x50).contains(b)) {
+        let rex = bytes[0];
+        if rex & 8 != 0 || rex & 6 != 0 {
+            return None;
+        }
+        (rex & 1 != 0, &bytes[1..])
+    } else {
+        (false, bytes)
+    };
+    if rest.len() < 5 || (rest[0] & 0xf8) != 0xb8 {
+        return None;
+    }
+    let index = (rest[0] & 7) | if rex_b { 8 } else { 0 };
+    let at = reg_from_encoding(index)?;
+    let value = u32::from_le_bytes([rest[1], rest[2], rest[3], rest[4]]);
+    Some((at, value, bytes.len() - rest.len() + 5))
 }
 
 fn decode(bytes: &[u8], start: usize, end: usize, role: Role, sse2: bool) -> Answer<Code> {
@@ -1074,6 +1387,15 @@ fn decode(bytes: &[u8], start: usize, end: usize, role: Role, sse2: bool) -> Ans
                 .map(|(_, prefix, op)| (op.clone(), prefix.len()))
                 .ok_or_else(|| format!("unsupported SSE2 instruction at file byte {at}"))?,
             _ if role.is_stream() => decode_stream(b, at)?,
+            _ if matches!(role, Role::Custom(_)) => match decode_custom_family(b, role) {
+                Some((op, size)) => (op, size),
+                None => {
+                    return Err(format!(
+                        "unsupported x86-64 encoding at file byte {at}: {}",
+                        hex(&b[..b.len().min(6)])
+                    ));
+                }
+            },
             _ => {
                 return Err(format!(
                     "unsupported x86-64 encoding at file byte {at}: {}",
@@ -1343,6 +1665,11 @@ fn instruction(text: &str, role: Role, sse2: bool) -> Answer<Encoded<'_>> {
                     let mut result = vec![opcode];
                     result.extend(value.to_le_bytes());
                     return Ok(Encoded::Bytes(result));
+                }
+            }
+            if matches!(role, Role::Custom(_)) {
+                if let Some(bytes) = encode_custom_family(text, role) {
+                    return Ok(Encoded::Bytes(bytes));
                 }
             }
             return Err(format!("unsupported x86-64 instruction {text}"));
@@ -1753,6 +2080,63 @@ pub(crate) fn inspect_text(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn regpair_family_roundtrip() {
+        // Known-good vectors lifted from the static tables.
+        let cases: &[(&str, Reg, Reg, &[u8])] = &[
+            ("mov", Reg::R9, Reg::A, &[0x41, 0x89, 0xc1]),   // mov r9d, eax
+            ("mov", Reg::R8, Reg::R10, &[0x45, 0x89, 0xd0]), // mov r8d, r10d
+            ("mov", Reg::A, Reg::R9, &[0x44, 0x89, 0xc8]),   // mov eax, r9d
+            ("sub", Reg::A, Reg::R8, &[0x44, 0x29, 0xc0]),   // sub eax, r8d
+            ("test", Reg::R11, Reg::R11, &[0x45, 0x85, 0xdb]),
+            ("cmovae", Reg::A, Reg::C, &[0x0f, 0x43, 0xc1]), // cmovae eax, ecx
+            ("cmovnz", Reg::R9, Reg::R10, &[0x45, 0x0f, 0x45, 0xca]),
+            ("cmovs", Reg::A, Reg::R9, &[0x41, 0x0f, 0x48, 0xc1]),
+        ];
+        for (mnemonic, first, second, want) in cases {
+            // reproduce the field assignment encode_custom_family performs
+            let (opcode, reg_field, rm_field) = match *mnemonic {
+                "mov" => (vec![0x89u8], *second, *first),
+                "sub" => (vec![0x29], *second, *first),
+                "test" => (vec![0x85], *second, *first),
+                "cmovae" => (vec![0x0f, 0x43], *first, *second),
+                "cmovnz" => (vec![0x0f, 0x45], *first, *second),
+                "cmovs" => (vec![0x0f, 0x48], *first, *second),
+                _ => unreachable!(),
+            };
+            let got = encode_regpair(reg_field, rm_field, &opcode).expect("encodes");
+            assert_eq!(&got, want, "{mnemonic} encoding");
+            let (reg, rm, size) = decode_regpair(&got, &opcode).expect("decodes");
+            assert_eq!(size, want.len());
+            assert_eq!(reg_encoding(reg_field).unwrap() & 15, reg | (reg & 8), "reg field bits consistent");
+            assert_eq!(reg_from_encoding(reg), Some(reg_field));
+            assert_eq!(reg_from_encoding(rm), Some(rm_field));
+        }
+    }
+
+    #[test]
+    fn movzx_family_decodes() {
+        // movzx edx, byte [rdi+2] = 0f b6 57 02
+        let (to, base, disp, size) = decode_movzx(&[0x0f, 0xb6, 0x57, 0x02]).expect("decodes");
+        assert_eq!((to, base, disp, size), (Reg::N, Reg::D, 2, 4));
+        // movzx r8d, byte [rsi] = 44 0f b6 06 (REX.R)
+        let (to, base, disp, size) = decode_movzx(&[0x44, 0x0f, 0xb6, 0x06]).expect("decodes");
+        assert_eq!((to, base, disp, size), (Reg::R8, Reg::S, 0, 4));
+        // movzx eax, byte [rdi] = 0f b6 07
+        let (to, base, disp, size) = decode_movzx(&[0x0f, 0xb6, 0x07]).expect("decodes");
+        assert_eq!((to, base, disp, size), (Reg::A, Reg::D, 0, 3));
+    }
+
+    #[test]
+    fn movimm_family_decodes() {
+        // mov r10d, 1 = 41 ba 01 00 00 00
+        let (at, value, size) = decode_movimm(&[0x41, 0xba, 0x01, 0, 0, 0]).expect("decodes");
+        assert_eq!((at, value, size), (Reg::R10, 1, 6));
+        // mov eax, 7 = b8 07 00 00 00
+        let (at, value, size) = decode_movimm(&[0xb8, 0x07, 0, 0, 0]).expect("decodes");
+        assert_eq!((at, value, size), (Reg::A, 7, 5));
+    }
+
     use super::*;
 
     #[test]
