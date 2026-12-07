@@ -299,28 +299,33 @@ pub fn execute_path(
     // Any trailing loop-head block is an arrival marker, not an execution:
     // the invariant is checked AT the head, before the body runs.  This
     // covers both initialization (first arrival) and preservation (the
-    // repeated head of the back edge) uniformly.
+    // repeated head of the back edge) uniformly.  The EDGE into that
+    // head is still a real transition the path takes, though: its branch
+    // condition (the loop-continue test on the back edge, the entry
+    // condition on first arrival) is part of the arrival state and must
+    // be recorded — invariant bounds like i+1 <= n are exactly what the
+    // back-edge condition establishes.
     let heads: Vec<usize> = cfg.loops.iter().map(|l| l.head).collect();
-    let executable = if path.blocks.len() > 1 && heads.contains(path.blocks.last().expect("non-empty")) {
-        &path.blocks[..path.blocks.len() - 1]
-    } else {
-        &path.blocks[..]
-    };
     // Branch-outcome hypotheses accumulate along the path: each terminator
     // edge the path takes contributes its exact zero-test condition, in
     // scope for everything downstream.
     let mut accumulated: Vec<NatCmp> = hypotheses.to_vec();
-    for (position, &block) in executable.iter().enumerate() {
+    for position in 0..path.blocks.len() {
+        let block = path.blocks[position];
+        let is_trailing_head =
+            path.blocks.len() > 1 && position + 1 == path.blocks.len() && heads.contains(&block);
         let instructions = &cfg.blocks[block].instructions;
-        for placed in instructions {
-            match &placed.insn {
-                Insn::Jz { .. } | Insn::Jnz { .. } | Insn::Jmp { .. } | Insn::Ret => {}
-                other => state.step(other, placed.offset, &accumulated)?,
+        if !is_trailing_head {
+            for placed in instructions {
+                match &placed.insn {
+                    Insn::Jz { .. } | Insn::Jnz { .. } | Insn::Jmp { .. } | Insn::Ret => {}
+                    other => state.step(other, placed.offset, &accumulated)?,
+                }
             }
         }
-        if position + 1 < executable.len() {
+        if position + 1 < path.blocks.len() {
             let last = instructions.last().expect("non-empty block");
-            let next_block = executable[position + 1];
+            let next_block = path.blocks[position + 1];
             let fall_through = last.offset + last.length;
             let fall_block = cfg
                 .blocks
@@ -446,6 +451,47 @@ pub fn invariant_holds(
             Decision::Unknown => unknown = true,
         }
     }
+    // The invariant's bounds are proof obligations at every arrival, not
+    // free assumptions: they are USED as hypotheses in the body, so they
+    // must be re-proven here — otherwise the evidence could smuggle in
+    // false facts and assume them into consistency.
+    for bound in evidence.hypotheses(iter) {
+        let decision = bound.decide_under(hypotheses)?;
+        if std::env::var("AMBER_DEBUG_PROOF").is_ok() {
+            eprintln!("bound {bound:?} => {decision:?} under {hypotheses:?}");
+        }
+        match decision {
+            Decision::True => {}
+            Decision::False => return Ok(Decision::False),
+            Decision::Unknown => unknown = true,
+        }
+    }
+    // The measure lower bound is an obligation at every loop-head
+    // arrival — together with strict decrease this is what makes the
+    // termination argument well-founded.
+    let lower = match &evidence.measure_lower {
+        NatCmp::Le(a, b) => NatCmp::Le(
+            a.substitute(evidence.iter, Sort::Nat, iter),
+            b.substitute(evidence.iter, Sort::Nat, iter),
+        ),
+        NatCmp::Lt(a, b) => NatCmp::Lt(
+            a.substitute(evidence.iter, Sort::Nat, iter),
+            b.substitute(evidence.iter, Sort::Nat, iter),
+        ),
+        NatCmp::Eq(a, b) => NatCmp::Eq(
+            a.substitute(evidence.iter, Sort::Nat, iter),
+            b.substitute(evidence.iter, Sort::Nat, iter),
+        ),
+    };
+    let lower_decision = lower.decide_under(hypotheses)?;
+    if std::env::var("AMBER_DEBUG_PROOF").is_ok() {
+        eprintln!("measure lower {lower:?} => {lower_decision:?}");
+    }
+    match lower_decision {
+        Decision::True => {}
+        Decision::False => return Ok(Decision::False),
+        Decision::Unknown => unknown = true,
+    }
     Ok(if unknown {
         Decision::Unknown
     } else {
@@ -540,7 +586,93 @@ pub fn terms_congruent(a: &Term, b: &Term) -> bool {
 
 /// Hypothesis-scoped congruence: exit reasoning needs the loop-exit
 /// equation in scope when comparing final values against postconditions.
+/// Deep empty-fold elimination: rewrite every fold subterm whose range
+/// is decidable-empty under the hypotheses to its initial value,
+/// bottom-up.  Exact whenever the emptiness decision is exact — the
+/// equality of low and high makes the fold range empty by definition.
+pub fn rewrite_empty_folds(term: &Term, hypotheses: &[NatCmp]) -> Term {
+    // Bottom-up: rewrite children first, then test this node.
+    let rewritten = match term {
+        Term::Zext(s, inner) => Term::Zext(*s, Box::new(rewrite_empty_folds(inner, hypotheses))),
+        Term::Trunc(s, inner) => Term::Trunc(*s, Box::new(rewrite_empty_folds(inner, hypotheses))),
+        Term::NatToBv(s, inner) => Term::NatToBv(*s, Box::new(rewrite_empty_folds(inner, hypotheses))),
+        Term::BvToNat(inner) => Term::BvToNat(Box::new(rewrite_empty_folds(inner, hypotheses))),
+        Term::BvAdd(a, b) => Term::BvAdd(
+            Box::new(rewrite_empty_folds(a, hypotheses)),
+            Box::new(rewrite_empty_folds(b, hypotheses)),
+        ),
+        Term::BvSub(a, b) => Term::BvSub(
+            Box::new(rewrite_empty_folds(a, hypotheses)),
+            Box::new(rewrite_empty_folds(b, hypotheses)),
+        ),
+        Term::BvXor(a, b) => Term::BvXor(
+            Box::new(rewrite_empty_folds(a, hypotheses)),
+            Box::new(rewrite_empty_folds(b, hypotheses)),
+        ),
+        Term::BvAnd(a, b) => Term::BvAnd(
+            Box::new(rewrite_empty_folds(a, hypotheses)),
+            Box::new(rewrite_empty_folds(b, hypotheses)),
+        ),
+        Term::BvShr(inner, k) => Term::BvShr(Box::new(rewrite_empty_folds(inner, hypotheses)), *k),
+        Term::NatAdd(a, b) => Term::NatAdd(
+            Box::new(rewrite_empty_folds(a, hypotheses)),
+            Box::new(rewrite_empty_folds(b, hypotheses)),
+        ),
+        Term::NatSub(a, b) => Term::NatSub(
+            Box::new(rewrite_empty_folds(a, hypotheses)),
+            Box::new(rewrite_empty_folds(b, hypotheses)),
+        ),
+        Term::NatScale(k, inner) => Term::NatScale(*k, Box::new(rewrite_empty_folds(inner, hypotheses))),
+        Term::Load8(memory, address) => {
+            Term::Load8(memory, Box::new(rewrite_empty_folds(address, hypotheses)))
+        }
+        Term::Fold {
+            recurrence,
+            memory,
+            low,
+            high,
+            init,
+            step_var,
+            acc_var,
+            step,
+        } => Term::Fold {
+            recurrence,
+            memory,
+            low: Box::new(rewrite_empty_folds(low, hypotheses)),
+            high: Box::new(rewrite_empty_folds(high, hypotheses)),
+            init: Box::new(rewrite_empty_folds(init, hypotheses)),
+            step_var,
+            acc_var,
+            step: step.clone(),
+        },
+        other => other.clone(),
+    };
+    if let Term::Fold {
+        low, high, init, ..
+    } = &rewritten
+    {
+        if matches!(
+            NatCmp::Eq(low.as_ref().clone(), high.as_ref().clone())
+                .decide_under(hypotheses),
+            Ok(Decision::True)
+        ) {
+            return init.as_ref().clone();
+        }
+    }
+    rewritten
+}
+
 pub fn terms_congruent_under(a: &Term, b: &Term, hypotheses: &[NatCmp]) -> bool {
+    // Normalize both sides: deep empty-fold elimination first — output
+    // checks on bypass paths compare a literal zero with a fold whose
+    // range the path hypotheses make empty, at any depth inside a trunc.
+    let a = &rewrite_empty_folds(a, hypotheses);
+    let b = &rewrite_empty_folds(b, hypotheses);
+    let a_simplified = crate::symexec::simplify(a);
+    let b_simplified = crate::symexec::simplify(b);
+    if a_simplified == b_simplified {
+        return true;
+    }
     if a == b {
         return true;
     }
@@ -782,7 +914,7 @@ mod tests {
             ),
         };
         let state = assume_invariant("mem0", &evidence, &Term::var("i", Sort::Nat));
-        let decision = invariant_holds(&state, &evidence, &Term::var("i", Sort::Nat), &[])
+        let decision = invariant_holds(&state, &evidence, &Term::var("i", Sort::Nat), &evidence.hypotheses(&Term::var("i", Sort::Nat)))
             .expect("decision");
         assert_eq!(decision, Decision::True);
     }
@@ -861,10 +993,10 @@ mod tests {
         let i = Term::var("i", Sort::Nat);
         let mut state = assume_invariant("mem0", &evidence, &i);
         let hypotheses = evidence.hypotheses(&i);
-        execute_path(&cfg, preservation, &mut state, &hypotheses).expect("execution");
+        let arrival = execute_path(&cfg, preservation, &mut state, &hypotheses).expect("execution");
         let next = Term::NatAdd(Box::new(i.clone()), Box::new(Term::NatLit(1)));
         let decision =
-            invariant_holds(&state, &evidence, &next, &hypotheses).expect("decision");
+            invariant_holds(&state, &evidence, &next, &arrival).expect("decision");
         assert_eq!(
             decision,
             Decision::True,
@@ -956,9 +1088,9 @@ mod tests {
         entry.nats[2] = Some(n.clone());
         entry.nats[6] = Some(src.clone());
         entry.nats[7] = Some(dst.clone());
-        execute_path(&cfg, init_path, &mut entry, &[]).expect("init exec");
+        let init_arrival = execute_path(&cfg, init_path, &mut entry, &[]).expect("init exec");
         assert_eq!(
-            invariant_holds(&entry, &evidence, &Term::NatLit(0), &[]).unwrap(),
+            invariant_holds(&entry, &evidence, &Term::NatLit(0), &init_arrival).unwrap(),
             Decision::True,
             "initialization must establish the invariant including the empty copy prefix"
         );
@@ -971,10 +1103,10 @@ mod tests {
             .expect("preservation path");
         let mut body = assume_invariant("mem0", &evidence, &i);
         let hypotheses = evidence.hypotheses(&i);
-        execute_path(&cfg, preservation, &mut body, &hypotheses).expect("body exec");
+        let body_arrival = execute_path(&cfg, preservation, &mut body, &hypotheses).expect("body exec");
         let next = Term::NatAdd(Box::new(i.clone()), Box::new(Term::NatLit(1)));
         assert_eq!(
-            invariant_holds(&body, &evidence, &next, &hypotheses).unwrap(),
+            invariant_holds(&body, &evidence, &next, &body_arrival).unwrap(),
             Decision::True,
             "preservation must extend the copy prefix exactly"
         );
@@ -991,7 +1123,7 @@ mod tests {
             let request = Access {
                 memory: access.memory,
                 base: access.address.clone(),
-                length: Term::NatLit(access.length),
+                length: access.length.clone(),
                 required: if access.write { Permissions::WRITE } else { Permissions::READ },
                 must_be_initialized: !access.write,
             };
@@ -1066,9 +1198,9 @@ mod tests {
         entry.nats[2] = Some(n.clone());
         entry.nats[6] = Some(src.clone());
         entry.nats[7] = Some(dst.clone());
-        execute_path(&cfg, init_path, &mut entry, &[]).expect("initialization execution");
+        let init_arrival = execute_path(&cfg, init_path, &mut entry, &[]).expect("initialization execution");
         let zero = Term::NatLit(0);
-        let decision = invariant_holds(&entry, &evidence, &zero, &[]).expect("init decision");
+        let decision = invariant_holds(&entry, &evidence, &zero, &init_arrival).expect("init decision");
         assert_eq!(decision, Decision::True, "invariant must hold at i=0 after the preheader");
 
         // --- 2. Preservation (already covered in detail above).
@@ -1078,10 +1210,10 @@ mod tests {
             .expect("preservation path");
         let mut body = assume_invariant("mem0", &evidence, &i);
         let hypotheses = evidence.hypotheses(&i);
-        execute_path(&cfg, preservation, &mut body, &hypotheses).expect("body execution");
+        let body_arrival = execute_path(&cfg, preservation, &mut body, &hypotheses).expect("body execution");
         let next = Term::NatAdd(Box::new(i.clone()), Box::new(Term::NatLit(1)));
         assert_eq!(
-            invariant_holds(&body, &evidence, &next, &hypotheses).unwrap(),
+            invariant_holds(&body, &evidence, &next, &body_arrival).unwrap(),
             Decision::True
         );
 
@@ -1094,7 +1226,7 @@ mod tests {
             let request = Access {
                 memory: access.memory,
                 base: access.address.clone(),
-                length: Term::NatLit(access.length),
+                length: access.length.clone(),
                 required: if access.write {
                     Permissions::WRITE
                 } else {
@@ -1250,11 +1382,11 @@ mod tests {
         let i = Term::var("i", Sort::Nat);
         let mut state = assume_invariant("mem0", &evidence, &i);
         let hypotheses = evidence.hypotheses(&i);
-        execute_path(&cfg, preservation, &mut state, &hypotheses).expect("execution");
+        let arrival = execute_path(&cfg, preservation, &mut state, &hypotheses).expect("execution");
         // After one iteration the invariant must hold at i+1.
         let next = Term::NatAdd(Box::new(i.clone()), Box::new(Term::NatLit(1)));
         let decision =
-            invariant_holds(&state, &evidence, &next, &hypotheses).expect("decision");
+            invariant_holds(&state, &evidence, &next, &arrival).expect("decision");
         assert_eq!(
             decision,
             Decision::True,

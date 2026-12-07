@@ -627,10 +627,151 @@ impl NatCmp {
                         return Ok(Decision::False);
                     }
                 }
+                // Sign analysis is exhausted; combine the hypotheses
+                // linearly.  The goal `a < b` (difference D = a - b)
+                // holds iff `D <= -1` (strict) or `D <= 0` follows from
+                // the hypotheses — refute its negation: the system
+                // { hypotheses } ∪ { -D - adjustment >= 0 fails, i.e.
+                // D >= 0 strict / D >= 1 non-strict as the negation }
+                // being unsatisfiable proves the goal.  Soundness is
+                // Fourier-Motzkin over integers: exact for refutation.
+                let mut constraints: Vec<LinearForm> = Vec::new();
+                let mut usable = true;
+                for hypothesis in hypotheses {
+                    let (low, high, hyp_strict) = match hypothesis {
+                        NatCmp::Lt(a, b) => (a, b, true),
+                        NatCmp::Le(a, b) => (a, b, false),
+                        NatCmp::Eq(..) => continue,
+                    };
+                    // Hypothesis low < high means high - low - 1 >= 0
+                    // (strict, exact over integers), low <= high means
+                    // high - low >= 0.  Rewrite each side first so the
+                    // forms share the substituted atom space.
+                    let rw_high = rewrite(high);
+                    let rw_low = rewrite(low);
+                    let mut form = match (LinearForm::of(&rw_high), LinearForm::of(&rw_low)) {
+                        (Ok(h), Ok(l)) => {
+                            let mut neg = l;
+                            neg.scale(-1);
+                            let mut f = h;
+                            f.add(&neg);
+                            f
+                        }
+                        _ => {
+                            usable = false;
+                            break;
+                        }
+                    };
+                    if hyp_strict {
+                        form.constant -= 1;
+                    }
+                    constraints.push(form);
+                }
+                if usable {
+                    // Negation of the goal: strict `a < b` negates to
+                    // a - b >= 0; non-strict `a <= b` negates to
+                    // a - b - 1 >= 0 (integer-exact).
+                    let mut negated = LinearForm::of(&rewrite(
+                        &match &comparison {
+                            Self::Le(a, _) | Self::Lt(a, _) => (*a).clone(),
+                            _ => unreachable!(),
+                        },
+                    ))?;
+                    let rhs = rewrite(&match &comparison {
+                        Self::Le(_, b) | Self::Lt(_, b) => (*b).clone(),
+                        _ => unreachable!(),
+                    });
+                    let mut neg_rhs = LinearForm::of(&rhs)?;
+                    neg_rhs.scale(-1);
+                    negated.add(&neg_rhs);
+                    if !strict {
+                        negated.constant -= 1;
+                    }
+                    constraints.push(negated);
+                    if fm_unsatisfiable(&constraints) {
+                        return Ok(Decision::True);
+                    }
+                }
                 Ok(Decision::Unknown)
             }
         }
     }
+}
+
+/// Bounded Fourier-Motzkin elimination over linear integer constraints.
+///
+/// Every constraint is a linear form `F` over atoms with integer
+/// coefficients, interpreted as `F >= 0`.  Strict inequalities are exact
+/// for integers: `a < b` is `b - a - 1 >= 0`.  Eliminating atoms one at
+/// a time combines each upper bound with each lower bound; what remains
+/// are constant constraints.  If any constant constraint is false the
+/// system is unsatisfiable over the rationals, hence over the naturals —
+/// a sound refutation.  Incompleteness is fine: the procedure only ever
+/// answers "definitely unsatisfiable".
+///
+/// Returns true when the constraint set is definitely unsatisfiable.
+fn fm_unsatisfiable(constraints: &[LinearForm]) -> bool {
+    let mut current: Vec<LinearForm> = constraints.to_vec();
+    // Gather the atom set once; elimination order is deterministic for
+    // reproducibility.  Bounded by the atom count — each round removes
+    // one atom entirely.
+    let mut atoms: Vec<String> = current
+        .iter()
+        .flat_map(|form| form.coefficients.keys().cloned())
+        .collect();
+    atoms.sort();
+    atoms.dedup();
+    for atom in atoms {
+        // Constant constraints are decisive at any point.
+        for form in &current {
+            if form.coefficients.is_empty() && form.constant < 0 {
+                return true;
+            }
+        }
+        let mut positive: Vec<&LinearForm> = Vec::new(); // atom coeff > 0 — lower bounds on the atom
+        let mut negative: Vec<&LinearForm> = Vec::new(); // atom coeff < 0 — upper bounds
+        let mut rest: Vec<LinearForm> = Vec::new();
+        for form in &current {
+            match form.coefficients.get(&atom) {
+                Some(c) if *c > 0 => positive.push(form),
+                Some(c) if *c < 0 => negative.push(form),
+                _ => rest.push(form.clone()),
+            }
+        }
+        if positive.is_empty() || negative.is_empty() {
+            // Unbounded in one direction: the atom imposes no further
+            // restriction — drop its constraints (they are satisfiable
+            // by scaling the atom), keep the rest.
+            current = rest;
+            continue;
+        }
+        // Combine every lower/upper pair: for L with coeff p > 0 and U
+        // with coeff q < 0, the combination |q|*L + p*U eliminates the
+        // atom.  This is exact rational arithmetic in integer form.
+        let mut next = rest;
+        for lower in &positive {
+            for upper in &negative {
+                let p = *lower.coefficients.get(&atom).expect("positive");
+                let q = *upper.coefficients.get(&atom).expect("negative");
+                let mut combined = (*lower).clone();
+                combined.scale(-q); // -q > 0
+                let mut scaled_upper = (*upper).clone();
+                scaled_upper.scale(p);
+                combined.add(&scaled_upper);
+                combined.coefficients.remove(&atom);
+                next.push(combined);
+            }
+        }
+        current = next;
+        // Bound the blowup: beyond a few hundred constraints the exact
+        // answer is not worth the cost — give up soundly (no refutation).
+        if current.len() > 512 {
+            return false;
+        }
+    }
+    current
+        .iter()
+        .any(|form| form.coefficients.is_empty() && form.constant < 0)
 }
 
 /// The three-valued outcome of a solver-less comparison decision.

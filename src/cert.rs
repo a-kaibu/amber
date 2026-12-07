@@ -491,6 +491,8 @@ pub fn audit_certificate(
         text: None,
         entry_span: None,
         callee_spans: Vec::new(),
+        callee_effects: Vec::new(),
+        memory_postcondition: Vec::new(),
     })
 }
 
@@ -522,6 +524,8 @@ mod tests {
                 text: None,
                 entry_span: None,
                 callee_spans: Vec::new(),
+                callee_effects: Vec::new(),
+                memory_postcondition: Vec::new(),
             },
         )
         .expect("certificate serializes");

@@ -57,6 +57,8 @@ fn run() -> Result<(), String> {
 text: None,
 entry_span: None,
 callee_spans: Vec::new(),
+callee_effects: Vec::new(),
+memory_postcondition: Vec::new(),
                 },
             )?
         }
@@ -87,6 +89,8 @@ callee_spans: Vec::new(),
 text: None,
 entry_span: None,
 callee_spans: Vec::new(),
+callee_effects: Vec::new(),
+memory_postcondition: stage3::copy_memory_postcondition(),
                 },
             )?
         }

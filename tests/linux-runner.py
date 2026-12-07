@@ -220,7 +220,11 @@ mapping_sizes = {}
 
 
 def guarded(n, content, end):
-    extent = max(n, len(content), 1)
+    # The end=False layout starts the payload one byte into the first
+    # content page — that head byte is part of the required capacity,
+    # otherwise an exact-page-multiple payload overflows into the
+    # trailing guard during initialization.
+    extent = max(n, len(content), 1) + (0 if end else 1)
     content_pages = max(1, (extent + page - 1) // page)
     total = content_pages + 2
     mapping = libc.mmap(None, total * page, 0, mmap.MAP_PRIVATE | mmap.MAP_ANON, -1, 0)
@@ -320,7 +324,12 @@ def run_buffer(case):
         mapping, base, width = guarded(width, content, case[key] + len(content) >= 65536)
         regions.append(mapping)
         if not writable:
-            assert libc.mprotect(mapping + page, page, mmap.PROT_READ) == 0
+            # Every content page of the input mapping, not only the
+            # first — a multi-page input must be read-only throughout,
+            # matching the instruction model's region discipline.
+            assert libc.mprotect(
+                mapping + page, mapping_sizes[mapping] - 2 * page, mmap.PROT_READ
+            ) == 0
         return base, width
 
     try:
@@ -478,7 +487,9 @@ def stream_step(step, workspace, op, border):
         source_map, src = mapped(source)
         _, dst = mapped(output)
         if src is not None:
-            assert libc.mprotect(source_map + page, page, mmap.PROT_READ) == 0
+            assert libc.mprotect(
+                source_map + page, mapping_sizes[source_map] - 2 * page, mmap.PROT_READ
+            ) == 0
         if dst is not None:
             C.memmove(dst - len(border), border, len(border))
         bits = step(workspace, src, len(source), dst, len(output), op["final_input"])

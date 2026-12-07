@@ -92,6 +92,11 @@ def run_acceptance(
         detail = cli(tool, "exec-body", body_file, input_file, timeout=300)["detail"]
         model_outputs.append(detail["output"])
 
+    # Count discipline before any zip: a truncated comparison must be a
+    # harness failure, never a silent pass with fewer checks.
+    assert len(model_outputs) == len(cases), (
+        f"expected {len(cases)} model executions, got {len(model_outputs)}"
+    )
     failures = 0
     for case, output in zip(cases, model_outputs):
         want = oracle_output(case["data"], output_size(case["len"]))
@@ -103,6 +108,9 @@ def run_acceptance(
           f" (including {LENGTHS[-1] // 1024} KiB)")
 
     if platform.system() == "Linux":
+        # Every boundary length x both guard placements: the head-placed
+        # layout exercises the exact-page-multiple capacity edge, the
+        # end-placed layout the trailing-guard adjacency.
         rows = [
             {
                 "input": "custom",
@@ -110,10 +118,11 @@ def run_acceptance(
                 "len": case["len"],
                 "source": case["data"],
                 "prior_output": [0x93] * output_size(case["len"]),
-                "src": 65536 if i % 2 else 0,
-                "dst": 0 if i % 2 else 65536,
+                "src": placement,
+                "dst": 65536 - placement,
             }
-            for i, case in enumerate(cases)
+            for case in cases
+            for placement in (0, 65536)
         ]
         inputs_file = out / "linux-inputs.json"
         inputs_file.write_text(json.dumps({"cases": rows}), encoding="utf-8")
@@ -121,8 +130,13 @@ def run_acceptance(
             sys.executable, str(ROOT / "tests" / "linux-runner.py"),
             str(elf), str(elf_layout), str(inputs_file),
         ], timeout=600))
+        assert len(engine_rows) == len(rows), (
+            f"expected {len(rows)} engine executions, got {len(engine_rows)}"
+        )
         bad = 0
-        for case, row, model_output in zip(cases, engine_rows, model_outputs):
+        expanded = [case for case in cases for _ in (0, 1)]
+        expanded_models = [output for output in model_outputs for _ in (0, 1)]
+        for case, row, model_output in zip(expanded, engine_rows, expanded_models):
             want = oracle_output(case["data"], output_size(case["len"]))
             if row["output"] != model_output:
                 bad += 1
@@ -131,7 +145,7 @@ def run_acceptance(
                 bad += 1
                 print(f"linux len {case['len']}: engine != oracle")
         assert bad == 0, f"{bad} real-engine executions disagree"
-        print(f"real engine: {len(rows)}/{len(rows)} lengths match model and oracle")
+        print(f"real engine: {len(rows)}/{len(rows)} length x placement executions match model and oracle")
     else:
         print("real engine: skipped (linux only)")
 

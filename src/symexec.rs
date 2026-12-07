@@ -42,7 +42,7 @@ pub struct Write {
 pub struct AccessObligation {
     pub memory: &'static str,
     pub address: Term,
-    pub length: u64,
+    pub length: Term,
     pub write: bool,
     /// Hypotheses in scope at the access point (loop-invariant bounds).
     pub hypotheses: Vec<NatCmp>,
@@ -61,6 +61,51 @@ pub struct PrefixCopy {
     pub len: Term,
 }
 
+/// A callee contract for compositional call checking, expressed as data
+/// over parameter registers.  Nothing in the checker branches on the
+/// callee's identity: the summary is instantiated with the caller's
+/// actual register values at the call site.
+#[derive(Debug, Clone)]
+pub struct CallContract {
+    /// `(base reg, len reg)` extents the callee reads.
+    pub reads: Vec<(u8, u8)>,
+    /// `(base reg, len reg)` extents the callee writes.
+    pub writes: Vec<(u8, u8)>,
+    /// Copy effect `(dst reg, src reg, len reg)`: after the call,
+    /// `[dst, dst+len)` of current memory equals `[src, src+len)` of the
+    /// initial memory — the exact postcondition a verified copy callee
+    /// induces, parameterized by the caller's actuals.
+    pub copy_effect: Option<(u8, u8, u8)>,
+    /// Registers the callee writes.  Computed from its decoded bytes,
+    /// never annotated: the byte-exact audit makes this precise, and
+    /// everything outside the set is preserved exactly.
+    pub clobber: Vec<u8>,
+}
+
+/// Compute the exact register-write set of a decoded instruction slice —
+/// the clobber set a verified callee induces on its caller.
+pub fn clobber_of(placed: &[crate::x86::Placed]) -> Vec<u8> {
+    let mut written = Vec::new();
+    for p in placed {
+        let reg = match &p.insn {
+            Insn::Xor32 { dst, .. } => Some(*dst),
+            Insn::MovzxLoad8 { dst32, .. } => Some(*dst32),
+            Insn::Add32 { dst, .. } | Insn::Add64 { dst, .. } => Some(*dst),
+            Insn::Inc64 { reg } | Insn::Dec64 { reg } => Some(*reg),
+            Insn::Shr32 { reg, .. } => Some(*reg),
+            Insn::Mov64Imm32 { reg, .. } => Some(*reg),
+            Insn::Mov64 { dst, .. } => Some(*dst),
+            _ => None,
+        };
+        if let Some(reg) = reg {
+            if !written.contains(&reg) {
+                written.push(reg);
+            }
+        }
+    }
+    written
+}
+
 /// The symbolic machine state.
 #[derive(Debug, Clone)]
 pub struct State {
@@ -76,6 +121,14 @@ pub struct State {
     pub prefixes: Vec<PrefixCopy>,
     /// Memory access obligations in execution order.
     pub accesses: Vec<AccessObligation>,
+    /// Opaque write extents `(base, len)` from call summaries: memory the
+    /// callee may have written.  Reads overlapping a shadow are only
+    /// resolvable through copy-prefix facts — falling through to the
+    /// initial memory would be unsound.
+    pub shadows: Vec<(Term, Term)>,
+    /// Callee contracts by call target (text coordinate), installed by
+    /// the driver before execution.
+    pub calls: std::collections::BTreeMap<usize, CallContract>,
     /// Name of the initial memory object: reads not forwarded from the
     /// write log read this object.
     pub memory: &'static str,
@@ -246,6 +299,8 @@ impl State {
             writes: Vec::new(),
             prefixes: Vec::new(),
             accesses: Vec::new(),
+            shadows: Vec::new(),
+            calls: std::collections::BTreeMap::new(),
             memory,
         }
     }
@@ -305,7 +360,7 @@ impl State {
                 self.accesses.push(AccessObligation {
                     memory: self.memory,
                     address: address.clone(),
-                    length: 1,
+                    length: Term::NatLit(1),
                     write: false,
                     hypotheses: hypotheses.to_vec(),
                     at,
@@ -393,7 +448,7 @@ impl State {
                 self.accesses.push(AccessObligation {
                     memory: self.memory,
                     address: address.clone(),
-                    length: 1,
+                    length: Term::NatLit(1),
                     write: true,
                     hypotheses: hypotheses.to_vec(),
                     at,
@@ -439,10 +494,84 @@ impl State {
                 };
                 self.zf = Some(ZfSource { bv: value, nat: self.nats[*dst as usize].clone() });
             }
-            Insn::Call { .. } => {
-                return Err(
-                    "call composition is not yet implemented in symbolic execution".into(),
-                );
+            Insn::Call { target } => {
+                let Some(contract) = self.calls.get(target).cloned() else {
+                    return Err(format!(
+                        "call target {target:#x} has no declared callee contract"
+                    ));
+                };
+                // Actuals are the caller's register contents BEFORE the
+                // havoc — compute every instantiated term first.
+                let nat_of = |reg: u8| -> Term {
+                    self.nats[reg as usize].clone().unwrap_or_else(|| {
+                        simplify(&Term::BvToNat(Box::new(self.regs[reg as usize].clone())))
+                    })
+                };
+                // 1. Memory obligations the callee's own audit discharged
+                //    parametrically: the caller must show its actuals stay
+                //    inside its own footprint.
+                for (base_reg, len_reg) in contract.reads.iter().chain(contract.writes.iter()) {
+                    let write = contract.writes.contains(&( *base_reg, *len_reg ));
+                    self.accesses.push(AccessObligation {
+                        memory: self.memory,
+                        address: nat_of(*base_reg),
+                        length: nat_of(*len_reg),
+                        write,
+                        hypotheses: hypotheses.to_vec(),
+                        at,
+                    });
+                }
+                // 2. Invalidate write-log entries that may overlap the
+                //    callee footprint — forwarding them after the call
+                //    would be stale.  Only provably-disjoint writes keep
+                //    their exact forwarding.
+                let extents: Vec<(Term, Term)> = contract
+                    .writes
+                    .iter()
+                    .map(|(base_reg, len_reg)| (nat_of(*base_reg), nat_of(*len_reg)))
+                    .collect();
+                let mut kept = Vec::new();
+                for prior in self.writes.iter() {
+                    let mut shadowed = false;
+                    for (base, len) in &extents {
+                        let inside_low = NatCmp::Le(base.clone(), prior.address.clone())
+                            .decide_under(hypotheses)?;
+                        let end = Term::NatAdd(Box::new(base.clone()), Box::new(len.clone()));
+                        let inside_high = NatCmp::Lt(prior.address.clone(), end)
+                            .decide_under(hypotheses)?;
+                        match (inside_low, inside_high) {
+                            (Decision::False, _) | (_, Decision::False) => {}
+                            _ => shadowed = true,
+                        }
+                    }
+                    if !shadowed {
+                        kept.push(prior.clone());
+                    }
+                }
+                self.writes = kept;
+                // 3. Shadows make the footprint opaque: reads resolving
+                //    neither in the write log nor in a prefix are
+                //    unsupported rather than unsound.
+                self.shadows.extend(extents);
+                // 4. Copy postcondition: the prefix fact with the caller's
+                //    actuals.
+                if let Some((dst_reg, src_reg, len_reg)) = contract.copy_effect {
+                    self.prefixes.push(PrefixCopy {
+                        dst: nat_of(dst_reg),
+                        src: nat_of(src_reg),
+                        len: nat_of(len_reg),
+                    });
+                }
+                // 5. Havoc exactly the callee's clobber set — computed
+                //    from its decoded bytes — everything else is preserved
+                //    exactly.  Flags are always clobbered.
+                for reg in &contract.clobber {
+                    let name: &'static str =
+                        Box::leak(format!("havoc_r{reg}_{at}").into_boxed_str());
+                    self.regs[*reg as usize] = Term::var(name, Sort::Bv64);
+                    self.nats[*reg as usize] = None;
+                }
+                self.zf = None;
             }
             Insn::Jz { .. } | Insn::Jnz { .. } | Insn::Jmp { .. } | Insn::Ret => {
                 return Err(
@@ -460,20 +589,24 @@ impl State {
     /// memory object.  Undecidable aliasing is unsupported — fail-closed,
     /// never a guess.
     fn read_byte(&self, address: &Term, hypotheses: &[NatCmp]) -> Result<Term, String> {
-        let mut undecided = false;
         for write in self.writes.iter().rev() {
             let equality = NatCmp::Eq(write.address.clone(), address.clone())
                 .decide_under(hypotheses)?;
             match equality {
+                // Newest-first: the first exact match is the newest write
+                // to this address — exact forwarding.
                 Decision::True => return Ok(write.value.clone()),
                 Decision::False => continue,
-                Decision::Unknown => undecided = true,
+                // A newer write that MIGHT alias shadows everything older:
+                // forwarding any past it could return a stale value, and
+                // falling through to the initial memory could too.  There
+                // is no sound answer — this shape is unsupported.
+                Decision::Unknown => {
+                    return Err(format!(
+                        "load at {address} has undecidable aliasing with a newer store — unsupported"
+                    ))
+                }
             }
-        }
-        if undecided {
-            return Err(format!(
-                "load at {address} has undecidable aliasing with a prior store — unsupported"
-            ));
         }
         // Copy-prefix forwarding: an address provably inside a summarized
         // prefix reads the initial memory at the shifted position.  The
@@ -494,6 +627,29 @@ impl State {
                 );
                 return Ok(Term::Load8(self.memory, Box::new(shifted)));
             }
+        }
+        // Shadowed extents are opaque: a read provably inside one (and not
+        // resolved above) or with undecidable overlap is unsupported —
+        // reading the initial memory there would be unsound.
+        let mut undecided_shadow = false;
+        for (base, len) in &self.shadows {
+            let inside_low = NatCmp::Le(base.clone(), address.clone()).decide_under(hypotheses)?;
+            let end = Term::NatAdd(Box::new(base.clone()), Box::new(len.clone()));
+            let inside_high = NatCmp::Lt(address.clone(), end).decide_under(hypotheses)?;
+            match (inside_low, inside_high) {
+                (Decision::True, Decision::True) => {
+                    return Err(format!(
+                        "load at {address} reads memory written opaquely by a call — unsupported"
+                    ))
+                }
+                (Decision::False, _) | (_, Decision::False) => {}
+                _ => undecided_shadow = true,
+            }
+        }
+        if undecided_shadow {
+            return Err(format!(
+                "load at {address} has undecidable overlap with a call footprint — unsupported"
+            ));
         }
         Ok(Term::Load8(self.memory, Box::new(address.clone())))
     }

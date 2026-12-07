@@ -308,6 +308,16 @@ pub fn decode_one(at: usize, bytes: &[u8]) -> Result<(Insn, usize), Unsupported>
         let modrm = rest[1];
         let mode = modrm >> 6;
         if modrm & 7 != 4 && modrm & 7 != 5 && (mode == 0 || mode == 1) {
+            // Without a REX prefix, byte-register numbers 4..=7 are the
+            // HIGH bytes AH/CH/DH/BH — not the low bytes of rsp/rbp/rsi/rdi
+            // the flat register model would assume.  Reject them: the
+            // honest encoding for byte stores from those registers carries
+            // any REX prefix, which rebinds 4..=7 to SPL/BPL/SIL/DIL.
+            if rex_len == 0 && (4..=7).contains(&((modrm >> 3) & 7)) {
+                return fail(
+                    "high-byte register (AH/CH/DH/BH) byte stores are outside the vocabulary",
+                );
+            }
             let base = (modrm & 7) | if b { 8 } else { 0 };
             let src8 = ((modrm >> 3) & 7) | if r { 8 } else { 0 };
             let (disp, length) = if mode == 1 {
@@ -646,6 +656,16 @@ pub fn build_cfg(instructions: &[Placed], total_len: usize) -> Result<Cfg, Strin
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn rejects_high_byte_register_stores_without_rex() {
+        // 88 37 would be mov [rdi], dh on real hardware — the flat model
+        // cannot represent it, so it must be rejected rather than
+        // misdecoded as a store from sil.
+        assert!(decode_all(&[0x88, 0x37, 0xc3]).is_err());
+        // With any REX prefix the same reg number is sil — representable.
+        assert!(decode_all(&[0x40, 0x88, 0x37, 0xc3]).is_ok());
+    }
+
     #[test]
     fn decodes_call_mov64_add64() {
         // mov rdi, r8 (4c 89 c7) ; add rdi, rdx (48 01 d7) ; call +0 (e8 00 00 00 00)
