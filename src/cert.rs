@@ -23,7 +23,7 @@ use std::sync::{Mutex, OnceLock};
 
 /// The certificate format version.  Any change to the wire layout or to the
 /// meaning of the fields bumps this; mismatches are invalid certificates.
-pub const FORMAT_VERSION: u32 = 2;
+pub const FORMAT_VERSION: u32 = 3;
 
 /// Identity of the instruction-model the evidence was produced against.
 /// The decoder, the symbolic semantics, and the proof rules together form
@@ -266,13 +266,39 @@ pub struct AuditContract {
 
 pub const CONTRACT_VERSION: u32 = 1;
 
+/// Compositional binding: the caller's position within the presented
+/// whole text, plus one nested certificate bundle per callee.  The
+/// callee's EFFECT is never evidence — it is derived by the checker from
+/// the callee's own verified contract, so a generation side can neither
+/// strengthen nor weaken what the callee is assumed to do.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct WireComposition {
+    /// The caller entry's span in text coordinates.
+    pub entry_span: (usize, usize),
+    pub callees: Vec<WireCallee>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct WireCallee {
+    /// Callee entry name — informational; the binding is by digest.
+    pub entry: String,
+    /// The callee's span in the same text.
+    pub span: (usize, usize),
+    /// The callee's own certificate, serialized — audited recursively.
+    pub certificate: String,
+    /// The exact contract bytes that certificate binds.
+    pub contract: String,
+}
+
 /// The certificate itself: the evidence payload plus the binding digests.
 /// Version 2 carries NO verification goals — goals come from the contract
-/// the checker parses, never from the evidence payload.
+/// the checker parses, never from the evidence payload.  Version 3 adds
+/// the optional composition bundle for entries with calls.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Certificate {
     pub format_version: u32,
-    /// SHA-256 hex digest of the final artifact bytes of the entry body.
+    /// SHA-256 hex digest of the final artifact bytes — the entry body
+    /// for leaf entries, the whole linked text for compositional ones.
     pub artifact_sha256: String,
     /// SHA-256 hex digest of the canonical contract bytes.
     pub contract_sha256: String,
@@ -281,6 +307,8 @@ pub struct Certificate {
     /// Entry name — must match the contract's entry; the binding is by digest.
     pub entry: String,
     pub evidence: WireLoopEvidence,
+    #[serde(default)]
+    pub composition: Option<WireComposition>,
 }
 
 fn evidence_to_wire(evidence: &LoopEvidence) -> WireLoopEvidence {
@@ -372,6 +400,18 @@ pub fn produce_certificate(
     contract: &[u8],
     audit_input: &EntryAudit,
 ) -> Result<String, String> {
+    produce_certificate_with_composition(entry, artifact, contract, audit_input, None)
+}
+
+/// Produce a certificate, optionally with the composition bundle for
+/// entries whose bodies call others in the same text.
+pub fn produce_certificate_with_composition(
+    entry: &str,
+    artifact: &[u8],
+    contract: &[u8],
+    audit_input: &EntryAudit,
+    composition: Option<WireComposition>,
+) -> Result<String, String> {
     let certificate = Certificate {
         format_version: FORMAT_VERSION,
         artifact_sha256: digest(artifact),
@@ -379,6 +419,7 @@ pub fn produce_certificate(
         model_sha256: digest(MODEL_ID.as_bytes()),
         entry: entry.to_string(),
         evidence: evidence_to_wire(&audit_input.evidence),
+        composition,
     };
     serde_json::to_string_pretty(&certificate)
         .map_err(|e| format!("certificate serialization: {e}"))
@@ -443,6 +484,23 @@ pub fn audit_certificate(
     contract: &[u8],
     certificate_bytes: &[u8],
 ) -> AuditReport {
+    audit_certificate_at(artifact, contract, certificate_bytes, 0)
+}
+
+/// Deepest callee chain the checker follows — the cap bounds the audit's
+/// work regardless of how certificates reference each other, including
+/// cyclic references, which therefore can never verify.
+const MAX_CHAIN_DEPTH: usize = 8;
+
+fn audit_certificate_at(
+    artifact: &[u8],
+    contract: &[u8],
+    certificate_bytes: &[u8],
+    depth: usize,
+) -> AuditReport {
+    if depth >= MAX_CHAIN_DEPTH {
+        return invalid("certificate chain exceeds the depth bound");
+    }
     let certificate: Certificate = match serde_json::from_slice(certificate_bytes) {
         Ok(certificate) => certificate,
         Err(e) => return invalid(format!("certificate does not parse: {e}")),
@@ -557,18 +615,125 @@ pub fn audit_certificate(
         Ok(evidence) => evidence,
         Err(reason) => return invalid(format!("evidence payload malformed: {reason}")),
     };
+    // Compositional chain: every callee effect is ESTABLISHED, never
+    // claimed — recursively audit the nested certificate against the
+    // exact bytes the callee occupies in this same text, then derive the
+    // effect shape from the callee's verified contract.  Anything the
+    // generation side asserts about the callee beyond that is invisible
+    // to the checker by construction.
+    let mut text = None;
+    let mut entry_span = None;
+    let mut callee_spans = Vec::new();
+    let mut callee_effects = Vec::new();
+    if let Some(composition) = &certificate.composition {
+        if composition.entry_span.0 >= composition.entry_span.1
+            || composition.entry_span.1 > artifact.len()
+        {
+            return invalid("composition entry span is outside the presented text");
+        }
+        for callee in &composition.callees {
+            let (start, end) = callee.span;
+            if start >= end || end > artifact.len() {
+                return invalid(format!(
+                    "callee '{}' span is outside the presented text",
+                    callee.entry
+                ));
+            }
+            let callee_bytes = &artifact[start..end];
+            let nested = audit_certificate_at(
+                callee_bytes,
+                callee.contract.as_bytes(),
+                callee.certificate.as_bytes(),
+                depth + 1,
+            );
+            if nested.verdict != Verdict::Verified {
+                return invalid(format!(
+                    "callee '{}' does not verify in the chain: {}",
+                    callee.entry, nested.detail
+                ));
+            }
+            let callee_goal: AuditContract =
+                match serde_json::from_slice(callee.contract.as_bytes()) {
+                    Ok(goal) => goal,
+                    Err(e) => {
+                        return invalid(format!("callee contract does not parse: {e}"))
+                    }
+                };
+            let effect = match derive_callee_effect(&callee_goal) {
+                Ok(effect) => effect,
+                Err(reason) => {
+                    return invalid(format!(
+                        "callee '{}' effect cannot be derived compositionally: {reason}",
+                        callee.entry
+                    ))
+                }
+            };
+            callee_spans.push((start, end));
+            callee_effects.push(effect);
+        }
+        text = Some(artifact.to_vec());
+        entry_span = Some(composition.entry_span);
+    }
+    let body = match entry_span {
+        Some((start, end)) => artifact[start..end].to_vec(),
+        None => artifact.to_vec(),
+    };
     crate::stage3::audit(&EntryAudit {
-        bytes: artifact.to_vec(),
+        bytes: body,
         evidence,
         bindings,
         regions,
         postcondition,
         output_base,
-        text: None,
-        entry_span: None,
-        callee_spans: Vec::new(),
-        callee_effects: Vec::new(),
+        text,
+        entry_span,
+        callee_spans,
+        callee_effects,
         memory_postcondition,
+    })
+}
+
+/// Derive the compositional effect of a callee from its verified audit
+/// contract — the register-pair extents it reads and writes, and the
+/// copy effect its output prefixes induce.  Every term must be a bare
+/// parameter the ABI binds to a register: anything richer is outside
+/// what the compositional checker can instantiate, hence unsupported
+/// rather than approximated.
+fn derive_callee_effect(goal: &AuditContract) -> Result<crate::stage3::CalleeEffect, String> {
+    let reg_of = |wire: &WireTerm| -> Result<u8, String> {
+        let term = term_from_wire(wire)?;
+        goal.abi
+            .iter()
+            .find_map(|(reg, bound)| {
+                (term_from_wire(bound).ok() == Some(term.clone())).then_some(*reg)
+            })
+            .ok_or_else(|| format!("term {term} is not a bare ABI parameter"))
+    };
+    let mut reads = Vec::new();
+    let mut writes = Vec::new();
+    for region in &goal.regions {
+        let pair = (reg_of(&region.base)?, reg_of(&region.length)?);
+        if region.readable {
+            reads.push(pair);
+        }
+        if region.writable {
+            writes.push(pair);
+        }
+    }
+    let copy_effect = match goal.output_prefixes.as_slice() {
+        [] => None,
+        [fact] => Some((reg_of(&fact.dst)?, reg_of(&fact.src)?, reg_of(&fact.len)?)),
+        _ => {
+            return Err(
+                "multiple output prefixes are outside the compositional effect language"
+                    .to_string(),
+            )
+        }
+    };
+    Ok(crate::stage3::CalleeEffect {
+        reads,
+        writes,
+        copy_effect,
     })
 }
 
@@ -604,6 +769,257 @@ mod tests {
         let certificate = produce_certificate("byte_sum", &artifact, &contract, &audit_input)
             .expect("certificate serializes");
         (artifact, contract, certificate)
+    }
+
+    /// Hand-assembled copy2 layout matching the stage3 compositional
+    /// tests: straight-line caller invoking a copy callee twice.
+    fn copy2_text() -> (Vec<u8>, (usize, usize), (usize, usize)) {
+        let callee: &[u8] = &[
+            0x48, 0x85, 0xd2, 0x74, 16, 0x0f, 0xb6, 0x06, 0x88, 0x07, 0x48, 0xff, 0xc6, 0x48,
+            0xff, 0xc7, 0x48, 0xff, 0xca, 0x75, (-16i8) as u8, 0xc3,
+        ];
+        let mut caller: Vec<u8> = vec![
+            0x49, 0x89, 0xf8, 0x49, 0x89, 0xf1, 0x49, 0x89, 0xd2,
+        ];
+        let call1_at = caller.len();
+        caller.extend([0xe8, 0, 0, 0, 0]);
+        caller.extend([
+            0x4c, 0x89, 0xc7, 0x4c, 0x01, 0xd7, 0x4c, 0x89, 0xce, 0x4c, 0x01, 0xd6, 0x4c,
+            0x89, 0xd2,
+        ]);
+        let call2_at = caller.len();
+        caller.extend([0xe8, 0, 0, 0, 0]);
+        caller.push(0xc3);
+        let callee_at = caller.len();
+        let mut text = caller.clone();
+        for at in [call1_at, call2_at] {
+            let disp = (callee_at as i64 - (at + 5) as i64) as i32;
+            text[at + 1..at + 5].copy_from_slice(&disp.to_le_bytes());
+        }
+        let callee_end = text.len() + callee.len();
+        text.extend_from_slice(callee);
+        (text, (0, callee_at), (callee_at, callee_end))
+    }
+
+    use crate::logic::Term;
+    use crate::logic::Sort;
+    use crate::region::Permissions;
+    use crate::stage3::{copy_evidence, copy_memory_postcondition};
+    use crate::proof::MemoryFact;
+
+    /// The callee leaf certificate bundle: copy-shaped contract and
+    /// certificate over exactly the callee bytes of the copy2 layout.
+    fn copy_callee_bundle() -> (String, String) {
+        let (text, _caller, callee_span) = copy2_text();
+        let body = text[callee_span.0..callee_span.1].to_vec();
+        let (evidence, bindings, regions) = copy_evidence();
+        let audit_input = EntryAudit {
+            bytes: body.clone(),
+            evidence,
+            bindings,
+            regions,
+            postcondition: None,
+            output_base: Term::var("dst", Sort::Nat),
+            text: None,
+            entry_span: None,
+            callee_spans: Vec::new(),
+            callee_effects: Vec::new(),
+            memory_postcondition: copy_memory_postcondition(),
+        };
+        let contract = produce_contract("copy_disjoint", &audit_input, &copy_memory_postcondition())
+            .expect("callee contract");
+        let certificate = produce_certificate("copy_disjoint", &body, contract.as_bytes(), &audit_input)
+            .expect("callee certificate");
+        (contract, certificate)
+    }
+
+    /// The compositional caller bundle: whole text, caller contract over
+    /// the 2n shape, certificate chaining the callee bundle.
+    fn copy2_chain() -> (Vec<u8>, String, String) {
+        let (text, caller_span, callee_span) = copy2_text();
+        let n = Term::var("n", Sort::Nat);
+        let dst = Term::var("dst", Sort::Nat);
+        let src = Term::var("src", Sort::Nat);
+        let two_n = Term::NatAdd(Box::new(n.clone()), Box::new(n.clone()));
+        let regions = vec![
+            crate::region::Region::new("mem0", src.clone(), two_n.clone(), Permissions::READ, true)
+                .expect("input region"),
+            crate::region::Region::new("mem0", dst.clone(), two_n.clone(), Permissions::WRITE, false)
+                .expect("output region"),
+        ];
+        let memory_postcondition = vec![
+            MemoryFact { dst: dst.clone(), src: src.clone(), len: n.clone() },
+            MemoryFact {
+                dst: Term::NatAdd(Box::new(dst.clone()), Box::new(n.clone())),
+                src: Term::NatAdd(Box::new(src.clone()), Box::new(n.clone())),
+                len: n.clone(),
+            },
+        ];
+        let audit_input = EntryAudit {
+            bytes: text[caller_span.0..caller_span.1].to_vec(),
+            evidence: copy_evidence().0,
+            bindings: vec![(7, dst.clone()), (6, src.clone()), (2, n.clone())],
+            regions,
+            postcondition: None,
+            output_base: dst.clone(),
+            text: Some(text.clone()),
+            entry_span: Some(caller_span),
+            callee_spans: vec![callee_span],
+            callee_effects: Vec::new(),
+            memory_postcondition: memory_postcondition.clone(),
+        };
+        let contract = produce_contract("copy2_chunked", &audit_input, &memory_postcondition)
+            .expect("caller contract");
+        let (callee_contract, callee_certificate) = copy_callee_bundle();
+        let certificate = produce_certificate_with_composition(
+            "copy2_chunked",
+            &text,
+            contract.as_bytes(),
+            &audit_input,
+            Some(WireComposition {
+                entry_span: caller_span,
+                callees: vec![WireCallee {
+                    entry: "copy_disjoint".to_string(),
+                    span: callee_span,
+                    certificate: callee_certificate,
+                    contract: callee_contract,
+                }],
+            }),
+        )
+        .expect("caller certificate");
+        (text, contract, certificate)
+    }
+
+    #[test]
+    fn compositional_chain_verifies_end_to_end() {
+        let (text, contract, certificate) = copy2_chain();
+        let report = audit_certificate(&text, contract.as_bytes(), certificate.as_bytes());
+        assert_eq!(
+            report.verdict,
+            Verdict::Verified,
+            "the chained composition must verify: {}",
+            report.detail
+        );
+    }
+
+    #[test]
+    fn mutated_callee_byte_breaks_the_chain() {
+        // The attacker relinks with a mutated callee and honestly
+        // rebinds the caller certificate to the mutated text — the chain
+        // still rejects, because the nested callee certificate binds the
+        // original callee bytes.
+        let (mut text, contract, certificate) = copy2_chain();
+        let (_caller_span, callee_span) = {
+            let (_, c, k) = copy2_text();
+            (c, k)
+        };
+        text[callee_span.0] ^= 0xff;
+        // regenerate the caller certificate over the mutated text, keeping
+        // the original nested callee bundle
+        let parsed: Certificate = serde_json::from_str(&certificate).expect("parse");
+        let rebound = Certificate {
+            artifact_sha256: digest(&text),
+            ..parsed
+        };
+        let rebound = serde_json::to_string(&rebound).expect("serialize");
+        let report = audit_certificate(&text, contract.as_bytes(), rebound.as_bytes());
+        assert_eq!(
+            report.verdict,
+            Verdict::InvalidCertificate,
+            "a mutated callee must invalidate the chain even when the caller honestly rebinds: {}",
+            report.detail
+        );
+        assert!(report.detail.contains("copy_disjoint"), "{}", report.detail);
+    }
+
+    #[test]
+    fn substituted_callee_contract_cannot_verify_the_caller() {
+        // The callee bytes are unchanged and the nested certificate
+        // honestly verifies them — but against a contract whose output
+        // prefixes are absent.  The derived effect then carries no copy
+        // fact, and the caller's range-equality goals are unprovable.
+        // Verified callees are substitutable only up to their contract.
+        let (text, contract, certificate) = copy2_chain();
+        let mut parsed: Certificate = serde_json::from_str(&certificate).expect("parse");
+        let composition = parsed.composition.as_mut().expect("composition");
+        let callee = &mut composition.callees[0];
+        // rebuild the callee contract without the copy output prefix and
+        // reissue a certificate binding it — an honest certificate for a
+        // weaker contract
+        let (text2, _caller, callee_span) = copy2_text();
+        let body = text2[callee_span.0..callee_span.1].to_vec();
+        let (evidence, bindings, regions) = copy_evidence();
+        let weak_input = EntryAudit {
+            bytes: body.clone(),
+            evidence,
+            bindings,
+            regions,
+            postcondition: None,
+            output_base: Term::var("dst", Sort::Nat),
+            text: None,
+            entry_span: None,
+            callee_spans: Vec::new(),
+            callee_effects: Vec::new(),
+            memory_postcondition: Vec::new(),
+        };
+        let weak_contract = produce_contract("copy_disjoint", &weak_input, &[])
+            .expect("weak contract");
+        let weak_certificate =
+            produce_certificate("copy_disjoint", &body, weak_contract.as_bytes(), &weak_input)
+                .expect("weak certificate");
+        callee.contract = weak_contract;
+        callee.certificate = weak_certificate;
+        let reissued = serde_json::to_string(&parsed).expect("serialize");
+        let report = audit_certificate(&text, contract.as_bytes(), reissued.as_bytes());
+        assert_ne!(
+            report.verdict,
+            Verdict::Verified,
+            "a callee verified against a weaker contract must not verify the caller: {}",
+            report.detail
+        );
+        // note: the weak callee certificate itself fails verification,
+        // because the copy contract's memory evidence no longer matches
+        // its contract goals — either way the chain cannot accept it.
+    }
+
+    #[test]
+    fn self_similar_chain_bottoms_out_at_the_depth_cap() {
+        // The copy body contains no calls, but nothing structurally
+        // stops a certificate from nesting itself: the artifact bytes are
+        // the same at every level, so digests match all the way down.
+        // The depth cap is what makes the recursion total.
+        let (callee_contract, callee_certificate) = copy_callee_bundle();
+        let body_len = {
+            let (text, _c, span) = copy2_text();
+            span.1 - span.0
+        };
+        let (text, _caller, callee_span) = copy2_text();
+        let body = text[callee_span.0..callee_span.1].to_vec();
+        assert_eq!(body.len(), body_len);
+        let mut nested = callee_certificate.clone();
+        for _ in 0..16 {
+            let parsed: Certificate = serde_json::from_str(&callee_certificate).expect("parse");
+            let wrapped = Certificate {
+                composition: Some(WireComposition {
+                    entry_span: (0, body.len()),
+                    callees: vec![WireCallee {
+                        entry: "copy_disjoint".to_string(),
+                        span: (0, body.len()),
+                        certificate: nested.clone(),
+                        contract: callee_contract.clone(),
+                    }],
+                }),
+                ..parsed
+            };
+            nested = serde_json::to_string(&wrapped).expect("serialize");
+        }
+        let report = audit_certificate(&body, callee_contract.as_bytes(), nested.as_bytes());
+        assert_eq!(
+            report.verdict,
+            Verdict::InvalidCertificate,
+            "unbounded self-nesting must bottom out as invalid: {}",
+            report.detail
+        );
     }
 
     #[test]
