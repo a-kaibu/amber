@@ -651,14 +651,11 @@ fn infer_custom_locals(lines: &[Line], parameters: usize) -> Answer<Vec<u8>> {
             }
         }
     }
+    // Parameter references are ordinary low local indices in wasm: a body
+    // that touches nothing beyond them simply needs no additional locals.
     let needed = match highest {
         Some(index) if index >= parameters => index + 1 - parameters,
-        Some(index) => {
-            return Err(format!(
-                "local index {index} overlaps the {parameters} parameters;                  custom entry locals start at the parameter count"
-            )
-            .into())
-        }
+        Some(_) => 0,
         None => 0,
     };
     require(needed <= 16, "custom entries are limited to 16 locals")?;
@@ -1325,6 +1322,35 @@ pub fn inspect(bytes: &[u8], stage: Stage) -> Answer<BTreeMap<Role, Code>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Parameter-only bodies need no additional locals: wasm parameters are
+    /// ordinary low local indices, so a highest reference below the
+    /// parameter count is the normal case rather than an overlap error.
+    #[test]
+    fn infer_custom_locals_accepts_parameter_only_bodies() {
+        let line = |text: &str| crate::source::Line {
+            number: 0,
+            text: text.to_string(),
+            exact: None,
+        };
+        // The follow-up review's reproduction shape: two parameters copied
+        // with no scratch locals at all.
+        let body = [
+            line("local.get 0"),
+            line("local.get 1"),
+            line("i32.load8_u 0"),
+            line("i32.store8 0"),
+        ];
+        let locals = infer_custom_locals(&body, 3).expect("parameter-only body infers");
+        assert_eq!(locals, vec![0], "no additional locals: {locals:?}");
+        // Scratch locals still count from the parameter boundary.
+        let body = [
+            line("local.get 0"),
+            line("local.set 3"),
+        ];
+        let locals = infer_custom_locals(&body, 2).expect("scratch body infers");
+        assert_eq!(locals, vec![1, 2, 0x7f], "locals 2 and 3 beyond 2 parameters");
+    }
 
     fn section_ids(bytes: &[u8]) -> Vec<u8> {
         let mut ids = Vec::new();
