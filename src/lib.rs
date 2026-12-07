@@ -7,6 +7,7 @@ pub mod evidence;
 pub mod logic;
 pub mod proof;
 pub mod region;
+pub mod stage3;
 pub mod symexec;
 pub mod x86;
 pub mod machine;
