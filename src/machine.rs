@@ -1870,15 +1870,6 @@ fn native_run(
             cmov_above_equal = None;
             cmov_nonzero = None;
         }
-        // SysV custom entries are verified as plain leaf functions: the ABI
-        // label promises callee-saved registers survive the call, and since
-        // the vocabulary carries no save/restore sequence any write to one
-        // is necessarily a clobber — so the proof rejects it outright.
-        if matches!(role, Role::Custom(_)) && op.clobbers_callee_saved() {
-            return Err(unsupported(
-                "custom SysV entry clobbers a callee-saved register",
-            ));
-        }
         match *op {
             Mov(to, from) => {
                 regs[to as usize] = regs[from as usize].clone();
@@ -2184,6 +2175,7 @@ fn native_run(
                 let stack_limit = match role {
                     Role::UpCommit => 8,
                     Role::Png2Span => 3,
+                    Role::Custom(_) => 8,
                     _ => 0,
                 };
                 if saved.len() == stack_limit {
@@ -2295,6 +2287,25 @@ fn native_run(
                             pc,
                             "return address is not at the entry stack pointer",
                         ));
+                    }
+                    // The SysV ABI promise: callee-saved registers survive
+                    // the call.  They enter as Unspecified — the caller's
+                    // unknown values — so reaching return with anything
+                    // else in them means the entry clobbered one without
+                    // restoring it through the verified stack discipline.
+                    if matches!(role, Role::Custom(_)) {
+                        for reg in [Reg::B, Reg::R12, Reg::R13, Reg::R14, Reg::R15] {
+                            if !matches!(regs[reg as usize], Value::Unspecified) {
+                                return Err(Diagnostic::machine(
+                                    Status::Refuted,
+                                    "callee-saved",
+                                    role,
+                                    pc,
+                                    len,
+                                    "SysV entry does not preserve a callee-saved register",
+                                ));
+                            }
+                        }
                     }
                     memory.finish(root, pc)?;
                     let actual = if root == Role::Add {

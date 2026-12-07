@@ -58,6 +58,11 @@ require_target x86-64-linux
 require_target wasm32-core
 
 implementation x86-64-linux header_parse_step implements header_parse.step.v1 {
+  push rbx
+  push r12
+  push r13
+  push r14
+  push r15
   movzx eax, byte [rdi]
   movzx r8d, byte [rdi+1]
   movzx ebx, byte [rdi+3]
@@ -205,6 +210,11 @@ finish:
   mov byte [rdi+3], al
   mov eax, r9d
   mov byte [rdi+4], al
+  pop r15
+  pop r14
+  pop r13
+  pop r12
+  pop rbx
   ret
 }
 implementation wasm32-core header_parse_step implements header_parse.step.v1 {

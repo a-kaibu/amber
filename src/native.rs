@@ -977,6 +977,22 @@ fn reg_from_text(text: &str) -> Option<Reg> {
         "r10d" => Reg::R10,
         "r11d" => Reg::R11,
         "ebx" => Reg::B,
+        "rax" => Reg::A,
+        "rcx" => Reg::C,
+        "rdx" => Reg::N,
+        "rbx" => Reg::B,
+        "rsi" => Reg::S,
+        "rdi" => Reg::D,
+        "r8" => Reg::R8,
+        "r9" => Reg::R9,
+        "r10" => Reg::R10,
+        "r11" => Reg::R11,
+        "r12" => Reg::R12,
+        "r13" => Reg::R13,
+        "r14" => Reg::R14,
+        "r15" => Reg::R15,
+        "esi" => Reg::S,
+        "edi" => Reg::D,
         "r12d" => Reg::R12,
         "r13d" => Reg::R13,
         "r14d" => Reg::R14,
@@ -1078,6 +1094,15 @@ fn encode_custom_family(text: &str, role: Role) -> Option<Vec<u8>> {
         }
         bytes.push(0xff);
         bytes.push(modrm);
+        return Some(bytes);
+    }
+    if mnemonic == "push" || mnemonic == "pop" {
+        let index = reg_encoding(reg_from_text(operands)?)?;
+        let mut bytes = Vec::new();
+        if index >= 8 {
+            bytes.push(0x41);
+        }
+        bytes.push((if mnemonic == "push" { 0x50 } else { 0x58 }) | (index & 7));
         return Some(bytes);
     }
     let (first, second) = operands.split_once(", ")?;
@@ -1250,6 +1275,27 @@ fn decode_regpair64(bytes: &[u8], opcode: u8) -> Option<(u8, u8, usize)> {
 
 fn decode_custom_family(bytes: &[u8], role: Role) -> Option<(Op, usize)> {
     let declare = |text: String| custom_form(role, &text);
+    // push/pop r64: single-byte forms for the base registers, REX.B forms
+    // for the extended ones; rsp/rbp encodings fall out because the modeled
+    // register file does not include them.
+    {
+        let (opcode, index, size) = match bytes {
+            [b0 @ 0x50..=0x5f, ..] => (*b0, (b0 & 7) as u8, 1usize),
+            [0x41, b0 @ 0x50..=0x5f, ..] => (*b0, 8 + (b0 & 7) as u8, 2usize),
+            _ => (0u8, u8::MAX, 0usize),
+        };
+        if size != 0 {
+            if let Some(reg) = reg_from_encoding(index) {
+                let mnemonic = if opcode & 8 == 0 { "push" } else { "pop" };
+                if declare(format!("{mnemonic} {}", reg_text64(reg))) {
+                    return Some((
+                        if opcode & 8 == 0 { Op::Push(reg) } else { Op::Pop(reg) },
+                        size,
+                    ));
+                }
+            }
+        }
+    }
     if let Some((reg, rm, size)) = decode_regpair64(bytes, 0x89) {
         let (to, from) = (reg_from_encoding(rm)?, reg_from_encoding(reg)?);
         if declare(format!("mov {}, {}", reg_text64(to), reg_text64(from))) {
@@ -1635,6 +1681,7 @@ fn decode(bytes: &[u8], start: usize, end: usize, role: Role, sse2: bool) -> Ans
                 let reg = match b[0] & 7 {
                     1 => Reg::C,
                     2 => Reg::N,
+                    3 => Reg::B,
                     6 => Reg::S,
                     _ => Reg::D,
                 };
@@ -1993,10 +2040,12 @@ fn instruction(text: &str, role: Role, sse2: bool) -> Answer<Encoded<'_>> {
         "mov byte [rdi+2], al" if role.is_crc32() => &[0x88, 0x47, 0x02],
         "mov byte [rdi+3], al" if role.is_crc32() => &[0x88, 0x47, 0x03],
         "push rcx" => &[0x51],
+        "push rbx" => &[0x53],
         "push rdx" => &[0x52],
         "push rsi" => &[0x56],
         "push rdi" => &[0x57],
         "pop rcx" => &[0x59],
+        "pop rbx" => &[0x5b],
         "pop rdx" => &[0x5a],
         "pop rsi" => &[0x5e],
         "pop rdi" => &[0x5f],
@@ -2435,7 +2484,7 @@ pub(crate) fn inspect_text(
             }
             if matches!(op, Op::Push(_) | Op::Pop(_)) {
                 require(
-                    matches!(*role, Role::UpCommit | Role::Png2Span),
+                    matches!(*role, Role::UpCommit | Role::Png2Span | Role::Custom(_)),
                     format!("unapproved stack operation at file byte {at}"),
                 )?;
             }
