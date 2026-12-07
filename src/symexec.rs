@@ -49,6 +49,18 @@ pub struct AccessObligation {
     pub at: usize,
 }
 
+/// A copy-prefix summary: bytes `[dst, dst+len)` of the current memory
+/// equal bytes `[src, src+len)` of the initial memory.  This is the exact
+/// summarization a copy loop invariant induces — memory contents over a
+/// symbolic-length prefix cannot be enumerated, but their provenance is
+/// exact.
+#[derive(Debug, Clone)]
+pub struct PrefixCopy {
+    pub dst: Term,
+    pub src: Term,
+    pub len: Term,
+}
+
 /// The symbolic machine state.
 #[derive(Debug, Clone)]
 pub struct State {
@@ -60,6 +72,8 @@ pub struct State {
     pub zf: Option<ZfSource>,
     /// Ordered write log, newest last.
     pub writes: Vec<Write>,
+    /// Copy-prefix summaries in scope (from assumed invariants).
+    pub prefixes: Vec<PrefixCopy>,
     /// Memory access obligations in execution order.
     pub accesses: Vec<AccessObligation>,
     /// Name of the initial memory object: reads not forwarded from the
@@ -230,6 +244,7 @@ impl State {
             nats: [const { None }; 16],
             zf: None,
             writes: Vec::new(),
+            prefixes: Vec::new(),
             accesses: Vec::new(),
             memory,
         }
@@ -430,6 +445,26 @@ impl State {
             return Err(format!(
                 "load at {address} has undecidable aliasing with a prior store — unsupported"
             ));
+        }
+        // Copy-prefix forwarding: an address provably inside a summarized
+        // prefix reads the initial memory at the shifted position.  The
+        // shift arithmetic is exact natural arithmetic.
+        for prefix in &self.prefixes {
+            let inside_low = crate::logic::NatCmp::Le(prefix.dst.clone(), address.clone())
+                .decide_under(hypotheses)?;
+            let end = Term::NatAdd(Box::new(prefix.dst.clone()), Box::new(prefix.len.clone()));
+            let inside_high = crate::logic::NatCmp::Lt(address.clone(), end)
+                .decide_under(hypotheses)?;
+            if inside_low == Decision::True && inside_high == Decision::True {
+                let shifted = Term::NatAdd(
+                    Box::new(prefix.src.clone()),
+                    Box::new(Term::NatSub(
+                        Box::new(address.clone()),
+                        Box::new(prefix.dst.clone()),
+                    )),
+                );
+                return Ok(Term::Load8(self.memory, Box::new(shifted)));
+            }
         }
         Ok(Term::Load8(self.memory, Box::new(address.clone())))
     }

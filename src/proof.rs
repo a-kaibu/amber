@@ -37,6 +37,16 @@ pub struct BvFact {
     pub value: Term,
 }
 
+/// A memory fact in an invariant: the copied prefix `[dst, dst+len)` of
+/// current memory equals `[src, src+len)` of the initial memory, with the
+/// length parameterized by the iteration variable.
+#[derive(Debug, Clone)]
+pub struct MemoryFact {
+    pub dst: Term,
+    pub src: Term,
+    pub len: Term,
+}
+
 /// Loop-invariant evidence, parameterized by the iteration variable `iter`
 /// (a natural).  Bounds are nat comparisons over terms in `iter` and the
 /// entry parameters; register facts pin the correspondence.
@@ -52,6 +62,8 @@ pub struct LoopEvidence {
     pub nats: Vec<NatFact>,
     /// Bitvector (low-32) correspondences at the head.
     pub bvs: Vec<BvFact>,
+    /// Memory-content facts at the head (copy prefixes).
+    pub memory: Vec<MemoryFact>,
     /// Termination measure in `iter`; must decrease strictly each iteration
     /// and be bounded below.
     pub measure: Term,
@@ -357,6 +369,13 @@ pub fn assume_invariant(entry_memory: &'static str, evidence: &LoopEvidence, ite
         state.regs[fact.reg as usize] =
             Term::Zext(Sort::Bv64, Box::new(fact.value.clone()));
     }
+    for fact in &evidence.memory {
+        state.prefixes.push(crate::symexec::PrefixCopy {
+            dst: fact.dst.substitute(evidence.iter, Sort::Nat, iter),
+            src: fact.src.substitute(evidence.iter, Sort::Nat, iter),
+            len: fact.len.substitute(evidence.iter, Sort::Nat, iter),
+        });
+    }
     state
 }
 
@@ -417,11 +436,93 @@ pub fn invariant_holds(
         }
         unknown = true;
     }
+    for fact in &evidence.memory {
+        let len = fact.len.substitute(evidence.iter, Sort::Nat, iter);
+        let dst = fact.dst.substitute(evidence.iter, Sort::Nat, iter);
+        let src = fact.src.substitute(evidence.iter, Sort::Nat, iter);
+        match memory_fact_holds(state, &dst, &src, &len, hypotheses)? {
+            Decision::True => {}
+            Decision::False => return Ok(Decision::False),
+            Decision::Unknown => unknown = true,
+        }
+    }
     Ok(if unknown {
         Decision::Unknown
     } else {
         Decision::True
     })
+}
+
+/// Does the state's memory satisfy the copy prefix `[dst,dst+len) =
+/// mem0[src,src+len)`?  Inductive structure: either the state carries an
+/// identical prefix summary already (it was assumed and nothing broke it),
+/// or the newest write extends a shorter matching prefix exactly at its
+/// end with the shifted initial-memory byte.  Both rules are exact — no
+/// algorithm-specific casing.
+pub fn memory_fact_holds(
+    state: &State,
+    dst: &Term,
+    src: &Term,
+    len: &Term,
+    hypotheses: &[NatCmp],
+) -> Result<Decision, String> {
+    // Rule 1: an identical summary is already in scope.
+    for prefix in &state.prefixes {
+        let same = terms_congruent_under(&prefix.dst, dst, hypotheses)
+            && terms_congruent_under(&prefix.src, src, hypotheses)
+            && matches!(
+                NatCmp::Eq(prefix.len.clone(), len.clone()).decide_under(hypotheses),
+                Ok(Decision::True)
+            );
+        if same {
+            return Ok(Decision::True);
+        }
+    }
+    // Rule 2: extension — the newest write is at dst+len-1 with value
+    // mem0[src+len-1], and the shorter prefix of len-1 is in scope.
+    if let Some(write) = state.writes.last() {
+        let one = Term::NatLit(1);
+        let last_index = Term::NatSub(Box::new(len.clone()), Box::new(one));
+        let write_index = Term::NatSub(
+            Box::new(write.address.clone()),
+            Box::new(dst.clone()),
+        );
+        let index_matches = matches!(
+            NatCmp::Eq(write_index, last_index.clone()).decide_under(hypotheses),
+            Ok(Decision::True)
+        );
+        if index_matches {
+            let expected_value = Term::Load8(
+                state.memory,
+                Box::new(Term::NatAdd(Box::new(src.clone()), Box::new(last_index.clone()))),
+            );
+            let stored = crate::symexec::simplify(&write.value);
+            if terms_congruent_under(&stored, &expected_value, hypotheses) {
+                let shorter = Term::NatSub(Box::new(len.clone()), Box::new(Term::NatLit(1)));
+                for prefix in &state.prefixes {
+                    let same = terms_congruent_under(&prefix.dst, dst, hypotheses)
+                        && terms_congruent_under(&prefix.src, src, hypotheses)
+                        && matches!(
+                            NatCmp::Eq(prefix.len.clone(), shorter.clone())
+                                .decide_under(hypotheses),
+                            Ok(Decision::True)
+                        );
+                    if same {
+                        return Ok(Decision::True);
+                    }
+                }
+            }
+        }
+    }
+    // Rule 3: the empty prefix holds vacuously when len is provably zero —
+    // the initialization shape.
+    if matches!(
+        NatCmp::Eq(len.clone(), Term::NatLit(0)).decide_under(hypotheses),
+        Ok(Decision::True)
+    ) {
+        return Ok(Decision::True);
+    }
+    Ok(Decision::Unknown)
 }
 
 fn fact_is_vacuous_zero(_term: &Term) -> bool {
@@ -663,6 +764,7 @@ mod tests {
                 ),
             }],
             bvs: vec![],
+            memory: vec![],
             measure: Term::NatSub(
                 Box::new(Term::var("n", Sort::Nat)),
                 Box::new(Term::var("i", Sort::Nat)),
@@ -729,6 +831,7 @@ mod tests {
                 reg: 0,
                 value: fold(Term::NatAdd(Box::new(src.clone()), Box::new(i.clone()))),
             }],
+            memory: vec![],
             measure: Term::NatSub(Box::new(n), Box::new(i)),
             measure_lower: NatCmp::Le(
                 Term::NatLit(0),
@@ -762,6 +865,150 @@ mod tests {
             decision,
             Decision::True,
             "the accumulator fold correspondence must be preserved across one iteration"
+        );
+    }
+
+    /// The copy loop: movzx/mov/inc/inc/dec/jnz — the B3 proof shape with
+    /// a memory-content invariant over a symbolic-length prefix.
+    fn copy_fragment() -> Vec<u8> {
+        // test 0-2, jz 3-4 (to 23), movzx 5-8, mov [rdi],r8b 9-11,
+        // inc rsi 12-14, inc rdi 15-17, dec rdx 18-20, jnz 21-22 (to 5),
+        // ret 23.
+        vec![
+            0x48, 0x85, 0xd2, // test rdx, rdx  0
+            0x74, 18, // jz 23                   3
+            0x44, 0x0f, 0xb6, 0x06, // movzx     5
+            0x44, 0x88, 0x07, // mov [rdi],r8b  9
+            0x48, 0xff, 0xc6, // inc rsi       12
+            0x48, 0xff, 0xc7, // inc rdi       15
+            0x48, 0xff, 0xca, // dec rdx       18
+            0x75, (-18i8) as u8, // jnz 5       21
+            0xc3, // ret                       23
+        ]
+    }
+
+    fn copy_evidence(head: usize) -> LoopEvidence {
+        let i = Term::var("i", Sort::Nat);
+        let n = Term::var("n", Sort::Nat);
+        let src = Term::var("src", Sort::Nat);
+        let dst = Term::var("dst", Sort::Nat);
+        LoopEvidence {
+            head,
+            iter: "i",
+            bounds: vec![
+                NatCmp::Le(Term::NatLit(0), i.clone()),
+                NatCmp::Lt(i.clone(), n.clone()),
+            ],
+            nats: vec![
+                NatFact {
+                    reg: 2,
+                    value: Term::NatSub(Box::new(n.clone()), Box::new(i.clone())),
+                },
+                NatFact {
+                    reg: 6,
+                    value: Term::NatAdd(Box::new(src.clone()), Box::new(i.clone())),
+                },
+                NatFact {
+                    reg: 7,
+                    value: Term::NatAdd(Box::new(dst.clone()), Box::new(i.clone())),
+                },
+            ],
+            bvs: vec![],
+            memory: vec![MemoryFact {
+                dst: dst.clone(),
+                src: src.clone(),
+                len: i.clone(),
+            }],
+            measure: Term::NatSub(Box::new(n), Box::new(i)),
+            measure_lower: NatCmp::Le(
+                Term::NatLit(0),
+                Term::NatSub(
+                    Box::new(Term::var("n", Sort::Nat)),
+                    Box::new(Term::var("i", Sort::Nat)),
+                ),
+            ),
+        }
+    }
+
+    #[test]
+    fn copy_disjoint_full_audit() {
+        use crate::region::{Access, Permissions, Region, RegionSet};
+        let bytes = copy_fragment();
+        let placed = decode_all(&bytes).unwrap();
+        let cfg = build_cfg(&placed, bytes.len()).unwrap();
+        let paths = enumerate_paths(&cfg);
+        let evidence = copy_evidence(cfg.loops[0].head);
+        let i = Term::var("i", Sort::Nat);
+        let n = Term::var("n", Sort::Nat);
+        let src = Term::var("src", Sort::Nat);
+        let dst = Term::var("dst", Sort::Nat);
+
+        // --- Initialization: invariant at i=0, including the empty prefix.
+        let (_, init_path) = paths
+            .iter()
+            .find(|(k, _)| *k == PathKind::Initialization)
+            .expect("init path");
+        let mut entry = State::entry("mem0");
+        entry.nats[2] = Some(n.clone());
+        entry.nats[6] = Some(src.clone());
+        entry.nats[7] = Some(dst.clone());
+        execute_path(&cfg, init_path, &mut entry, &[]).expect("init exec");
+        assert_eq!(
+            invariant_holds(&entry, &evidence, &Term::NatLit(0), &[]).unwrap(),
+            Decision::True,
+            "initialization must establish the invariant including the empty copy prefix"
+        );
+
+        // --- Preservation: one iteration re-establishes everything, the
+        // memory fact by exact prefix extension.
+        let (_, preservation) = paths
+            .iter()
+            .find(|(k, _)| *k == PathKind::Preservation)
+            .expect("preservation path");
+        let mut body = assume_invariant("mem0", &evidence, &i);
+        let hypotheses = evidence.hypotheses(&i);
+        execute_path(&cfg, preservation, &mut body, &hypotheses).expect("body exec");
+        let next = Term::NatAdd(Box::new(i.clone()), Box::new(Term::NatLit(1)));
+        assert_eq!(
+            invariant_holds(&body, &evidence, &next, &hypotheses).unwrap(),
+            Decision::True,
+            "preservation must extend the copy prefix exactly"
+        );
+
+        // --- Memory safety: load at src+i reads input, store at dst+i
+        // writes output, both inside their regions under the invariant.
+        let input = Region::new("mem0", src.clone(), n.clone(), Permissions::READ, true).unwrap();
+        let output = Region::new("mem0", dst.clone(), n.clone(), Permissions::WRITE, false).unwrap();
+        let footprint = RegionSet {
+            regions: vec![input, output],
+        };
+        assert_eq!(body.accesses.len(), 2, "one load and one store per iteration");
+        for access in &body.accesses {
+            let request = Access {
+                memory: access.memory,
+                base: access.address.clone(),
+                length: Term::NatLit(access.length),
+                required: if access.write { Permissions::WRITE } else { Permissions::READ },
+                must_be_initialized: !access.write,
+            };
+            assert_eq!(
+                footprint
+                    .check_access_under(&request, &access.hypotheses)
+                    .unwrap(),
+                Decision::True,
+                "access at {} must be legal",
+                access.address
+            );
+        }
+
+        // --- Termination: measure strictly decreases.
+        let measure_now = evidence.measure.substitute("i", Sort::Nat, &i);
+        let measure_next = evidence.measure.substitute("i", Sort::Nat, &next);
+        assert_eq!(
+            NatCmp::Lt(measure_next, measure_now)
+                .decide_under(&hypotheses)
+                .unwrap(),
+            Decision::True
         );
     }
 
@@ -983,6 +1230,7 @@ mod tests {
                 },
             ],
             bvs: vec![],
+            memory: vec![],
             measure: Term::NatSub(
                 Box::new(Term::var("n", Sort::Nat)),
                 Box::new(Term::var("i", Sort::Nat)),
