@@ -92,6 +92,9 @@ jobs:
       - name: Inductive acceptance for copy-disjoint at boundary lengths
         run: |
           python3 tests/copy_disjoint_inductive.py             --tool target/release/amber-machine             --prover target/release/amber-prover             --node "$(command -v node)" --out target/copy-disjoint-inductive-linux
+      - name: Compositional acceptance for copy2-chunked
+        run: |
+          python3 tests/copy2_acceptance.py             --tool target/release/amber-machine             --prover target/release/amber-prover             --node "$(command -v node)" --out target/copy2-acceptance-linux
       - uses: actions/upload-artifact@v4
         if: always()
         with:
@@ -100,6 +103,7 @@ jobs:
             target/byte-sum-linux
             target/byte-sum-inductive-linux
             target/copy-disjoint-inductive-linux
+            target/copy2-acceptance-linux
             examples/byte-sum.amber
   header-parse-linux:
     needs: build
