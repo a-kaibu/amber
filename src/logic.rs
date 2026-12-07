@@ -343,20 +343,43 @@ impl LinearForm {
         form
     }
 
-    fn add(&mut self, other: &LinearForm) {
-        self.constant += other.constant;
+    /// Checked addition: returns false when any coefficient or the
+    /// constant overflows i128.  Overflow can never be tolerated
+    /// silently — evidence terms are adversarial input, and a wrapped
+    /// coefficient would make the arithmetic simply wrong.  Every caller
+    /// treats false as "no information", the sound direction.
+    fn add(&mut self, other: &LinearForm) -> bool {
+        let mut exact = true;
+        match self.constant.checked_add(other.constant) {
+            Some(value) => self.constant = value,
+            None => exact = false,
+        }
         for (atom, coefficient) in &other.coefficients {
-            *self.coefficients.entry(atom.clone()).or_insert(0) += coefficient;
+            let entry = self.coefficients.entry(atom.clone()).or_insert(0);
+            match entry.checked_add(*coefficient) {
+                Some(value) => *entry = value,
+                None => exact = false,
+            }
         }
         self.coefficients.retain(|_, c| *c != 0);
+        exact
     }
 
-    fn scale(&mut self, factor: i128) {
-        self.constant *= factor;
+    /// Checked scaling, same overflow discipline as `add`.
+    fn scale(&mut self, factor: i128) -> bool {
+        let mut exact = true;
+        match self.constant.checked_mul(factor) {
+            Some(value) => self.constant = value,
+            None => exact = false,
+        }
         for coefficient in self.coefficients.values_mut() {
-            *coefficient *= factor;
+            match coefficient.checked_mul(factor) {
+                Some(value) => *coefficient = value,
+                None => exact = false,
+            }
         }
         self.coefficients.retain(|_, c| *c != 0);
+        exact
     }
 
     /// Normalize a natural-sorted term into linear form; non-linear residue
@@ -372,19 +395,24 @@ impl LinearForm {
             },
             Term::NatAdd(a, b) => {
                 let mut form = Self::of(a)?;
-                form.add(&Self::of(b)?);
+                if !form.add(&Self::of(b)?) {
+                    return Err("linear form overflow in addition".to_string());
+                }
                 form
             }
             Term::NatSub(a, b) => {
                 let mut form = Self::of(a)?;
                 let mut neg = Self::of(b)?;
-                neg.scale(-1);
-                form.add(&neg);
+                if !neg.scale(-1) || !form.add(&neg) {
+                    return Err("linear form overflow in subtraction".to_string());
+                }
                 form
             }
             Term::NatScale(k, inner) => {
                 let mut form = Self::of(inner)?;
-                form.scale(i128::from(*k));
+                if !form.scale(i128::from(*k)) {
+                    return Err("linear form overflow in scaling".to_string());
+                }
                 form
             }
             other => LinearForm::atom(other),
@@ -396,8 +424,9 @@ impl LinearForm {
     pub fn equal(a: &Term, b: &Term) -> Result<bool, String> {
         let mut difference = Self::of(a)?;
         let mut neg = Self::of(b)?;
-        neg.scale(-1);
-        difference.add(&neg);
+        if !neg.scale(-1) || !difference.add(&neg) {
+            return Ok(false);
+        }
         Ok(difference.constant == 0 && difference.coefficients.is_empty())
     }
 }
@@ -446,8 +475,9 @@ impl NatCmp {
                 if let NatCmp::Eq(a, b) = hypothesis {
                     let mut difference = LinearForm::of(a).ok()?;
                     let mut neg = LinearForm::of(b).ok()?;
-                    neg.scale(-1);
-                    difference.add(&neg);
+                    if !neg.scale(-1) || !difference.add(&neg) {
+                        return None;
+                    }
                     // Find a variable atom with coefficient +/-1.
                     for (atom, coefficient) in &difference.coefficients {
                         if coefficient.abs() == 1 {
@@ -463,7 +493,9 @@ impl NatCmp {
                                     // construction.
                                     let mut rest = difference.clone();
                                     rest.coefficients.remove(atom);
-                                    rest.scale(-coefficient);
+                                    if !rest.scale(-coefficient) {
+                                        continue;
+                                    }
                                     // Rebuild a term from the linear form.
                                     // Negative constants cannot be naturals
                                     // — try the next candidate atom instead
@@ -586,8 +618,9 @@ impl NatCmp {
                 // inequality — exact for naturals.
                 let mut difference = LinearForm::of(a)?;
                 let mut neg = LinearForm::of(b)?;
-                neg.scale(-1);
-                difference.add(&neg);
+                if !neg.scale(-1) || !difference.add(&neg) {
+                    return Ok(Decision::Unknown);
+                }
                 if difference.coefficients.is_empty() && difference.constant != 0 {
                     return Ok(Decision::False);
                 }
@@ -597,8 +630,9 @@ impl NatCmp {
                 // Normalize a - b and inspect coefficient signs.
                 let mut difference = LinearForm::of(a)?;
                 let mut neg = LinearForm::of(b)?;
-                neg.scale(-1);
-                difference.add(&neg);
+                if !neg.scale(-1) || !difference.add(&neg) {
+                    return Ok(Decision::Unknown);
+                }
                 let strict = matches!(comparison, Self::Lt(..));
                 let mut positive = false;
                 let mut negative = false;
@@ -652,9 +686,11 @@ impl NatCmp {
                     let mut form = match (LinearForm::of(&rw_high), LinearForm::of(&rw_low)) {
                         (Ok(h), Ok(l)) => {
                             let mut neg = l;
-                            neg.scale(-1);
                             let mut f = h;
-                            f.add(&neg);
+                            if !neg.scale(-1) || !f.add(&neg) {
+                                usable = false;
+                                break;
+                            }
                             f
                         }
                         _ => {
@@ -663,7 +699,13 @@ impl NatCmp {
                         }
                     };
                     if hyp_strict {
-                        form.constant -= 1;
+                        match form.constant.checked_sub(1) {
+                            Some(value) => form.constant = value,
+                            None => {
+                                usable = false;
+                                break;
+                            }
+                        }
                     }
                     constraints.push(form);
                 }
@@ -682,10 +724,14 @@ impl NatCmp {
                         _ => unreachable!(),
                     });
                     let mut neg_rhs = LinearForm::of(&rhs)?;
-                    neg_rhs.scale(-1);
-                    negated.add(&neg_rhs);
+                    if !neg_rhs.scale(-1) || !negated.add(&neg_rhs) {
+                        return Ok(Decision::Unknown);
+                    }
                     if !strict {
-                        negated.constant -= 1;
+                        match negated.constant.checked_sub(1) {
+                            Some(value) => negated.constant = value,
+                            None => return Ok(Decision::Unknown),
+                        }
                     }
                     constraints.push(negated);
                     // Every natural-sorted atom is non-negative by typing:
@@ -771,12 +817,14 @@ fn fm_unsatisfiable(constraints: &[LinearForm]) -> bool {
                 let p = *lower.coefficients.get(&atom).expect("positive");
                 let q = *upper.coefficients.get(&atom).expect("negative");
                 let mut combined = (*lower).clone();
-                combined.scale(-q); // -q > 0
                 let mut scaled_upper = (*upper).clone();
-                scaled_upper.scale(p);
-                combined.add(&scaled_upper);
-                combined.coefficients.remove(&atom);
-                next.push(combined);
+                if combined.scale(-q) // -q > 0
+                    && scaled_upper.scale(p)
+                    && combined.add(&scaled_upper)
+                {
+                    combined.coefficients.remove(&atom);
+                    next.push(combined);
+                }
             }
         }
         current = next;
@@ -1000,7 +1048,64 @@ mod tests {
         assert!(rendered.contains('7'), "bound substitution must reach the high bound");
     }
 
+        #[test]
+    fn linear_form_arithmetic_reports_overflow_exactly() {
+        // The protection mechanism itself: scaling or adding past i128
+        // range reports inexactness instead of wrapping — evidence terms
+        // are adversarial input and silent wrapping would be unsound.
+        let mut form = LinearForm::zero();
+        form.coefficients.insert("x:Nat".to_string(), i128::MAX);
+        assert!(!form.scale(2));
+        let mut small = LinearForm::zero();
+        small.coefficients.insert("x:Nat".to_string(), 1);
+        assert!(small.scale(2));
+        let mut big = LinearForm::zero();
+        big.constant = i128::MAX;
+        let mut one = LinearForm::zero();
+        one.constant = 1;
+        assert!(!big.add(&one));
+        // NatScale with a huge multiplier overflows inside normalization
+        // and must be an error, never a wrapped form.
+        let huge = Term::NatScale(u64::MAX, Box::new(Term::NatScale(u64::MAX, Box::new(Term::var("x", Sort::Nat)))));
+        assert!(LinearForm::of(&huge).is_err());
+    }
+
     #[test]
+    fn adversarial_scale_coefficients_never_panic_or_lie() {
+        // Deeply nested adversarial scaling in hypotheses: decisions must
+        // remain sound — a genuinely unimplied goal stays unproven.
+        let huge = Term::NatScale(u64::MAX, Box::new(Term::NatScale(3, Box::new(Term::var("x", Sort::Nat)))));
+        let huge2 = Term::NatScale(u64::MAX, Box::new(Term::var("y", Sort::Nat)));
+        let hypothesis = NatCmp::Le(huge.clone(), huge2.clone());
+        // x + 1 <= y is NOT implied by the hypothesis (x = y = 0 is a
+        // countermodel); the decision must never be True.
+        let goal = NatCmp::Le(
+            Term::NatAdd(Box::new(Term::var("x", Sort::Nat)), Box::new(Term::NatLit(1))),
+            Term::var("y", Sort::Nat),
+        );
+        let decision = goal.decide_under(&[hypothesis]).expect("decision");
+        assert_ne!(decision, Decision::True);
+    }
+
+    #[test]
+    fn nonnegativity_closes_the_compositional_nowrap_chain() {
+        // The copy2 call-chain obligation: from dst + 2n <= u64::MAX the
+        // checker must derive dst + n <= u64::MAX — impossible over
+        // unbounded integers (negative n satisfies both sides) and exact
+        // once atom non-negativity constrains the system.
+        let atom = |name: &'static str| Term::var(name, Sort::Nat);
+        let max = Term::NatLit(u64::MAX);
+        let plus = |a: Term, b: Term| Term::NatAdd(Box::new(a), Box::new(b));
+        let two_n = plus(atom("n"), atom("n"));
+        let hypothesis = NatCmp::Le(plus(atom("dst"), two_n), max.clone());
+        let goal = NatCmp::Le(plus(atom("dst"), atom("n")), max);
+        assert_eq!(
+            goal.decide_under(&[hypothesis]).expect("decision"),
+            Decision::True
+        );
+    }
+
+#[test]
     fn fold_rules_empty_and_step() {
         let inner = Term::Fold {
             recurrence: "sum32",
