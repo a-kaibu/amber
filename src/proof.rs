@@ -370,7 +370,7 @@ pub fn invariant_holds(
         let rewritten = rewrite_readbacks(&actual, &state.nats, &state.regs);
         let simplified = simplify(&rewritten);
         let expected = simplify(&fact.value);
-        if simplified == expected {
+        if terms_congruent(&simplified, &expected) {
             continue;
         }
         // Structural mismatch: try the fold-unfold congruence — the one
@@ -378,6 +378,11 @@ pub fn invariant_holds(
         // obligations take.
         if fold_congruent(&simplified, &expected) {
             continue;
+        }
+        if std::env::var("AMBER_DEBUG_PROOF").is_ok() {
+            eprintln!("bv fact mismatch:
+  actual   = {simplified}
+  expected = {expected}");
         }
         unknown = true;
     }
@@ -392,13 +397,73 @@ fn fact_is_vacuous_zero(_term: &Term) -> bool {
     false
 }
 
+/// Pairwise term congruence: structural recursion with exact linear
+/// equality at natural positions.  This is the equality the checker
+/// trusts — exact for the linear fragment, structural elsewhere, and
+/// never guessed: positions that are neither structurally identical nor
+/// linearly decidable are not congruent.
+pub fn terms_congruent(a: &Term, b: &Term) -> bool {
+    if a == b {
+        return true;
+    }
+    if a.sort() == Sort::Nat && b.sort() == Sort::Nat {
+        return crate::logic::nats_linearly_equal(a, b);
+    }
+    match (a, b) {
+        (Term::Zext(s1, x), Term::Zext(s2, y)) => s1 == s2 && terms_congruent(x, y),
+        (Term::Trunc(s1, x), Term::Trunc(s2, y)) => s1 == s2 && terms_congruent(x, y),
+        (Term::NatToBv(s1, x), Term::NatToBv(s2, y)) => s1 == s2 && terms_congruent(x, y),
+        (Term::BvAdd(x1, y1), Term::BvAdd(x2, y2))
+        | (Term::BvSub(x1, y1), Term::BvSub(x2, y2))
+        | (Term::BvXor(x1, y1), Term::BvXor(x2, y2))
+        | (Term::BvAnd(x1, y1), Term::BvAnd(x2, y2)) => {
+            terms_congruent(x1, x2) && terms_congruent(y1, y2)
+        }
+        (Term::BvShr(x, k1), Term::BvShr(y, k2)) => k1 == k2 && terms_congruent(x, y),
+        (Term::BvToNat(x), Term::BvToNat(y)) => terms_congruent(x, y),
+        (Term::Load8(m1, x), Term::Load8(m2, y)) => m1 == m2 && terms_congruent(x, y),
+        (
+            Term::Fold {
+                recurrence: r1,
+                memory: m1,
+                low: l1,
+                high: h1,
+                init: i1,
+                step_var: sv1,
+                acc_var: av1,
+                step: st1,
+            },
+            Term::Fold {
+                recurrence: r2,
+                memory: m2,
+                low: l2,
+                high: h2,
+                init: i2,
+                step_var: sv2,
+                acc_var: av2,
+                step: st2,
+            },
+        ) => {
+            r1 == r2
+                && m1 == m2
+                && sv1 == sv2
+                && av1 == av2
+                && terms_congruent(l1, l2)
+                && terms_congruent(h1, h2)
+                && terms_congruent(i1, i2)
+                && st1 == st2
+        }
+        _ => false,
+    }
+}
+
 /// The fold congruence: `prefix + step` matches `fold` exactly when `fold`
 /// unfolds once at the upper end into that shape.  General over recurrence
 /// structure — no algorithm-specific casing.
 pub fn fold_congruent(actual: &Term, expected: &Term) -> bool {
     if let Term::Fold { .. } = expected {
         if let Some((_prefix, unfolded)) = crate::logic::unfold_step_once(expected) {
-            return *actual == unfolded;
+            return terms_congruent(actual, &unfolded);
         }
     }
     false
@@ -513,6 +578,85 @@ mod tests {
         let decision = invariant_holds(&state, &evidence, &Term::var("i", Sort::Nat), &[])
             .expect("decision");
         assert_eq!(decision, Decision::True);
+    }
+
+    /// The byte_sum accumulator invariant including the fold: the exact
+    /// shape of the B4 proof obligation.
+    fn sum_evidence(head: usize) -> LoopEvidence {
+        let i = Term::var("i", Sort::Nat);
+        let n = Term::var("n", Sort::Nat);
+        let src = Term::var("src", Sort::Nat);
+        let fold = |high: Term| Term::Fold {
+            recurrence: "sum32",
+            memory: "mem0",
+            low: Box::new(src.clone()),
+            high: Box::new(high),
+            init: Box::new(Term::BvLit(Sort::Bv32, 0)),
+            step_var: "j",
+            acc_var: "acc",
+            step: Box::new(Term::BvAdd(
+                Box::new(Term::Var("acc", Sort::Bv32)),
+                Box::new(Term::Zext(
+                    Sort::Bv32,
+                    Box::new(Term::Load8("mem0", Box::new(Term::var("j", Sort::Nat)))),
+                )),
+            )),
+        };
+        LoopEvidence {
+            head,
+            iter: "i",
+            bounds: vec![
+                NatCmp::Le(Term::NatLit(0), i.clone()),
+                NatCmp::Lt(i.clone(), n.clone()),
+            ],
+            nats: vec![
+                NatFact {
+                    reg: 2,
+                    value: Term::NatSub(Box::new(n.clone()), Box::new(i.clone())),
+                },
+                NatFact {
+                    reg: 6,
+                    value: Term::NatAdd(Box::new(src.clone()), Box::new(i.clone())),
+                },
+            ],
+            bvs: vec![BvFact {
+                reg: 0,
+                value: fold(Term::NatAdd(Box::new(src.clone()), Box::new(i.clone()))),
+            }],
+            measure: Term::NatSub(Box::new(n), Box::new(i)),
+            measure_lower: NatCmp::Le(
+                Term::NatLit(0),
+                Term::NatSub(
+                    Box::new(Term::var("n", Sort::Nat)),
+                    Box::new(Term::var("i", Sort::Nat)),
+                ),
+            ),
+        }
+    }
+
+    #[test]
+    fn accumulator_preservation_with_fold() {
+        let bytes = byte_sum_fragment();
+        let placed = decode_all(&bytes).unwrap();
+        let cfg = build_cfg(&placed, bytes.len()).unwrap();
+        let paths = enumerate_paths(&cfg);
+        let (_, preservation) = paths
+            .iter()
+            .find(|(k, _)| *k == PathKind::Preservation)
+            .expect("preservation path");
+        let evidence = sum_evidence(cfg.loops[0].head);
+        let i = Term::var("i", Sort::Nat);
+        let mut state = assume_invariant("mem0", &evidence, &i);
+        let hypotheses = evidence.hypotheses(&i);
+        execute_path(&cfg, preservation, &mut state, &hypotheses).expect("execution");
+        let next = Term::NatAdd(Box::new(i.clone()), Box::new(Term::NatLit(1)));
+        let decision =
+            invariant_holds(&state, &evidence, &next, &hypotheses).expect("decision");
+        assert_eq!(
+            decision,
+            Decision::True,
+            "the accumulator fold correspondence must be preserved across one iteration"
+        );
     }
 
     #[test]

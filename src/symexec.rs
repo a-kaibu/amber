@@ -82,6 +82,29 @@ fn zext64_32(term: Term) -> Term {
 /// Tiny exact simplifier: only identities that are exact bitvector
 /// equalities — no approximations.
 pub fn simplify(term: &Term) -> Term {
+    // Bottom-up: simplify children first, then apply the local rules to
+    // fixpoint (bounded iteration — every rule strictly shrinks or
+    // literals the term, so termination is structural).
+    let structural = match term {
+        Term::Zext(s, inner) => Term::Zext(*s, Box::new(simplify_shallow(inner))),
+        Term::Trunc(s, inner) => Term::Trunc(*s, Box::new(simplify_shallow(inner))),
+        Term::NatToBv(s, inner) => Term::NatToBv(*s, Box::new(simplify_shallow(inner))),
+        Term::BvAdd(a, b) => Term::BvAdd(Box::new(simplify_shallow(a)), Box::new(simplify_shallow(b))),
+        Term::BvSub(a, b) => Term::BvSub(Box::new(simplify_shallow(a)), Box::new(simplify_shallow(b))),
+        Term::BvXor(a, b) => Term::BvXor(Box::new(simplify_shallow(a)), Box::new(simplify_shallow(b))),
+        Term::BvAnd(a, b) => Term::BvAnd(Box::new(simplify_shallow(a)), Box::new(simplify_shallow(b))),
+        Term::BvShr(inner, k) => Term::BvShr(Box::new(simplify_shallow(inner)), *k),
+        Term::BvToNat(inner) => Term::BvToNat(Box::new(simplify_shallow(inner))),
+        other => other.clone(),
+    };
+    simplify_local(&structural)
+}
+
+fn simplify_shallow(term: &Term) -> Term {
+    simplify(term)
+}
+
+fn simplify_local(term: &Term) -> Term {
     match term {
         Term::BvXor(a, b) if a == b => {
             let width = a.sort().bv_width().unwrap_or(64);
@@ -122,9 +145,19 @@ pub fn simplify(term: &Term) -> Term {
             if let Term::BvLit(_, value) = inner.as_ref() {
                 return Term::BvLit(*sort, value & width_mask(sort.bv_width().unwrap_or(64)));
             }
-            // trunc(zext(x)) = x when the widths line up exactly — the
-            // round trip is exact.
-            if let Term::Zext(_, x) = inner.as_ref() {
+            // trunc(zext(x)) collapses exactly: when the truncation width
+            // covers the original width, the round trip is the identity;
+            // when it exceeds it, the result is the intermediate extension.
+            if let Term::Zext(zsort, x) = inner.as_ref() {
+                let wx = x.sort().bv_width().unwrap_or(64);
+                let wt = sort.bv_width().unwrap_or(64);
+                let wz = zsort.bv_width().unwrap_or(64);
+                if wx <= wt && wt <= wz {
+                    if wx == wt {
+                        return x.as_ref().clone();
+                    }
+                    return Term::Zext(*sort, x.clone());
+                }
                 if x.sort() == *sort {
                     return x.as_ref().clone();
                 }
@@ -235,7 +268,9 @@ impl State {
                 self.zf = Some(ZfSource { bv: value, nat });
             }
             Insn::MovzxLoad8 { dst32, base } => {
-                let address = simplify(&Term::BvToNat(Box::new(self.regs[*base as usize].clone())));
+                let address = self.nats[*base as usize].clone().unwrap_or_else(|| {
+                    simplify(&Term::BvToNat(Box::new(self.regs[*base as usize].clone())))
+                });
                 self.accesses.push(AccessObligation {
                     memory: self.memory,
                     address: address.clone(),
@@ -308,7 +343,9 @@ impl State {
                 });
             }
             Insn::Store8 { base, disp, src8 } => {
-                let base_nat = simplify(&Term::BvToNat(Box::new(self.regs[*base as usize].clone())));
+                let base_nat = self.nats[*base as usize].clone().unwrap_or_else(|| {
+                    simplify(&Term::BvToNat(Box::new(self.regs[*base as usize].clone())))
+                });
                 let address = if *disp == 0 {
                     base_nat
                 } else if *disp > 0 {

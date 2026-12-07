@@ -551,10 +551,11 @@ pub fn fold_empty(recurrence: &Term) -> Option<Term> {
     None
 }
 
-/// One-step unfold at the upper end: fold(low, high+1) =
-/// step[step_var := high, acc_var := fold(low, high)].  Returned as a
-/// substitution recipe rather than evaluated, because `high` is symbolic
-/// in inductive proofs.
+/// One-step unfold at the upper end: fold(low, high) =
+/// step[step_var := high-1, acc_var := fold(low, high-1)], meaningful for
+/// non-empty ranges — the non-emptiness is a separate obligation.  The
+/// arithmetic on the bound is exact natural arithmetic; the checker's
+/// linear normalization aligns high-1 with cursor arithmetic.
 pub fn unfold_step_once(fold: &Term) -> Option<(Term, Term)> {
     if let Term::Fold {
         low,
@@ -567,23 +568,34 @@ pub fn unfold_step_once(fold: &Term) -> Option<(Term, Term)> {
         memory,
     } = fold
     {
+        let prefix_high = Term::NatSub(Box::new(high.as_ref().clone()), Box::new(Term::NatLit(1)));
         let prefix = Term::Fold {
             recurrence,
             memory,
             low: low.clone(),
-            high: high.clone(),
+            high: Box::new(prefix_high.clone()),
             init: init.clone(),
             step_var,
             acc_var,
             step: step.clone(),
         };
         let unfolded = step
-            .substitute(step_var, Sort::Nat, high)
+            .substitute(step_var, Sort::Nat, &prefix_high)
             .substitute(acc_var, step.sort(), &prefix);
         return Some((prefix, unfolded));
     }
     None
 }
+
+/// Natural equality in the linear fragment as a structural normalization:
+/// two natural terms are linearly equal exactly when their difference
+/// normalizes to zero.  The checker uses this through NatCmp directly;
+/// structural comparisons of larger terms rely on congruence checking in
+/// proof.rs, which normalizes natural positions pairwise.
+pub fn nats_linearly_equal(a: &Term, b: &Term) -> bool {
+    LinearForm::equal(a, b).unwrap_or(false)
+}
+
 
 impl fmt::Display for Term {
     fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
@@ -750,10 +762,17 @@ mod tests {
             )),
         };
         let (prefix, unfolded) = unfold_step_once(&open).expect("unfold recipe");
-        // The unfolded body references the prefix fold exactly once.
+        // The unfolded body references the prefix fold at high-1 and
+        // instantiates the iteration variable at the same position.
         let rendered = format!("{unfolded}");
-        assert!(rendered.contains("sum32(src0, 0, k:Nat)"), "unfold keeps the prefix fold: {rendered}");
-        assert!(rendered.contains("src0[k:Nat]"), "unfold instantiates the iteration variable: {rendered}");
+        assert!(
+            rendered.contains("sum32(src0, 0, (k:Nat - 1))"),
+            "unfold keeps the prefix fold at high-1: {rendered}"
+        );
+        assert!(
+            rendered.contains("src0[(k:Nat - 1)]"),
+            "unfold instantiates the iteration variable at high-1: {rendered}"
+        );
         drop(prefix);
     }
 }
