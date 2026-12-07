@@ -34,6 +34,7 @@ pub enum Outcome {
 pub struct Concrete {
     regs: [u64; 16],
     zf: bool,
+    ret_stack: Vec<usize>,
     pub regions: Vec<ConcreteRegion>,
 }
 
@@ -47,6 +48,7 @@ impl Concrete {
         Self {
             regs,
             zf: false,
+            ret_stack: Vec::new(),
             regions,
         }
     }
@@ -166,12 +168,18 @@ impl Concrete {
                     pc = if self.zf { pc + placed_insn.length } else { *target };
                 }
                 Insn::Jmp { target } => pc = *target,
-                Insn::Call { .. } => {
-                    return Outcome::Fault(
-                        "call composition is not yet implemented in concrete execution".into(),
-                    )
+                Insn::Call { target } => {
+                    // Concrete execution does not need the compositional
+                    // abstraction: it simply follows the call.  The return
+                    // stack depth is the call nesting depth; the entry's own
+                    // ret with an empty stack ends execution.
+                    self.ret_stack.push(pc + placed_insn.length);
+                    pc = *target;
                 }
-                Insn::Ret => return Outcome::Returned { steps },
+                Insn::Ret => match self.ret_stack.pop() {
+                    Some(return_pc) => pc = return_pc,
+                    None => return Outcome::Returned { steps },
+                },
             }
         }
     }
@@ -233,6 +241,70 @@ mod tests {
         assert!(matches!(outcome, Outcome::Returned { .. }), "{outcome:?}");
         let total: u32 = source.iter().map(|b| u32::from(*b)).sum();
         assert_eq!(&output[..4], &total.to_le_bytes());
+    }
+
+    #[test]
+    fn concrete_executes_calls_with_return_stack() {
+        // A copy callee followed by a caller that invokes it twice,
+        // re-establishing arguments across calls — the copy2 shape.
+        // Layout in one text: caller first (offset 0), callee after.
+        // caller:
+        //   mov r8, rdi ; mov r9, rsi ; mov r10, rdx   (save masters)
+        //   call callee                                (first copy)
+        //   add rdi, r10 ; add rsi, r10                (advance by n)
+        //   mov rdx, r10
+        //   call callee                                (second copy)
+        //   ret
+        // callee (offset 42): copy loop as in the artifact.
+        let callee: &[u8] = &[
+            0x48, 0x85, 0xd2, 0x74, 16, 0x0f, 0xb6, 0x06, 0x88, 0x07, 0x48, 0xff, 0xc6, 0x48,
+            0xff, 0xc7, 0x48, 0xff, 0xca, 0x75, (-16i8) as u8, 0xc3,
+        ];
+        // caller body, hand-assembled with correct displacements:
+        //   4c 89 c7  mov rdi, r8    -- wait: masters must be set before use;
+        // simplest correct order: move args into r8-r10 first.
+        let mut caller: Vec<u8> = vec![
+            0x4c, 0x89, 0xc7, // mov rdi, r8 -- placeholder, fixed below
+        ];
+        // Build precisely instead: masters first.
+        caller = vec![
+            0x49, 0x89, 0xf8, // mov r8, rdi
+            0x49, 0x89, 0xf1, // mov r9, rsi
+            0x49, 0x89, 0xd2, // mov r10, rdx
+        ];
+        let call1_at = caller.len();
+        caller.extend([0xe8, 0, 0, 0, 0]); // call, disp patched below
+        caller.extend([
+            0x4c, 0x89, 0xc7, // mov rdi, r8   (recompute from masters:
+            0x4c, 0x01, 0xd7, // add rdi, r10    the call clobbered arg regs)
+            0x4c, 0x89, 0xce, // mov rsi, r9
+            0x4c, 0x01, 0xd6, // add rsi, r10
+            0x4c, 0x89, 0xd2, // mov rdx, r10
+        ]);
+        let call2_at = caller.len();
+        caller.extend([0xe8, 0, 0, 0, 0]); // call
+        caller.push(0xc3); // ret
+        let callee_at = caller.len();
+        let patch = |at: usize, bytes: &mut Vec<u8>| {
+            let end = at + 5;
+            let disp = (callee_at as i64 - end as i64) as i32;
+            bytes[at + 1..at + 5].copy_from_slice(&disp.to_le_bytes());
+        };
+        let mut text = caller.clone();
+        patch(call1_at, &mut text);
+        patch(call2_at, &mut text);
+        text.extend_from_slice(callee);
+
+        let source: Vec<u8> = (0..10u8).collect();
+        let regions = vec![
+            ConcreteRegion { base: 0, writable: true, bytes: vec![0x93; 32] },
+            ConcreteRegion { base: 4096, writable: false, bytes: source.clone() },
+        ];
+        let mut machine = Concrete::entry(0, 4096, 5, regions);
+        let outcome = machine.run(&text, 1_000_000);
+        assert!(matches!(outcome, Outcome::Returned { .. }), "{outcome:?}");
+        assert_eq!(&machine.regions[0].bytes[..10], &source[..], "two adjacent 5-byte copies");
+        assert!(machine.regions[0].bytes[10..].iter().all(|b| *b == 0x93));
     }
 
     #[test]
