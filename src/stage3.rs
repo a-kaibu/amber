@@ -675,6 +675,47 @@ mod tests {
     }
 
     #[test]
+    fn real_copy_artifact_verifies() {
+        // The copy end of the deliverable: bytes produced by the real
+        // toolchain for the copy entry in examples/p3-sub.amber.  The
+        // register allocation differs from the hand-written fragment
+        // (eax as the byte temporary rather than r8d) — the evidence is
+        // register-agnostic there because the temporary never enters the
+        // invariant.
+        let source = include_str!("../examples/copy-disjoint.amber")
+            .replace("amber-copy-disjoint", "amber-stage3-audit-copy");
+        let package = crate::source::parse(&source).expect("package parses");
+        let (bytes, spans, _) = crate::native::link(&package).expect("link");
+        let role = crate::common::Role::Custom("copy_disjoint");
+        let (start, end) = spans
+            .iter()
+            .find_map(|(r, span)| (*r == role).then_some(*span))
+            .expect("copy span");
+        let body = bytes[start..end].to_vec();
+        if std::env::var("AMBER_DEBUG_PROOF").is_ok() {
+            eprintln!(
+                "copy artifact bytes: {}",
+                body.iter().map(|b| format!("{b:02x}")).collect::<Vec<_>>().join(" ")
+            );
+        }
+        let (evidence, bindings, regions) = copy_evidence();
+        let report = audit(&EntryAudit {
+            bytes: body,
+            evidence,
+            bindings,
+            regions,
+            postcondition: None,
+            output_base: Term::var("dst", Sort::Nat),
+        });
+        assert_eq!(
+            report.verdict,
+            Verdict::Verified,
+            "the real copy artifact must audit clean: {}",
+            report.detail
+        );
+    }
+
+    #[test]
     fn pipeline_classifies_out_of_vocabulary() {
         let (evidence, bindings, regions) = copy_evidence();
         let report = audit(&EntryAudit {
