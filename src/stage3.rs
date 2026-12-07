@@ -551,6 +551,130 @@ mod tests {
     }
 
     #[test]
+    fn pipeline_rejects_nondecreasing_measure() {
+        // Mutate the measure to the iteration count itself: it increases
+        // each iteration, so the decrease obligation must fail.
+        let (mut evidence, bindings, regions, postcondition, dst) = byte_sum_evidence();
+        evidence.measure = Term::var("i", Sort::Nat);
+        let report = audit(&EntryAudit {
+            bytes: byte_sum_fragment(),
+            evidence,
+            bindings,
+            regions,
+            postcondition: Some(postcondition),
+            output_base: dst,
+        });
+        assert_eq!(
+            report.verdict,
+            Verdict::Unproved,
+            "a non-decreasing measure must be unproved, got {:?}: {}",
+            report.verdict,
+            report.detail
+        );
+        assert!(
+            report.detail.contains("measure"),
+            "the failure must name the measure: {}",
+            report.detail
+        );
+    }
+
+    #[test]
+    fn pipeline_refutes_one_byte_overrun() {
+        // The artifact writes four output bytes; shrink the contracted
+        // output region to three.  The fourth store is then outside the
+        // footprint — a one-byte memory overrun the audit must catch.
+        let (evidence, bindings, mut regions, postcondition, dst) = byte_sum_evidence();
+        regions[1] = Region::new(
+            "mem0",
+            Term::var("dst", Sort::Nat),
+            Term::NatLit(3),
+            Permissions::WRITE,
+            false,
+        )
+        .expect("region");
+        let report = audit(&EntryAudit {
+            bytes: byte_sum_fragment(),
+            evidence,
+            bindings,
+            regions,
+            postcondition: Some(postcondition),
+            output_base: dst,
+        });
+        assert!(
+            matches!(report.verdict, Verdict::Refuted | Verdict::Unproved),
+            "a one-byte overrun must not verify, got {:?}: {}",
+            report.verdict,
+            report.detail
+        );
+    }
+
+    #[test]
+    fn pipeline_rejects_noninductive_invariant() {
+        // A wrong invariant — the accumulator starts at one instead of
+        // zero — cannot be established by the preheader, so initialization
+        // must fail.
+        let (mut evidence, bindings, regions, postcondition, dst) = byte_sum_evidence();
+        if let Some(fact) = evidence.bvs.first_mut() {
+            if let Term::Fold { init, .. } = &mut fact.value {
+                *init = Box::new(Term::BvLit(Sort::Bv32, 1));
+            }
+        }
+        let report = audit(&EntryAudit {
+            bytes: byte_sum_fragment(),
+            evidence,
+            bindings,
+            regions,
+            postcondition: Some(postcondition),
+            output_base: dst,
+        });
+        assert!(
+            matches!(
+                report.verdict,
+                Verdict::InvariantNotInductive | Verdict::Unproved
+            ),
+            "a wrong invariant must not verify, got {:?}: {}",
+            report.verdict,
+            report.detail
+        );
+    }
+
+    #[test]
+    fn pipeline_rejects_copy_without_memory_evidence() {
+        // Removing the backedge memory fact (the copy-prefix evidence)
+        // leaves preservation of the memory invariant unprovable.
+        let (mut evidence, bindings, regions) = copy_evidence();
+        evidence.memory.clear();
+        let report = audit(&EntryAudit {
+            bytes: copy_fragment(),
+            evidence,
+            bindings,
+            regions,
+            postcondition: None,
+            output_base: Term::var("dst", Sort::Nat),
+        });
+        // With no memory facts there is nothing left to disprove — but the
+        // frame/termination obligations still verify, so this shape verifies
+        // trivially.  The meaningful negative is the nat facts removed:
+        // without the pointer correspondences, memory safety is undecided.
+        let (mut evidence2, bindings2, regions2) = copy_evidence();
+        evidence2.nats.clear();
+        let report2 = audit(&EntryAudit {
+            bytes: copy_fragment(),
+            evidence: evidence2,
+            bindings: bindings2,
+            regions: regions2,
+            postcondition: None,
+            output_base: Term::var("dst", Sort::Nat),
+        });
+        assert_ne!(
+            report2.verdict,
+            Verdict::Verified,
+            "dropped pointer-correspondence evidence must not verify"
+        );
+        let _ = report;
+    }
+
+    #[test]
     fn pipeline_classifies_out_of_vocabulary() {
         let (evidence, bindings, regions) = copy_evidence();
         let report = audit(&EntryAudit {

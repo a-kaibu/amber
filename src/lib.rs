@@ -1,3 +1,4 @@
+pub mod cert;
 pub mod attestation;
 pub mod bits;
 pub mod common;

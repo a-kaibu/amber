@@ -20,7 +20,7 @@ use std::fmt;
 /// The sorts of the logic.  `Nat` is the mathematical natural numbers used
 /// for lengths, indices and termination measures.  `Bv8/32/64` are machine
 /// bitvectors with wrapping arithmetic at exactly their width.
-#[derive(Debug, Clone, Copy, Eq, PartialEq, Ord, PartialOrd, Hash)]
+#[derive(Debug, Clone, Copy, Eq, PartialEq, Ord, PartialOrd, Hash, serde::Serialize, serde::Deserialize)]
 pub enum Sort {
     Nat,
     Bv8,
