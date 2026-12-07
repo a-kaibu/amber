@@ -23,13 +23,13 @@ use std::sync::{Mutex, OnceLock};
 
 /// The certificate format version.  Any change to the wire layout or to the
 /// meaning of the fields bumps this; mismatches are invalid certificates.
-pub const FORMAT_VERSION: u32 = 1;
+pub const FORMAT_VERSION: u32 = 2;
 
 /// Identity of the instruction-model the evidence was produced against.
 /// The decoder, the symbolic semantics, and the proof rules together form
 /// the model; any semantic change must change this string, which stale
 /// certificates are then rejected by.
-pub const MODEL_ID: &str = "amber-x86-64-restricted-v1";
+pub const MODEL_ID: &str = "amber-x86-64-restricted-v2";
 
 /// Intern a string as `&'static str`, deduplicated through a global pool.
 /// Certificates are few and small; the pool bounds memory to the distinct
@@ -240,7 +240,35 @@ pub struct WireRegion {
     pub initialized: bool,
 }
 
+/// The audit contract: the authoritative, independently-authored statement
+/// of what the entry must guarantee — the verification goal.  The checker
+/// parses THIS to construct obligations; the certificate only supplies
+/// evidence (the invariant, the measure) and can never weaken or omit the
+/// goal, because the goal is not in the certificate at all.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AuditContract {
+    pub contract_version: u32,
+    pub entry: String,
+    /// ABI bindings: entry register to the natural parameter it carries.
+    pub abi: Vec<(u8, WireTerm)>,
+    /// The memory footprint the entry may access.
+    pub regions: Vec<WireRegion>,
+    /// Output base parameter term.
+    pub output_base: WireTerm,
+    /// Byte-exact output requirements (offset, value term), when the
+    /// contract is byte-shaped.
+    #[serde(default)]
+    pub output_bytes: Option<Vec<(u64, WireTerm)>>,
+    /// Copy-range output requirements, when the contract is range-shaped.
+    #[serde(default)]
+    pub output_prefixes: Vec<WireMemoryFact>,
+}
+
+pub const CONTRACT_VERSION: u32 = 1;
+
 /// The certificate itself: the evidence payload plus the binding digests.
+/// Version 2 carries NO verification goals — goals come from the contract
+/// the checker parses, never from the evidence payload.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Certificate {
     pub format_version: u32,
@@ -250,13 +278,9 @@ pub struct Certificate {
     pub contract_sha256: String,
     /// SHA-256 hex digest of the model identity the evidence targets.
     pub model_sha256: String,
-    /// Entry name — diagnostic only; the binding is by digest.
+    /// Entry name — must match the contract's entry; the binding is by digest.
     pub entry: String,
     pub evidence: WireLoopEvidence,
-    pub bindings: Vec<(u8, WireTerm)>,
-    pub regions: Vec<WireRegion>,
-    pub postcondition: Option<Vec<(u64, WireTerm)>>,
-    pub output_base: WireTerm,
 }
 
 fn evidence_to_wire(evidence: &LoopEvidence) -> WireLoopEvidence {
@@ -355,7 +379,23 @@ pub fn produce_certificate(
         model_sha256: digest(MODEL_ID.as_bytes()),
         entry: entry.to_string(),
         evidence: evidence_to_wire(&audit_input.evidence),
-        bindings: audit_input
+    };
+    serde_json::to_string_pretty(&certificate)
+        .map_err(|e| format!("certificate serialization: {e}"))
+}
+
+/// Serialize an audit contract — generation side.  The contract is the
+/// authoritative goal statement; the checker will parse it back and
+/// construct every obligation from it.
+pub fn produce_contract(
+    entry: &str,
+    audit_input: &EntryAudit,
+    memory_prefixes: &[crate::proof::MemoryFact],
+) -> Result<String, String> {
+    let contract = AuditContract {
+        contract_version: CONTRACT_VERSION,
+        entry: entry.to_string(),
+        abi: audit_input
             .bindings
             .iter()
             .map(|(reg, value)| (*reg, term_to_wire(value)))
@@ -372,16 +412,23 @@ pub fn produce_certificate(
                 initialized: region.initialized,
             })
             .collect(),
-        postcondition: audit_input.postcondition.as_ref().map(|bytes| {
+        output_base: term_to_wire(&audit_input.output_base),
+        output_bytes: audit_input.postcondition.as_ref().map(|bytes| {
             bytes
                 .iter()
                 .map(|(offset, value)| (*offset, term_to_wire(value)))
                 .collect()
         }),
-        output_base: term_to_wire(&audit_input.output_base),
+        output_prefixes: memory_prefixes
+            .iter()
+            .map(|fact| WireMemoryFact {
+                dst: term_to_wire(&fact.dst),
+                src: term_to_wire(&fact.src),
+                len: term_to_wire(&fact.len),
+            })
+            .collect(),
     };
-    serde_json::to_string_pretty(&certificate)
-        .map_err(|e| format!("certificate serialization: {e}"))
+    serde_json::to_string_pretty(&contract).map_err(|e| format!("contract serialization: {e}"))
 }
 
 fn invalid(detail: impl Into<String>) -> AuditReport {
@@ -391,10 +438,6 @@ fn invalid(detail: impl Into<String>) -> AuditReport {
     }
 }
 
-/// The independent check: parse the certificate, verify it binds exactly to
-/// the presented artifact, contract, and this checker's model, and only then
-/// audit the evidence.  A certificate for anything else — older or newer —
-/// is invalid, never merely unproved.
 pub fn audit_certificate(
     artifact: &[u8],
     contract: &[u8],
@@ -427,22 +470,34 @@ pub fn audit_certificate(
             "stale certificate: produced for a different instruction-model version",
         );
     }
-    // Convert the wire payload.  Conversion failures (ill-sorted terms,
-    // malformed regions) are invalid certificates: the producer emitted
-    // evidence the checker cannot even represent.
-    let evidence = match evidence_from_wire(&certificate.evidence) {
-        Ok(evidence) => evidence,
-        Err(reason) => return invalid(format!("evidence payload malformed: {reason}")),
+    // The verification goal comes from the CONTRACT — parsed and
+    // converted here, never from the certificate.  A malformed contract
+    // is not a failed proof: the audit simply cannot run.
+    let goal: AuditContract = match serde_json::from_slice(contract) {
+        Ok(goal) => goal,
+        Err(e) => return invalid(format!("contract does not parse as an audit contract: {e}")),
     };
+    if goal.contract_version != CONTRACT_VERSION {
+        return invalid(format!(
+            "contract version {} is not {CONTRACT_VERSION}",
+            goal.contract_version
+        ));
+    }
+    if goal.entry != certificate.entry {
+        return invalid(format!(
+            "certificate is for '{}' but the contract describes '{}'",
+            certificate.entry, goal.entry
+        ));
+    }
     let mut bindings = Vec::new();
-    for (reg, value) in &certificate.bindings {
+    for (reg, value) in &goal.abi {
         match term_from_wire(value) {
             Ok(value) => bindings.push((*reg, value)),
-            Err(reason) => return invalid(format!("binding malformed: {reason}")),
+            Err(reason) => return invalid(format!("contract abi malformed: {reason}")),
         }
     }
     let mut regions = Vec::new();
-    for region in &certificate.regions {
+    for region in &goal.regions {
         let converted: Result<Region, String> = (|| {
             let base = term_from_wire(&region.base)?;
             let length = term_from_wire(&region.length)?;
@@ -459,17 +514,17 @@ pub fn audit_certificate(
         })();
         match converted {
             Ok(region) => regions.push(region),
-            Err(reason) => return invalid(format!("region malformed: {reason}")),
+            Err(reason) => return invalid(format!("contract region malformed: {reason}")),
         }
     }
-    let postcondition = match &certificate.postcondition {
+    let postcondition = match &goal.output_bytes {
         Some(bytes) => {
             let mut converted = Vec::new();
             for (offset, value) in bytes {
                 match term_from_wire(value) {
                     Ok(value) => converted.push((*offset, value)),
                     Err(reason) => {
-                        return invalid(format!("postcondition malformed: {reason}"))
+                        return invalid(format!("contract output bytes malformed: {reason}"))
                     }
                 }
             }
@@ -477,9 +532,30 @@ pub fn audit_certificate(
         }
         None => None,
     };
-    let output_base = match term_from_wire(&certificate.output_base) {
+    let mut memory_postcondition = Vec::new();
+    for fact in &goal.output_prefixes {
+        let converted = (|| {
+            Ok::<crate::proof::MemoryFact, String>(crate::proof::MemoryFact {
+                dst: term_from_wire(&fact.dst)?,
+                src: term_from_wire(&fact.src)?,
+                len: term_from_wire(&fact.len)?,
+            })
+        })();
+        match converted {
+            Ok(fact) => memory_postcondition.push(fact),
+            Err(reason) => {
+                return invalid(format!("contract output prefix malformed: {reason}"))
+            }
+        }
+    }
+    let output_base = match term_from_wire(&goal.output_base) {
         Ok(output_base) => output_base,
-        Err(reason) => return invalid(format!("output base malformed: {reason}")),
+        Err(reason) => return invalid(format!("contract output base malformed: {reason}")),
+    };
+    // The certificate contributes the evidence and nothing else.
+    let evidence = match evidence_from_wire(&certificate.evidence) {
+        Ok(evidence) => evidence,
+        Err(reason) => return invalid(format!("evidence payload malformed: {reason}")),
     };
     crate::stage3::audit(&EntryAudit {
         bytes: artifact.to_vec(),
@@ -492,7 +568,7 @@ pub fn audit_certificate(
         entry_span: None,
         callee_spans: Vec::new(),
         callee_effects: Vec::new(),
-        memory_postcondition: Vec::new(),
+        memory_postcondition,
     })
 }
 
@@ -509,26 +585,24 @@ mod tests {
             0x08, 0x88, 0x47, 0x01, 0xc1, 0xe8, 0x08, 0x88, 0x47, 0x02, 0xc1, 0xe8, 0x08,
             0x88, 0x47, 0x03, 0xc3,
         ];
-        let contract = b"contract byte_sum.bytes.v1: sum32 of n input bytes".to_vec();
-        let certificate = produce_certificate(
-            "byte_sum",
-            &artifact,
-            &contract,
-            &EntryAudit {
-                bytes: artifact.clone(),
-                evidence,
-                bindings,
-                regions,
-                postcondition: Some(postcondition),
-                output_base: dst,
-                text: None,
-                entry_span: None,
-                callee_spans: Vec::new(),
-                callee_effects: Vec::new(),
-                memory_postcondition: Vec::new(),
-            },
-        )
-        .expect("certificate serializes");
+        let audit_input = EntryAudit {
+            bytes: artifact.clone(),
+            evidence,
+            bindings,
+            regions,
+            postcondition: Some(postcondition),
+            output_base: dst,
+            text: None,
+            entry_span: None,
+            callee_spans: Vec::new(),
+            callee_effects: Vec::new(),
+            memory_postcondition: Vec::new(),
+        };
+        let contract = produce_contract("byte_sum", &audit_input, &[])
+            .expect("contract serializes")
+            .into_bytes();
+        let certificate = produce_certificate("byte_sum", &artifact, &contract, &audit_input)
+            .expect("certificate serializes");
         (artifact, contract, certificate)
     }
 

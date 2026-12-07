@@ -1,0 +1,372 @@
+{
+  "contract_version": 1,
+  "entry": "byte_sum",
+  "abi": [
+    [
+      2,
+      {
+        "Var": [
+          "n",
+          "Nat"
+        ]
+      }
+    ],
+    [
+      6,
+      {
+        "Var": [
+          "src",
+          "Nat"
+        ]
+      }
+    ],
+    [
+      7,
+      {
+        "Var": [
+          "dst",
+          "Nat"
+        ]
+      }
+    ]
+  ],
+  "regions": [
+    {
+      "memory": "mem0",
+      "base": {
+        "Var": [
+          "src",
+          "Nat"
+        ]
+      },
+      "length": {
+        "Var": [
+          "n",
+          "Nat"
+        ]
+      },
+      "readable": true,
+      "writable": false,
+      "initialized": true
+    },
+    {
+      "memory": "mem0",
+      "base": {
+        "Var": [
+          "dst",
+          "Nat"
+        ]
+      },
+      "length": {
+        "NatLit": 4
+      },
+      "readable": false,
+      "writable": true,
+      "initialized": false
+    }
+  ],
+  "output_base": {
+    "Var": [
+      "dst",
+      "Nat"
+    ]
+  },
+  "output_bytes": [
+    [
+      0,
+      {
+        "Trunc": [
+          "Bv8",
+          {
+            "Fold": {
+              "recurrence": "sum32",
+              "memory": "mem0",
+              "low": {
+                "Var": [
+                  "src",
+                  "Nat"
+                ]
+              },
+              "high": {
+                "NatAdd": [
+                  {
+                    "Var": [
+                      "src",
+                      "Nat"
+                    ]
+                  },
+                  {
+                    "Var": [
+                      "n",
+                      "Nat"
+                    ]
+                  }
+                ]
+              },
+              "init": {
+                "BvLit": [
+                  "Bv32",
+                  0
+                ]
+              },
+              "step_var": "j",
+              "acc_var": "acc",
+              "step": {
+                "BvAdd": [
+                  {
+                    "Var": [
+                      "acc",
+                      "Bv32"
+                    ]
+                  },
+                  {
+                    "Zext": [
+                      "Bv32",
+                      {
+                        "Load8": [
+                          "mem0",
+                          {
+                            "Var": [
+                              "j",
+                              "Nat"
+                            ]
+                          }
+                        ]
+                      }
+                    ]
+                  }
+                ]
+              }
+            }
+          }
+        ]
+      }
+    ],
+    [
+      1,
+      {
+        "Trunc": [
+          "Bv8",
+          {
+            "BvShr": [
+              {
+                "Fold": {
+                  "recurrence": "sum32",
+                  "memory": "mem0",
+                  "low": {
+                    "Var": [
+                      "src",
+                      "Nat"
+                    ]
+                  },
+                  "high": {
+                    "NatAdd": [
+                      {
+                        "Var": [
+                          "src",
+                          "Nat"
+                        ]
+                      },
+                      {
+                        "Var": [
+                          "n",
+                          "Nat"
+                        ]
+                      }
+                    ]
+                  },
+                  "init": {
+                    "BvLit": [
+                      "Bv32",
+                      0
+                    ]
+                  },
+                  "step_var": "j",
+                  "acc_var": "acc",
+                  "step": {
+                    "BvAdd": [
+                      {
+                        "Var": [
+                          "acc",
+                          "Bv32"
+                        ]
+                      },
+                      {
+                        "Zext": [
+                          "Bv32",
+                          {
+                            "Load8": [
+                              "mem0",
+                              {
+                                "Var": [
+                                  "j",
+                                  "Nat"
+                                ]
+                              }
+                            ]
+                          }
+                        ]
+                      }
+                    ]
+                  }
+                }
+              },
+              8
+            ]
+          }
+        ]
+      }
+    ],
+    [
+      2,
+      {
+        "Trunc": [
+          "Bv8",
+          {
+            "BvShr": [
+              {
+                "Fold": {
+                  "recurrence": "sum32",
+                  "memory": "mem0",
+                  "low": {
+                    "Var": [
+                      "src",
+                      "Nat"
+                    ]
+                  },
+                  "high": {
+                    "NatAdd": [
+                      {
+                        "Var": [
+                          "src",
+                          "Nat"
+                        ]
+                      },
+                      {
+                        "Var": [
+                          "n",
+                          "Nat"
+                        ]
+                      }
+                    ]
+                  },
+                  "init": {
+                    "BvLit": [
+                      "Bv32",
+                      0
+                    ]
+                  },
+                  "step_var": "j",
+                  "acc_var": "acc",
+                  "step": {
+                    "BvAdd": [
+                      {
+                        "Var": [
+                          "acc",
+                          "Bv32"
+                        ]
+                      },
+                      {
+                        "Zext": [
+                          "Bv32",
+                          {
+                            "Load8": [
+                              "mem0",
+                              {
+                                "Var": [
+                                  "j",
+                                  "Nat"
+                                ]
+                              }
+                            ]
+                          }
+                        ]
+                      }
+                    ]
+                  }
+                }
+              },
+              16
+            ]
+          }
+        ]
+      }
+    ],
+    [
+      3,
+      {
+        "Trunc": [
+          "Bv8",
+          {
+            "BvShr": [
+              {
+                "Fold": {
+                  "recurrence": "sum32",
+                  "memory": "mem0",
+                  "low": {
+                    "Var": [
+                      "src",
+                      "Nat"
+                    ]
+                  },
+                  "high": {
+                    "NatAdd": [
+                      {
+                        "Var": [
+                          "src",
+                          "Nat"
+                        ]
+                      },
+                      {
+                        "Var": [
+                          "n",
+                          "Nat"
+                        ]
+                      }
+                    ]
+                  },
+                  "init": {
+                    "BvLit": [
+                      "Bv32",
+                      0
+                    ]
+                  },
+                  "step_var": "j",
+                  "acc_var": "acc",
+                  "step": {
+                    "BvAdd": [
+                      {
+                        "Var": [
+                          "acc",
+                          "Bv32"
+                        ]
+                      },
+                      {
+                        "Zext": [
+                          "Bv32",
+                          {
+                            "Load8": [
+                              "mem0",
+                              {
+                                "Var": [
+                                  "j",
+                                  "Nat"
+                                ]
+                              }
+                            ]
+                          }
+                        ]
+                      }
+                    ]
+                  }
+                }
+              },
+              24
+            ]
+          }
+        ]
+      }
+    ]
+  ],
+  "output_prefixes": []
+}

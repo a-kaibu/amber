@@ -1,8 +1,8 @@
 {
-  "format_version": 1,
+  "format_version": 2,
   "artifact_sha256": "a86eca2b547f1657fc04bbb22eb7aa20ad15fcf51ebb643b5d6a3ff6185ebebd",
-  "contract_sha256": "37c540be90aa8993e6bdf8565e829e24936e83091f6b6b6a92a2563d9beca062",
-  "model_sha256": "f8232b8d45f830c7ed53f9d0eab7215310902193a2aaee091ad317d9bb6a975e",
+  "contract_sha256": "4faa3f7fdbf0a5c6db6c1e6d9dca52d2fff9c134df151d6f1a215f8f1eb2292c",
+  "model_sha256": "2649136748f59c9fdea5e4e256750db02af0fbe422136488ea6d36e5206da8d6",
   "entry": "copy_disjoint",
   "evidence": {
     "head": 18446744073709551615,
@@ -159,79 +159,5 @@
         }
       ]
     }
-  },
-  "bindings": [
-    [
-      2,
-      {
-        "Var": [
-          "n",
-          "Nat"
-        ]
-      }
-    ],
-    [
-      6,
-      {
-        "Var": [
-          "src",
-          "Nat"
-        ]
-      }
-    ],
-    [
-      7,
-      {
-        "Var": [
-          "dst",
-          "Nat"
-        ]
-      }
-    ]
-  ],
-  "regions": [
-    {
-      "memory": "mem0",
-      "base": {
-        "Var": [
-          "src",
-          "Nat"
-        ]
-      },
-      "length": {
-        "Var": [
-          "n",
-          "Nat"
-        ]
-      },
-      "readable": true,
-      "writable": false,
-      "initialized": true
-    },
-    {
-      "memory": "mem0",
-      "base": {
-        "Var": [
-          "dst",
-          "Nat"
-        ]
-      },
-      "length": {
-        "Var": [
-          "n",
-          "Nat"
-        ]
-      },
-      "readable": false,
-      "writable": true,
-      "initialized": false
-    }
-  ],
-  "postcondition": null,
-  "output_base": {
-    "Var": [
-      "dst",
-      "Nat"
-    ]
   }
 }
