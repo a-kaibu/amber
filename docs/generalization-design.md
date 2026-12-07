@@ -342,6 +342,18 @@ Soundness fixes the compositional path forced, both fail-closed:
   every natural-sorted atom — without it the integer system is strictly
   weaker than the natural one
 
+Known compositional-shape restriction (must be enforced or modelled
+before generalizing): the copy effect instantiated at a call site
+claims destination bytes equal the source bytes of the INITIAL memory.
+That provenance is exact only when the copy source is free of caller
+interference at the call point — writes or prior callee effects
+overlapping the source would invalidate it.  In the current contracts
+copy sources are read-only input regions, so the caller-footprint
+memory-safety check already excludes every interfering write; chained
+copy-through-buffer shapes (copy A->B then B->C) are outside the
+checkable composition until the provenance either tracks write-log
+contents or the interference check is made explicit.
+
 
 ## Current hardcoded knowledge inventory (must all move out)
 
