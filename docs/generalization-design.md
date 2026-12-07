@@ -46,17 +46,202 @@ invariants the redesign must preserve.
 1. concrete-fix validation (done): sign extension, infra, WideByte, receipts
 2. declare entries (done): parse user Entry/Contract syntax; lower to existing
    enumerative verification where lengths are bounded (keeps current engine)
-3. symbolic lengths: loop-invariant verification for variable-length code
-   (not started - blocking prerequisite for stage 5)
+3. symbolic lengths: loop-invariant verification for variable-length code.
+   **Stage 3 is designed as inductive verification of the final byte
+   sequence plus independently checked evidence** — see the Stage 3 chapter
+   below. It is NOT a research prerequisite: loop invariants and natural-number
+   measures are established technique; the Amber-specific work is connecting
+   them to final-instruction decoding and independent evidence checking.
 4. byte-sum and stateful-header packages added without touching src/*.rs
-   (done; filters 0/1/2-rows2 migrated as packages with mutation-refuting
+   (done; filters 0/1/2-rows2/3 migrated as packages with mutation-refuting
    acceptance harnesses; multi-entry composition demonstrated by
    examples/compose-demo.amber; entry resolution is package-scoped through
    an explicit verification context)
-5. PNG migrated onto the package mechanism; PNG meaning leaves the verifier
-   (not started - requires stage 3 plus spec-DSL support for vector
-   instruction forms, multi-row stateful streaming, and compositional
-   callees, all of which the built-in PNG implementations use today)
+5. PNG externalization, split into two independent tracks:
+   - **5a (in progress, does NOT wait for stage 3):** for the currently
+     supported finite length ranges, remove PNG-specific meaning from the
+     verifier. The remaining six built-in entries (`png_idat_span` 12..=28,
+     `png_zlib_span` 23..=39, `png_zlib2_span` 36..=44,
+     `png_zlib_split_span` 36..=51, `png_zlib3_span` 47..=63,
+     `png_zlib4_span` 60..=64) are scalar fixed-length implementations
+     verified by concrete length enumeration, same as the migrated ones;
+     missing DSL surface or instruction models are added entry by entry.
+   - **5b (requires stage 3):** practical variable-length, multi-row,
+     stateful PNG processing verified through the general mechanism alone.
+
+## Guarantee classification
+
+Every acceptance result is exactly one of these classes — the word
+"verified" is never emitted without its class:
+
+| class | meaning |
+|---|---|
+| bounded | enumerative proof over a finite length domain (current engine) |
+| inductive | a single loop-invariant proof covering every permitted length |
+| call | caller verified through callee contracts without inline expansion |
+| streaming | per-step safety/termination, cross-call progress, and split-independence, reported as three separate properties |
+
+`verified` itself means: for the fixed artifact, contract, TargetProfile and
+model version, execution from every entry state satisfying the preconditions
+keeps memory permissions and initialization discipline, stays within the
+declared effect footprint, and reaches the contract's exit states. The
+initial stage-3 release requires termination for every verified entry;
+partial correctness would be a separate future guarantee kind. Memory-safety
+obligations are generated automatically at decode time for every
+load/store/call/return — writing `ensures true` does not erase them. For raw
+FFI pointers, validity of the pointed regions remains a caller precondition
+and is reported as such; a verified Amber caller must prove it at the call
+site. Guarantee reports distinguish: properties proved inside the entry,
+preconditions the caller must satisfy, assumptions about OS/loader/ISA
+model, and the range confirmed by hardware execution tests.
+
+## Stage 3 design: inductive verification with independent evidence
+
+### Initial scope
+
+| dimension | initial support |
+|---|---|
+| targets | current x86-64 Linux and core Wasm |
+| memory | caller-provided regions; shared read, exclusive write, initialization tracking |
+| control | conditionals, single-entry natural loops, direct call, return |
+| call graph | acyclic |
+| arithmetic | fixed-width bitvectors; linear relations on lengths/indices |
+| execution | single thread; code and external memory do not change underneath |
+
+Allocator/free, recursion, indirect branches, shared mutable memory and weak
+memory models follow later, each needing lifetime, termination, closure or
+interference rules. Executable code remains real instructions; verification
+internals may use logical variables, arrays, function contracts and ghost
+state.
+
+### Finite syntax for symbolic lengths
+
+The specification distinguishes: `BV<8>`/`BV<32>`/`BV<64>` (wrapping machine
+values), `Nat`/`Int` (mathematical lengths, indices, measures), `Region`
+(address space, base, length, permissions, initialization), `Memory`
+(byte-addressed state), `Snapshot` (verification-time reference to e.g.
+entry memory — `old(memory)` is not a runtime copy), `Seq<Byte>` (a memory
+range viewed as a sequence). The correspondence between addresses read by
+ISA loads and regions referenced by specification views is checked —
+otherwise proving facts about the specification array proves nothing about
+the actual loads. Machine integers and mathematical integers are never
+silently identified: register width, sign/zero extension, address wrap, and
+the x86 zeroing of upper halves on 32-bit writes are all part of the
+checked correspondence. Checksum arithmetic is modular from the start;
+index arithmetic is not.
+
+### Loop proof obligations
+
+For each natural loop the verifier requires an invariant and a
+natural-number measure, and generates:
+
+| obligation | content |
+|---|---|
+| initialization | entry-to-loop-head instructions establish the invariant |
+| preservation | one real iteration re-establishes the invariant |
+| memory safety | every load/store access range is legal |
+| exit | exit-branch-to-final-store/return establishes the postcondition |
+| termination | the measure strictly decreases each iteration |
+| progress | outside permitted exit states a valid next transition exists |
+
+The last obligation prevents vacuous correctness through states with no
+transition (illegal instruction/memory). Fold equations such as F(0)=0 and
+F(i+1)=F(i)+zext32(src0[i]) derive from general fold rules — no
+algorithm-specific Rust branching per entry.
+
+### Evidence rules (small checker, free generation)
+
+`verify` may use search, LLMs, invariant inference, external solvers.
+`audit` re-derives obligations from final bytes plus approved contract and
+checks evidence only. Checker rules added beyond the canonical-DAG
+structural equality: typing/binding, equality/branching, linear arithmetic,
+memory load/store/range-split/initialization/frame, fold empty-unfold,
+loop induction with measure, callee contract substitution. Local
+assumptions (invariants, branch conditions) are scoped; unproven lemmas and
+global axioms are never accepted. LRAT is not a prerequisite: bit-blasted
+CNF proofs are a later addition for hard bitvector obligations, and the
+obligation-to-CNF reduction is itself checked. The Rust checker, decoder,
+ISA semantics, specification language and obligation generation are in the
+trusted base; a later hardening path is a Rocq/Lean reference kernel with
+soundness proofs, with the Rust/kernel correspondence remaining a separate
+problem (the Islaris comparison: Isla+SMT sit in its TCB, so it does not
+satisfy Amber's solver-independence requirement either).
+
+### Call composition
+
+Name resolution moves to package-qualified `EntryId` with an immutable
+`VerificationContext` (replacing the thread-local transitional mechanism)
+before general calls. A call is verified by checking: (1) the final call
+target equals the checked callee's real address/function index; (2) caller
+establishes callee preconditions; (3) handed-over regions are consistent
+with caller-retained permissions; (4) stack, return address, saved
+registers, arguments/results follow the ABI; (5) pre-call knowledge about
+everything the callee may clobber is discarded — skipping this makes
+composition unsound; (6) the callee postcondition and frame prove the
+caller continuation. First acceptance example: a wrapper calling the same
+custom callee twice, with the real call instruction surviving in the final
+artifact and no inline expansion.
+
+### Streaming
+
+Three separate guarantees, never one "streaming support" item:
+per-step safety+termination (ranges, initialization, state invariant,
+consumed/produced bounds, always returns); cross-call progress (nonzero
+input consumption, output production, or well-founded logical-state
+advance when resources suffice); split-independence (same input bytes in
+different chunkings yield the same concatenated definite output, terminal
+logical state, and normalized error positions — not the same per-call
+counts). For CRC-style late-error formats, output-initialized vs
+output-definite are distinct, and usability of partial output on error is a
+library contract decision. Tests feed the engine-returned state into the
+next engine call — never oracle-constructed state.
+
+### SIMD and cross-target equality
+
+SIMD follows working scalar induction: full-width access and transform
+under `n-i >= width`, verified scalar tail below; discarded lanes still
+count in the access-width obligation, and any padding over-read needs
+explicit contract permission. Cross-target equality means both
+implementations refine one logical contract; what must be equal (output,
+status, consumed, produced, public state, external effects) is defined
+explicitly, since a loose contract does not imply equal results.
+
+### Test infrastructure and result taxonomy
+
+Variable-length execution support: the custom model's fixed capacity, the
+native runner's single writable guard page, and the core-Wasm single-page
+memory all generalize. Acceptance compares final artifact on real engine,
+instruction model concrete execution, and independent reference
+implementation, at lengths 0, 1, 15, 16, 17, 63, 64, 65, 4095, 4096, 4097
+and 1 MiB. Negative proof tests cover: truncated backedge evidence,
+non-decreasing measure, one-byte-over read/write, swapped callee/link
+target, clobbered saved register, stale artifact/contract/model
+certificates. An invariant failure at an unreachable state is a
+strengthening problem, not a reproducible implementation bug — the two are
+never conflated. Results are at least `verified`, `unproved`,
+`unsupported`, `invalid_certificate`, `invariant_not_inductive`, `refuted`.
+
+## Stage 3 implementation order
+
+| step | content | completion condition |
+|---|---|---|
+| B0 | this document: guarantee classes fixed | bounded/inductive/call/streaming distinguished |
+| B1 | EntryId, immutable context, typed logic, Region | name collision, variable capture, bad permission splits rejected |
+| B2 | CFG and obligation generation from final code | all edges/exits covered; unhandled cycles rejected |
+| B3 | `copy_disjoint` | memory safety, frame, termination independently checked for every permitted length |
+| B4 | `byte_sum32` | fold and modular sum proved with no algorithm-specific Rust branching |
+| B5 | real-call composition | caller proved from callee contract; ABI and clobber checks |
+| B6 | stateful step | local termination, cross-call progress, split independence |
+| B7 | SIMD / multi-row | fixed-width blocks, tails, row transitions composed by general rules |
+| B8 | FFI and distribution Product | final artifact including adapters/startup/external effects |
+
+B3+B4 passing is the Stage 3 core completion. B5/B6 gate general library
+use; B7 is reported separately. The first required deliverable: **copy and
+sum executing on inputs beyond 64 bytes, checked by one inductive proof,
+passing solver-less `audit` plus real-engine and independent-oracle
+comparison** — with the existing bounded engine kept intact throughout.
+PNG externalization (5a) proceeds in parallel without waiting for this
+order.
 
 ## Current hardcoded knowledge inventory (must all move out)
 
