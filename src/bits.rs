@@ -2612,7 +2612,7 @@ pub fn png_zlib4_output(payload_len: usize, index: usize) -> Bv {
 /// final stored-block zlib stream. The decompressed scanline has one zero
 /// filter byte followed by `payload_len-1` grayscale pixel bytes. The physical
 /// 64-byte input cap limits `payload_len` to 2..=8.
-fn png_image_zlib_outputs() -> Vec<Vec<Bv>> {
+pub fn png_image_zlib_outputs() -> Vec<Vec<Bv>> {
     let mut rows = Vec::with_capacity(7);
     for payload_len in 2..=8usize {
         let ihdr_crc = png_idat_crc32_at(12, 13);
@@ -2756,7 +2756,7 @@ fn png_image_zlib_outputs() -> Vec<Vec<Bv>> {
 /// pixels, bpp is one, so the first reconstructed pixel is the first residual
 /// and each later pixel is the residual plus the previous reconstructed byte
 /// modulo 256.
-fn png_image_filter1_zlib_outputs() -> Vec<Vec<Bv>> {
+pub fn png_image_filter1_zlib_outputs() -> Vec<Vec<Bv>> {
     let mut rows = Vec::with_capacity(7);
     for scanline_len in 2..=8usize {
         let width = scanline_len - 1;

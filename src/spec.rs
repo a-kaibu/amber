@@ -1760,7 +1760,6 @@ output[5..64] = preserve"#####;
     }
 
     #[test]
-    #[test]
     fn png_average_gated_spec_matches_builtin_dags_len64() {
         let body = include_str!("../examples/avg-span-spec-draft.txt");
         let spec = parse_spec(body).expect("avg spec parses");
@@ -1826,6 +1825,42 @@ abi output-input-len
                 }
             }
             prefix = trial;
+        }
+    }
+
+    #[test]
+    fn filter1_migrated_spec_matches_builtin_dags() {
+        let body = include_str!("../examples/filter1-spec-draft.txt");
+        let spec = parse_spec(body).expect("filter1 spec parses");
+        let builtin = crate::bits::png_image_filter1_zlib_outputs();
+        for scanline_len in 2..=8usize {
+            let len = 56 + scanline_len;
+            for at in 0..17usize {
+                let migrated = spec.output(len, at).expect("lowers");
+                let expected = &builtin[scanline_len - 2][at];
+                assert_eq!(
+                    migrated, *expected,
+                    "filter1 DAG mismatch at len {len} output {at}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn filter0_migrated_spec_matches_builtin_dags() {
+        let body = include_str!("../examples/filter0-spec-draft.txt");
+        let spec = parse_spec(body).expect("filter0 spec parses");
+        let builtin = crate::bits::png_image_zlib_outputs();
+        for payload_len in 2..=8usize {
+            let len = 56 + payload_len;
+            for at in 0..17usize {
+                let migrated = spec.output(len, at).expect("lowers");
+                let expected = &builtin[payload_len - 2][at];
+                assert_eq!(
+                    migrated, *expected,
+                    "filter0 DAG mismatch at len {len} output {at}"
+                );
+            }
         }
     }
 
@@ -2155,6 +2190,7 @@ abi output-input-len
         }
     }
 
+    #[test]
     fn zlib_stored_migrated_spec_matches_builtin_dags() {
         let body = include_str!("../examples/zlib-stored-spec-draft.txt");
         let spec = parse_spec(body).expect("zlib stored spec parses");
