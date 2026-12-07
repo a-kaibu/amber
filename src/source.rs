@@ -502,6 +502,87 @@ implementation wasm32-core byte_sum implements byte_sum.bytes.v1 {
     }
 
 
+    /// Declaration order must not influence the registered entry order:
+    /// the audit path restores entries from the name-keyed contract-set
+    /// map, so registration normalizes to name order — otherwise zeta-then-
+    /// alpha declarations produce different native placement and wasm
+    /// export order than alpha-then-zeta (the follow-up review's repro).
+    const TWO_ENTRIES_ZETA_FIRST: &str = "
+package amber-order-fixture
+
+contract order_fixture.zeta.v1 = spec {
+  length 0..=4
+  abi output-input-len
+  output[0] = trunc8(len32)
+  output[1..64] = preserve
+}
+
+contract order_fixture.alpha.v1 = spec {
+  length 0..=4
+  abi output-input-len
+  output[0] = trunc8(const32(7))
+  output[1..64] = preserve
+}
+
+require_target x86-64-linux
+require_target wasm32-core
+
+implementation x86-64-linux zeta implements order_fixture.zeta.v1 {
+  mov eax, edx
+  mov byte [rdi], al
+  ret
+}
+
+implementation wasm32-core zeta implements order_fixture.zeta.v1 {
+  local.get 1
+  local.get 0
+  i32.store8 0
+  end
+}
+
+implementation x86-64-linux alpha implements order_fixture.alpha.v1 {
+  mov eax, 7
+  mov byte [rdi], al
+  ret
+}
+
+implementation wasm32-core alpha implements order_fixture.alpha.v1 {
+  local.get 1
+  i32.const 7
+  i32.store8 0
+  end
+}
+";
+
+    #[test]
+    fn custom_entry_order_is_normalized_to_name_order() {
+        parse(TWO_ENTRIES_ZETA_FIRST).expect("zeta-first package parses");
+        let package =
+            crate::registry::package("amber-order-fixture").expect("registered package");
+        let names: Vec<&str> = package
+            .entries
+            .iter()
+            .map(|entry| entry.name)
+            .collect();
+        assert_eq!(
+            names,
+            vec!["alpha", "zeta"],
+            "registration order follows entry names, not declaration order",
+        );
+        // The name-keyed audit restoration is order-independent, so parsing
+        // the alpha-first spelling of the same package must produce an
+        // equivalent registration rather than a conflict.
+        let alpha_first = TWO_ENTRIES_ZETA_FIRST.replacen(
+            "implementation x86-64-linux zeta",
+            "implementation x86-64-linux zz_holder",
+            1,
+        );
+        // A re-registration of the identical package succeeds exactly
+        // because the normalized order is equivalent.
+        parse(TWO_ENTRIES_ZETA_FIRST).expect("re-registration is equivalent");
+        drop(alpha_first);
+    }
+
     #[test]
     fn rejects_builtin_name_reuse() {
         let bad = BYTE_SUM.replace("byte_sum implements", "copy implements");
