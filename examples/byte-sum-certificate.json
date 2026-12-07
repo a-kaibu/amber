@@ -1,7 +1,7 @@
 {
   "format_version": 1,
   "artifact_sha256": "24e9e99980ae7aa59f1285119b176cfbc061fa5a1ce44aaf8e491f4823e1ca51",
-  "contract_sha256": "efd5fb36b441b0656034ffa792091cdeb6342bce450a76709e3e0b6717f1f588",
+  "contract_sha256": "e293150ef9046d92aecaa92d8bd5aae1de5ee0454dcb9d6c196651f8bae3733a",
   "model_sha256": "f8232b8d45f830c7ed53f9d0eab7215310902193a2aaee091ad317d9bb6a975e",
   "entry": "byte_sum",
   "evidence": {
