@@ -86,6 +86,9 @@ jobs:
       - name: Verify and execute the user-defined byte-sum package
         run: |
           python3 tests/byte_sum.py             --tool target/release/amber-machine             --prover target/release/amber-prover             --node "$(command -v node)" --out target/byte-sum-linux
+      - name: Inductive acceptance for byte-sum at boundary lengths
+        run: |
+          python3 tests/byte_sum_inductive.py             --tool target/release/amber-machine             --prover target/release/amber-prover             --node "$(command -v node)" --out target/byte-sum-inductive-linux
       - uses: actions/upload-artifact@v4
         if: always()
         with:

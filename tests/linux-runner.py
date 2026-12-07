@@ -211,15 +211,27 @@ png_image_paeth_avg_rows2_zlib = (
 )
 
 
+# Guarded mappings are sized to the content: enough content pages to hold the
+# region, surrounded by guard pages on both sides.  Small inputs occupy exactly
+# one content page — the original fixed three-page layout — while inputs past
+# a page (the inductive-acceptance lengths up to 1 MiB) get the pages they need
+# with the same overrun discipline.
+mapping_sizes = {}
+
+
 def guarded(n, content, end):
-    mapping = libc.mmap(None, 3 * page, 0, mmap.MAP_PRIVATE | mmap.MAP_ANON, -1, 0)
+    extent = max(n, len(content), 1)
+    content_pages = max(1, (extent + page - 1) // page)
+    total = content_pages + 2
+    mapping = libc.mmap(None, total * page, 0, mmap.MAP_PRIVATE | mmap.MAP_ANON, -1, 0)
     assert mapping != C.c_void_p(-1).value
-    assert libc.mprotect(mapping + page, page, mmap.PROT_READ | mmap.PROT_WRITE) == 0
+    assert libc.mprotect(mapping + page, content_pages * page, mmap.PROT_READ | mmap.PROT_WRITE) == 0
     if end:
-        base, width = mapping + 2 * page - n, n
+        base, width = mapping + (content_pages + 1) * page - n, n
     else:
         base, width = mapping + page + 1, len(content)
     C.memmove(base, bytes(content[:width]), width)
+    mapping_sizes[mapping] = total * page
     return mapping, base, width
 
 
@@ -406,7 +418,7 @@ def run_buffer(case):
         return result
     finally:
         for mapping in regions:
-            assert libc.munmap(mapping, 3 * page) == 0
+            assert libc.munmap(mapping, mapping_sizes.pop(mapping, 3 * page)) == 0
 
 
 
@@ -447,7 +459,7 @@ def run_stream(operations):
                 row["output"] = output
             observations.append(row)
     finally:
-        assert libc.munmap(wm, 3 * page) == 0
+        assert libc.munmap(wm, mapping_sizes.pop(wm, 3 * page)) == 0
     return {"workspace_size": size, "workspace_alignment": alignment, "observations": observations}
 
 
@@ -476,7 +488,7 @@ def stream_step(step, workspace, op, border):
         return bits, list(C.string_at(dst, len(output)))
     finally:
         for mapping in regions:
-            assert libc.munmap(mapping, 3 * page) == 0
+            assert libc.munmap(mapping, mapping_sizes.pop(mapping, 3 * page)) == 0
 
 
 inputs = json.loads(input_file.read_bytes())

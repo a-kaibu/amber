@@ -258,14 +258,33 @@ order.
   accumulator fold, memory discharge, loop-exit postcondition matching
   all four output bytes, n=0 bypass, solver-less.  No algorithm-specific
   Rust branching anywhere: the machinery is generic over evidence.
-- Remaining for the first deliverable: audit-pipeline wiring in the
-  binary (evidence format, artifact extraction), variable-length
-  execution (the one-page guard and fixed-capacity models generalize),
-  three-way comparison (real engine / instruction-model concrete
-  execution / independent oracle) at 0,1,15,16,17,63,64,65,4095,4096,
-  4097 and 1 MiB, and the negative-test taxonomy (truncated evidence,
-  non-decreasing measure, one-byte-over access, callee swap, clobbered
-  saved register, stale certificates).
+- Done since: audit-pipeline wiring (stage3.rs — decode/CFG/obligation
+  enumeration/verdict classification over real toolchain-extracted ELF
+  bytes); certificates (cert.rs — evidence as independent JSON data bound
+  by SHA-256 to exact artifact bytes, contract lock, and model version,
+  with stale/corrupt/malformed certificates rejected as
+  invalid_certificate before any evidence checking); CLI entry points
+  (amber-machine audit-cert, amber-certgen generation side, committed
+  examples/byte-sum-certificate.json); concrete execution of the
+  instruction model (concrete.rs — region-checked guard semantics,
+  independent of the bounded engine's fixed CAP arrays, faulting on
+  one-byte overruns exactly as the guard pages do); linux-runner
+  variable-length guarded mappings (small inputs keep the exact original
+  three-page layout); negative matrix applicable pre-B5 (truncated
+  evidence, non-decreasing measure named in the report, one-byte output
+  overrun refuted, wrong invariant not inductive, dropped pointer
+  correspondence unproved, stale artifact/contract/model certificates
+  invalid); tests/byte_sum_inductive.py acceptance — certificate audit +
+  negative binding + twelve boundary lengths 0,1,15,16,17,63,64,65,4095,
+  4096,4097,1MiB compared between instruction-model concrete execution
+  and independent oracle locally, with the real-engine leg wired into
+  the Linux CI job.
+- Remaining for the first deliverable: the real-engine leg must pass in
+  CI (linux-runner generalization is exercised only there); copy as a
+  real packaged artifact (currently a hand-written fragment — the proof
+  is complete but the toolchain end-to-end extraction is sum-only);
+  callee-swap and clobbered-saved-register negatives are B5-dependent.
+  Then B5 real-call composition.
 
 ## Current hardcoded knowledge inventory (must all move out)
 

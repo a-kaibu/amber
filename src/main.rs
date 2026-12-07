@@ -2398,6 +2398,60 @@ fn run(args: &[String]) -> Answer<Report> {
             let operations = parse_json(&read(&path(input))?)?;
             Ok(Report::success(Status::Unknown, "not_run", c.program.model_stream(operations)?))
         }
+        [mode, body, input] if mode == "exec-body" => {
+            // Concrete execution of the instruction model over region-checked
+            // memory — the dynamic comparison leg, independent of the bounded
+            // engine's fixed-capacity arrays.
+            let input: Value = parse_json(&read(&path(input))?)?;
+            let len = input["len"].as_u64().ok_or("exec-body input needs len")?;
+            let byte_list = |key: &str| -> Answer<Vec<u8>> {
+                input[key]
+                    .as_array()
+                    .ok_or_else(|| format!("exec-body input needs {key}"))?
+                    .iter()
+                    .map(|v| {
+                        v.as_u64()
+                            .filter(|b| *b <= 0xff)
+                            .map(|b| b as u8)
+                            .ok_or_else(|| format!("exec-body {key} has a non-byte"))
+                    })
+                    .collect()
+            };
+            let source = byte_list("source")?;
+            let prior_output = byte_list("prior_output")?;
+            let src = input["src"].as_u64().unwrap_or(65536);
+            let dst = input["dst"].as_u64().unwrap_or(0);
+            let regions = vec![
+                amber_machine_poc::concrete::ConcreteRegion {
+                    base: dst,
+                    writable: true,
+                    bytes: prior_output,
+                },
+                amber_machine_poc::concrete::ConcreteRegion {
+                    base: src,
+                    writable: false,
+                    bytes: source,
+                },
+            ];
+            let mut machine = amber_machine_poc::concrete::Concrete::entry(dst, src, len, regions);
+            let body_bytes = read(&path(body))?;
+            let outcome = machine.run(&body_bytes, 100_000_000);
+            match outcome {
+                amber_machine_poc::concrete::Outcome::Returned { steps } => {
+                    let output: Vec<u64> = machine.regions[0].bytes.iter().map(|b| u64::from(*b)).collect();
+                    Ok(Report::success(Status::Unknown, "not_run", json!({
+                        "output": output,
+                        "steps": steps,
+                    })))
+                }
+                amber_machine_poc::concrete::Outcome::Fault(reason) => {
+                    Err(format!("concrete execution fault: {reason}"))
+                }
+                amber_machine_poc::concrete::Outcome::BudgetExhausted => {
+                    Err("concrete execution did not terminate within the step budget".into())
+                }
+            }
+        }
         [mode, body, contract, certificate] if mode == "audit-cert" => {
             let report = amber_machine_poc::cert::audit_certificate(
                 &read(&path(body))?,
@@ -2444,7 +2498,7 @@ fn run(args: &[String]) -> Answer<Report> {
             let trust = trust_path.as_deref().map(load_trust).transpose()?;
             gate(&path(directory), &path(lock), &path(corpus), trust.as_ref())
         }
-        _ => Err("usage: keygen SECRET_KEY PUBLIC_KEY [--roles ROLES] | sign INPUT SECRET_KEY OUTPUT | trust OUTPUT PUBLIC_KEY... | lock WORKSPACE | test-plan WORKSPACE | test WORKSPACE ARTIFACT_DIR LOCK [--trust TRUST] [--sign-key SECRET_KEY] | oracle-up OPERATIONS | check SOURCE | build SOURCE TARGET OUTPUT | build-object SOURCE ROLE[,ROLE...] OUTPUT.o | compose-objects PLAN OUTPUT | build-lib SOURCE shared|static OUTPUT | attach-static HOST ARCHIVE ARCHIVE_LAYOUT LOCK OUTPUT_LAYOUT | verify ARTIFACT LAYOUT LOCK GENERATOR PROOF [--fuel N] [--timeout-ms N] [--reuse true|false] [--trust TRUST] [--sign-key SECRET_KEY] | audit ARTIFACT LAYOUT LOCK PROOF [--trust TRUST] | audit-cert BODY CONTRACT CERTIFICATE | model ARTIFACT LAYOUT LOCK INPUT | model-up ARTIFACT LAYOUT LOCK OPERATIONS | replay ARTIFACT LAYOUT LOCK RECORD [--trust TRUST] | gate ARTIFACT_DIR LOCK CORPUS [--trust TRUST]".into()),
+        _ => Err("usage: keygen SECRET_KEY PUBLIC_KEY [--roles ROLES] | sign INPUT SECRET_KEY OUTPUT | trust OUTPUT PUBLIC_KEY... | lock WORKSPACE | test-plan WORKSPACE | test WORKSPACE ARTIFACT_DIR LOCK [--trust TRUST] [--sign-key SECRET_KEY] | oracle-up OPERATIONS | check SOURCE | build SOURCE TARGET OUTPUT | build-object SOURCE ROLE[,ROLE...] OUTPUT.o | compose-objects PLAN OUTPUT | build-lib SOURCE shared|static OUTPUT | attach-static HOST ARCHIVE ARCHIVE_LAYOUT LOCK OUTPUT_LAYOUT | verify ARTIFACT LAYOUT LOCK GENERATOR PROOF [--fuel N] [--timeout-ms N] [--reuse true|false] [--trust TRUST] [--sign-key SECRET_KEY] | audit ARTIFACT LAYOUT LOCK PROOF [--trust TRUST] | audit-cert BODY CONTRACT CERTIFICATE | exec-body BODY INPUT | model ARTIFACT LAYOUT LOCK INPUT | model-up ARTIFACT LAYOUT LOCK OPERATIONS | replay ARTIFACT LAYOUT LOCK RECORD [--trust TRUST] | gate ARTIFACT_DIR LOCK CORPUS [--trust TRUST]".into()),
     }
 }
 

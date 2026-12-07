@@ -1,0 +1,249 @@
+//! Concrete execution of the x86-64 instruction model: the dynamic leg of
+//! the acceptance comparison.  The instruction vocabulary and semantics are
+//! exactly those of the symbolic executor (`symexec`), but over concrete
+//! register values and byte memory — this is what "concrete execution of
+//! the instruction model" means in the acceptance test, independent of the
+//! bounded engine's fixed-capacity arrays.
+//!
+//! Memory is region-checked with guard semantics: accesses outside every
+//! contracted region fault, mirroring the guard pages of the real engine,
+//! so a one-byte overrun is a fault here exactly as it is a crash there.
+
+use crate::x86::{Insn, decode_all};
+
+/// A memory region: `[base, base + len)` with contents and writability.
+#[derive(Debug, Clone)]
+pub struct ConcreteRegion {
+    pub base: u64,
+    pub writable: bool,
+    pub bytes: Vec<u8>,
+}
+
+/// Execution outcome.
+#[derive(Debug)]
+pub enum Outcome {
+    /// Returned normally; the regions carry their final contents.
+    Returned { steps: u64 },
+    /// A memory access outside every region, or a write to a read-only
+    /// region, or execution past the instruction bytes.
+    Fault(String),
+    /// Step budget exhausted — the artifact did not terminate.
+    BudgetExhausted,
+}
+
+pub struct Concrete {
+    regs: [u64; 16],
+    zf: bool,
+    pub regions: Vec<ConcreteRegion>,
+}
+
+impl Concrete {
+    /// Entry state per the ABI: rdi = dst, rsi = src, rdx = len.
+    pub fn entry(dst: u64, src: u64, len: u64, regions: Vec<ConcreteRegion>) -> Self {
+        let mut regs = [0u64; 16];
+        regs[7] = dst;
+        regs[6] = src;
+        regs[2] = len;
+        Self {
+            regs,
+            zf: false,
+            regions,
+        }
+    }
+
+    fn read8(&self, address: u64) -> Result<u8, String> {
+        for region in &self.regions {
+            if address >= region.base && address < region.base + region.bytes.len() as u64 {
+                return Ok(region.bytes[(address - region.base) as usize]);
+            }
+        }
+        Err(format!("read at {address:#x} is outside every region"))
+    }
+
+    fn write8(&mut self, address: u64, value: u8) -> Result<(), String> {
+        for region in &mut self.regions {
+            if address >= region.base && address < region.base + region.bytes.len() as u64 {
+                if !region.writable {
+                    return Err(format!("write at {address:#x} hits a read-only region"));
+                }
+                region.bytes[(address - region.base) as usize] = value;
+                return Ok(());
+            }
+        }
+        Err(format!("write at {address:#x} is outside every region"))
+    }
+
+    /// Execute the instruction body from offset zero until `ret`.
+    /// The 32-bit-write rule (upper half zeroed) and exact flag behavior
+    /// mirror the symbolic executor.
+    pub fn run(&mut self, body: &[u8], budget: u64) -> Outcome {
+        let placed = match decode_all(body) {
+            Ok(placed) => placed,
+            Err(unsupported) => return Outcome::Fault(format!("{unsupported}")),
+        };
+        let mut pc = 0usize;
+        let mut steps = 0u64;
+        loop {
+            if steps >= budget {
+                return Outcome::BudgetExhausted;
+            }
+            let Some(placed_insn) = placed.iter().find(|p| p.offset == pc) else {
+                return Outcome::Fault(format!("execution reached unmapped offset {pc}"));
+            };
+            steps += 1;
+            match &placed_insn.insn {
+                Insn::Xor32 { dst, src } => {
+                    let value = (self.regs[*dst as usize] as u32) ^ (self.regs[*src as usize] as u32);
+                    self.regs[*dst as usize] = u64::from(value);
+                    self.zf = value == 0;
+                    pc += placed_insn.length;
+                }
+                Insn::Test64 { a, b } => {
+                    self.zf = (self.regs[*a as usize] & self.regs[*b as usize]) == 0;
+                    pc += placed_insn.length;
+                }
+                Insn::MovzxLoad8 { dst32, base } => {
+                    let address = self.regs[*base as usize];
+                    match self.read8(address) {
+                        Ok(byte) => {
+                            self.regs[*dst32 as usize] = u64::from(byte);
+                            pc += placed_insn.length;
+                        }
+                        Err(reason) => return Outcome::Fault(reason),
+                    }
+                }
+                Insn::Add32 { dst, src } => {
+                    let value = (self.regs[*dst as usize] as u32)
+                        .wrapping_add(self.regs[*src as usize] as u32);
+                    self.regs[*dst as usize] = u64::from(value);
+                    self.zf = value == 0;
+                    pc += placed_insn.length;
+                }
+                Insn::Inc64 { reg } => {
+                    let value = self.regs[*reg as usize].wrapping_add(1);
+                    self.regs[*reg as usize] = value;
+                    self.zf = value == 0;
+                    pc += placed_insn.length;
+                }
+                Insn::Dec64 { reg } => {
+                    let value = self.regs[*reg as usize].wrapping_sub(1);
+                    self.regs[*reg as usize] = value;
+                    self.zf = value == 0;
+                    pc += placed_insn.length;
+                }
+                Insn::Shr32 { reg, imm } => {
+                    let value = (self.regs[*reg as usize] as u32) >> imm;
+                    self.regs[*reg as usize] = u64::from(value);
+                    self.zf = value == 0;
+                    pc += placed_insn.length;
+                }
+                Insn::Store8 { base, disp, src8 } => {
+                    let address = (self.regs[*base as usize] as i64 + i64::from(*disp)) as u64;
+                    let value = self.regs[*src8 as usize] as u8;
+                    match self.write8(address, value) {
+                        Ok(()) => pc += placed_insn.length,
+                        Err(reason) => return Outcome::Fault(reason),
+                    }
+                }
+                Insn::Mov64Imm32 { reg, imm } => {
+                    self.regs[*reg as usize] = *imm as i64 as u64;
+                    pc += placed_insn.length;
+                }
+                Insn::Jz { target } => {
+                    pc = if self.zf { *target } else { pc + placed_insn.length };
+                }
+                Insn::Jnz { target } => {
+                    pc = if self.zf { pc + placed_insn.length } else { *target };
+                }
+                Insn::Jmp { target } => pc = *target,
+                Insn::Ret => return Outcome::Returned { steps },
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn byte_sum_body() -> Vec<u8> {
+        vec![
+            0x31, 0xc0, 0x48, 0x85, 0xd2, 0x74, 15, 0x44, 0x0f, 0xb6, 0x06, 0x44, 0x01, 0xc0,
+            0x48, 0xff, 0xc6, 0x48, 0xff, 0xca, 0x75, (-15i8) as u8, 0x88, 0x07, 0xc1, 0xe8,
+            0x08, 0x88, 0x47, 0x01, 0xc1, 0xe8, 0x08, 0x88, 0x47, 0x02, 0xc1, 0xe8, 0x08,
+            0x88, 0x47, 0x03, 0xc3,
+        ]
+    }
+
+    fn run_byte_sum(source: &[u8]) -> (Outcome, Vec<u8>) {
+        let regions = vec![
+            ConcreteRegion {
+                base: 0,
+                writable: true,
+                bytes: vec![0x93; 64],
+            },
+            ConcreteRegion {
+                base: 65536,
+                writable: false,
+                bytes: source.to_vec(),
+            },
+        ];
+        let mut machine = Concrete::entry(0, 65536, source.len() as u64, regions);
+        let outcome = machine.run(&byte_sum_body(), 1_000_000_000);
+        let output = machine.regions[0].bytes.clone();
+        (outcome, output)
+    }
+
+    #[test]
+    fn concrete_byte_sum_matches_oracle() {
+        for len in [0usize, 1, 15, 16, 17, 63, 64, 65, 4095, 4096, 4097] {
+            let source: Vec<u8> = (0..len).map(|i| (i * 31 + 7) as u8).collect();
+            let (outcome, output) = run_byte_sum(&source);
+            assert!(
+                matches!(outcome, Outcome::Returned { .. }),
+                "len {len}: {outcome:?}"
+            );
+            let total: u32 = source.iter().map(|b| u32::from(*b)).sum();
+            let want = total.to_le_bytes();
+            assert_eq!(&output[..4], &want, "len {len}");
+            assert!(output[4..].iter().all(|b| *b == 0x93), "len {len} preserves output tail");
+        }
+    }
+
+    #[test]
+    fn concrete_byte_sum_one_mebibyte() {
+        let len = 1024 * 1024;
+        let source: Vec<u8> = (0..len).map(|i| (i % 251) as u8).collect();
+        let (outcome, output) = run_byte_sum(&source);
+        assert!(matches!(outcome, Outcome::Returned { .. }), "{outcome:?}");
+        let total: u32 = source.iter().map(|b| u32::from(*b)).sum();
+        assert_eq!(&output[..4], &total.to_le_bytes());
+    }
+
+    #[test]
+    fn concrete_execution_faults_on_overrun() {
+        // Shrink the input region by one byte relative to len: the loop
+        // reads one byte past the region and must fault, mirroring the
+        // guard page of the real engine.
+        let source: Vec<u8> = vec![1; 16];
+        let regions = vec![
+            ConcreteRegion {
+                base: 0,
+                writable: true,
+                bytes: vec![0x93; 64],
+            },
+            ConcreteRegion {
+                base: 65536,
+                writable: false,
+                bytes: vec![1; 15], // one byte short
+            },
+        ];
+        let mut machine = Concrete::entry(0, 65536, 16, regions);
+        let outcome = machine.run(&byte_sum_body(), 1_000_000);
+        assert!(
+            matches!(outcome, Outcome::Fault(_)),
+            "overrun must fault: {outcome:?}"
+        );
+        let _ = source;
+    }
+}
