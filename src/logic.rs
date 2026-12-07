@@ -688,6 +688,23 @@ impl NatCmp {
                         negated.constant -= 1;
                     }
                     constraints.push(negated);
+                    // Every natural-sorted atom is non-negative by typing:
+                    // without those constraints the integer system is
+                    // strictly weaker than the natural one, and chains
+                    // like dst+n <= MAX from dst+2n <= MAX are
+                    // unrefutable.  The constraints are exact — no atom
+                    // of sort Nat is ever negative.
+                    let mut atoms: Vec<String> = constraints
+                        .iter()
+                        .flat_map(|form| form.coefficients.keys().cloned())
+                        .collect();
+                    atoms.sort();
+                    atoms.dedup();
+                    for atom in atoms {
+                        let mut nonneg = LinearForm::zero();
+                        nonneg.coefficients.insert(atom, 1);
+                        constraints.push(nonneg);
+                    }
                     if fm_unsatisfiable(&constraints) {
                         return Ok(Decision::True);
                     }

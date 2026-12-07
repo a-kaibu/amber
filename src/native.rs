@@ -83,6 +83,7 @@ pub enum Op {
     StoreDisp(u8),
     AddByte,
     Add32(Reg, Reg),
+    Add64(Reg, Reg),
     Sub32(Reg, Reg),
     Mov32(Reg, Reg),
     Cmp32(Reg, Reg),
@@ -137,6 +138,7 @@ impl Op {
             | Op::Dec32(to)
             | Op::Dec64(to)
             | Op::Add32(to, _)
+            | Op::Add64(to, _)
             | Op::Sub32(to, _)
             | Op::Mov32(to, _)
             | Op::Cmov32(_, to, _)
@@ -1109,6 +1111,17 @@ fn encode_custom_family(text: &str, role: Role) -> Option<Vec<u8>> {
     if mnemonic == "mov" && second.parse::<u32>().is_ok() {
         let value = second.parse::<u32>().ok()?;
         let index = reg_encoding(reg_from_text(first)?)?;
+        // Width comes from the register name as written: 64-bit names use
+        // the sign-extended-imm32 form (REX.W c7 /0), 32-bit names the
+        // zero-extending b8+ form.
+        if matches!(
+            first,
+            "rax" | "rcx" | "rdx" | "rsi" | "rdi" | "r8" | "r9" | "r10" | "r11"
+        ) {
+            let mut bytes = vec![if index >= 8 { 0x49 } else { 0x48 }, 0xc7, 0xc0 | (index & 7)];
+            bytes.extend_from_slice(&value.to_le_bytes());
+            return Some(bytes);
+        }
         let mut bytes = Vec::new();
         if index >= 8 {
             bytes.push(0x41);
@@ -1169,6 +1182,26 @@ fn encode_custom_family(text: &str, role: Role) -> Option<Vec<u8>> {
             let from_enc = reg_encoding(from)?;
             let rex = 0x48 | (if from_enc >= 8 { 4u8 } else { 0 }) | (if to_enc >= 8 { 1u8 } else { 0 });
             return Some(vec![rex, 0x89, 0xc0 | ((from_enc & 7) << 3) | (to_enc & 7)]);
+        }
+    }
+    if mnemonic == "add" {
+        // add r64, r64: same width-from-name rule as mov — the narrow
+        // register-pair path below covers the 32-bit forms.
+        let wide = |name: &str| -> Option<Reg> {
+            let narrow = match name {
+                "rax" => "eax", "rcx" => "ecx", "rdx" => "edx", "rsi" => "esi",
+                "rdi" => "edi", "rbx" => "ebx", "r8" => "r8d", "r9" => "r9d",
+                "r10" => "r10d", "r11" => "r11d", "r12" => "r12d", "r13" => "r13d",
+                "r14" => "r14d", "r15" => "r15d",
+                _ => return None,
+            };
+            reg_from_text(narrow)
+        };
+        if let (Some(to), Some(from)) = (wide(first), wide(second)) {
+            let to_enc = reg_encoding(to)?;
+            let from_enc = reg_encoding(from)?;
+            let rex = 0x48 | (if from_enc >= 8 { 4u8 } else { 0 }) | (if to_enc >= 8 { 1u8 } else { 0 });
+            return Some(vec![rex, 0x01, 0xc0 | ((from_enc & 7) << 3) | (to_enc & 7)]);
         }
     }
     if mnemonic == "movzx" {
@@ -1300,6 +1333,12 @@ fn decode_custom_family(bytes: &[u8], role: Role) -> Option<(Op, usize)> {
         let (to, from) = (reg_from_encoding(rm)?, reg_from_encoding(reg)?);
         if declare(format!("mov {}, {}", reg_text64(to), reg_text64(from))) {
             return Some((Op::Mov(to, from), size));
+        }
+    }
+    if let Some((reg, rm, size)) = decode_regpair64(bytes, 0x01) {
+        let (to, from) = (reg_from_encoding(rm)?, reg_from_encoding(reg)?);
+        if declare(format!("add {}, {}", reg_text64(to), reg_text64(from))) {
+            return Some((Op::Add64(to, from), size));
         }
     }
     // mov r32, r32: the modrm reg field is the source, rm the destination.
@@ -1462,6 +1501,30 @@ fn decode_custom_family(bytes: &[u8], role: Role) -> Option<(Op, usize)> {
     if let Some((at, value, size)) = decode_movimm(bytes) {
         if declare(format!("mov {}, {}", reg_text(at), value)) {
             return Some((Op::Imm(at, value), size));
+        }
+    }
+    // mov r64, imm32 (sign-extended): REX.W c7 /0.  For values below 2^31
+    // the sign extension is the zero extension, so the shared Op::Imm
+    // representation is exact for the constants entries actually load.
+    {
+        let rex_b = match bytes.first() {
+            Some(0x48) => false,
+            Some(0x49) => true,
+            _ => None::<bool>.unwrap_or(false),
+        };
+        let has_rex = matches!(bytes.first(), Some(0x48) | Some(0x49));
+        let rest = if has_rex { &bytes[1..] } else { &[][..] };
+        if rest.len() >= 6 && rest[0] == 0xc7 {
+            let modrm = rest[1];
+            if modrm & 0xc0 == 0xc0 && (modrm >> 3) & 7 == 0 {
+                let index = (modrm & 7) | if rex_b { 8 } else { 0 };
+                if let Some(at) = reg_from_encoding(index) {
+                    let value = u32::from_le_bytes([rest[2], rest[3], rest[4], rest[5]]);
+                    if declare(format!("mov {}, {}", reg_text64(at), value)) {
+                        return Some((Op::Imm(at, value), 7));
+                    }
+                }
+            }
         }
     }
     None
@@ -2059,8 +2122,18 @@ fn instruction(text: &str, role: Role, sse2: bool) -> Answer<Encoded<'_>> {
             if let Some(label) = text.strip_prefix("jnz ") {
                 return Ok(Encoded::Jump(0x75, label));
             }
-            if let Some(role) = text.strip_prefix("call ") {
-                return Ok(Encoded::Call(Role::parse(role)?));
+            if let Some(name) = text.strip_prefix("call ") {
+                if let Ok(role) = Role::parse(name) {
+                    return Ok(Encoded::Call(role));
+                }
+                // Custom entries are call targets inside their own
+                // package: the registry resolves them scoped to the
+                // package being built, so same-named entries elsewhere
+                // can never be picked up.
+                if crate::registry::entry(name).is_some() {
+                    return Ok(Encoded::Call(Role::Custom(crate::common::intern(name))));
+                }
+                return Err(format!("unknown call target {name}"));
             }
             if role.is_crc32() || (role.is_png_idat() || role.is_png_zlib_family()) {
                 if let Some(value) = text.strip_prefix("and ecx, ") {

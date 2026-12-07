@@ -790,6 +790,49 @@ fn audit_compositional(
                 Err(reason) => return fail(Verdict::Unsupported, reason),
             }
         }
+        // Arithmetic no-wrap obligations, exactly as in the inductive
+        // audit: correspondences carried through machine arithmetic are
+        // conditional on these discharging, with the same ambient
+        // contract-domain fact that memory objects do not reach the top
+        // of the address space.
+        for obligation in &state.arith {
+            let mut hypotheses: Vec<crate::logic::NatCmp> = entry
+                .regions
+                .iter()
+                .map(|region| {
+                    crate::logic::NatCmp::Le(
+                        crate::logic::Term::NatAdd(
+                            Box::new(region.base.clone()),
+                            Box::new(region.length.clone()),
+                        ),
+                        crate::logic::Term::NatLit(u64::MAX),
+                    )
+                })
+                .collect();
+            hypotheses.extend(obligation.hypotheses.iter().cloned());
+            match obligation.condition.decide_under(&hypotheses) {
+                Ok(Decision::True) => {}
+                Ok(Decision::False) => {
+                    return fail(
+                        Verdict::Refuted,
+                        format!(
+                            "arithmetic no-wrap condition at {} is provably false",
+                            obligation.at
+                        ),
+                    )
+                }
+                Ok(Decision::Unknown) => {
+                    return fail(
+                        Verdict::Unproved,
+                        format!(
+                            "arithmetic no-wrap condition at {} is undecided",
+                            obligation.at
+                        ),
+                    )
+                }
+                Err(reason) => return fail(Verdict::Unsupported, reason),
+            }
+        }
         // Memory postcondition: every declared prefix fact must be
         // present in the final state, up to congruence.
         if matches!(kind, PathKind::Bypass | PathKind::LoopExit) {

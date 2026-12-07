@@ -1854,6 +1854,7 @@ fn native_run(
                 | Test(_)
                 | AddByte
                 | Add32(..)
+                | Add64(..)
                 | Sub32(..)
                 | Cmp32(..)
                 | Test32(_)
@@ -2099,6 +2100,29 @@ fn native_run(
                 };
                 call_result[index] = false;
                 zero = None;
+            }
+            Add64(to, from) => {
+                // 64-bit register addition, mirroring the inc/dec dual
+                // path: bitvector dataflow values add in the bitvector
+                // algebra, pointers and affine bytes in the generic
+                // arithmetic lattice with its no-wrap assumption.
+                let (to, from) = (to as usize, from as usize);
+                regs[to] = if matches!(regs[to], Value::BitVector(_)) {
+                    regs[to]
+                        .bitvector_add32(&regs[from])
+                        .map_err(unsupported)?
+                } else {
+                    regs[to]
+                        .arithmetic(
+                            &regs[from],
+                            false,
+                            u64::MAX,
+                            pointer_arithmetic_limit(role, len),
+                        )
+                        .map_err(unsupported)?
+                };
+                call_result[to] = false;
+                zero = regs[to].constant().ok().map(|value| value == 0);
             }
             Add32(to, from) => {
                 if !role.uses_nonlinear_bv() {
