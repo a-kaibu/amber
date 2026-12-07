@@ -2806,6 +2806,7 @@ pub fn produce_with_stream_hints(
     };
     let mut steps = Vec::new();
     let mut bitvectors = BvInterner::default();
+    let mut counterexample_failures = 0usize;
     for (index, obligation) in obligations.iter().enumerate() {
         let rule = match &obligation.claim {
             Claim::Word { actual, expected } => {
@@ -2993,9 +2994,16 @@ pub fn produce_with_stream_hints(
                     {
                         return Err("unexpected nonlinear bitvector contract".into());
                     }
+                    let input = match bv_counterexample(obligation.entry, actual, expected, len) {
+                        Ok(input) => input,
+                        Err(_) => {
+                            counterexample_failures += 1;
+                            continue;
+                        }
+                    };
                     return Ok(Decision::Counterexample {
                         obligation: obligation.id.clone(),
-                        input: bv_counterexample(obligation.entry, actual, expected, len)?,
+                        input,
                     });
                 }
                 Rule::SameBvByte {
@@ -3128,6 +3136,9 @@ pub fn produce_with_stream_hints(
             depends_on,
             rule,
         });
+    }
+    if counterexample_failures > 0 {
+        return Err("could not construct nonlinear bitvector counterexample".into());
     }
     Ok(Decision::Evidence {
         format: EVIDENCE_FORMAT.into(),

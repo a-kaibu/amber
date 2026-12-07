@@ -1020,13 +1020,36 @@ fn external_proof(
     let mut child = Command::new(generator)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
-        .stderr(Stdio::null())
+        .stderr(Stdio::piped())
         .spawn()
         .map_err(|e| failure(format!("cannot start generator: {e}")))?;
     let start = Instant::now();
     let request_bytes = input.len();
     let mut writer = child.stdin.take().expect("piped stdin");
     let reader = child.stdout.take().expect("piped stdout");
+    let stderr_capture = std::sync::Arc::new(std::sync::Mutex::new(String::new()));
+    let stderr_target = stderr_capture.clone();
+    if let Some(stderr_reader) = child.stderr.take() {
+        thread::spawn(move || {
+            let mut buffer = Vec::new();
+            if stderr_reader
+                .take(4096)
+                .read_to_end(&mut buffer)
+                .is_ok()
+            {
+                *stderr_target.lock().expect("stderr capture") =
+                    String::from_utf8_lossy(&buffer).trim().to_string();
+            }
+        });
+    }
+    let generator_error = |context: &str| {
+        let detail = stderr_capture.lock().expect("stderr capture").clone();
+        if detail.is_empty() {
+            failure(context.to_string())
+        } else {
+            failure(format!("{context}: {detail}"))
+        }
+    };
     let (send, receive) = mpsc::sync_channel(1);
     thread::spawn(move || {
         let _ = writer.write_all(&input);
@@ -1042,7 +1065,9 @@ fn external_proof(
     loop {
         match child.try_wait() {
             Ok(Some(status)) if status.success() => break,
-            Ok(Some(status)) => return Err(failure(format!("generator exited with {status}"))),
+            Ok(Some(status)) => {
+                return Err(generator_error(&format!("generator exited with {status}")))
+            }
             Ok(None) if start.elapsed() < limit => thread::sleep(Duration::from_millis(5)),
             Ok(None) => {
                 let _ = child.kill();
