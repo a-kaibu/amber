@@ -226,6 +226,9 @@ pub fn parse(source: &str) -> Answer<Package> {
             entries: registered,
             targets: targets.iter().copied().collect(),
         })?;
+        // Building compiles exactly this package: entry resolution while
+        // encoding implementations is scoped to it explicitly.
+        crate::registry::set_context(Some(name));
     }
     require(
         targets == stage.targets().iter().copied().collect(),
@@ -602,5 +605,62 @@ implementation wasm32-core alpha implements order_fixture.alpha.v1 {
     fn rejects_spec_in_builtin_package() {
         let bad = BYTE_SUM.replace("amber-byte-sum", "amber-p0");
         assert!(parse(&bad).is_err());
+    }
+
+    /// Same-named entries in different packages must never resolve across
+    /// package boundaries: scoped lookup stays inside the verification
+    /// context, and unscoped lookup fails closed instead of picking one
+    /// arbitrarily (the follow-up review's package-qualified EntryId item).
+    #[test]
+    fn entry_resolution_is_package_scoped_and_collision_safe() {
+        const COLLIDING: &str = "
+package amber-collision-fixture
+
+contract order_fixture.alpha.v1 = spec {
+  length 0..=4
+  abi output-input-len
+  output[0] = trunc8(const32(9))
+  output[1..64] = preserve
+}
+
+require_target x86-64-linux
+require_target wasm32-core
+
+implementation x86-64-linux alpha implements order_fixture.alpha.v1 {
+  mov eax, 9
+  mov byte [rdi], al
+  ret
+}
+
+implementation wasm32-core alpha implements order_fixture.alpha.v1 {
+  local.get 1
+  i32.const 9
+  i32.store8 0
+  end
+}
+";
+        parse(TWO_ENTRIES_ZETA_FIRST).expect("order fixture parses");
+        parse(COLLIDING).expect("colliding fixture parses");
+        // Scoped lookups resolve inside their own package regardless of the
+        // collision: the order fixture's alpha writes 7, the collision
+        // fixture's alpha writes 9.
+        let order = crate::registry::entry_in_package("amber-order-fixture", "alpha")
+            .expect("order fixture alpha");
+        let collision = crate::registry::entry_in_package("amber-collision-fixture", "alpha")
+            .expect("collision fixture alpha");
+        assert!(order.spec_text.contains("const32(7)"));
+        assert!(collision.spec_text.contains("const32(9)"));
+        // The verification context selects the package: with the order
+        // fixture established, `alpha` is the 7-writing entry.
+        crate::registry::set_context(Some("amber-order-fixture"));
+        let scoped = crate::registry::entry("alpha").expect("context-scoped alpha");
+        assert!(scoped.spec_text.contains("const32(7)"));
+        crate::registry::set_context(None);
+        // Without a context the two structurally different `alpha` entries
+        // make the unscoped lookup fail closed rather than pick either one.
+        assert!(
+            crate::registry::entry("alpha").is_none(),
+            "conflicting same-named entries must not resolve unscoped",
+        );
     }
 }

@@ -70,6 +70,28 @@ fn store() -> &'static Mutex<BTreeMap<&'static str, CustomPackage>> {
     STORE.get_or_init(|| Mutex::new(BTreeMap::new()))
 }
 
+thread_local! {
+    /// The package the current verification or execution is scoped to.
+    /// Custom artifacts are built and verified one package at a time; every
+    /// entry resolution inside such a flow must stay within that package so
+    /// same-named entries in unrelated packages can never be picked up.
+    static CONTEXT: std::cell::RefCell<Option<&'static str>> = const { std::cell::RefCell::new(None) };
+}
+
+/// Establish the package verification context for the current thread.  The
+/// verify/model/replay command paths set this from the approved contract
+/// set right after registration; the build path sets it while the package
+/// source is compiled.  Nested establishment is not supported: the context
+/// is a flat per-verification scope, cleared with `None` when the flow ends.
+pub fn set_context(package: Option<&'static str>) {
+    CONTEXT.with(|context| *context.borrow_mut() = package);
+}
+
+/// The current thread's verification context, when established.
+pub fn context() -> Option<&'static str> {
+    CONTEXT.with(|context| *context.borrow())
+}
+
 /// Register a custom package.  Registration is idempotent only when the
 /// package structure is identical; conflicting re-registration is rejected so
 /// a run can never mix two meanings for one package name.
@@ -126,14 +148,56 @@ pub fn package(name: &str) -> Option<CustomPackage> {
         .cloned()
 }
 
-/// Metadata for one custom entry, looked up by its interned name.
-pub fn entry(name: &str) -> Option<CustomEntry> {
+/// Metadata for one custom entry inside a specific package.  This is the
+/// package-qualified lookup every verification-context-aware path prefers.
+pub fn entry_in_package(package: &str, name: &str) -> Option<CustomEntry> {
     store()
         .lock()
         .expect("registry lock")
-        .values()
-        .flat_map(|package| package.entries.iter().cloned())
-        .find(|entry| entry.name == name)
+        .get(package)
+        .and_then(|package| {
+            package
+                .entries
+                .iter()
+                .find(|entry| entry.name == name)
+                .cloned()
+        })
+}
+
+fn equivalent_entry(a: &CustomEntry, b: &CustomEntry) -> bool {
+    a.name == b.name
+        && a.contract == b.contract
+        && a.spec_text == b.spec_text
+        && a.native_forms == b.native_forms
+        && a.wasm_forms == b.wasm_forms
+}
+
+/// Metadata for one custom entry, looked up by its interned name.
+///
+/// Resolution is explicit about scope: inside an established verification
+/// context the lookup never leaves the context package.  Without a context
+/// the lookup tolerates the transitional flat call sites, but fail-closed:
+/// if two registered packages carry structurally different entries under the
+/// same name the lookup answers `None` rather than picking one arbitrarily.
+pub fn entry(name: &str) -> Option<CustomEntry> {
+    if let Some(package) = context() {
+        return entry_in_package(package, name);
+    }
+    let guard = store().lock().expect("registry lock");
+    let mut found: Option<CustomEntry> = None;
+    for package in guard.values() {
+        for candidate in package.entries.iter() {
+            if candidate.name != name {
+                continue;
+            }
+            match &found {
+                None => found = Some(candidate.clone()),
+                Some(existing) if equivalent_entry(existing, candidate) => {}
+                Some(_) => return None,
+            }
+        }
+    }
+    found
 }
 
 /// Whether the stage refers to a registered custom package.  Built-in stages

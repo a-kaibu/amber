@@ -708,6 +708,11 @@ fn expect(bytes: &[u8]) -> Answer<Expect> {
             entries,
             targets: lock.targets.keys().copied().collect(),
         })?;
+        // Every entry resolution in this verification flow is scoped to the
+        // approved package: same-named entries in unrelated packages can
+        // never be picked up while decoding, executing or deriving
+        // obligations for this artifact.
+        amber_machine_poc::registry::set_context(Some(name));
     }
     Ok(lock)
 }
