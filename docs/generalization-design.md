@@ -243,6 +243,30 @@ comparison** — with the existing bounded engine kept intact throughout.
 PNG externalization (5a) proceeds in parallel without waiting for this
 order.
 
+### Stage 3 core status (166402a): COMPLETE at the proof-engine level
+
+- B1 done: logic.rs (typed Nat/BV terms, capture-avoiding substitution,
+  solver-less linear arithmetic with slack introduction and equality
+  solving, general fold rules), region.rs (permissions, initialization,
+  hypothesis-scoped splits/accesses, disjointness).
+- B2 done: x86.rs (fail-closed final-bytes decoder, dominance-based CFG
+  with natural-loop classification, all-edges/all-exits coverage,
+  rejection of irreducible/multi-latch/mid-instruction/fall-off shapes).
+- B3 done: copy_disjoint_full_audit — memory safety, frame, termination
+  and exact prefix extension of the memory invariant, solver-less.
+- B4 done: full_byte_sum_audit — initialization, preservation with the
+  accumulator fold, memory discharge, loop-exit postcondition matching
+  all four output bytes, n=0 bypass, solver-less.  No algorithm-specific
+  Rust branching anywhere: the machinery is generic over evidence.
+- Remaining for the first deliverable: audit-pipeline wiring in the
+  binary (evidence format, artifact extraction), variable-length
+  execution (the one-page guard and fixed-capacity models generalize),
+  three-way comparison (real engine / instruction-model concrete
+  execution / independent oracle) at 0,1,15,16,17,63,64,65,4095,4096,
+  4097 and 1 MiB, and the negative-test taxonomy (truncated evidence,
+  non-decreasing measure, one-byte-over access, callee swap, clobbered
+  saved register, stale certificates).
+
 ## Current hardcoded knowledge inventory (must all move out)
 
 - contract ids and meanings: source.rs contract_definition()
