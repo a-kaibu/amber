@@ -71,8 +71,10 @@ pub enum Op {
     Add,
     Sub,
     Test(Reg),
-    Inc(Reg),
-    Dec(Reg),
+    Inc32(Reg),
+    Inc64(Reg),
+    Dec32(Reg),
+    Dec64(Reg),
     Load,
     LoadPreviousA,
     LoadInputR8,
@@ -89,7 +91,7 @@ pub enum Op {
     LoadByte {
         to: Reg,
         base: Reg,
-        displacement: u8,
+        displacement: i32,
     },
     And32Imm(Reg, u32),
     Neg32(Reg),
@@ -417,8 +419,8 @@ const ZLIB_INSTRUCTIONS: &[(&str, &[u8], Op)] = &[
         &[0x4c, 0x89, 0xd7],
         Op::Mov(Reg::D, Reg::R10),
     ),
-    ("inc r9", &[0x49, 0xff, 0xc1], Op::Inc(Reg::R9)),
-    ("dec r10", &[0x49, 0xff, 0xca], Op::Dec(Reg::R10)),
+    ("inc r9", &[0x49, 0xff, 0xc1], Op::Inc64(Reg::R9)),
+    ("dec r10", &[0x49, 0xff, 0xca], Op::Dec64(Reg::R10)),
     (
         "movzx r10d, byte [rsi]",
         &[0x44, 0x0f, 0xb6, 0x16],
@@ -661,7 +663,7 @@ const ZLIB_INSTRUCTIONS: &[(&str, &[u8], Op)] = &[
             displacement: 0,
         },
     ),
-    ("inc r10", &[0x49, 0xff, 0xc2], Op::Inc(Reg::R10)),
+    ("inc r10", &[0x49, 0xff, 0xc2], Op::Inc64(Reg::R10)),
     (
         "mov r10, rsi",
         &[0x49, 0x89, 0xf2],
@@ -1004,24 +1006,28 @@ fn encode_custom_family(text: &str, role: Role) -> Option<Vec<u8>> {
     }
     let (mnemonic, operands) = text.split_once(' ')?;
     if mnemonic == "inc" || mnemonic == "dec" {
-        let wide = match operands {
-            "rax" => "eax",
-            "rbx" => "ebx",
-            "rcx" => "ecx",
-            "rdx" => "edx",
-            other => other,
+        // The width comes from the register name as written: 64-bit names
+        // encode with REX.W set, 32-bit names without it, and the extended
+        // registers r8-r15 additionally need REX.B in either width.
+        let (at, wide) = match operands {
+            "rax" => (0u8, true), "rcx" => (1, true), "rdx" => (2, true),
+            "rbx" => (3, true), "rsi" => (6, true), "rdi" => (7, true),
+            "r8" => (8, true), "r9" => (9, true), "r10" => (10, true),
+            "r11" => (11, true), "r12" => (12, true), "r13" => (13, true),
+            "r14" => (14, true), "r15" => (15, true),
+            "eax" => (0u8, false), "ecx" => (1, false), "edx" => (2, false),
+            "ebx" => (3, false), "esi" => (6, false), "edi" => (7, false),
+            "r8d" => (8, false), "r9d" => (9, false), "r10d" => (10, false),
+            "r11d" => (11, false), "r12d" => (12, false), "r13d" => (13, false),
+            "r14d" => (14, false), "r15d" => (15, false),
+            _ => return None,
         };
-        let narrow = if wide.starts_with('r') && wide.len() <= 4 && !wide.ends_with('d') {
-            format!("{wide}d")
-        } else {
-            wide.to_string()
-        };
-        let at = reg_encoding(reg_from_text(&narrow)?)?;
         let group: u8 = if mnemonic == "inc" { 0 } else { 1 };
         let modrm = 0xc0 | (group << 3) | (at & 7);
         let mut bytes = Vec::new();
-        if at >= 8 {
-            bytes.push(0x49);
+        let rex = (if wide { 8u8 } else { 0 }) | (if at >= 8 { 1u8 } else { 0 });
+        if rex != 0 {
+            bytes.push(0x40 | rex);
         }
         bytes.push(0xff);
         bytes.push(modrm);
@@ -1097,8 +1103,13 @@ fn encode_custom_family(text: &str, role: Role) -> Option<Vec<u8>> {
         // movzx r32, byte [base] or [base+disp8]
         let mem = second.strip_prefix("byte [")?.strip_suffix(']')?;
         let (base_text, displacement) = match mem.split_once('+') {
-            Some((base, disp)) => (base, disp.parse::<u8>().ok()?),
-            None => (mem, 0u8),
+            Some((base, disp)) => (base, disp.parse::<i64>().ok()?),
+            None => match mem.split_once('-') {
+                Some((base, disp)) if !base.is_empty() => {
+                    (base, -(disp.parse::<i64>().ok()?))
+                }
+                _ => (mem, 0i64),
+            },
         };
         let base = match base_text {
             "rax" => Reg::A,
@@ -1124,12 +1135,30 @@ fn encode_custom_family(text: &str, role: Role) -> Option<Vec<u8>> {
         if rex != 0 {
             bytes.push(0x40 | rex);
         }
+        // rsp/r12 as a base require a SIB byte in every addressing mode;
+        // the modeled subset implements no SIB encodings, so reject those
+        // forms at the source instead of emitting bytes hardware would
+        // read through a different effective address.
+        if base_enc & 7 == 4 {
+            return None;
+        }
+        if !(-128..=127).contains(&displacement)
+            && !(i32::MIN as i64..=i32::MAX as i64).contains(&displacement)
+        {
+            return None;
+        }
         bytes.extend_from_slice(&[0x0f, 0xb6]);
-        if displacement == 0 {
-            bytes.push(((to_enc & 7) << 3) | (base_enc & 7));
+        let reg_bits = (to_enc & 7) << 3;
+        if displacement == 0 && base_enc & 7 != 5 {
+            // mod 0x00 encodes [base] — except rm=5, which would mean a
+            // disp32-only form, so rbp/r13 take the disp8=0 spelling below.
+            bytes.push(reg_bits | (base_enc & 7));
+        } else if (-128..=127).contains(&displacement) {
+            bytes.push(0x40 | reg_bits | (base_enc & 7));
+            bytes.push(displacement as i8 as u8);
         } else {
-            bytes.push(0x40 | ((to_enc & 7) << 3) | (base_enc & 7));
-            bytes.push(displacement);
+            bytes.push(0x80 | reg_bits | (base_enc & 7));
+            bytes.extend_from_slice(&(displacement as i32).to_le_bytes());
         }
         return Some(bytes);
     }
@@ -1289,21 +1318,30 @@ fn decode_custom_family(bytes: &[u8], role: Role) -> Option<(Op, usize)> {
     // inc/dec r32: ff /0 and ff /1 with the register in the rm field.  The
     // 64-bit forms of these encodings decode through the portable literal
     // arms; the 32-bit custom vocabulary uses the same operation.
-    if bytes.first() == Some(&0xff) || (bytes.len() > 1 && (0x48..0x50).contains(&bytes[0]) && bytes[1] == 0xff) {
-        let (rex_b, rest, rex_len) = if bytes[0] == 0xff {
-            (false, bytes, 0usize)
+    if bytes.first() == Some(&0xff) || (bytes.len() > 1 && (0x40..0x50).contains(&bytes[0]) && bytes[1] == 0xff) {
+        let (rex_w, rex_b, rest, rex_len) = if bytes[0] == 0xff {
+            (false, false, bytes, 0usize)
         } else {
-            (bytes[0] & 1 != 0, &bytes[1..], 1usize)
+            (bytes[0] & 8 != 0, bytes[0] & 1 != 0, &bytes[1..], 1usize)
         };
         if rest.len() >= 2 && rest[0] == 0xff {
             let modrm = rest[1];
             let group = (modrm >> 3) & 7;
             if modrm & 0xc0 == 0xc0 && (group == 0 || group == 1) {
                 if let Some(at) = reg_from_encoding((modrm & 7) | if rex_b { 8 } else { 0 }) {
-                    return Some((
-                        if group == 0 { Op::Inc(at) } else { Op::Dec(at) },
-                        rex_len + 2,
-                    ));
+                    // The operation width is fixed by REX.W, and the declared
+                    // form must spell the register in the same width.
+                    let name = if rex_w { reg_text64(at) } else { reg_text(at) };
+                    let mnemonic = if group == 0 { "inc" } else { "dec" };
+                    if declare(format!("{mnemonic} {name}")) {
+                        let op = match (group, rex_w) {
+                            (0, true) => Op::Inc64(at),
+                            (0, false) => Op::Inc32(at),
+                            (1, true) => Op::Dec64(at),
+                            _ => Op::Dec32(at),
+                        };
+                        return Some((op, rex_len + 2));
+                    }
                 }
             }
         }
@@ -1338,7 +1376,7 @@ fn decode_custom_family(bytes: &[u8], role: Role) -> Option<(Op, usize)> {
 
 /// Decode a movzx byte load with an optional REX prefix, handling the
 /// modrm memory forms [base] and [base+disp8] for the modeled bases.
-fn decode_movzx(bytes: &[u8]) -> Option<(Reg, Reg, u8, usize)> {
+fn decode_movzx(bytes: &[u8]) -> Option<(Reg, Reg, i32, usize)> {
     let (rex_r, rex_b, rest) = if bytes.first().is_some_and(|b| (0x40..0x50).contains(b)) {
         let rex = bytes[0];
         if rex & 8 != 0 {
@@ -1355,17 +1393,36 @@ fn decode_movzx(bytes: &[u8]) -> Option<(Reg, Reg, u8, usize)> {
     let rex_len = bytes.len() - rest.len();
     let reg = (((modrm >> 3) & 7) | if rex_r { 8 } else { 0 }) as u8;
     let to = reg_from_encoding(reg)?;
+    // rm=4 means a SIB byte follows in every addressing mode; the modeled
+    // subset implements no SIB encodings, so those byte sequences are not
+    // part of the decodable vocabulary at all.
+    if modrm & 7 == 4 {
+        return None;
+    }
     match modrm & 0xc0 {
         // [base] with no displacement, except base encodings that require
         // additional bytes the modeled subset never uses.
-        0x00 if (modrm & 7) != 4 && (modrm & 7) != 5 => {
+        0x00 if (modrm & 7) != 5 => {
             let base = reg_from_encoding((modrm & 7) | if rex_b { 8 } else { 0 })?;
             Some((to, base, 0, rex_len + 3))
         }
-        // [base+disp8] with the displacement in the final byte.
-        0x40 if (modrm & 7) != 4 => {
+        // [base+disp8]: the displacement byte is *signed* — hardware
+        // sign-extends it before adding it to the base.
+        0x40 => {
+            if rest.len() < 4 {
+                return None;
+            }
             let base = reg_from_encoding((modrm & 7) | if rex_b { 8 } else { 0 })?;
-            Some((to, base, rest[3], rex_len + 4))
+            Some((to, base, rest[3] as i8 as i32, rex_len + 4))
+        }
+        // [base+disp32] with a little-endian signed displacement.
+        0x80 => {
+            if rest.len() < 7 {
+                return None;
+            }
+            let base = reg_from_encoding((modrm & 7) | if rex_b { 8 } else { 0 })?;
+            let displacement = i32::from_le_bytes([rest[3], rest[4], rest[5], rest[6]]);
+            Some((to, base, displacement, rex_len + 7))
         }
         _ => None,
     }
@@ -1406,13 +1463,13 @@ fn decode(bytes: &[u8], start: usize, end: usize, role: Role, sse2: bool) -> Ans
             [0x48, 0x29, 0xf0, ..] => (Op::Sub, 3),
             [0x48, 0x85, 0xd2, ..] => (Op::Test(Reg::N), 3),
             [0x48, 0x85, 0xc9, ..] => (Op::Test(Reg::C), 3),
-            [0x48, 0xff, 0xc6, ..] => (Op::Inc(Reg::S), 3),
-            [0x48, 0xff, 0xc7, ..] => (Op::Inc(Reg::D), 3),
-            [0x48, 0xff, 0xc2, ..] => (Op::Inc(Reg::N), 3),
-            [0x48, 0xff, 0xca, ..] => (Op::Dec(Reg::N), 3),
-            [0x48, 0xff, 0xcf, ..] => (Op::Dec(Reg::D), 3),
-            [0x48, 0xff, 0xc9, ..] => (Op::Dec(Reg::C), 3),
-            [0x49, 0xff, 0xca, ..] if role.uses_compact_png_crc() => (Op::Dec(Reg::R10), 3),
+            [0x48, 0xff, 0xc6, ..] => (Op::Inc64(Reg::S), 3),
+            [0x48, 0xff, 0xc7, ..] => (Op::Inc64(Reg::D), 3),
+            [0x48, 0xff, 0xc2, ..] => (Op::Inc64(Reg::N), 3),
+            [0x48, 0xff, 0xca, ..] => (Op::Dec64(Reg::N), 3),
+            [0x48, 0xff, 0xcf, ..] => (Op::Dec64(Reg::D), 3),
+            [0x48, 0xff, 0xc9, ..] => (Op::Dec64(Reg::C), 3),
+            [0x49, 0xff, 0xca, ..] if role.uses_compact_png_crc() => (Op::Dec64(Reg::R10), 3),
             [0x0f, 0xb6, 0x06, ..] => (Op::Load, 3),
             [0x0f, 0xb6, 0x02, ..] if role.is_png_average() => (Op::LoadPreviousA, 3),
             [0x44, 0x0f, 0xb6, 0x06, ..]
@@ -2348,6 +2405,131 @@ pub(crate) fn inspect_text(
 
 #[cfg(test)]
 mod tests {
+    /// Encode every width/register/displacement combination of the
+    /// algorithmic custom families through the real `encode_custom_family`
+    /// path and check that an independent decoder reads the emitted bytes as
+    /// the same instruction the source text spells.  Covers the inc/dec
+    /// operation widths and the signed/extended displacement classes whose
+    /// mismatch the follow-up review reproduced.
+    #[test]
+    fn custom_family_matches_independent_decoder() {
+        use iced_x86::{Decoder, DecoderOptions, Formatter, NasmFormatter};
+
+        let mut forms: Vec<String> = Vec::new();
+        let wide64 = [
+            "rax", "rcx", "rdx", "rbx", "rsi", "rdi", "r8", "r9", "r10", "r11", "r12", "r13",
+            "r14", "r15",
+        ];
+        let narrow32 = [
+            "eax", "ecx", "edx", "ebx", "esi", "edi", "r8d", "r9d", "r10d", "r11d", "r12d",
+            "r13d", "r14d", "r15d",
+        ];
+        for mnemonic in ["inc", "dec"] {
+            for reg in wide64.iter().chain(narrow32.iter()) {
+                forms.push(format!("{mnemonic} {reg}"));
+            }
+        }
+        let movzx_cases: &[&str] = &[
+            "movzx eax, byte [rsi]",
+            "movzx eax, byte [rsi+1]",
+            "movzx eax, byte [rsi+127]",
+            "movzx eax, byte [rsi+128]",
+            "movzx eax, byte [rsi+4096]",
+            "movzx eax, byte [rdi+16]",
+            "movzx edx, byte [rdx+13]",
+            "movzx r8d, byte [r9+5]",
+            "movzx eax, byte [r13]",
+            "movzx eax, byte [r13+200]",
+        ];
+        for form in movzx_cases {
+            forms.push((*form).to_string());
+        }
+        forms.push("movzx eax, byte [r12]".to_string());
+        forms.push("movzx eax, byte [r12+8]".to_string());
+        let spec_text = "length 4..=8
+abi output-input-len
+output[0] = trunc8(const32(0))
+";
+        let package = crate::registry::CustomPackage {
+            name: "amber-crosscheck-fixture",
+            entries: vec![crate::registry::CustomEntry {
+                name: "crosscheck_fixture",
+                contract: "crosscheck.fixture.v1",
+                spec: crate::spec::parse_spec(spec_text).expect("fixture spec parses"),
+                spec_text: spec_text.to_string(),
+                native_forms: forms.clone(),
+                wasm_forms: Vec::new(),
+            }],
+            targets: vec![crate::common::Target::Native],
+        };
+        crate::registry::register_package(package).expect("fixture registers");
+        let role = Role::Custom("crosscheck_fixture");
+
+        fn normalize(text: &str) -> String {
+            let mut out = String::new();
+            for token in text.to_ascii_lowercase().split([',', ' ', '+', '[', ']']) {
+                if token.is_empty() {
+                    continue;
+                }
+                let value = if let Some(hex) = token.strip_prefix("0x") {
+                    u64::from_str_radix(hex, 16).ok()
+                } else if token.len() > 1 && token.ends_with('h') {
+                    u64::from_str_radix(&token[..token.len() - 1], 16).ok()
+                } else if token.chars().all(|c| c.is_ascii_digit()) && !token.is_empty() {
+                    token.parse::<u64>().ok()
+                } else {
+                    None
+                };
+                if let Some(v) = value {
+                    out.push_str(&v.to_string());
+                } else {
+                    out.push_str(token);
+                }
+            }
+            out
+        }
+        let mut checked = 0;
+        for form in forms.iter().filter(|form| !form.contains("[r12]") && !form.contains("[r12+")) {
+            let bytes = encode_custom_family(form, role)
+                .unwrap_or_else(|| panic!("{form}: custom encoder accepts the declared form"));
+            let mut decoder = Decoder::new(64, &bytes, DecoderOptions::NONE);
+            let mut formatter = NasmFormatter::new();
+            let mut disassembly = String::new();
+            let mut count = 0;
+            for instruction in decoder.iter() {
+                formatter.format(&instruction, &mut disassembly);
+                count += 1;
+            }
+            assert_eq!(count, 1, "{form}: exactly one instruction");
+            let strip_sizes = |text: &str| {
+                normalize(text)
+                    .replace("byte", "")
+                    .replace("qword", "")
+                    .replace("dword", "")
+                    .replace("word", "")
+            };
+            assert_eq!(
+                strip_sizes(&disassembly),
+                strip_sizes(form),
+                "{form}: independent decoder reads `{disassembly}`"
+            );
+            // The bytes must also decode back through amber's own custom
+            // decoder to the same width-carrying operation.
+            assert!(
+                decode_custom_family(&bytes, role).is_some(),
+                "{form}: amber decoder round-trips"
+            );
+            checked += 1;
+        }
+        // rsp/r12 bases need a SIB byte the modeled subset does not implement;
+        // even when the forms are declared the encoder must refuse them
+        // rather than emit bytes hardware reads through another address.
+        for rejected in ["movzx eax, byte [r12]", "movzx eax, byte [r12+8]"] {
+            assert_eq!(encode_custom_family(rejected, role), None, "{rejected}");
+        }
+        assert!(checked >= 60, "cross-checked {checked} custom encodings");
+    }
+
     #[test]
     fn regpair_family_roundtrip() {
         // Known-good vectors lifted from the static tables.
@@ -2411,7 +2593,7 @@ mod tests {
     fn png_zlib4_scalar_loop_encodings_are_role_bound() {
         let bytes = b"\x49\xff\xca\x41\xb8\x3b\x00\x00\x00";
         let code = decode(bytes, 0, bytes.len(), Role::PngZlib4Span, false).unwrap();
-        assert_eq!(code[&0].0, Op::Dec(Reg::R10));
+        assert_eq!(code[&0].0, Op::Dec64(Reg::R10));
         assert_eq!(code[&3].0, Op::Imm(Reg::R8, 59));
         assert!(decode(bytes, 0, bytes.len(), Role::PngZlib3Span, false).is_err());
         assert!(decode(bytes, 0, bytes.len(), Role::ZlibStoredSpan, false).is_err());

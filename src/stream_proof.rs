@@ -3636,7 +3636,7 @@ impl<'a> NativeCommitMachine<'a> {
                 let value = self.regs[native::Reg::A as usize];
                 self.write_data(address, value)?;
             }
-            Inc(register) => {
+            Inc32(register) | Inc64(register) => {
                 let index = *register as usize;
                 self.regs[index] = match self.regs[index] {
                     CommitValue::Term(N(value)) => CommitValue::Term(N(value.wrapping_add(1))),
@@ -3644,7 +3644,7 @@ impl<'a> NativeCommitMachine<'a> {
                 };
                 self.zero = None;
             }
-            Dec(register) => {
+            Dec32(register) | Dec64(register) => {
                 let index = *register as usize;
                 let value = match self.regs[index] {
                     CommitValue::Term(N(value)) => value.wrapping_sub(1),
@@ -4183,12 +4183,12 @@ impl<'a> NativeVectorCommitMachine<'a> {
                 };
                 self.write_data(address, value)?;
             }
-            Inc(register) => {
+            Inc32(register) | Inc64(register) => {
                 self.advance_pointer(*register, 1)?;
                 self.zero = None;
                 self.below = None;
             }
-            Dec(register) => {
+            Dec32(register) | Dec64(register) => {
                 let index = *register as usize;
                 let value = self
                     .concrete(*register)?

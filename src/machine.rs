@@ -878,7 +878,7 @@ impl Memory {
         &self,
         addr: &Value,
         write: bool,
-        displacement: u32,
+        displacement: i32,
         role: Role,
         pc: usize,
     ) -> Run<(Region, usize)> {
@@ -1128,7 +1128,11 @@ impl Memory {
                 extent
             };
             if allowed
-                && let Some(index) = offset.checked_add(displacement as usize)
+                && let Some(index) = if displacement >= 0 {
+                    offset.checked_add(displacement as usize)
+                } else {
+                    offset.checked_sub((displacement as i64).unsigned_abs() as usize)
+                }
                 && index < extent
             {
                 let state_initialized = matches!(role, Role::Custom(_))
@@ -1182,7 +1186,7 @@ impl Memory {
         ))
     }
 
-    fn load(&self, addr: &Value, displacement: u32, role: Role, pc: usize) -> Run<Value> {
+    fn load(&self, addr: &Value, displacement: i32, role: Role, pc: usize) -> Run<Value> {
         let (region, index) = self.address(addr, false, displacement, role, pc)?;
         let value = match region {
             Region::Input => Value::Byte(self.input[index].clone()),
@@ -1200,7 +1204,7 @@ impl Memory {
         &mut self,
         addr: &Value,
         value: &Value,
-        displacement: u32,
+        displacement: i32,
         role: Role,
         pc: usize,
     ) -> Run<()> {
@@ -1888,7 +1892,13 @@ fn native_run(
                 zero = regs[a].constant().ok().map(|value| value == 0);
             }
             Test(reg) => zero = Some(regs[reg as usize].constant().map_err(unsupported)? == 0),
-            Inc(reg) => {
+            Inc32(reg) | Inc64(reg) => {
+                // Width-32 bitvector dataflow is exact for either encoding:
+                // the model tracks dataflow values zero-extended, so the
+                // upper-zeroing of the 32-bit form is already implicit, and
+                // the 64-bit form agrees in every bit the model observes.
+                // Affine pointer arithmetic uses the model's existing
+                // no-wrap assumption for both widths.
                 let index = reg as usize;
                 regs[index] = if matches!(regs[index], Value::BitVector(_)) {
                     // Dataflow values increment in the bitvector algebra like
@@ -1917,7 +1927,7 @@ fn native_run(
                 cmov_sign = None;
                 cmov_nonzero = None;
             }
-            Dec(reg) => {
+            Dec32(reg) | Dec64(reg) => {
                 let at = reg as usize;
                 regs[at] = regs[at]
                     .arithmetic(
@@ -2339,7 +2349,7 @@ fn native_run(
                     std::array::from_fn(|_| Byte::literal(0));
                 for (i, lane) in lanes.iter_mut().enumerate() {
                     *lane = memory
-                        .load(&regs[base as usize], i as u32, role, pc)?
+                        .load(&regs[base as usize], i as i32, role, pc)?
                         .byte()
                         .map_err(unsupported)?;
                 }
@@ -2352,7 +2362,7 @@ fn native_run(
                 let (_, offset) = memory.address(&regs[d], true, 0, role, pc)?;
                 memory.vector_spans.push((pc, offset));
                 for (i, lane) in lanes.into_iter().enumerate() {
-                    memory.store(&regs[d], &Value::Byte(lane), i as u32, role, pc)?;
+                    memory.store(&regs[d], &Value::Byte(lane), i as i32, role, pc)?;
                 }
             }
             VectorAdd { subtract } => {
@@ -2614,7 +2624,7 @@ fn wasm_run(
             }
             Load8(disp) => {
                 let addr = pop(&mut stack)?;
-                let value = memory.load(&addr, disp, root, at)?;
+                let value = memory.load(&addr, disp as i32, root, at)?;
                 stack.push(if root.uses_nonlinear_bv() {
                     value.zero_extend_byte().map_err(unsupported)?
                 } else {
@@ -2624,7 +2634,7 @@ fn wasm_run(
             Store8(disp) => {
                 let value = pop(&mut stack)?;
                 let addr = pop(&mut stack)?;
-                memory.store(&addr, &value, disp, root, at)?;
+                memory.store(&addr, &value, disp as i32, root, at)?;
             }
             If(to) => {
                 if pop(&mut stack)?.constant().map_err(unsupported)? == 0 {
