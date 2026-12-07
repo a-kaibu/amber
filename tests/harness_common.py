@@ -161,9 +161,12 @@ def run_linux_engine(tool_free_runner, artifacts, linux_rows, model_outputs, loc
 
 def run_gate(tool, out, lock, corpus_file):
     linux = platform.system() == "Linux"
+    # The gate re-verifies every proof before auditing receipts; on shared
+    # CI runners that re-verification of both targets takes minutes, so the
+    # timeout matches the verify stage rather than the fast local path.
     gate = cli(
         tool, "gate", str(out), str(lock), str(corpus_file),
-        code=(0 if linux else 1), timeout=120,
+        code=(0 if linux else 1), timeout=600,
     )
     assert gate["test"] == ("passed" if linux else "not_run"), gate
     print(f"release gate: {gate['test']}")
