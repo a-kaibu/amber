@@ -767,6 +767,59 @@ mod tests {
     }
 
     #[test]
+    fn inc_records_nowrap_obligation() {
+        // inc rcx with rcx corresponding to an unbounded parameter: the
+        // obligation must be recorded, undecidable under no hypotheses,
+        // and decidable once a bound is in scope.  This is the rejection
+        // path for arithmetic-only uses of machine arithmetic — the
+        // correspondence is conditional on the proof, never free.
+        let mut state = State::entry("mem0");
+        state.nats[1] = Some(Term::var("n", Sort::Nat));
+        let placed = decode_all(&[0x48, 0xff, 0xc1]).expect("decode inc rcx");
+        state.step(&placed[0].insn, 0, &[]).expect("step");
+        assert_eq!(state.arith.len(), 1, "one no-wrap obligation per increment");
+        let obligation = &state.arith[0];
+        assert_eq!(
+            obligation.condition.decide_under(&[]).expect("decide"),
+            Decision::Unknown,
+            "an unbounded increment cannot prove its own no-wrap"
+        );
+        let bounded = [NatCmp::Lt(Term::var("n", Sort::Nat), Term::NatLit(10))];
+        assert_eq!(
+            obligation.condition.decide_under(&bounded).expect("decide"),
+            Decision::True,
+            "the same obligation discharges once the parameter is bounded"
+        );
+    }
+
+    #[test]
+    fn dec_records_nonzero_obligation() {
+        // dec requires the prior value nonzero — underflow wraps the word.
+        let mut state = State::entry("mem0");
+        state.nats[1] = Some(Term::var("n", Sort::Nat));
+        let placed = decode_all(&[0x48, 0xff, 0xc9]).expect("decode dec rcx");
+        state.step(&placed[0].insn, 0, &[]).expect("step");
+        assert_eq!(state.arith.len(), 1);
+        assert_eq!(
+            state.arith[0].condition.decide_under(&[]).expect("decide"),
+            Decision::Unknown,
+        );
+        let positive = [NatCmp::Le(Term::NatLit(1), Term::var("n", Sort::Nat))];
+        assert_eq!(
+            state.arith[0].condition.decide_under(&positive).expect("decide"),
+            Decision::True,
+        );
+    }
+
+    #[test]
+    fn arithmetic_without_correspondence_emits_nothing() {
+        // No natural reading — no obligation: dropping the correspondence
+        // is always sound, only maintaining it costs a proof.
+        let state = run(&[0x48, 0xff, 0xc1]);
+        assert!(state.arith.is_empty());
+    }
+
+    #[test]
     fn xor_zero_idiom_is_exact() {
         // xor eax, eax: rax becomes exactly zero in both readings.
         let state = run(&[0x31, 0xc0]);
