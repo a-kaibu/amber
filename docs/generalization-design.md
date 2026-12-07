@@ -44,11 +44,19 @@ invariants the redesign must preserve.
 ## Migration stages
 
 1. concrete-fix validation (done): sign extension, infra, WideByte, receipts
-2. declare entries: parse user Entry/Contract syntax; lower to existing
+2. declare entries (done): parse user Entry/Contract syntax; lower to existing
    enumerative verification where lengths are bounded (keeps current engine)
 3. symbolic lengths: loop-invariant verification for variable-length code
+   (not started - blocking prerequisite for stage 5)
 4. byte-sum and stateful-header packages added without touching src/*.rs
+   (done; filters 0/1/2-rows2 migrated as packages with mutation-refuting
+   acceptance harnesses; multi-entry composition demonstrated by
+   examples/compose-demo.amber; entry resolution is package-scoped through
+   an explicit verification context)
 5. PNG migrated onto the package mechanism; PNG meaning leaves the verifier
+   (not started - requires stage 3 plus spec-DSL support for vector
+   instruction forms, multi-row stateful streaming, and compositional
+   callees, all of which the built-in PNG implementations use today)
 
 ## Current hardcoded knowledge inventory (must all move out)
 
