@@ -1870,6 +1870,15 @@ fn native_run(
             cmov_above_equal = None;
             cmov_nonzero = None;
         }
+        // SysV custom entries are verified as plain leaf functions: the ABI
+        // label promises callee-saved registers survive the call, and since
+        // the vocabulary carries no save/restore sequence any write to one
+        // is necessarily a clobber — so the proof rejects it outright.
+        if matches!(role, Role::Custom(_)) && op.clobbers_callee_saved() {
+            return Err(unsupported(
+                "custom SysV entry clobbers a callee-saved register",
+            ));
+        }
         match *op {
             Mov(to, from) => {
                 regs[to as usize] = regs[from as usize].clone();

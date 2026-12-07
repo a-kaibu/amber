@@ -123,6 +123,53 @@ pub enum Op {
     Nop,
 }
 
+impl Op {
+    /// Register this instruction writes, if any.  Used by the SysV custom
+    /// entry ABI check: callee-saved registers must survive the entry
+    /// unchanged, and since the vocabulary has no save/restore sequence any
+    /// write to one is necessarily a clobber.
+    pub(crate) fn write_target(&self) -> Option<Reg> {
+        match *self {
+            Op::Mov(to, _)
+            | Op::Imm(to, _)
+            | Op::Inc32(to)
+            | Op::Inc64(to)
+            | Op::Dec32(to)
+            | Op::Dec64(to)
+            | Op::Add32(to, _)
+            | Op::Sub32(to, _)
+            | Op::Mov32(to, _)
+            | Op::Cmov32(_, to, _)
+            | Op::And32Imm(to, _)
+            | Op::Neg32(to)
+            | Op::Shr32(to, _)
+            | Op::Xor32(to, _)
+            | Op::Not32(to)
+            | Op::Pop(to)
+            | Op::VectorAdvance(to) => Some(to),
+            Op::LoadByte { to, .. } => Some(to),
+            // Implicit-width forms write fixed caller-saved registers.
+            Op::Add | Op::Sub | Op::AddByte | Op::Load | Op::LoadPreviousA => None,
+            Op::LoadInputR8 | Op::LoadOutputR8 => None,
+            // Non-writing operations: comparisons, stores, branches, calls.
+            Op::Test(_) | Op::Cmp32(..) | Op::Test32(_) | Op::Store | Op::StoreDisp(_) => None,
+            Op::Push(_) | Op::Jump(..) | Op::NearJump(..) | Op::VectorCompare => None,
+            Op::VectorJump { .. } | Op::VectorLoad { .. } | Op::VectorStore => None,
+            Op::VectorAdd { .. } | Op::Stream(_) | Op::Call(_) | Op::Ret | Op::Syscall | Op::Nop => {
+                None
+            }
+        }
+    }
+
+    /// Callee-saved registers in the SysV AMD64 ABI the machine models.
+    pub(crate) fn clobbers_callee_saved(&self) -> bool {
+        matches!(
+            self.write_target(),
+            Some(Reg::B | Reg::R12 | Reg::R13 | Reg::R14 | Reg::R15)
+        )
+    }
+}
+
 const SSE2: &[(&str, &[u8], Op)] = &[
     ("cmp rcx, 16", b"\x48\x83\xf9\x10", Op::VectorCompare),
     (
@@ -2528,6 +2575,25 @@ output[0] = trunc8(const32(0))
             assert_eq!(encode_custom_family(rejected, role), None, "{rejected}");
         }
         assert!(checked >= 60, "cross-checked {checked} custom encodings");
+    }
+
+    /// The SysV custom entry ABI promise: any write to a callee-saved
+    /// register classifies as a clobber, ordinary scratch writes do not.
+    #[test]
+    fn callee_saved_clobber_classification() {
+        assert!(Op::Inc64(Reg::R12).clobbers_callee_saved());
+        assert!(Op::Mov32(Reg::B, Reg::A).clobbers_callee_saved());
+        assert!(Op::LoadByte {
+            to: Reg::R15,
+            base: Reg::S,
+            displacement: 0,
+        }
+        .clobbers_callee_saved());
+        assert!(!Op::Inc64(Reg::R9).clobbers_callee_saved());
+        assert!(!Op::Mov(Reg::D, Reg::S).clobbers_callee_saved());
+        assert!(!Op::Xor32(Reg::A, Reg::A).clobbers_callee_saved());
+        assert!(!Op::StoreDisp(3).clobbers_callee_saved());
+        assert!(!Op::Ret.clobbers_callee_saved());
     }
 
     #[test]

@@ -233,13 +233,13 @@ def restored(base, width, content):
     return list(C.string_at(base, width)) + content[width:]
 
 
-# Verified custom entries are verified for their output effects only: the
-# proof ABI says nothing about callee-saved registers, and implementations
-# freely use rbx/r12-r15 as scratch.  The SysV C ABI requires those registers
-# preserved across a call, so invoking an entry directly through ctypes
-# corrupts the interpreter.  Every custom entry is instead invoked through a
-# generated thunk that saves and restores the callee-saved set, making the
-# call a well-behaved C function regardless of the entry's register use.
+# The proof ABI now verifies callee-saved preservation directly: any write
+# to rbx/r12-r15 in a custom entry fails verification, since the vocabulary
+# carries no save/restore sequence and the entries are plain SysV leaf
+# functions.  The generated thunk below is kept as defense in depth — it
+# saves and restores the callee-saved set around the call, so even a
+# regression in that verification cannot corrupt the interpreter — but the
+# guarantee no longer depends on it.
 thunks = {}
 
 
