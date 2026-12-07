@@ -1,0 +1,75 @@
+{
+  "schema": "amber-machine-corpus-v1",
+  "case_count": 14,
+  "seed": 41027,
+  "custom": {
+    "byte_sum": {
+      "cases": [
+        {
+          "len": 0,
+          "source": ""
+        },
+        {
+          "len": 1,
+          "source": "8b"
+        },
+        {
+          "len": 2,
+          "source": "7f17"
+        },
+        {
+          "len": 7,
+          "source": "b39a3acd3346eb"
+        },
+        {
+          "len": 16,
+          "source": "ff931d4064aa28150a4561f29f40e775"
+        },
+        {
+          "len": 33,
+          "source": "a590ba767dd1d2bf5d88b2ee8f155e695715349f5bc07c3137d043120728b02e32"
+        },
+        {
+          "len": 64,
+          "source": "367e98f210382e05c4b8d179a1851ed97ec6a8069c1c510c34b22a17638c6de65d45028236d56e2b5dd60b8474a84b921505c66f88bda7baca0086ae11e1a1e0"
+        }
+      ],
+      "random_cases": 0,
+      "random_len_max": 64
+    },
+    "byte_xor": {
+      "cases": [
+        {
+          "len": 0,
+          "source": ""
+        },
+        {
+          "len": 1,
+          "source": "8b"
+        },
+        {
+          "len": 2,
+          "source": "7f17"
+        },
+        {
+          "len": 7,
+          "source": "b39a3acd3346eb"
+        },
+        {
+          "len": 16,
+          "source": "ff931d4064aa28150a4561f29f40e775"
+        },
+        {
+          "len": 33,
+          "source": "a590ba767dd1d2bf5d88b2ee8f155e695715349f5bc07c3137d043120728b02e32"
+        },
+        {
+          "len": 64,
+          "source": "367e98f210382e05c4b8d179a1851ed97ec6a8069c1c510c34b22a17638c6de65d45028236d56e2b5dd60b8474a84b921505c66f88bda7baca0086ae11e1a1e0"
+        }
+      ],
+      "random_cases": 0,
+      "random_len_max": 64
+    }
+  }
+}

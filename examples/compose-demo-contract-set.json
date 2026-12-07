@@ -1,0 +1,98 @@
+{
+  "schema": "amber-machine-contract-set-v1",
+  "package": "amber-compose-demo",
+  "targets": {
+    "x86-64-linux": {
+      "machine": "amd64-custom-v1",
+      "abi": "sysv-amd64-linux-entry-v1",
+      "loader": "elf64-fixed-rx-v1"
+    },
+    "wasm32-core": {
+      "machine": "wasm-core-custom-v1",
+      "abi": "wasm32-custom-signatures-v1",
+      "loader": "wasm-module-custom-v1"
+    }
+  },
+  "stage": "amber-compose-demo",
+  "test_corpus": "b6db8ba70ffa17892722e016aa547ecbd359118b32c08add6017e2029671c78e",
+  "custom_entries": {
+    "byte_sum": {
+      "contract": "byte_sum.bytes.v1",
+      "spec": "length 0..=64\nabi output-input-len\ndef sum = fold(i, 0, len, const32(0), add32(acc, zext32(input(i))))\noutput[0] = trunc8(sum)\noutput[1] = trunc8(shr32(sum, 8))\noutput[2] = trunc8(shr32(sum, 16))\noutput[3] = trunc8(shr32(sum, 24))\noutput[4..64] = preserve\n",
+      "native_forms": [
+        "add eax, r8d",
+        "dec rdx",
+        "inc rsi",
+        "jnz again",
+        "jz store",
+        "mov byte [rdi+imm8], al",
+        "mov byte [rdi], al",
+        "movzx r8d, byte [rsi]",
+        "ret",
+        "shr eax, imm8",
+        "test rdx, rdx",
+        "xor eax, eax"
+      ],
+      "wasm_forms": [
+        "br_if 0",
+        "end",
+        "i32.add",
+        "i32.const 1",
+        "i32.const 16",
+        "i32.const 24",
+        "i32.const 8",
+        "i32.load8_u 0",
+        "i32.shr_u",
+        "i32.store8 0",
+        "i32.store8 1",
+        "i32.store8 2",
+        "i32.store8 3",
+        "i32.sub",
+        "if",
+        "local.get 0",
+        "local.get 1",
+        "local.get 2",
+        "local.get 3",
+        "local.set 1",
+        "local.set 3",
+        "local.tee 2",
+        "loop"
+      ]
+    },
+    "byte_xor": {
+      "contract": "byte_xor.bytes.v1",
+      "spec": "length 0..=64\nabi output-input-len\ndef x = fold(i, 0, len, const32(0), xor32(acc, zext32(input(i))))\noutput[0] = trunc8(x)\noutput[1..64] = preserve\n",
+      "native_forms": [
+        "dec rdx",
+        "inc rsi",
+        "jnz again",
+        "jz store",
+        "mov byte [rdi], al",
+        "movzx r8d, byte [rsi]",
+        "ret",
+        "test rdx, rdx",
+        "xor eax, eax",
+        "xor eax, r8d"
+      ],
+      "wasm_forms": [
+        "br_if 0",
+        "end",
+        "i32.add",
+        "i32.const 1",
+        "i32.load8_u 0",
+        "i32.store8 0",
+        "i32.sub",
+        "i32.xor",
+        "if",
+        "local.get 0",
+        "local.get 1",
+        "local.get 2",
+        "local.get 3",
+        "local.set 1",
+        "local.set 3",
+        "local.tee 2",
+        "loop"
+      ]
+    }
+  }
+}
