@@ -1,1 +1,3 @@
+# Certificate digests bind exact bytes — line endings must not depend on
+# the checkout platform.  Everything textual is LF, always.
 * text=auto eol=lf
