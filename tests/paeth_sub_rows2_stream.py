@@ -148,6 +148,8 @@ def main():
 
     layout = out / "paeth-sub-rows2.wasm.layout.json"
     model_outputs = []
+    native_outputs = []
+    elf_layout = out / (artifacts["x86-64-linux"].name + ".layout.json")
     for case in cases:
         source = list(case["data"]) + [0] * (64 - len(case["data"]))
         model_input = out / "model-input.json"
@@ -160,6 +162,20 @@ def main():
             str(LOCK), str(model_input), timeout=60,
         )["detail"]
         model_outputs.append(detail["output"])
+        # The native model executes the ELF artifact itself, not just the
+        # wasm artifact: both model executions must agree case by case, and
+        # only an execution that actually ran may produce a receipt below.
+        native_detail = cli(
+            args.tool, "model", str(artifacts["x86-64-linux"]), str(elf_layout),
+            str(LOCK), str(model_input), timeout=60,
+        )["detail"]
+        native_outputs.append(native_detail["output"])
+    for i, (wasm_model, native_model) in enumerate(zip(model_outputs, native_outputs)):
+        assert wasm_model == native_model, (
+            f"model disagreement at case {i}: "
+            f"wasm {wasm_model[:8]} native {native_model[:8]}"
+        )
+    print(f"native model: {len(native_outputs)}/{len(native_outputs)} cases match wasm model")
 
     runner_cases = []
     for i, case in enumerate(cases):
@@ -246,11 +262,13 @@ def main():
     mutant = out / "paeth-sub-rows2-stream-type74.wasm"
     mutant.write_bytes(data)
     mutant_run = subprocess.run(
-        [args.node, str(ROOT / "tests" / "wasm-runner.mjs"), str(mutant), str(inputs_file)],
+        [args.node, str(ROOT / "tests" / "wasm-runner.mjs"), str(mutant), str(out / "wasm-inputs.json")],
         capture_output=True, text=True, check=False,
     )
     assert mutant_run.returncode != 0, \
         "mutant memory effects match the model in the real engine?!"
+    assert "TypeError" not in mutant_run.stderr, \
+        f"mutant run failed on an input-format accident, not the memory comparison: {mutant_run.stderr[:200]}"
     proof = out / "proof-hdr121.json"
     report = cli(
         args.tool, "verify", str(mutant), str(out / "paeth-sub-rows2.wasm.layout.json"),

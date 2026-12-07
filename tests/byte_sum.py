@@ -100,6 +100,8 @@ def main():
     # the expected memory effects the shared engine runner checks exactly.
     layout = out / "byte-sum.wasm.layout.json"
     model_outputs = []
+    native_outputs = []
+    elf_layout = out / (artifacts["x86-64-linux"].name + ".layout.json")
     for case in cases:
         source = list(case["input"]) + [0] * (64 - len(case["input"]))
         model_input = out / "model-input.json"
@@ -112,6 +114,20 @@ def main():
             str(LOCK), str(model_input), timeout=60,
         )["detail"]
         model_outputs.append(detail["output"])
+        # The native model executes the ELF artifact itself, not just the
+        # wasm artifact: both model executions must agree case by case, and
+        # only an execution that actually ran may produce a receipt below.
+        native_detail = cli(
+            args.tool, "model", str(artifacts["x86-64-linux"]), str(elf_layout),
+            str(LOCK), str(model_input), timeout=60,
+        )["detail"]
+        native_outputs.append(native_detail["output"])
+    for i, (wasm_model, native_model) in enumerate(zip(model_outputs, native_outputs)):
+        assert wasm_model == native_model, (
+            f"model disagreement at case {i}: "
+            f"wasm {wasm_model[:8]} native {native_model[:8]}"
+        )
+    print(f"native model: {len(native_outputs)}/{len(native_outputs)} cases match wasm model")
 
     # Hardware execution in the Node engine through the shared runner: cases
     # carry the model-evaluated expected output, and the runner compares the
@@ -160,7 +176,7 @@ def main():
             "wasm32-core", "model", "amber-model", platform.platform(), len(cases), out)
     receipt(artifacts["wasm32-core"], wasm_layout, LOCK, corpus_file,
             "wasm32-core", "engine", "node-webassembly", node_info, len(cases), out)
-    # The native model receipt evidences the concrete execution chain; the
+    # The native model receipt now records the execution above; the
     # native engine receipt requires a Linux host and is written there.
     elf_layout = out / "byte-sum.elf.layout.json"
     receipt(artifacts["x86-64-linux"], elf_layout, LOCK, corpus_file,
@@ -214,10 +230,12 @@ def main():
     mutant = out / "byte-sum-shift9.wasm"
     mutant.write_bytes(data)
     mutant_run = subprocess.run(
-        [args.node, str(ROOT / "tests" / "wasm-runner.mjs"), str(mutant), str(inputs_file)],
+        [args.node, str(ROOT / "tests" / "wasm-runner.mjs"), str(mutant), str(out / "wasm-inputs.json")],
         capture_output=True, text=True, check=False,
     )
     assert mutant_run.returncode != 0,         "mutant memory effects match the model in the real engine?!"
+    assert "TypeError" not in mutant_run.stderr, \
+        f"mutant run failed on an input-format accident, not the memory comparison: {mutant_run.stderr[:200]}"
     proof = out / "proof-shift9.json"
     report = cli(
         args.tool, "verify", str(mutant), str(out / "byte-sum.wasm.layout.json"),

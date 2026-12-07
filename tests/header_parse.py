@@ -124,6 +124,8 @@ def main():
     # The executable model evaluates every step first.
     layout = out / "header-parse.wasm.layout.json"
     model_outputs = []
+    native_outputs = []
+    elf_layout = out / (artifacts["x86-64-linux"].name + ".layout.json")
     for case in steps:
         source = list(case["input"]) + [0] * (64 - len(case["input"]))
         prior = list(case["state"]) + [0x93] * 59
@@ -137,6 +139,20 @@ def main():
             str(LOCK), str(model_input), timeout=60,
         )["detail"]
         model_outputs.append(detail["output"])
+        # The native model executes the ELF artifact itself: both model
+        # executions must agree step by step, and only an execution that
+        # actually ran may produce a receipt below.
+        native_detail = cli(
+            args.tool, "model", str(artifacts["x86-64-linux"]), str(elf_layout),
+            str(LOCK), str(model_input), timeout=60,
+        )["detail"]
+        native_outputs.append(native_detail["output"])
+    for i, (wasm_model, native_model) in enumerate(zip(model_outputs, native_outputs)):
+        assert wasm_model == native_model, (
+            f"model disagreement at step {i}: "
+            f"wasm {wasm_model[:8]} native {native_model[:8]}"
+        )
+    print(f"native model: {len(native_outputs)}/{len(native_outputs)} steps match wasm model")
 
     # Hardware execution in the Node engine through the shared runner.
     runner_cases = []
@@ -229,11 +245,13 @@ def main():
     mutant = out / "header-parse-done7.wasm"
     mutant.write_bytes(data)
     mutant_run = subprocess.run(
-        [args.node, str(ROOT / "tests" / "wasm-runner.mjs"), str(mutant), str(inputs_file)],
+        [args.node, str(ROOT / "tests" / "wasm-runner.mjs"), str(mutant), str(out / "wasm-inputs.json")],
         capture_output=True, text=True, check=False,
     )
     assert mutant_run.returncode != 0, \
         "mutant memory effects match the model in the real engine?!"
+    assert "TypeError" not in mutant_run.stderr, \
+        f"mutant run failed on an input-format accident, not the memory comparison: {mutant_run.stderr[:200]}"
     proof = out / "proof-done7.json"
     report = cli(
         args.tool, "verify", str(mutant), str(out / "header-parse.wasm.layout.json"),
