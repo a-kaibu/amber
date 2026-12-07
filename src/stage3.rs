@@ -64,6 +64,33 @@ pub fn audit(entry: &EntryAudit) -> AuditReport {
             return fail(Verdict::Unsupported, format!("{unsupported}"));
         }
     };
+    // ABI preservation: the checkable entries are leaf functions and the
+    // vocabulary carries no save/restore sequence, so any write to a
+    // callee-saved register is unrecoverable by construction — the caller's
+    // value would be destroyed.  That shape is outside the checkable ABI
+    // envelope, not merely unproved.
+    for placed_insn in &placed {
+        let written = match &placed_insn.insn {
+            crate::x86::Insn::Xor32 { dst, .. } => Some(*dst),
+            crate::x86::Insn::MovzxLoad8 { dst32, .. } => Some(*dst32),
+            crate::x86::Insn::Add32 { dst, .. } => Some(*dst),
+            crate::x86::Insn::Inc64 { reg } | crate::x86::Insn::Dec64 { reg } => Some(*reg),
+            crate::x86::Insn::Shr32 { reg, .. } => Some(*reg),
+            crate::x86::Insn::Mov64Imm32 { reg, .. } => Some(*reg),
+            _ => None,
+        };
+        if let Some(reg) = written {
+            if matches!(reg, 3 | 4 | 5 | 12..=15) {
+                return fail(
+                    Verdict::Unsupported,
+                    format!(
+                        "writes callee-saved register {} with no save/restore in the vocabulary",
+                        crate::x86::Insn::reg64(reg)
+                    ),
+                );
+            }
+        }
+    }
     let cfg = match build_cfg(&placed, entry.bytes.len()) {
         Ok(cfg) => cfg,
         Err(reason) => return fail(Verdict::Unsupported, reason),
@@ -713,6 +740,32 @@ mod tests {
             "the real copy artifact must audit clean: {}",
             report.detail
         );
+    }
+
+    #[test]
+    fn pipeline_rejects_clobbered_callee_saved() {
+        // xor ebx, ebx in place of xor eax, eax: same length, valid
+        // encoding — but it destroys the caller's rbx with no way to
+        // restore it, so the artifact is outside the checkable ABI.
+        let mut bytes = byte_sum_fragment();
+        bytes[1] = 0xdb;
+        let (evidence, bindings, regions, postcondition, dst) = byte_sum_evidence();
+        let report = audit(&EntryAudit {
+            bytes,
+            evidence,
+            bindings,
+            regions,
+            postcondition: Some(postcondition),
+            output_base: dst,
+        });
+        assert_eq!(
+            report.verdict,
+            Verdict::Unsupported,
+            "clobbering callee-saved registers must be unsupported, got {:?}: {}",
+            report.verdict,
+            report.detail
+        );
+        assert!(report.detail.contains("callee-saved"), "{}", report.detail);
     }
 
     #[test]

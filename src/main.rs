@@ -2433,6 +2433,17 @@ fn run(args: &[String]) -> Answer<Report> {
                     bytes: source,
                 },
             ];
+            // Disjointness is the caller precondition of the contract; an
+            // overlapping layout is a precondition violation, not a run.
+            {
+                let spans_overlap = |a: &amber_machine_poc::concrete::ConcreteRegion,
+                                     b: &amber_machine_poc::concrete::ConcreteRegion| {
+                    a.base < b.base + b.bytes.len() as u64 && b.base < a.base + a.bytes.len() as u64
+                };
+                if spans_overlap(&regions[0], &regions[1]) {
+                    return Err("exec-body regions overlap — the disjointness precondition is violated".into());
+                }
+            }
             let mut machine = amber_machine_poc::concrete::Concrete::entry(dst, src, len, regions);
             let body_bytes = read(&path(body))?;
             let outcome = machine.run(&body_bytes, 100_000_000);
