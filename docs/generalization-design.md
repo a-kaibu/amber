@@ -312,10 +312,35 @@ Call composition is split into independently checkable increments:
   a read would expose the unmodelled rsp decrease across a call), and
   any write to the return-address memory is outside the callee
   footprint, hence unprovable.
-- B5.3: certificate chains — the wrapper certificate references the
-  callee certificate identity so the binding chain is compositional.
-- B5.4: copy2 acceptance (two adjacent chunk copies through real calls),
-  including callee-swap and clobbered-saved-register negatives.
+- B5.3 done: certificate chains (format v3).  The composition bundle
+  carries the caller's span in the whole text plus one nested
+  certificate per callee; the audit recursively verifies each callee
+  against the exact bytes it occupies in the same text, then DERIVES
+  the compositional effect from the callee's verified contract —
+  read/write register extents from its regions, the copy effect from
+  its output prefixes, every term required to be a bare ABI parameter.
+  Effects are established, never claimed; a verified callee is
+  substitutable only up to its own contract.  Negative coverage:
+  mutated callee byte invalidates even with honest caller rebinding,
+  a callee verified against a weaker contract cannot verify the
+  caller, self-similar nesting bottoms out at the depth cap.
+- B5.4 done: copy2 acceptance — the real linked copy2-chunked artifact
+  (straight-line caller, two fixed 32-byte chunks through true call
+  relocations) verifies compositionally end-to-end through audit-cert,
+  with the corrupted-callee negative and the three-way execution
+  comparison (concrete instruction model / oracle / Linux real machine
+  at both guard placements) in tests/copy2_acceptance.py, wired into
+  the byte-sum-linux CI job.  Toolchain gaps closed for it: mov
+  r64,imm32 (REX.W c7 /0) and add r64,r64 in the source language,
+  custom entries as package-scoped call targets, and Op::Add64 in the
+  machine dataflow engine.
+
+Soundness fixes the compositional path forced, both fail-closed:
+- compositional audits discharge arithmetic no-wrap obligations with
+  the same ambient region facts as inductive ones
+- the Fourier-Motzkin refutation system carries the non-negativity of
+  every natural-sorted atom — without it the integer system is strictly
+  weaker than the natural one
 
 
 ## Current hardcoded knowledge inventory (must all move out)
