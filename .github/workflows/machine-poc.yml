@@ -89,6 +89,9 @@ jobs:
       - name: Inductive acceptance for byte-sum at boundary lengths
         run: |
           python3 tests/byte_sum_inductive.py             --tool target/release/amber-machine             --prover target/release/amber-prover             --node "$(command -v node)" --out target/byte-sum-inductive-linux
+      - name: Inductive acceptance for copy-disjoint at boundary lengths
+        run: |
+          python3 tests/copy_disjoint_inductive.py             --tool target/release/amber-machine             --prover target/release/amber-prover             --node "$(command -v node)" --out target/copy-disjoint-inductive-linux
       - uses: actions/upload-artifact@v4
         if: always()
         with:
