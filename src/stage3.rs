@@ -274,6 +274,7 @@ pub fn audit(entry: &EntryAudit) -> AuditReport {
         regions: entry.regions.clone(),
     };
     let mut all_accesses = Vec::new();
+    let mut all_arith = Vec::new();
 
     let fresh_entry_state = |entry: &EntryAudit| {
         let mut state = State::entry("mem0");
@@ -310,6 +311,7 @@ pub fn audit(entry: &EntryAudit) -> AuditReport {
             Err(reason) => return fail(Verdict::Unsupported, reason),
         }
         all_accesses.extend(state.accesses.clone());
+        all_arith.extend(state.arith.clone());
     }
 
     // --- Preservation: every head-to-head iteration re-establishes the
@@ -336,6 +338,7 @@ pub fn audit(entry: &EntryAudit) -> AuditReport {
             Err(reason) => return fail(Verdict::Unsupported, reason),
         }
         all_accesses.extend(body.accesses.clone());
+        all_arith.extend(body.arith.clone());
     }
 
     // --- Termination: the measure strictly decreases; the lower bound
@@ -366,6 +369,7 @@ pub fn audit(entry: &EntryAudit) -> AuditReport {
             }
         };
         all_accesses.extend(tail.accesses.clone());
+        all_arith.extend(tail.arith.clone());
         exit_states.push((tail, arrival));
     }
     for (_, bypass) in &bypass_paths {
@@ -377,6 +381,7 @@ pub fn audit(entry: &EntryAudit) -> AuditReport {
             }
         };
         all_accesses.extend(state.accesses.clone());
+        all_arith.extend(state.arith.clone());
         exit_states.push((state, arrival));
     }
 
@@ -409,6 +414,46 @@ pub fn audit(entry: &EntryAudit) -> AuditReport {
                 return fail(
                     Verdict::Unproved,
                     format!("memory access at {} is undecided", access.address),
+                )
+            }
+            Err(reason) => return fail(Verdict::Unsupported, reason),
+        }
+    }
+
+    // --- Arithmetic no-wrap obligations: every natural correspondence
+    // carried through machine arithmetic is conditional on these.  The
+    // ambient fact that memory objects never reach the top of the address
+    // space is a domain condition of the contract itself — real
+    // allocations satisfy it, and inputs outside the domain are simply
+    // outside what the contract verifies.
+    let mut ambient: Vec<crate::logic::NatCmp> = Vec::new();
+    for region in &entry.regions {
+        ambient.push(crate::logic::NatCmp::Le(
+            crate::logic::Term::NatAdd(
+                Box::new(region.base.clone()),
+                Box::new(region.length.clone()),
+            ),
+            crate::logic::Term::NatLit(u64::MAX),
+        ));
+    }
+    for obligation in &all_arith {
+        let mut hypotheses = ambient.clone();
+        hypotheses.extend(obligation.hypotheses.iter().cloned());
+        match obligation.condition.decide_under(&hypotheses) {
+            Ok(crate::logic::Decision::True) => {}
+            Ok(crate::logic::Decision::False) => {
+                return fail(
+                    Verdict::Refuted,
+                    format!("arithmetic no-wrap condition at {} is provably false", obligation.at),
+                )
+            }
+            Ok(crate::logic::Decision::Unknown) => {
+                return fail(
+                    Verdict::Unproved,
+                    format!(
+                        "arithmetic no-wrap condition at {} is undecided — natural correspondence cannot be maintained",
+                        obligation.at
+                    ),
                 )
             }
             Err(reason) => return fail(Verdict::Unsupported, reason),

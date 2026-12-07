@@ -49,6 +49,23 @@ pub struct AccessObligation {
     pub at: usize,
 }
 
+/// A no-wrap proof obligation emitted when a natural correspondence is
+/// maintained through 64-bit arithmetic.  The correspondence `BvToNat
+/// equals m` is exact only while `m` stays inside the machine word: the
+/// arithmetic itself is mod 2^64, so carrying the natural reading across
+/// an increment is sound only if the mathematical result still fits.
+/// The checker discharges these under the hypotheses in scope at the
+/// arithmetic point, plus the ambient fact that no memory object reaches
+/// the top of the address space.
+#[derive(Debug, Clone)]
+pub struct ArithObligation {
+    /// The fitting condition, e.g. `m + 1 <= u64::MAX` for an increment.
+    pub condition: crate::logic::NatCmp,
+    /// Hypotheses in scope at the arithmetic point.
+    pub hypotheses: Vec<NatCmp>,
+    pub at: usize,
+}
+
 /// A copy-prefix summary: bytes `[dst, dst+len)` of the current memory
 /// equal bytes `[src, src+len)` of the initial memory.  This is the exact
 /// summarization a copy loop invariant induces — memory contents over a
@@ -121,6 +138,8 @@ pub struct State {
     pub prefixes: Vec<PrefixCopy>,
     /// Memory access obligations in execution order.
     pub accesses: Vec<AccessObligation>,
+    /// Arithmetic no-wrap obligations in execution order.
+    pub arith: Vec<ArithObligation>,
     /// Opaque write extents `(base, len)` from call summaries: memory the
     /// callee may have written.  Reads overlapping a shadow are only
     /// resolvable through copy-prefix facts — falling through to the
@@ -299,6 +318,7 @@ impl State {
             writes: Vec::new(),
             prefixes: Vec::new(),
             accesses: Vec::new(),
+            arith: Vec::new(),
             shadows: Vec::new(),
             calls: std::collections::BTreeMap::new(),
             memory,
@@ -399,19 +419,35 @@ impl State {
                 });
                 self.write64(*reg, value.clone());
                 // Natural interpretation: exact when the prior value had
-                // one.  The no-wrap side condition is a proof obligation
-                // the caller discharges — recorded implicitly by keeping
-                // the arithmetic exact: for dec, nat-1 requires nat >= 1,
-                // which loop invariants establish; the Nat subtraction is
-                // mathematical and obligations relying on it must discharge
-                // non-negativity, exactly as documented in logic.rs.
-                self.nats[*reg as usize] = self.nats[*reg as usize].clone().map(|nat| {
-                    if increment {
+                // one AND the no-wrap obligation recorded alongside is
+                // discharged — the correspondence is conditional on that
+                // proof, never free.
+                if let Some(nat) = self.nats[*reg as usize].clone() {
+                    // Maintaining the exact natural reading is sound only
+                    // when the mathematical result still fits the machine
+                    // word — record that as a proof obligation instead of
+                    // assuming it.  Increment: m+1 must not overflow;
+                    // decrement: m must be nonzero so m-1 stays a natural
+                    // the register can hold.
+                    let condition = if increment {
+                        NatCmp::Le(
+                            Term::NatAdd(Box::new(nat.clone()), Box::new(Term::NatLit(1))),
+                            Term::NatLit(u64::MAX),
+                        )
+                    } else {
+                        NatCmp::Le(Term::NatLit(1), nat.clone())
+                    };
+                    self.arith.push(ArithObligation {
+                        condition,
+                        hypotheses: hypotheses.to_vec(),
+                        at,
+                    });
+                    self.nats[*reg as usize] = Some(if increment {
                         Term::NatAdd(Box::new(nat), Box::new(Term::NatLit(1)))
                     } else {
                         Term::NatSub(Box::new(nat), Box::new(Term::NatLit(1)))
-                    }
-                });
+                    });
+                }
                 self.zf = Some(ZfSource {
                     bv: value,
                     nat: self.nats[*reg as usize].clone(),
@@ -485,11 +521,21 @@ impl State {
                     Box::new(self.regs[*src as usize].clone()),
                 ));
                 self.write64(*dst, value.clone());
-                // Exact natural correspondence when both operands have one;
-                // the no-wrap side condition is discharged through the memory
-                // obligations, exactly as with inc/dec.
+                // Exact natural correspondence when both operands have
+                // one — conditional on the recorded no-wrap obligation,
+                // exactly as with inc/dec.
                 self.nats[*dst as usize] = match (prior, addend) {
-                    (Some(a), Some(b)) => Some(Term::NatAdd(Box::new(a), Box::new(b))),
+                    (Some(a), Some(b)) => {
+                        self.arith.push(ArithObligation {
+                            condition: NatCmp::Le(
+                                Term::NatAdd(Box::new(a.clone()), Box::new(b.clone())),
+                                Term::NatLit(u64::MAX),
+                            ),
+                            hypotheses: hypotheses.to_vec(),
+                            at,
+                        });
+                        Some(Term::NatAdd(Box::new(a), Box::new(b)))
+                    }
                     _ => None,
                 };
                 self.zf = Some(ZfSource { bv: value, nat: self.nats[*dst as usize].clone() });
