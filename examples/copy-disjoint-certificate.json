@@ -1,5 +1,5 @@
 {
-  "format_version": 2,
+  "format_version": 3,
   "artifact_sha256": "a86eca2b547f1657fc04bbb22eb7aa20ad15fcf51ebb643b5d6a3ff6185ebebd",
   "contract_sha256": "4faa3f7fdbf0a5c6db6c1e6d9dca52d2fff9c134df151d6f1a215f8f1eb2292c",
   "model_sha256": "2649136748f59c9fdea5e4e256750db02af0fbe422136488ea6d36e5206da8d6",
@@ -159,5 +159,6 @@
         }
       ]
     }
-  }
+  },
+  "composition": null
 }
