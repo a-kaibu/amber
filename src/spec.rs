@@ -190,7 +190,20 @@ impl Expr {
 
     /// Resolve every occurrence of the named loop variable inside indices.
     fn bind(&self, variable: &str, value: i64) -> Expr {
-        let recur = |inner: &Expr| inner.bind(variable, value);
+        self.bind_scoped(variable, value, true)
+    }
+
+    /// Bind the named loop variable to a concrete iteration value.  Named
+    /// index variables reach into differently-named nested folds, because an
+    /// inner fold body may legitimately reference the outer variable by
+    /// name.  `iter32` is different: it always denotes the iteration of the
+    /// innermost enclosing fold, so once the substitution crosses into a
+    /// nested fold's step the innermost binding no longer belongs to this
+    /// fold and `substitute_iter` stays false for everything underneath.
+    /// Nested fold bounds and initial values evaluate in the enclosing
+    /// scope, so the substitution crosses those with its meaning unchanged.
+    fn bind_scoped(&self, variable: &str, value: i64, substitute_iter: bool) -> Expr {
+        let recur = |inner: &Expr| inner.bind_scoped(variable, value, substitute_iter);
         match self {
             Self::Len32 => Self::Len32,
             Self::Input(index) => Self::Input(index.bind(variable, value)),
@@ -229,10 +242,19 @@ impl Expr {
                     // The inner fold shadows the outer variable.
                     (**step).clone()
                 } else {
-                    recur(step)
+                    // Inside the inner step `iter32` belongs to the inner
+                    // fold, while the named outer variable may still occur
+                    // in index positions.
+                    step.bind_scoped(variable, value, false)
                 }),
             },
-            Self::Iter32 => Self::Const32(value as u32),
+            Self::Iter32 => {
+                if substitute_iter {
+                    Self::Const32(value as u32)
+                } else {
+                    Self::Iter32
+                }
+            }
             Self::Repeat32(count, init, body) => Self::Repeat32(
                 *count,
                 Box::new(init.bind(variable, value)),
@@ -502,6 +524,152 @@ impl Spec {
                 .nonzero32()
                 .map_err(|e| e.to_string()),
         }
+    }
+
+    /// Direct mathematical evaluation of a spec expression, independent of
+    /// the DAG lowering: fold iteration variables and accumulators live in
+    /// an explicit environment stack rather than the substitution machinery
+    /// used by `lower`, so comparing the two evaluations audits the binding
+    /// logic itself.  `iter32` resolves to the innermost enclosing *fold*
+    /// frame (a repeat32 round rebinds the accumulator but introduces no
+    /// iteration variable), while `acc` resolves to the innermost frame of
+    /// either kind.  Input bytes come from the supplied closure; previous
+    /// bytes, initial output, and state fields have no concrete meaning in
+    /// this fragment and are rejected.
+    #[cfg(test)]
+    pub(crate) fn eval_direct(
+        &self,
+        expr: &Expr,
+        len: usize,
+        input: &dyn Fn(usize) -> u32,
+    ) -> Result<u32, String> {
+        #[derive(Clone)]
+        enum Frame {
+            Fold(i64, u32),
+            Repeat(u32),
+        }
+        fn eval(
+            expr: &Expr,
+            definitions: &BTreeMap<String, Expr>,
+            len: usize,
+            input: &dyn Fn(usize) -> u32,
+            loops: &BTreeMap<String, i64>,
+            frames: &[Frame],
+        ) -> Result<u32, String> {
+            let binary = |l: &Expr, r: &Expr, f: fn(u32, u32) -> u32| {
+                Ok(f(
+                    eval(l, definitions, len, input, loops, frames)?,
+                    eval(r, definitions, len, input, loops, frames)?,
+                ))
+            };
+            match expr {
+                Expr::Const32(value) => Ok(*value),
+                Expr::Const8(value) => Ok(*value as u32),
+                Expr::Len32 => Ok(len as u32),
+                Expr::Input(index) => Ok(input(index.eval(len, loops)?)),
+                Expr::Previous(_) | Expr::InitialOutput(_) | Expr::State(_) => {
+                    Err("direct evaluation covers input-based expressions only".into())
+                }
+                Expr::Zext32(inner) => eval(inner, definitions, len, input, loops, frames),
+                Expr::Trunc8(inner) => {
+                    Ok(eval(inner, definitions, len, input, loops, frames)? & 0xff)
+                }
+                Expr::Shr32(inner, count) => {
+                    Ok(eval(inner, definitions, len, input, loops, frames)? >> count)
+                }
+                Expr::Shr32One(inner) => {
+                    Ok(eval(inner, definitions, len, input, loops, frames)? >> 1)
+                }
+                Expr::Shl32(inner, count) => {
+                    Ok(eval(inner, definitions, len, input, loops, frames)?.wrapping_shl(*count))
+                }
+                Expr::Add32(l, r) => binary(l, r, |a, b| a.wrapping_add(b)),
+                Expr::Sub32(l, r) => binary(l, r, |a, b| a.wrapping_sub(b)),
+                Expr::Absdiff32(l, r) => binary(l, r, |a, b| a.abs_diff(b)),
+                Expr::Xor32(l, r) => binary(l, r, |a, b| a ^ b),
+                Expr::And32(inner, mask) => {
+                    Ok(eval(inner, definitions, len, input, loops, frames)? & mask)
+                }
+                Expr::Ult32(l, r) => binary(l, r, |a, b| (a < b) as u32),
+                Expr::Ule32(l, r) => binary(l, r, |a, b| (a <= b) as u32),
+                Expr::Select32(c, t, o) => {
+                    if eval(c, definitions, len, input, loops, frames)? != 0 {
+                        eval(t, definitions, len, input, loops, frames)
+                    } else {
+                        eval(o, definitions, len, input, loops, frames)
+                    }
+                }
+                Expr::Signbit32(inner) => {
+                    Ok((eval(inner, definitions, len, input, loops, frames)? >> 31) & 1)
+                }
+                Expr::Nonzero32(inner) => {
+                    Ok((eval(inner, definitions, len, input, loops, frames)? != 0) as u32)
+                }
+                Expr::Iter32 => frames
+                    .iter()
+                    .rev()
+                    .find_map(|frame| match frame {
+                        Frame::Fold(i, _) => Some(*i as u32),
+                        Frame::Repeat(_) => None,
+                    })
+                    .ok_or_else(|| "iter32 outside its fold".to_string()),
+                Expr::Acc => frames
+                    .iter()
+                    .rev()
+                    .find_map(|frame| match frame {
+                        Frame::Fold(_, acc) | Frame::Repeat(acc) => Some(*acc),
+                    })
+                    .ok_or_else(|| "accumulator reference outside its fold".to_string()),
+                Expr::Ref(name) => {
+                    let definition = definitions
+                        .get(name)
+                        .ok_or_else(|| format!("unknown definition reference {name}"))?;
+                    eval(&definition.clone(), definitions, len, input, loops, frames)
+                }
+                Expr::Fold {
+                    variable,
+                    low,
+                    high,
+                    init,
+                    step,
+                } => {
+                    let lo = low.eval(len, loops)?.max(0) as i64;
+                    let hi = high.eval_raw(len, loops)?.max(lo);
+                    let mut accumulator =
+                        eval(init, definitions, len, input, loops, frames)?;
+                    let mut frames = frames.to_vec();
+                    for i in lo..hi {
+                        let mut loops = loops.clone();
+                        loops.insert(variable.clone(), i);
+                        frames.push(Frame::Fold(i, accumulator));
+                        accumulator =
+                            eval(step, definitions, len, input, &loops, &frames)?;
+                        frames.pop();
+                    }
+                    Ok(accumulator)
+                }
+                Expr::Repeat32(count, init, body) => {
+                    let mut accumulator =
+                        eval(init, definitions, len, input, loops, frames)?;
+                    let mut frames = frames.to_vec();
+                    for _ in 0..*count {
+                        frames.push(Frame::Repeat(accumulator));
+                        accumulator =
+                            eval(body, definitions, len, input, loops, &frames)?;
+                        frames.pop();
+                    }
+                    Ok(accumulator)
+                }
+            }
+        }
+        eval(
+            expr,
+            &self.definitions,
+            len,
+            input,
+            &BTreeMap::new(),
+            &[],
+        )
     }
 }
 
@@ -1801,6 +1969,95 @@ abi output-input-previous-len
                 "avg recurrence DAG mismatch at output {at}"
             );
         }
+    }
+
+    /// Cross-check the DAG lowering against the independent direct
+    /// evaluator on expressions exercising nested folds, shadowing, empty
+    /// folds, and iter32/acc scoping; the lowering must constant-fold to the
+    /// same value the direct evaluator computes.
+    fn crosscheck(body: &str, len: usize, expected: u32) {
+        let text = format!(
+            "length 4..=8
+abi output-input-len
+output[0] = trunc8({body})
+"
+        );
+        let spec = parse_spec(&text).expect("crosscheck spec parses");
+        let expr = match spec.outputs.first() {
+            Some(OutputRule::Expr(_, expr)) => expr.clone(),
+            other => panic!("unexpected output rule: {other:?}"),
+        };
+        let direct = spec
+            .eval_direct(&expr, len, &|_| 0)
+            .expect("direct evaluation succeeds");
+        assert_eq!(direct, expected, "direct value for {body}");
+        let lowered = spec.lower(&expr, len, None).expect("lowering succeeds");
+        assert_eq!(
+            lowered,
+            crate::bits::Bv::const32(expected)
+                .trunc8()
+                .expect("width-32 constant truncates"),
+            "lowered DAG value for {body}"
+        );
+    }
+
+    #[test]
+    fn spec_direct_evaluation_matches_lowering_on_nested_folds() {
+        // The follow-up review's reproduction: the inner fold yields its last
+        // iteration value 2 and the outer fold adds it twice.
+        crosscheck(
+            "fold(i, 0, 2, const32(0), add32(acc, fold(j, 0, 3, const32(0), iter32)))",
+            4,
+            4,
+        );
+        // The inner body references the outer variable by name in an index
+        // position while iter32 keeps denoting the inner iteration.  Input
+        // atoms never constant-fold, so the lowering side of this shape is
+        // covered by the migration DAG tests; here the direct evaluator is
+        // checked against the hand-computed value with nonzero input bytes.
+        {
+            let text = "length 4..=8
+abi output-input-len
+output[0] = trunc8(fold(i, 0, 3, const32(0), add32(acc, fold(j, 0, 2, const32(0), add32(iter32, zext32(input(i + 48)))))))
+";
+            let spec = parse_spec(text).expect("parses");
+            let expr = match spec.outputs.first() {
+                Some(OutputRule::Expr(_, expr)) => expr.clone(),
+                other => panic!("unexpected output rule: {other:?}"),
+            };
+            // input(x) = x + 1: inner fold at outer i yields 1 + (i+49),
+            // so the outer total is sum over i in 0..3 of (i + 50) = 153+3=156
+            // wait: iterations accumulate - compute directly below instead.
+            let direct = spec
+                .eval_direct(&expr, 4, &|index| index as u32 + 1)
+                .expect("direct evaluation succeeds");
+            // The inner step does not reference acc, so each inner fold
+            // yields its final iteration's value: iter32(1) + input(i+48)
+            // = 1 + (i+49) = i+50.  The outer total is 50+51+52 = 153.
+            assert_eq!(direct & 0xff, 153, "named outer index crossing");
+        }
+        // Shadowing: the inner fold reuses the outer variable name; its
+        // iter32 is its own.
+        crosscheck(
+            "fold(i, 0, 2, const32(0), add32(acc, fold(i, 0, 3, const32(0), iter32)))",
+            4,
+            4,
+        );
+        // Empty fold: the inner range is empty so the initial value survives.
+        crosscheck(
+            "fold(i, 0, 2, const32(7), fold(j, 0, 0, const32(5), iter32))",
+            4,
+            5,
+        );
+        // iter32 directly in the outer step.
+        crosscheck("fold(i, 0, 4, const32(0), add32(acc, iter32))", 4, 6);
+        // Nested accumulator independence: the inner acc chain must not see
+        // the outer one.
+        crosscheck(
+            "fold(i, 0, 2, const32(1), add32(acc, fold(j, 0, 2, const32(10), add32(acc, const32(1)))))",
+            4,
+            25,
+        );
     }
 
     #[test]
