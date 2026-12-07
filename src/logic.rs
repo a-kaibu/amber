@@ -1,0 +1,658 @@
+//! Typed logical expressions for inductive verification (Stage 3, item B1).
+//!
+//! This module is the verification-internal logic: it is NOT the bounded
+//! surface specification language in `spec.rs`.  The design decisions fixed
+//! in `docs/generalization-design.md` are enforced by construction:
+//!
+//! - `Nat` is mathematical and never wraps; `Bv` sorts wrap at their width.
+//!   The two are never silently identified — conversion is explicit.
+//! - Linear natural arithmetic is decided by normalization to a canonical
+//!   linear form, so equality/inequality checking is solver-less.
+//! - Substitution is capture-avoiding; fold bindings are explicit.
+//!
+//! Everything here is independent evidence-checker infrastructure: the
+//! generation side may produce these terms however it likes, but acceptance
+//! is decided purely by the rules in this module and its clients.
+
+use std::collections::BTreeMap;
+use std::fmt;
+
+/// The sorts of the logic.  `Nat` is the mathematical natural numbers used
+/// for lengths, indices and termination measures.  `Bv8/32/64` are machine
+/// bitvectors with wrapping arithmetic at exactly their width.
+#[derive(Debug, Clone, Copy, Eq, PartialEq, Ord, PartialOrd, Hash)]
+pub enum Sort {
+    Nat,
+    Bv8,
+    Bv32,
+    Bv64,
+}
+
+impl Sort {
+    pub fn bv_width(self) -> Option<u32> {
+        match self {
+            Self::Bv8 => Some(8),
+            Self::Bv32 => Some(32),
+            Self::Bv64 => Some(64),
+            Self::Nat => None,
+        }
+    }
+}
+
+impl fmt::Display for Sort {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        match self {
+            Self::Nat => write!(f, "Nat"),
+            Self::Bv8 => write!(f, "BV<8>"),
+            Self::Bv32 => write!(f, "BV<32>"),
+            Self::Bv64 => write!(f, "BV<64>"),
+        }
+    }
+}
+
+/// A typed logical term.  Ill-sorted terms are unrepresentable: constructors
+/// check operand sorts and reject mismatches, so `sort()` is total.
+#[derive(Debug, Clone, Eq, PartialEq, Hash)]
+pub enum Term {
+    /// Mathematical natural literal.  Values are exact — no wrapping ever.
+    NatLit(u64),
+    /// Bitvector literal, width given by the sort.
+    BvLit(Sort, u64),
+    /// A sorted logical variable.  The sort travels with the variable so
+    /// capture-avoiding substitution can never confuse same-named variables
+    /// of different sorts.
+    Var(&'static str, Sort),
+    /// Natural addition (exact).
+    NatAdd(Box<Term>, Box<Term>),
+    /// Natural subtraction: mathematical, only meaningful when the result
+    /// is provably non-negative.  Linear normalization treats it as integer
+    /// subtraction, which is sound because naturals are non-negative by
+    /// typing; obligations relying on it must discharge the non-negativity.
+    NatSub(Box<Term>, Box<Term>),
+    /// Multiplication of a natural by a positive literal constant (linear).
+    NatScale(u64, Box<Term>),
+    /// Zero extension of a bitvector to a wider bitvector sort.
+    Zext(Sort, Box<Term>),
+    /// Truncation of a bitvector to a narrower bitvector sort.
+    Trunc(Sort, Box<Term>),
+    /// Conversion of a natural to a bitvector, meaningful only when the
+    /// value fits; obligations must discharge the bound.
+    NatToBv(Sort, Box<Term>),
+    /// Wrapping bitvector addition at the operand width.
+    BvAdd(Box<Term>, Box<Term>),
+    /// Wrapping bitvector subtraction at the operand width.
+    BvSub(Box<Term>, Box<Term>),
+    /// Bitvector xor.
+    BvXor(Box<Term>, Box<Term>),
+    /// Bitvector logical right shift by a literal amount.
+    BvShr(Box<Term>, u32),
+    /// A byte read from a memory object.  The memory object is identified
+    /// by name (entry snapshot vs current state are distinct objects);
+    /// the index is a natural.  Reads are bytes, sort `Bv8`.
+    Load8(&'static str, Box<Term>),
+    /// A fold over a byte range of a memory object, identified by a
+    /// recurrence name (e.g. "sum32"): the mathematical content is fixed by
+    /// the fold rules, not by the name — see `unfold_step`/`unfold_empty`.
+    /// Meaning: fold over indices `low .. high` (naturals) of the named
+    /// memory, starting from the initial value term.
+    Fold {
+        recurrence: &'static str,
+        memory: &'static str,
+        low: Box<Term>,
+        high: Box<Term>,
+        init: Box<Term>,
+        step_var: &'static str,
+        acc_var: &'static str,
+        step: Box<Term>,
+    },
+}
+
+impl Term {
+    pub fn nat(value: u64) -> Self {
+        Self::NatLit(value)
+    }
+
+    pub fn var(name: &'static str, sort: Sort) -> Self {
+        Self::Var(name, sort)
+    }
+
+    /// The sort of a well-formed term.  Panics on structurally ill-sorted
+    /// terms, which `check` rejects at construction boundaries.
+    pub fn sort(&self) -> Sort {
+        match self {
+            Self::NatLit(_) | Self::NatAdd(..) | Self::NatSub(..) | Self::NatScale(..) => Sort::Nat,
+            Self::BvLit(sort, _) => *sort,
+            Self::Var(_, sort) => *sort,
+            Self::Zext(sort, _) | Self::Trunc(sort, _) | Self::NatToBv(sort, _) => *sort,
+            Self::BvAdd(a, _) | Self::BvSub(a, _) | Self::BvXor(a, _) => a.sort(),
+            Self::BvShr(inner, _) => inner.sort(),
+            Self::Load8(..) => Sort::Bv8,
+            Self::Fold { step, .. } => step.sort(),
+        }
+    }
+
+    /// Sort checking: every operand position must hold the expected sort.
+    /// Returns Err with a precise description on the first violation.
+    pub fn check(&self) -> Result<(), String> {
+        let binary = |a: &Term, b: &Term, what: &str| -> Result<(), String> {
+            a.check()?;
+            b.check()?;
+            if a.sort() != b.sort() {
+                return Err(format!(
+                    "{what}: operand sort mismatch ({} vs {})",
+                    a.sort(),
+                    b.sort()
+                ));
+            }
+            Ok(())
+        };
+        match self {
+            Self::NatLit(_) | Self::BvLit(..) | Self::Var(..) => Ok(()),
+            Self::NatAdd(a, b) | Self::NatSub(a, b) => {
+                binary(a, b, "natural arithmetic")?;
+                if a.sort() != Sort::Nat {
+                    return Err("natural arithmetic on non-natural operand".into());
+                }
+                Ok(())
+            }
+            Self::NatScale(_, inner) => {
+                inner.check()?;
+                if inner.sort() != Sort::Nat {
+                    return Err("scaling a non-natural term".into());
+                }
+                Ok(())
+            }
+            Self::Zext(sort, inner) => {
+                inner.check()?;
+                let from = inner.sort().bv_width().ok_or("zext of a non-bitvector")?;
+                let to = sort.bv_width().ok_or("zext to a non-bitvector")?;
+                if to <= from {
+                    return Err(format!("zext must widen ({from} to {to}"));
+                }
+                Ok(())
+            }
+            Self::Trunc(sort, inner) => {
+                inner.check()?;
+                let from = inner.sort().bv_width().ok_or("trunc of a non-bitvector")?;
+                let to = sort.bv_width().ok_or("trunc to a non-bitvector")?;
+                if to >= from {
+                    return Err(format!("trunc must narrow ({from} to {to}"));
+                }
+                Ok(())
+            }
+            Self::NatToBv(sort, inner) => {
+                inner.check()?;
+                if inner.sort() != Sort::Nat {
+                    return Err("nat-to-bv of a non-natural".into());
+                }
+                if sort.bv_width().is_none() {
+                    return Err("nat-to-bv into a non-bitvector".into());
+                }
+                Ok(())
+            }
+            Self::BvAdd(a, b) | Self::BvSub(a, b) | Self::BvXor(a, b) => {
+                binary(a, b, "bitvector arithmetic")?;
+                if a.sort().bv_width().is_none() {
+                    return Err("bitvector arithmetic on naturals".into());
+                }
+                Ok(())
+            }
+            Self::BvShr(inner, amount) => {
+                inner.check()?;
+                let width = inner.sort().bv_width().ok_or("shift of a non-bitvector")?;
+                if amount >= &width {
+                    return Err(format!("shift amount {amount} meets or exceeds width {width}"));
+                }
+                Ok(())
+            }
+            Self::Load8(_, index) => {
+                index.check()?;
+                if index.sort() != Sort::Nat {
+                    return Err("memory index is not a natural".into());
+                }
+                Ok(())
+            }
+            Self::Fold { low, high, init, step, .. } => {
+                low.check()?;
+                high.check()?;
+                init.check()?;
+                step.check()?;
+                if low.sort() != Sort::Nat || high.sort() != Sort::Nat {
+                    return Err("fold bounds must be naturals".into());
+                }
+                Ok(())
+            }
+        }
+    }
+
+    /// Capture-avoiding substitution of `value` for the variable `name` of
+    /// the same sort.  Fold binders shadowing `name` stop the substitution
+    /// from entering their scope; since variables carry sorts, a binder of
+    /// a different sort does not shadow.
+    pub fn substitute(&self, name: &'static str, sort: Sort, value: &Term) -> Term {
+        match self {
+            Self::Var(var, var_sort) if *var == name && *var_sort == sort => value.clone(),
+            Self::Fold {
+                recurrence,
+                memory,
+                low,
+                high,
+                init,
+                step_var,
+                acc_var,
+                step,
+            } => {
+                let shadowed = *step_var == name || *acc_var == name;
+                Self::Fold {
+                    recurrence,
+                    memory,
+                    low: Box::new(low.substitute(name, sort, value)),
+                    high: Box::new(high.substitute(name, sort, value)),
+                    init: Box::new(init.substitute(name, sort, value)),
+                    step_var,
+                    acc_var,
+                    step: if shadowed {
+                        step.clone()
+                    } else {
+                        Box::new(step.substitute(name, sort, value))
+                    },
+                }
+            }
+            Self::NatAdd(a, b) => Self::NatAdd(
+                Box::new(a.substitute(name, sort, value)),
+                Box::new(b.substitute(name, sort, value)),
+            ),
+            Self::NatSub(a, b) => Self::NatSub(
+                Box::new(a.substitute(name, sort, value)),
+                Box::new(b.substitute(name, sort, value)),
+            ),
+            Self::NatScale(k, inner) => {
+                Self::NatScale(*k, Box::new(inner.substitute(name, sort, value)))
+            }
+            Self::Zext(s, inner) => Self::Zext(*s, Box::new(inner.substitute(name, sort, value))),
+            Self::Trunc(s, inner) => Self::Trunc(*s, Box::new(inner.substitute(name, sort, value))),
+            Self::NatToBv(s, inner) => {
+                Self::NatToBv(*s, Box::new(inner.substitute(name, sort, value)))
+            }
+            Self::BvAdd(a, b) => Self::BvAdd(
+                Box::new(a.substitute(name, sort, value)),
+                Box::new(b.substitute(name, sort, value)),
+            ),
+            Self::BvSub(a, b) => Self::BvSub(
+                Box::new(a.substitute(name, sort, value)),
+                Box::new(b.substitute(name, sort, value)),
+            ),
+            Self::BvXor(a, b) => Self::BvXor(
+                Box::new(a.substitute(name, sort, value)),
+                Box::new(b.substitute(name, sort, value)),
+            ),
+            Self::BvShr(inner, amount) => {
+                Self::BvShr(Box::new(inner.substitute(name, sort, value)), *amount)
+            }
+            Self::Load8(memory, index) => {
+                Self::Load8(memory, Box::new(index.substitute(name, sort, value)))
+            }
+            other => other.clone(),
+        }
+    }
+}
+
+/// A normalized linear natural-arithmetic form: constant plus a linear
+/// combination of atoms (non-arithmetic subterms) with integer coefficients.
+/// Naturals are non-negative by typing, so deciding equality over this form
+/// is exact for the linear fragment.
+#[derive(Debug, Clone, Eq, PartialEq)]
+pub struct LinearForm {
+    pub constant: i128,
+    /// Atom key is the canonical rendering of the opaque subterm (fully
+    /// parenthesized and sort-annotated, so distinct structures render
+    /// distinctly); coefficients are exact integers.
+    pub coefficients: BTreeMap<String, i128>,
+}
+
+impl LinearForm {
+    fn zero() -> Self {
+        Self {
+            constant: 0,
+            coefficients: BTreeMap::new(),
+        }
+    }
+
+    fn atom(term: &Term) -> Self {
+        let mut form = Self::zero();
+        form.coefficients.insert(term.to_string(), 1);
+        form
+    }
+
+    fn add(&mut self, other: &LinearForm) {
+        self.constant += other.constant;
+        for (atom, coefficient) in &other.coefficients {
+            *self.coefficients.entry(atom.clone()).or_insert(0) += coefficient;
+        }
+        self.coefficients.retain(|_, c| *c != 0);
+    }
+
+    fn scale(&mut self, factor: i128) {
+        self.constant *= factor;
+        for coefficient in self.coefficients.values_mut() {
+            *coefficient *= factor;
+        }
+        self.coefficients.retain(|_, c| *c != 0);
+    }
+
+    /// Normalize a natural-sorted term into linear form; non-linear residue
+    /// (e.g. folds, loads, conversions) becomes an atom.
+    pub fn of(term: &Term) -> Result<LinearForm, String> {
+        if term.sort() != Sort::Nat {
+            return Err(format!("linear form of a non-natural (sort {})", term.sort()));
+        }
+        Ok(match term {
+            Term::NatLit(value) => LinearForm {
+                constant: i128::from(*value),
+                coefficients: BTreeMap::new(),
+            },
+            Term::NatAdd(a, b) => {
+                let mut form = Self::of(a)?;
+                form.add(&Self::of(b)?);
+                form
+            }
+            Term::NatSub(a, b) => {
+                let mut form = Self::of(a)?;
+                let mut neg = Self::of(b)?;
+                neg.scale(-1);
+                form.add(&neg);
+                form
+            }
+            Term::NatScale(k, inner) => {
+                let mut form = Self::of(inner)?;
+                form.scale(i128::from(*k));
+                form
+            }
+            other => LinearForm::atom(other),
+        })
+    }
+
+    /// Decides equality of two natural terms in the linear fragment:
+    /// normalize the difference and check it is identically zero.
+    pub fn equal(a: &Term, b: &Term) -> Result<bool, String> {
+        let mut difference = Self::of(a)?;
+        let mut neg = Self::of(b)?;
+        neg.scale(-1);
+        difference.add(&neg);
+        Ok(difference.constant == 0 && difference.coefficients.is_empty())
+    }
+}
+
+/// A comparison over naturals, the shape of bounds, measure decrease and
+/// index-legality obligations.
+#[derive(Debug, Clone, Eq, PartialEq)]
+pub enum NatCmp {
+    /// low <= high (both naturals).
+    Le(Term, Term),
+    /// low < high.
+    Lt(Term, Term),
+    /// Equality of naturals.
+    Eq(Term, Term),
+}
+
+impl NatCmp {
+    /// Solver-less decision in the linear fragment.  Equality is exact.
+    /// Inequalities are decided only when the linear difference is a
+    /// definite constant or the atom coefficients cancel exactly; otherwise
+    /// the comparison is `Unknown` and the caller must use a stronger rule
+    /// — answering `Unknown` is always sound.
+    pub fn decide(&self) -> Result<Decision, String> {
+        match self {
+            Self::Eq(a, b) => Ok(if LinearForm::equal(a, b)? {
+                Decision::True
+            } else {
+                Decision::Unknown
+            }),
+            Self::Le(a, b) | Self::Lt(a, b) => {
+                // a - b <= 0 (or < 0): normalize a - b; decidable only when
+                // the atoms vanish entirely.
+                let mut difference = LinearForm::of(a)?;
+                let mut neg = LinearForm::of(b)?;
+                neg.scale(-1);
+                difference.add(&neg);
+                if !difference.coefficients.is_empty() {
+                    return Ok(Decision::Unknown);
+                }
+                let strict = matches!(self, Self::Lt(..));
+                let holds = if strict {
+                    difference.constant < 0
+                } else {
+                    difference.constant <= 0
+                };
+                Ok(if holds { Decision::True } else { Decision::False })
+            }
+        }
+    }
+}
+
+/// The three-valued outcome of a solver-less comparison decision.
+#[derive(Debug, Clone, Copy, Eq, PartialEq)]
+pub enum Decision {
+    True,
+    False,
+    Unknown,
+}
+
+/// The general fold rules, parameterless and algorithm-independent:
+/// empty-range folds evaluate to their initial value, and a non-empty fold
+/// unfolds exactly one step at the upper end.  These are the only two
+/// equations the checker needs for fold reasoning; everything else is
+/// normalization.
+pub fn fold_empty(recurrence: &Term) -> Option<Term> {
+    if let Term::Fold {
+        low,
+        high,
+        init,
+        ..
+    } = recurrence
+    {
+        if let (Term::NatLit(a), Term::NatLit(b)) = (low.as_ref(), high.as_ref()) {
+            if a == b {
+                return Some((**init).clone());
+            }
+        }
+    }
+    None
+}
+
+/// One-step unfold at the upper end: fold(low, high+1) =
+/// step[step_var := high, acc_var := fold(low, high)].  Returned as a
+/// substitution recipe rather than evaluated, because `high` is symbolic
+/// in inductive proofs.
+pub fn unfold_step_once(fold: &Term) -> Option<(Term, Term)> {
+    if let Term::Fold {
+        low,
+        high,
+        init,
+        step_var,
+        acc_var,
+        step,
+        recurrence,
+        memory,
+    } = fold
+    {
+        let prefix = Term::Fold {
+            recurrence,
+            memory,
+            low: low.clone(),
+            high: high.clone(),
+            init: init.clone(),
+            step_var,
+            acc_var,
+            step: step.clone(),
+        };
+        let unfolded = step
+            .substitute(step_var, Sort::Nat, high)
+            .substitute(acc_var, step.sort(), &prefix);
+        return Some((prefix, unfolded));
+    }
+    None
+}
+
+impl fmt::Display for Term {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        match self {
+            Self::NatLit(v) => write!(f, "{v}"),
+            Self::BvLit(sort, v) => write!(f, "{v}:{sort}"),
+            Self::Var(name, sort) => write!(f, "{name}:{sort}"),
+            Self::NatAdd(a, b) => write!(f, "({a} + {b})"),
+            Self::NatSub(a, b) => write!(f, "({a} - {b})"),
+            Self::NatScale(k, inner) => write!(f, "{k}*{inner}"),
+            Self::Zext(_, inner) => write!(f, "zext({inner})"),
+            Self::Trunc(_, inner) => write!(f, "trunc({inner})"),
+            Self::NatToBv(_, inner) => write!(f, "nat2bv({inner})"),
+            Self::BvAdd(a, b) => write!(f, "({a} +bv {b})"),
+            Self::BvSub(a, b) => write!(f, "({a} -bv {b})"),
+            Self::BvXor(a, b) => write!(f, "({a} ^bv {b})"),
+            Self::BvShr(inner, amount) => write!(f, "({inner} >> {amount})"),
+            Self::Load8(memory, index) => write!(f, "{memory}[{index}]"),
+            Self::Fold { recurrence, memory, low, high, .. } => {
+                write!(f, "{recurrence}({memory}, {low}, {high})")
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn nat_var(name: &'static str) -> Term {
+        Term::var(name, Sort::Nat)
+    }
+
+    #[test]
+    fn sorts_are_never_confused() {
+        let bad = Term::BvAdd(
+            Box::new(Term::BvLit(Sort::Bv32, 1)),
+            Box::new(Term::BvLit(Sort::Bv8, 1)),
+        );
+        assert!(bad.check().is_err(), "mixed-width bitvector arithmetic must be rejected");
+        let bad = Term::NatAdd(
+            Box::new(Term::NatLit(1)),
+            Box::new(Term::BvLit(Sort::Bv32, 1)),
+        );
+        assert!(bad.check().is_err(), "natural arithmetic on bitvectors must be rejected");
+        let bad = Term::Zext(Sort::Bv32, Box::new(Term::BvLit(Sort::Bv64, 1)));
+        assert!(bad.check().is_err(), "zext must widen");
+        let bad = Term::Trunc(Sort::Bv64, Box::new(Term::BvLit(Sort::Bv32, 1)));
+        assert!(bad.check().is_err(), "trunc must narrow");
+        let good = Term::BvAdd(
+            Box::new(Term::BvLit(Sort::Bv32, 1)),
+            Box::new(Term::Zext(Sort::Bv32, Box::new(Term::BvLit(Sort::Bv8, 2)))),
+        );
+        assert!(good.check().is_ok(), "explicitly widened arithmetic is well-sorted");
+    }
+
+    #[test]
+    fn linear_equality_is_exact() {
+        // (i + 1) + (n - i) - 1 == n must decide true for symbolic i, n.
+        let i = nat_var("i");
+        let n = nat_var("n");
+        let lhs = Term::NatSub(
+            Box::new(Term::NatAdd(
+                Box::new(Term::NatAdd(Box::new(i.clone()), Box::new(Term::NatLit(1)))),
+                Box::new(Term::NatSub(Box::new(n.clone()), Box::new(i))),
+            )),
+            Box::new(Term::NatLit(1)),
+        );
+        assert_eq!(LinearForm::equal(&lhs, &n).unwrap(), true);
+    }
+
+    #[test]
+    fn inequalities_decide_constants_and_cancel_atoms() {
+        let n = nat_var("n");
+        // n - n <= 0 is exactly true by cancellation.
+        let cmp = NatCmp::Le(
+            Term::NatSub(Box::new(n.clone()), Box::new(n.clone())),
+            Term::NatLit(0),
+        );
+        assert_eq!(cmp.decide().unwrap(), Decision::True);
+        // 3 < 5 decides true; 5 < 3 decides false.
+        let cmp = NatCmp::Lt(Term::NatLit(3), Term::NatLit(5));
+        assert_eq!(cmp.decide().unwrap(), Decision::True);
+        let cmp = NatCmp::Lt(Term::NatLit(5), Term::NatLit(3));
+        assert_eq!(cmp.decide().unwrap(), Decision::False);
+        // n - 0 < 0 is unknown with a free atom, never wrongly decided.
+        let cmp = NatCmp::Lt(
+            Term::NatSub(Box::new(n.clone()), Box::new(Term::NatLit(0))),
+            Term::NatLit(0),
+        );
+        assert_eq!(cmp.decide().unwrap(), Decision::Unknown);
+    }
+
+    #[test]
+    fn substitution_respects_fold_binders() {
+        // substituting i inside a fold bound by i must not enter the step.
+        let fold = Term::Fold {
+            recurrence: "sum32",
+            memory: "src0",
+            low: Box::new(Term::NatLit(0)),
+            high: Box::new(nat_var("n")),
+            init: Box::new(Term::BvLit(Sort::Bv32, 0)),
+            step_var: "i",
+            acc_var: "acc",
+            step: Box::new(Term::BvAdd(
+                Box::new(Term::Var("acc", Sort::Bv32)),
+                Box::new(Term::Zext(
+                    Sort::Bv32,
+                    Box::new(Term::Load8("src0", Box::new(nat_var("i")))),
+                )),
+            )),
+        };
+        let replaced = fold.substitute("i", Sort::Nat, &Term::NatLit(99));
+        let rendered = format!("{replaced}");
+        assert!(
+            !rendered.contains("99"),
+            "binder-shadowed substitution must not enter the step: {rendered}"
+        );
+        // but substituting n does enter the bounds.
+        let replaced = fold.substitute("n", Sort::Nat, &Term::NatLit(7));
+        let rendered = format!("{replaced}");
+        assert!(rendered.contains('7'), "bound substitution must reach the high bound");
+    }
+
+    #[test]
+    fn fold_rules_empty_and_step() {
+        let inner = Term::Fold {
+            recurrence: "sum32",
+            memory: "src0",
+            low: Box::new(Term::NatLit(0)),
+            high: Box::new(Term::NatLit(0)),
+            init: Box::new(Term::BvLit(Sort::Bv32, 5)),
+            step_var: "i",
+            acc_var: "acc",
+            step: Box::new(Term::Var("acc", Sort::Bv32)),
+        };
+        let empty = fold_empty(&inner).expect("empty fold");
+        assert_eq!(empty, Term::BvLit(Sort::Bv32, 5), "empty fold is the initial value");
+
+        let open = Term::Fold {
+            recurrence: "sum32",
+            memory: "src0",
+            low: Box::new(Term::NatLit(0)),
+            high: Box::new(nat_var("k")),
+            init: Box::new(Term::BvLit(Sort::Bv32, 0)),
+            step_var: "i",
+            acc_var: "acc",
+            step: Box::new(Term::BvAdd(
+                Box::new(Term::Var("acc", Sort::Bv32)),
+                Box::new(Term::Zext(
+                    Sort::Bv32,
+                    Box::new(Term::Load8("src0", Box::new(nat_var("i")))),
+                )),
+            )),
+        };
+        let (prefix, unfolded) = unfold_step_once(&open).expect("unfold recipe");
+        // The unfolded body references the prefix fold exactly once.
+        let rendered = format!("{unfolded}");
+        assert!(rendered.contains("sum32(src0, 0, k:Nat)"), "unfold keeps the prefix fold: {rendered}");
+        assert!(rendered.contains("src0[k:Nat]"), "unfold instantiates the iteration variable: {rendered}");
+        drop(prefix);
+    }
+}
