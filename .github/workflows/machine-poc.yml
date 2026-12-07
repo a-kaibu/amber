@@ -579,6 +579,114 @@ jobs:
           path: |
             target/filter2-rows2-stream-linux
             examples/filter2-rows2-stream.amber
+  filter0-stream-linux:
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '26.14.0'
+      - uses: actions/download-artifact@v4
+        with:
+          name: amber-binaries
+          path: target/release
+      - name: Restore executable permissions
+        run: chmod +x target/release/amber-machine target/release/amber-prover
+      - name: Verify and execute the migrated filter0-stream package
+        run: |
+          python3 tests/filter0_stream.py             --tool target/release/amber-machine             --prover target/release/amber-prover             --node "$(command -v node)" --out target/filter0-stream-linux
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: amber-machine-filter0-stream-linux
+          path: |
+            target/filter0-stream-linux
+            examples/filter0-stream.amber
+  filter1-stream-linux:
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '26.14.0'
+      - uses: actions/download-artifact@v4
+        with:
+          name: amber-binaries
+          path: target/release
+      - name: Restore executable permissions
+        run: chmod +x target/release/amber-machine target/release/amber-prover
+      - name: Verify and execute the migrated filter1-stream package
+        run: |
+          python3 tests/filter1_stream.py             --tool target/release/amber-machine             --prover target/release/amber-prover             --node "$(command -v node)" --out target/filter1-stream-linux
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: amber-machine-filter1-stream-linux
+          path: |
+            target/filter1-stream-linux
+            examples/filter1-stream.amber
+  filter3-stream-linux:
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '26.14.0'
+      - uses: actions/download-artifact@v4
+        with:
+          name: amber-binaries
+          path: target/release
+      - name: Restore executable permissions
+        run: chmod +x target/release/amber-machine target/release/amber-prover
+      - name: Verify and execute the migrated filter3-stream package
+        run: |
+          python3 tests/filter3_stream.py             --tool target/release/amber-machine             --prover target/release/amber-prover             --node "$(command -v node)" --out target/filter3-stream-linux
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: amber-machine-filter3-stream-linux
+          path: |
+            target/filter3-stream-linux
+            examples/filter3-stream.amber
+  compose-demo-linux:
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '26.14.0'
+      - uses: actions/download-artifact@v4
+        with:
+          name: amber-binaries
+          path: target/release
+      - name: Restore executable permissions
+        run: chmod +x target/release/amber-machine target/release/amber-prover
+      - name: Verify and execute the composed two-entry compose-demo package
+        run: |
+          python3 tests/compose_demo.py             --tool target/release/amber-machine             --prover target/release/amber-prover             --node "$(command -v node)" --out target/compose-demo-linux
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: amber-machine-compose-demo-linux
+          path: |
+            target/compose-demo-linux
+            examples/compose-demo.amber
   up-span-stream-linux:
     needs: build
     runs-on: ubuntu-latest
