@@ -161,12 +161,19 @@ pub fn parse(source: &str) -> Answer<Package> {
     require(open.is_none(), "unterminated implementation")?;
     let stage = package.ok_or("missing package declaration")?;
     if let Stage::Custom(name) = stage {
+        // Registration order is normalized to entry-name order: the approved
+        // contract set stores entries in a name-keyed map, so the audit path
+        // restores them in name order — and native placement, wasm function
+        // and export ordering must agree with it whether the entries were
+        // first declared in that order or not.
+        let mut ordered_entries = custom_entries.clone();
+        ordered_entries.sort();
         // Register the package structure before any role-keyed lookup: the
         // standard validation below reads entry contracts and role lists
         // through the registry exactly as the audit path does after loading
         // the approved contract set.
         let mut registered = Vec::new();
-        for role in &custom_entries {
+        for role in &ordered_entries {
             let id = custom_contracts
                 .get(role)
                 .expect("custom entry contract recorded at declaration");
