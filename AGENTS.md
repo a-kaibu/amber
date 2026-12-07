@@ -39,6 +39,16 @@ NODE=/c/Users/kota/.vite-plus/bin/node.exe
 "$PY" tests/attestation.py --tool target/release/amber-machine.exe --prover target/release/amber-prover.exe --out target/attestation-check
 ```
 
+Representative custom-package migration gates (all on `harness_common`; each verifies both targets, executes the native model per case before issuing receipts, cross-checks an independent Python oracle, and refutes a wasm mutation with replay evidence):
+
+```sh
+"$PY" tests/byte_sum.py --tool target/release/amber-machine.exe --prover target/release/amber-prover.exe --node "$NODE" --out target/byte-sum-check
+"$PY" tests/filter0_stream.py --tool target/release/amber-machine.exe --prover target/release/amber-prover.exe --node "$NODE" --out target/f0-check
+"$PY" tests/filter1_stream.py --tool target/release/amber-machine.exe --prover target/release/amber-prover.exe --node "$NODE" --out target/f1-check
+"$PY" tests/filter3_stream.py --tool target/release/amber-machine.exe --prover target/release/amber-prover.exe --node "$NODE" --out target/f3-check
+"$PY" tests/compose_demo.py --tool target/release/amber-machine.exe --prover target/release/amber-prover.exe --node "$NODE" --out target/cd-check
+```
+
 On this Windows host, Linux execution is expected to be reported as `not_run`. Do not treat that as a test failure; full Linux execution requires CI or a Linux x86-64 host.
 
 ## Evidence discipline
