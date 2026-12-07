@@ -6,6 +6,7 @@ pub mod elf_object;
 pub mod evidence;
 pub mod logic;
 pub mod region;
+pub mod x86;
 pub mod machine;
 pub mod metrics;
 pub mod native;
