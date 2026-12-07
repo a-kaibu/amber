@@ -662,6 +662,10 @@ pub enum Verdict {
     Unproved,
     Unsupported,
     InvalidCertificate,
+    /// Evidence malformed or inconsistent with the artifact: stale
+    /// certificates, mismatched spans, call targets outside declared
+    /// callees.  Distinct from proof failure — the checker never ran.
+    InvalidEvidence,
     InvariantNotInductive,
     Refuted,
 }

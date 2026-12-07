@@ -38,6 +38,19 @@ pub struct EntryAudit {
     pub postcondition: Option<Vec<(u64, Term)>>,
     /// Output base parameter (natural term, e.g. `dst`).
     pub output_base: Term,
+    /// Whole linked text, when the entry makes direct calls.  Call rel32
+    /// displacements are fixed for the linked layout, so a body decoded
+    /// in isolation yields meaningless call targets: auditing an entry
+    /// that calls others requires the whole text in text coordinates.
+    /// None means the body is the whole text (leaf entries).
+    pub text: Option<Vec<u8>>,
+    /// Span of the entry within the whole text — `(start, end)` in text
+    /// coordinates.  Must be Some exactly when `text` is.
+    pub entry_span: Option<(usize, usize)>,
+    /// Callee spans in text coordinates.  Every direct call in the entry
+    /// must target exactly the start of one of these spans; mid-entry
+    /// and out-of-callee targets are invalid evidence.
+    pub callee_spans: Vec<(usize, usize)>,
 }
 
 /// Detailed audit report: per-obligation outcomes for diagnostics.
@@ -57,13 +70,66 @@ fn fail(verdict: Verdict, detail: impl Into<String>) -> AuditReport {
 /// Run the complete audit.  Every obligation class of the design is
 /// discharged or the verdict says exactly which class failed.
 pub fn audit(entry: &EntryAudit) -> AuditReport {
-    // Decode the final bytes — fail-closed.
-    let placed = match decode_all(&entry.bytes) {
+    // Whole-text decode: leaf entries decode their body as the whole
+    // text; entries with calls require the linked text and their span
+    // because call displacements are layout-fixed.
+    let (text, span) = match (&entry.text, entry.entry_span) {
+        (Some(text), Some(span)) => (text.clone(), span),
+        (None, None) => (entry.bytes.clone(), (0, entry.bytes.len())),
+        _ => {
+            return fail(
+                Verdict::InvalidEvidence,
+                "text and entry_span must be present together",
+            )
+        }
+    };
+    if span.0 >= span.1 || span.1 > text.len() {
+        return fail(Verdict::InvalidEvidence, "entry span is outside the text");
+    }
+    // The body bytes must match the text slice exactly — stale or
+    // mismatched extraction is invalid evidence, not a failed proof.
+    if text[span.0..span.1] != entry.bytes[..] {
+        return fail(
+            Verdict::InvalidEvidence,
+            "entry body bytes do not match the text at the claimed span",
+        );
+    }
+    let decoded = match decode_all(&text) {
         Ok(placed) => placed,
         Err(unsupported) => {
             return fail(Verdict::Unsupported, format!("{unsupported}"));
         }
     };
+    // Slice the entry's instructions in text coordinates and require
+    // exact contiguous coverage of the span.
+    let placed: Vec<_> = decoded
+        .iter()
+        .filter(|p| p.offset >= span.0 && p.offset < span.1)
+        .cloned()
+        .collect();
+    if placed.is_empty()
+        || placed[0].offset != span.0
+        || placed.last().expect("non-empty").offset + placed.last().expect("non-empty").length != span.1
+    {
+        return fail(
+            Verdict::Unsupported,
+            "entry span does not align with instruction boundaries",
+        );
+    }
+    // Structural call validation: every direct call must target exactly
+    // the start of a declared callee span.
+    for placed_insn in &placed {
+        if let crate::x86::Insn::Call { target } = &placed_insn.insn {
+            if !entry.callee_spans.iter().any(|(start, _)| start == target) {
+                return fail(
+                    Verdict::InvalidEvidence,
+                    format!(
+                        "call target {target:#x} is not the start of a declared callee span"
+                    ),
+                );
+            }
+        }
+    }
     // ABI preservation: the checkable entries are leaf functions and the
     // vocabulary carries no save/restore sequence, so any write to a
     // callee-saved register is unrecoverable by construction — the caller's
@@ -93,7 +159,7 @@ pub fn audit(entry: &EntryAudit) -> AuditReport {
             }
         }
     }
-    let cfg = match build_cfg(&placed, entry.bytes.len()) {
+    let cfg = match build_cfg(&placed, span.1) {
         Ok(cfg) => cfg,
         Err(reason) => return fail(Verdict::Unsupported, reason),
     };
@@ -487,6 +553,9 @@ mod tests {
             regions,
             postcondition: Some(postcondition),
             output_base: dst,
+text: None,
+entry_span: None,
+callee_spans: Vec::new(),
         });
         assert_eq!(
             report.verdict,
@@ -506,6 +575,9 @@ mod tests {
             regions,
             postcondition: None,
             output_base: Term::var("dst", Sort::Nat),
+text: None,
+entry_span: None,
+callee_spans: Vec::new(),
         });
         assert_eq!(
             report.verdict,
@@ -528,6 +600,9 @@ mod tests {
             regions,
             postcondition: Some(postcondition),
             output_base: dst,
+text: None,
+entry_span: None,
+callee_spans: Vec::new(),
         });
         assert_ne!(
             report.verdict,
@@ -570,6 +645,9 @@ mod tests {
             regions,
             postcondition: Some(postcondition),
             output_base: dst,
+text: None,
+entry_span: None,
+callee_spans: Vec::new(),
         });
         assert_eq!(
             report.verdict,
@@ -592,6 +670,9 @@ mod tests {
             regions,
             postcondition: Some(postcondition),
             output_base: dst,
+text: None,
+entry_span: None,
+callee_spans: Vec::new(),
         });
         assert_eq!(
             report.verdict,
@@ -628,6 +709,9 @@ mod tests {
             regions,
             postcondition: Some(postcondition),
             output_base: dst,
+text: None,
+entry_span: None,
+callee_spans: Vec::new(),
         });
         assert!(
             matches!(report.verdict, Verdict::Refuted | Verdict::Unproved),
@@ -655,6 +739,9 @@ mod tests {
             regions,
             postcondition: Some(postcondition),
             output_base: dst,
+text: None,
+entry_span: None,
+callee_spans: Vec::new(),
         });
         assert!(
             matches!(
@@ -662,6 +749,116 @@ mod tests {
                 Verdict::InvariantNotInductive | Verdict::Unproved
             ),
             "a wrong invariant must not verify, got {:?}: {}",
+            report.verdict,
+            report.detail
+        );
+    }
+
+    /// Hand-assembled copy2 layout: straight-line caller invoking a copy
+    /// callee twice.  Returns (text, caller_span, callee_span).
+    fn copy2_text() -> (Vec<u8>, (usize, usize), (usize, usize)) {
+        let callee: &[u8] = &[
+            0x48, 0x85, 0xd2, 0x74, 16, 0x0f, 0xb6, 0x06, 0x88, 0x07, 0x48, 0xff, 0xc6, 0x48,
+            0xff, 0xc7, 0x48, 0xff, 0xca, 0x75, (-16i8) as u8, 0xc3,
+        ];
+        let mut caller: Vec<u8> = vec![
+            0x49, 0x89, 0xf8, // mov r8, rdi
+            0x49, 0x89, 0xf1, // mov r9, rsi
+            0x49, 0x89, 0xd2, // mov r10, rdx
+        ];
+        let call1_at = caller.len();
+        caller.extend([0xe8, 0, 0, 0, 0]);
+        caller.extend([
+            0x4c, 0x89, 0xc7, 0x4c, 0x01, 0xd7, 0x4c, 0x89, 0xce, 0x4c, 0x01, 0xd6, 0x4c,
+            0x89, 0xd2,
+        ]);
+        let call2_at = caller.len();
+        caller.extend([0xe8, 0, 0, 0, 0]);
+        caller.push(0xc3);
+        let callee_at = caller.len();
+        let mut text = caller.clone();
+        for at in [call1_at, call2_at] {
+            let disp = (callee_at as i64 - (at + 5) as i64) as i32;
+            text[at + 1..at + 5].copy_from_slice(&disp.to_le_bytes());
+        }
+        text.extend_from_slice(callee);
+        let caller_span = (0, callee_at);
+        let callee_span = (callee_at, text.len());
+        (text, caller_span, callee_span)
+    }
+
+    #[test]
+    fn call_targets_are_validated_against_callee_spans() {
+        let (text, caller_span, callee_span) = copy2_text();
+        let caller_body = text[caller_span.0..caller_span.1].to_vec();
+        // Valid target: structural validation passes — the audit then
+        // fails later, because the straight-line caller has no loop yet
+        // (loop-free composition arrives with the call summaries).
+        let (evidence, bindings, regions) = copy_evidence();
+        let dst = Term::var("dst", Sort::Nat);
+        let report = audit(&EntryAudit {
+            bytes: caller_body.clone(),
+            evidence: evidence.clone(),
+            bindings: bindings.clone(),
+            regions: regions.clone(),
+            postcondition: None,
+            output_base: dst.clone(),
+            text: Some(text.clone()),
+            entry_span: Some(caller_span),
+            callee_spans: vec![callee_span],
+        });
+        assert!(
+            report.detail.contains("exactly one natural loop"),
+            "valid call targets pass structural validation, got {:?}: {}",
+            report.verdict,
+            report.detail
+        );
+        // A target one byte into the callee is invalid evidence.
+        let mut corrupted = caller_body.clone();
+        let disp = (callee_span.0 as i64 + 1 - (9 + 5) as i64) as i32;
+        corrupted[10..14].copy_from_slice(&disp.to_le_bytes());
+        let mut bad_text = text.clone();
+        bad_text[10..14].copy_from_slice(&disp.to_le_bytes());
+        let report = audit(&EntryAudit {
+            bytes: corrupted,
+            evidence,
+            bindings,
+            regions,
+            postcondition: None,
+            output_base: dst,
+            text: Some(bad_text),
+            entry_span: Some(caller_span),
+            callee_spans: vec![callee_span],
+        });
+        assert!(
+            matches!(report.verdict, Verdict::InvalidEvidence),
+            "mid-callee call targets are invalid evidence, got {:?}: {}",
+            report.verdict,
+            report.detail
+        );
+    }
+
+    #[test]
+    fn mismatched_body_span_bytes_are_invalid_evidence() {
+        let (text, caller_span, callee_span) = copy2_text();
+        let (evidence, bindings, regions) = copy_evidence();
+        let dst = Term::var("dst", Sort::Nat);
+        let mut wrong_body = text[caller_span.0..caller_span.1].to_vec();
+        wrong_body[0] ^= 1; // body disagrees with the text at the span
+        let report = audit(&EntryAudit {
+            bytes: wrong_body,
+            evidence,
+            bindings,
+            regions,
+            postcondition: None,
+            output_base: dst,
+            text: Some(text),
+            entry_span: Some(caller_span),
+            callee_spans: vec![callee_span],
+        });
+        assert!(
+            matches!(report.verdict, Verdict::InvalidEvidence),
+            "body/span mismatch is invalid evidence, got {:?}: {}",
             report.verdict,
             report.detail
         );
@@ -680,6 +877,9 @@ mod tests {
             regions,
             postcondition: None,
             output_base: Term::var("dst", Sort::Nat),
+text: None,
+entry_span: None,
+callee_spans: Vec::new(),
         });
         // With no memory facts there is nothing left to disprove — but the
         // frame/termination obligations still verify, so this shape verifies
@@ -694,6 +894,9 @@ mod tests {
             regions: regions2,
             postcondition: None,
             output_base: Term::var("dst", Sort::Nat),
+text: None,
+entry_span: None,
+callee_spans: Vec::new(),
         });
         assert_ne!(
             report2.verdict,
@@ -735,6 +938,9 @@ mod tests {
             regions,
             postcondition: None,
             output_base: Term::var("dst", Sort::Nat),
+text: None,
+entry_span: None,
+callee_spans: Vec::new(),
         });
         assert_eq!(
             report.verdict,
@@ -759,6 +965,9 @@ mod tests {
             regions,
             postcondition: Some(postcondition),
             output_base: dst,
+text: None,
+entry_span: None,
+callee_spans: Vec::new(),
         });
         assert_eq!(
             report.verdict,
@@ -780,6 +989,9 @@ mod tests {
             regions,
             postcondition: None,
             output_base: Term::var("dst", Sort::Nat),
+text: None,
+entry_span: None,
+callee_spans: Vec::new(),
         });
         assert_eq!(report.verdict, Verdict::Unsupported);
     }

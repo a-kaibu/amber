@@ -488,6 +488,9 @@ pub fn audit_certificate(
         regions,
         postcondition,
         output_base,
+        text: None,
+        entry_span: None,
+        callee_spans: Vec::new(),
     })
 }
 
@@ -516,6 +519,9 @@ mod tests {
                 regions,
                 postcondition: Some(postcondition),
                 output_base: dst,
+                text: None,
+                entry_span: None,
+                callee_spans: Vec::new(),
             },
         )
         .expect("certificate serializes");

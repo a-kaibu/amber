@@ -54,6 +54,9 @@ fn run() -> Result<(), String> {
                     regions,
                     postcondition: Some(postcondition),
                     output_base: dst,
+text: None,
+entry_span: None,
+callee_spans: Vec::new(),
                 },
             )?
         }
@@ -81,6 +84,9 @@ fn run() -> Result<(), String> {
                     regions,
                     postcondition: None,
                     output_base: Term::var("dst", Sort::Nat),
+text: None,
+entry_span: None,
+callee_spans: Vec::new(),
                 },
             )?
         }
