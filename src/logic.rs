@@ -397,34 +397,96 @@ pub enum NatCmp {
 
 impl NatCmp {
     /// Solver-less decision in the linear fragment.  Equality is exact.
-    /// Inequalities are decided only when the linear difference is a
-    /// definite constant or the atom coefficients cancel exactly; otherwise
-    /// the comparison is `Unknown` and the caller must use a stronger rule
-    /// — answering `Unknown` is always sound.
+    /// Inequalities additionally exploit the non-negativity of every
+    /// natural-sorted atom: in `a - b`, atoms with non-positive
+    /// coefficients contribute at most zero, so a non-positive constant
+    /// with no positive coefficient decides `Le` true (and dually positive
+    /// constant with no negative coefficient decides it false).  Anything
+    /// else is `Unknown` — answering `Unknown` is always sound.
     pub fn decide(&self) -> Result<Decision, String> {
-        match self {
+        self.decide_under(&[])
+    }
+
+    /// Decision under hypotheses, the shape of loop-invariant reasoning.
+    /// Each hypothesis inequality whose larger side is a lone natural
+    /// variable is eliminated by slack introduction: `a < x` rewrites
+    /// `x := a + 1 + slack`, `a <= x` rewrites `x := a + slack`, with
+    /// `slack` a fresh natural (non-negative by typing).  The rewriting is
+    /// invertible, so the elimination is sound and lossless for linear
+    /// consequences; hypotheses of other shapes are ignored, which is sound
+    /// but incomplete.  This is a deliberate fragment — never a wrong
+    /// answer, only `Unknown` when the shape is not covered.
+    pub fn decide_under(&self, hypotheses: &[NatCmp]) -> Result<Decision, String> {
+        let rewrite = |term: &Term| -> Term {
+            let mut rewritten = term.clone();
+            for (index, hypothesis) in hypotheses.iter().enumerate() {
+                let (low, high, strict) = match hypothesis {
+                    NatCmp::Lt(a, b) => (a, b, true),
+                    NatCmp::Le(a, b) => (a, b, false),
+                    NatCmp::Eq(..) => continue,
+                };
+                if let Term::Var(name, Sort::Nat) = high {
+                    let slack: &'static str =
+                        Box::leak(format!("slack{index}").into_boxed_str());
+                    let mut replacement =
+                        Term::NatAdd(Box::new((*low).clone()), Box::new(Term::var(slack, Sort::Nat)));
+                    if strict {
+                        replacement = Term::NatAdd(
+                            Box::new(replacement),
+                            Box::new(Term::NatLit(1)),
+                        );
+                    }
+                    rewritten = rewritten.substitute(name, Sort::Nat, &replacement);
+                }
+            }
+            rewritten
+        };
+        let comparison = match self {
+            Self::Eq(a, b) => Self::Eq(rewrite(a), rewrite(b)),
+            Self::Le(a, b) => Self::Le(rewrite(a), rewrite(b)),
+            Self::Lt(a, b) => Self::Lt(rewrite(a), rewrite(b)),
+        };
+        match &comparison {
             Self::Eq(a, b) => Ok(if LinearForm::equal(a, b)? {
                 Decision::True
             } else {
                 Decision::Unknown
             }),
             Self::Le(a, b) | Self::Lt(a, b) => {
-                // a - b <= 0 (or < 0): normalize a - b; decidable only when
-                // the atoms vanish entirely.
+                // Normalize a - b and inspect coefficient signs.
                 let mut difference = LinearForm::of(a)?;
                 let mut neg = LinearForm::of(b)?;
                 neg.scale(-1);
                 difference.add(&neg);
-                if !difference.coefficients.is_empty() {
-                    return Ok(Decision::Unknown);
+                let strict = matches!(comparison, Self::Lt(..));
+                let mut positive = false;
+                let mut negative = false;
+                for coefficient in difference.coefficients.values() {
+                    if *coefficient > 0 {
+                        positive = true;
+                    }
+                    if *coefficient < 0 {
+                        negative = true;
+                    }
                 }
-                let strict = matches!(self, Self::Lt(..));
-                let holds = if strict {
-                    difference.constant < 0
-                } else {
-                    difference.constant <= 0
-                };
-                Ok(if holds { Decision::True } else { Decision::False })
+                // Upper bound: atoms with negative coefficients contribute
+                // at most zero, those with positive coefficients at least
+                // zero — naturals are non-negative by typing.
+                if !positive {
+                    let max = difference.constant; // plus non-positive atom contributions
+                    let holds = if strict { max < 0 } else { max <= 0 };
+                    if holds {
+                        return Ok(Decision::True);
+                    }
+                }
+                if !negative {
+                    let min = difference.constant; // plus non-negative atom contributions
+                    let fails = if strict { min >= 0 } else { min > 0 };
+                    if fails {
+                        return Ok(Decision::False);
+                    }
+                }
+                Ok(Decision::Unknown)
             }
         }
     }
@@ -578,12 +640,20 @@ mod tests {
         assert_eq!(cmp.decide().unwrap(), Decision::True);
         let cmp = NatCmp::Lt(Term::NatLit(5), Term::NatLit(3));
         assert_eq!(cmp.decide().unwrap(), Decision::False);
-        // n - 0 < 0 is unknown with a free atom, never wrongly decided.
+        // n - 0 < 0 is definitively false: naturals are non-negative by
+        // typing, and the decision procedure exploits exactly that.
         let cmp = NatCmp::Lt(
             Term::NatSub(Box::new(n.clone()), Box::new(Term::NatLit(0))),
             Term::NatLit(0),
         );
+        assert_eq!(cmp.decide().unwrap(), Decision::False);
+        // n <= m with two free positive atoms is genuinely unknown.
+        let cmp = NatCmp::Le(n.clone(), nat_var("m"));
         assert_eq!(cmp.decide().unwrap(), Decision::Unknown);
+        // Under the hypothesis n < m, though, n <= m decides true via
+        // slack introduction — the core of loop-invariant reasoning.
+        let hypotheses = [NatCmp::Lt(n.clone(), nat_var("m"))];
+        assert_eq!(cmp.decide_under(&hypotheses).unwrap(), Decision::True);
     }
 
     #[test]

@@ -5,6 +5,7 @@ pub mod elf_component;
 pub mod elf_object;
 pub mod evidence;
 pub mod logic;
+pub mod region;
 pub mod machine;
 pub mod metrics;
 pub mod native;
