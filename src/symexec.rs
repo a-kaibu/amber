@@ -415,6 +415,35 @@ impl State {
                 }
                 // mov imm does not write flags.
             }
+            Insn::Mov64 { dst, src } => {
+                let value = self.regs[*src as usize].clone();
+                self.write64(*dst, value);
+                // The exact natural correspondence carries over unchanged.
+                self.nats[*dst as usize] = self.nats[*src as usize].clone();
+                // mov writes no flags.
+            }
+            Insn::Add64 { dst, src } => {
+                let prior = self.nats[*dst as usize].clone();
+                let addend = self.nats[*src as usize].clone();
+                let value = simplify(&Term::BvAdd(
+                    Box::new(self.regs[*dst as usize].clone()),
+                    Box::new(self.regs[*src as usize].clone()),
+                ));
+                self.write64(*dst, value.clone());
+                // Exact natural correspondence when both operands have one;
+                // the no-wrap side condition is discharged through the memory
+                // obligations, exactly as with inc/dec.
+                self.nats[*dst as usize] = match (prior, addend) {
+                    (Some(a), Some(b)) => Some(Term::NatAdd(Box::new(a), Box::new(b))),
+                    _ => None,
+                };
+                self.zf = Some(ZfSource { bv: value, nat: self.nats[*dst as usize].clone() });
+            }
+            Insn::Call { .. } => {
+                return Err(
+                    "call composition is not yet implemented in symbolic execution".into(),
+                );
+            }
             Insn::Jz { .. } | Insn::Jnz { .. } | Insn::Jmp { .. } | Insn::Ret => {
                 return Err(
                     "control-flow instructions are resolved by the driver, not executed".into(),

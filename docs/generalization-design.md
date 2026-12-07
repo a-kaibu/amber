@@ -286,6 +286,35 @@ order.
   callee-swap and clobbered-saved-register negatives are B5-dependent.
   Then B5 real-call composition.
 
+### B5 decomposition (started at 0c66438..)
+
+Call composition is split into independently checkable increments:
+
+- B5.1 done: decoder vocabulary for direct `call rel32` (targets are
+  absolute offsets in the whole linked text — cross-entry calls may leave
+  the caller's own span, so validating them against callee spans is the
+  audit's compositional obligation) plus `mov r64,r64` / `add r64,r64`
+  with exact symexec/concrete semantics — the wrapper needs these to
+  re-establish argument registers across calls, since callee-saved
+  registers remain forbidden (no save/restore sequence exists) and the
+  compositional frame must therefore be *register-precise*: the callee
+  contract names exactly the registers it clobbers, everything else is
+  preserved by the frame rule.  Interim symexec/concrete arms fail
+  closed on `call` until B5.2.
+- B5.2 next: whole-text audit structure — decode the linked text once,
+  slice per-entry CFGs in text coordinates, validate each call target
+  against the callee span, then symexec summary semantics at call sites
+  (establish preconditions, havoc exactly the callee's clobber set,
+  apply the callee memory/frame postcondition).  The atomic call/ret
+  abstraction is sound here because rsp is never written (callee-saved
+  check) and any write to the return-address memory is outside the
+  callee footprint, hence unprovable.
+- B5.3: certificate chains — the wrapper certificate references the
+  callee certificate identity so the binding chain is compositional.
+- B5.4: copy2 acceptance (two adjacent chunk copies through real calls),
+  including callee-swap and clobbered-saved-register negatives.
+
+
 ## Current hardcoded knowledge inventory (must all move out)
 
 - contract ids and meanings: source.rs contract_definition()

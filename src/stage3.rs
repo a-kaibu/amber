@@ -77,6 +77,8 @@ pub fn audit(entry: &EntryAudit) -> AuditReport {
             crate::x86::Insn::Inc64 { reg } | crate::x86::Insn::Dec64 { reg } => Some(*reg),
             crate::x86::Insn::Shr32 { reg, .. } => Some(*reg),
             crate::x86::Insn::Mov64Imm32 { reg, .. } => Some(*reg),
+            crate::x86::Insn::Mov64 { dst, .. } => Some(*dst),
+            crate::x86::Insn::Add64 { dst, .. } => Some(*dst),
             _ => None,
         };
         if let Some(reg) = written {

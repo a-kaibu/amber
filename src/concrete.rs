@@ -145,6 +145,16 @@ impl Concrete {
                         Err(reason) => return Outcome::Fault(reason),
                     }
                 }
+                Insn::Mov64 { dst, src } => {
+                    self.regs[*dst as usize] = self.regs[*src as usize];
+                    pc += placed_insn.length;
+                }
+                Insn::Add64 { dst, src } => {
+                    let value = self.regs[*dst as usize].wrapping_add(self.regs[*src as usize]);
+                    self.regs[*dst as usize] = value;
+                    self.zf = value == 0;
+                    pc += placed_insn.length;
+                }
                 Insn::Mov64Imm32 { reg, imm } => {
                     self.regs[*reg as usize] = *imm as i64 as u64;
                     pc += placed_insn.length;
@@ -156,6 +166,11 @@ impl Concrete {
                     pc = if self.zf { pc + placed_insn.length } else { *target };
                 }
                 Insn::Jmp { target } => pc = *target,
+                Insn::Call { .. } => {
+                    return Outcome::Fault(
+                        "call composition is not yet implemented in concrete execution".into(),
+                    )
+                }
                 Insn::Ret => return Outcome::Returned { steps },
             }
         }

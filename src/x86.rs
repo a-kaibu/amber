@@ -40,6 +40,10 @@ pub enum Insn {
     Shr32 { reg: u8, imm: u8 },
     /// mov byte [r64 + disp], r8 — byte store.
     Store8 { base: u8, disp: i8, src8: u8 },
+    /// mov r64, r64 — register move, no flags.
+    Mov64 { dst: u8, src: u8 },
+    /// add r64, r64 — wrapping 64-bit addition, writes all arithmetic flags.
+    Add64 { dst: u8, src: u8 },
     /// mov r64, imm32 sign-extended — for loop setup constants.
     Mov64Imm32 { reg: u8, imm: i32 },
     /// jz/jnz with absolute byte target in the decoded slice.
@@ -47,6 +51,12 @@ pub enum Insn {
     Jnz { target: usize },
     /// Unconditional jump.
     Jmp { target: usize },
+    /// Direct call rel32 — target is an absolute byte offset within the
+    /// decoded slice.  Cross-entry calls resolve against the whole linked
+    /// text, so the target may lie outside the calling entry's own span;
+    /// validating that target against the callee's span is the audit's
+    /// compositional obligation, not the decoder's.
+    Call { target: usize },
     /// ret — returns to the caller; an exit of the entry's control flow.
     Ret,
 }
@@ -78,6 +88,8 @@ impl fmt::Display for Insn {
             Self::MovzxLoad8 { dst32, base } => {
                 write!(f, "movzx {}, byte [{}]", Self::reg32(*dst32), Self::reg64(*base))
             }
+            Self::Mov64 { dst, src } => write!(f, "mov {}, {}", Self::reg64(*dst), Self::reg64(*src)),
+            Self::Add64 { dst, src } => write!(f, "add {}, {}", Self::reg64(*dst), Self::reg64(*src)),
             Self::Add32 { dst, src } => write!(f, "add {}, {}", Self::reg32(*dst), Self::reg32(*src)),
             Self::Inc64 { reg } => write!(f, "inc {}", Self::reg64(*reg)),
             Self::Dec64 { reg } => write!(f, "dec {}", Self::reg64(*reg)),
@@ -95,6 +107,7 @@ impl fmt::Display for Insn {
             Self::Jz { target } => write!(f, "jz {target:#x}"),
             Self::Jnz { target } => write!(f, "jnz {target:#x}"),
             Self::Jmp { target } => write!(f, "jmp {target:#x}"),
+            Self::Call { target } => write!(f, "call {target:#x}"),
             Self::Ret => write!(f, "ret"),
         }
     }
@@ -221,6 +234,30 @@ pub fn decode_one(at: usize, bytes: &[u8]) -> Result<(Insn, usize), Unsupported>
         }
         return fail("add with memory operand is outside the vocabulary");
     }
+    // mov r64, r64 — REX.W 89 /r in register-direct mode.
+    if w && op == 0x89 {
+        if rest.len() < 2 {
+            return fail("truncated mov");
+        }
+        if let Some((reg, rm)) = modrm_direct(rest[1]) {
+            let dst = rm | if b { 8 } else { 0 };
+            let src = reg | if r { 8 } else { 0 };
+            return Ok((Insn::Mov64 { dst, src }, rex_len + 2));
+        }
+        return fail("mov with memory operand is outside the vocabulary");
+    }
+    // add r64, r64 — REX.W 01 /r in register-direct mode.
+    if w && op == 0x01 {
+        if rest.len() < 2 {
+            return fail("truncated add");
+        }
+        if let Some((reg, rm)) = modrm_direct(rest[1]) {
+            let dst = rm | if b { 8 } else { 0 };
+            let src = reg | if r { 8 } else { 0 };
+            return Ok((Insn::Add64 { dst, src }, rex_len + 2));
+        }
+        return fail("add with memory operand is outside the vocabulary");
+    }
     // inc/dec r64 — REX.W ff /0 or /1
     if w && op == 0xff {
         if rest.len() < 2 {
@@ -330,6 +367,10 @@ pub fn decode_one(at: usize, bytes: &[u8]) -> Result<(Insn, usize), Unsupported>
             0x0f if rest.len() >= 6 && rest[1] == 0x85 => {
                 let disp = i32::from_le_bytes([rest[2], rest[3], rest[4], rest[5]]) as i64;
                 return branch(6, disp, |target| Insn::Jnz { target });
+            }
+            0xe8 if rest.len() >= 5 => {
+                let disp = i32::from_le_bytes([rest[1], rest[2], rest[3], rest[4]]) as i64;
+                return branch(5, disp, |target| Insn::Call { target });
             }
             _ => {}
         }
@@ -605,6 +646,16 @@ pub fn build_cfg(instructions: &[Placed], total_len: usize) -> Result<Cfg, Strin
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn decodes_call_mov64_add64() {
+        // mov rdi, r8 (4c 89 c7) ; add rdi, rdx (48 01 d7) ; call +0 (e8 00 00 00 00)
+        let bytes = [0x4c, 0x89, 0xc7, 0x48, 0x01, 0xd7, 0xe8, 0, 0, 0, 0];
+        let placed = decode_all(&bytes).expect("decodes");
+        assert!(matches!(placed[0].insn, Insn::Mov64 { dst: 7, src: 8 }));
+        assert!(matches!(placed[1].insn, Insn::Add64 { dst: 7, src: 2 }));
+        assert!(matches!(placed[2].insn, Insn::Call { target: 11 }));
+    }
+
     use super::*;
 
     /// The byte_sum loop body encoding, matching the pinned bytes in
