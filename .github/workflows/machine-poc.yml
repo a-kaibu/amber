@@ -98,6 +98,8 @@ jobs:
           name: amber-machine-byte-sum-linux
           path: |
             target/byte-sum-linux
+            target/byte-sum-inductive-linux
+            target/copy-disjoint-inductive-linux
             examples/byte-sum.amber
   header-parse-linux:
     needs: build

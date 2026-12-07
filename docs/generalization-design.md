@@ -306,9 +306,12 @@ Call composition is split into independently checkable increments:
   against the callee span, then symexec summary semantics at call sites
   (establish preconditions, havoc exactly the callee's clobber set,
   apply the callee memory/frame postcondition).  The atomic call/ret
-  abstraction is sound here because rsp is never written (callee-saved
-  check) and any write to the return-address memory is outside the
-  callee footprint, hence unprovable.
+  abstraction is sound here because rsp is entirely outside the
+  observable vocabulary: no instruction may read or write it (writing is
+  already impossible as callee-saved; reading is now rejected too, since
+  a read would expose the unmodelled rsp decrease across a call), and
+  any write to the return-address memory is outside the callee
+  footprint, hence unprovable.
 - B5.3: certificate chains — the wrapper certificate references the
   callee certificate identity so the binding chain is compositional.
 - B5.4: copy2 acceptance (two adjacent chunk copies through real calls),

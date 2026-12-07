@@ -183,6 +183,31 @@ pub fn audit(entry: &EntryAudit) -> AuditReport {
                 );
             }
         }
+        // rsp reads are outside the vocabulary too: the compositional
+        // abstraction treats call/ret atomically without modelling the
+        // stack pointer, which is sound exactly because no checkable
+        // instruction may observe it.  An entry that reads rsp would
+        // expose the abstraction gap, so the shape is rejected rather
+        // than modelled incorrectly.
+        let reads_rsp = match &placed_insn.insn {
+            crate::x86::Insn::Test64 { a, b } => *a == 4 || *b == 4,
+            crate::x86::Insn::Xor32 { dst, src } => *dst == 4 || *src == 4,
+            crate::x86::Insn::MovzxLoad8 { base, .. } => *base == 4,
+            crate::x86::Insn::Add32 { dst, src } | crate::x86::Insn::Add64 { dst, src } => {
+                *dst == 4 || *src == 4
+            }
+            crate::x86::Insn::Inc64 { reg } | crate::x86::Insn::Dec64 { reg } => *reg == 4,
+            crate::x86::Insn::Shr32 { reg, .. } => *reg == 4,
+            crate::x86::Insn::Mov64 { dst, src } => *dst == 4 || *src == 4,
+            crate::x86::Insn::Store8 { base, src8, .. } => *base == 4 || *src8 == 4,
+            _ => false,
+        };
+        if reads_rsp {
+            return fail(
+                Verdict::Unsupported,
+                "rsp is outside the observable vocabulary — the atomic call abstraction requires it",
+            );
+        }
     }
     let cfg = match build_cfg(&placed, span.1) {
         Ok(cfg) => cfg,
