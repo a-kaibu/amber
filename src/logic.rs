@@ -436,8 +436,104 @@ impl NatCmp {
     /// but incomplete.  This is a deliberate fragment — never a wrong
     /// answer, only `Unknown` when the shape is not covered.
     pub fn decide_under(&self, hypotheses: &[NatCmp]) -> Result<Decision, String> {
-        let rewrite = |term: &Term| -> Term {
+        // Equalities first: a hypothesis a = b whose linear difference has
+        // a lone natural variable with unit coefficient is an exact
+        // rewriting rule — solve for the variable and substitute.  This is
+        // lossless linear algebra, not a heuristic.
+        let equalities: Vec<(String, Term)> = hypotheses
+            .iter()
+            .filter_map(|hypothesis| {
+                if let NatCmp::Eq(a, b) = hypothesis {
+                    let mut difference = LinearForm::of(a).ok()?;
+                    let mut neg = LinearForm::of(b).ok()?;
+                    neg.scale(-1);
+                    difference.add(&neg);
+                    // Find a variable atom with coefficient +/-1.
+                    for (atom, coefficient) in &difference.coefficients {
+                        if coefficient.abs() == 1 {
+                            if let Some(name) = atom.strip_suffix(":Nat") {
+                                if atom.starts_with(|c: char| c.is_ascii_alphabetic())
+                                    && !atom.contains(' ')
+                                    && !atom.contains('(')
+                                {
+                                    // Solve: atom = (rest - constant) / coeff
+                                    // with the atom itself removed.  Only
+                                    // exact when the remaining form is
+                                    // additive in integers, which it is by
+                                    // construction.
+                                    let mut rest = difference.clone();
+                                    rest.coefficients.remove(atom);
+                                    rest.scale(-coefficient);
+                                    // Rebuild a term from the linear form.
+                                    // Negative constants cannot be naturals
+                                    // — try the next candidate atom instead
+                                    // of giving up on the hypothesis.
+                                    if rest.constant < 0 {
+                                        continue;
+                                    }
+                                    let result = Term::NatLit(rest.constant as u64);
+                                    let mut terms: Vec<(&String, &i128)> =
+                                        rest.coefficients.iter().collect();
+                                    terms.sort();
+                                    let mut reversible = true;
+                                    let mut rebuilt = result;
+                                    for (atom_key, coeff) in terms {
+                                        // Recover the atom term: atoms were
+                                        // rendered canonical — the only
+                                        // reliably reconstructible atom is
+                                        // a plain variable.
+                                        if let Some(varname) = atom_key.strip_suffix(":Nat") {
+                                            if !varname.contains(' ')
+                                                && !varname.contains('(')
+                                                && varname.chars().all(|c| {
+                                                    c.is_ascii_alphanumeric() || c == '_'
+                                                })
+                                            {
+                                                let leaked: &'static str =
+                                                    Box::leak(varname.to_string().into_boxed_str());
+                                                let atom_term = Term::var(leaked, Sort::Nat);
+                                                for _ in 0..coeff.abs() {
+                                                    rebuilt = if *coeff > 0 {
+                                                        Term::NatAdd(
+                                                            Box::new(rebuilt),
+                                                            Box::new(atom_term.clone()),
+                                                        )
+                                                    } else {
+                                                        Term::NatSub(
+                                                            Box::new(rebuilt),
+                                                            Box::new(atom_term.clone()),
+                                                        )
+                                                    };
+                                                }
+                                                continue;
+                                            }
+                                        }
+                                        reversible = false;
+                                        break;
+                                    }
+                                    if reversible {
+                                        return Some((name.to_string(), rebuilt));
+                                    }
+                                    continue;
+                                }
+                            }
+                        }
+                    }
+                    None
+                } else {
+                    None
+                }
+            })
+            .collect();
+        let rewrite_once = |term: &Term| -> Term {
             let mut rewritten = term.clone();
+            for (name, replacement) in &equalities {
+                // The equality x = e rewrites x := e — but the equality is
+                // symmetric, and the solver returns the isolated variable
+                // with its value, so the substitution direction is exact.
+                let leaked: &'static str = Box::leak(name.to_string().into_boxed_str());
+                rewritten = rewritten.substitute(leaked, Sort::Nat, replacement);
+            }
             for (index, hypothesis) in hypotheses.iter().enumerate() {
                 let (low, high, strict) = match hypothesis {
                     NatCmp::Lt(a, b) => (a, b, true),
@@ -459,6 +555,22 @@ impl NatCmp {
                 }
             }
             rewritten
+        };
+        // Substitutions cascade: one hypothesis replacement may reference
+        // a variable another hypothesis rewrites.  Iterate to fixpoint —
+        // bounded, since each round either stabilizes or is degenerate;
+        // soundness never depends on convergence, only on the invertible
+        // nature of each individual rewriting.
+        let rewrite = |term: &Term| -> Term {
+            let mut current = term.clone();
+            for _ in 0..8 {
+                let next = rewrite_once(&current);
+                if next == current {
+                    break;
+                }
+                current = next;
+            }
+            current
         };
         let comparison = match self {
             Self::Eq(a, b) => Self::Eq(rewrite(a), rewrite(b)),

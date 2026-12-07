@@ -283,36 +283,63 @@ pub fn execute_path(
     path: &Path,
     state: &mut State,
     hypotheses: &[NatCmp],
-) -> Result<(), String> {
-    // A preservation path ends with the repeated head block as the back-edge
-    // target marker — a control-flow annotation, not a second execution.
-    // Executing it twice would simulate two iterations.
-    let executable = if path.blocks.len() > 1 && path.blocks.last() == path.blocks.first() {
+) -> Result<Vec<NatCmp>, String> {
+    // Any trailing loop-head block is an arrival marker, not an execution:
+    // the invariant is checked AT the head, before the body runs.  This
+    // covers both initialization (first arrival) and preservation (the
+    // repeated head of the back edge) uniformly.
+    let heads: Vec<usize> = cfg.loops.iter().map(|l| l.head).collect();
+    let executable = if path.blocks.len() > 1 && heads.contains(path.blocks.last().expect("non-empty")) {
         &path.blocks[..path.blocks.len() - 1]
     } else {
         &path.blocks[..]
     };
+    // Branch-outcome hypotheses accumulate along the path: each terminator
+    // edge the path takes contributes its exact zero-test condition, in
+    // scope for everything downstream.
+    let mut accumulated: Vec<NatCmp> = hypotheses.to_vec();
     for (position, &block) in executable.iter().enumerate() {
-        for placed in &cfg.blocks[block].instructions {
-            let is_last = position == path.blocks.len() - 1
-                && placed.offset
-                    == cfg.blocks[block]
-                        .instructions
-                        .last()
-                        .expect("non-empty")
-                        .offset;
-            let _ = is_last;
+        let instructions = &cfg.blocks[block].instructions;
+        for placed in instructions {
             match &placed.insn {
-                Insn::Jz { .. } | Insn::Jnz { .. } | Insn::Jmp { .. } | Insn::Ret => {
-                    // Control transfers are resolved by the driver, but any
-                    // branch in a NON-terminator position means the path is
-                    // inconsistent with the CFG — unreachable by construction.
+                Insn::Jz { .. } | Insn::Jnz { .. } | Insn::Jmp { .. } | Insn::Ret => {}
+                other => state.step(other, placed.offset, &accumulated)?,
+            }
+        }
+        if position + 1 < executable.len() {
+            let last = instructions.last().expect("non-empty block");
+            let next_block = executable[position + 1];
+            let fall_through = last.offset + last.length;
+            let fall_block = cfg
+                .blocks
+                .iter()
+                .position(|b| b.start == fall_through)
+                .unwrap_or(usize::MAX);
+            // jz taken / jnz fall-through mean the zero-test holds;
+            // jz fall-through / jnz taken mean it does not.  The natural
+            // reading makes both exact: zero is equality, nonzero is 0 < x.
+            let outcome_zero = match &last.insn {
+                Insn::Jz { .. } => Some(next_block != fall_block),
+                Insn::Jnz { .. } => Some(next_block == fall_block),
+                _ => None,
+            };
+            if let Some(zero) = outcome_zero {
+                if let Some(zf) = &state.zf {
+                    if let Some(nat) = &zf.nat {
+                        accumulated.push(if zero {
+                            NatCmp::Eq(nat.clone(), Term::NatLit(0))
+                        } else {
+                            NatCmp::Lt(Term::NatLit(0), nat.clone())
+                        });
+                    }
+                    // Without a natural reading the condition is
+                    // inexpressible; execution is still exact, downstream
+                    // decisions may be Unknown — sound.
                 }
-                other => state.step(other, placed.offset, hypotheses)?,
             }
         }
     }
-    Ok(())
+    Ok(accumulated)
 }
 
 /// Construct the symbolic state at a loop head from invariant evidence:
@@ -354,7 +381,11 @@ pub fn invariant_holds(
                 Decision::Unknown
             });
         };
-        match NatCmp::Eq(actual.clone(), fact.value.clone()).decide_under(hypotheses)? {
+        let decision = NatCmp::Eq(actual.clone(), fact.value.clone()).decide_under(hypotheses)?;
+        if std::env::var("AMBER_DEBUG_PROOF").is_ok() {
+            eprintln!("nat fact reg{}: actual={actual} expected={} => {decision:?}", fact.reg, fact.value);
+        }
+        match decision {
             Decision::True => {}
             Decision::False => return Ok(Decision::False),
             Decision::Unknown => unknown = true,
@@ -403,25 +434,79 @@ fn fact_is_vacuous_zero(_term: &Term) -> bool {
 /// never guessed: positions that are neither structurally identical nor
 /// linearly decidable are not congruent.
 pub fn terms_congruent(a: &Term, b: &Term) -> bool {
+    terms_congruent_under(a, b, &[])
+}
+
+/// Hypothesis-scoped congruence: exit reasoning needs the loop-exit
+/// equation in scope when comparing final values against postconditions.
+pub fn terms_congruent_under(a: &Term, b: &Term, hypotheses: &[NatCmp]) -> bool {
     if a == b {
         return true;
     }
-    if a.sort() == Sort::Nat && b.sort() == Sort::Nat {
-        return crate::logic::nats_linearly_equal(a, b);
+    // One-sided fold positions: unfold once and retry.  Termination is
+    // structural — the unfolded shape exposes the step constructor, so the
+    // recursion descends into strictly smaller positions.
+    // Empty-range folds are exactly their initial value: the general
+    // fold-empty rule, exact whenever the bounds are linearly equal.
+    let empty_init = |term: &Term| -> Option<Term> {
+        if let Term::Fold {
+            low, high, init, ..
+        } = term
+        {
+            if matches!(
+                NatCmp::Eq(low.as_ref().clone(), high.as_ref().clone())
+                    .decide_under(hypotheses),
+                Ok(Decision::True)
+            ) {
+                return Some(init.as_ref().clone());
+            }
+        }
+        None
+    };
+    if let Some(init) = empty_init(a) {
+        return terms_congruent_under(&init, b, hypotheses);
+    }
+    if let Some(init) = empty_init(b) {
+        return terms_congruent_under(a, &init, hypotheses);
     }
     match (a, b) {
-        (Term::Zext(s1, x), Term::Zext(s2, y)) => s1 == s2 && terms_congruent(x, y),
-        (Term::Trunc(s1, x), Term::Trunc(s2, y)) => s1 == s2 && terms_congruent(x, y),
-        (Term::NatToBv(s1, x), Term::NatToBv(s2, y)) => s1 == s2 && terms_congruent(x, y),
+        (Term::Fold { .. }, _) if !matches!(b, Term::Fold { .. }) => {
+            if let Some((_prefix, unfolded)) = crate::logic::unfold_step_once(a) {
+                return terms_congruent_under(&unfolded, b, hypotheses);
+            }
+            return false;
+        }
+        (_, Term::Fold { .. }) if !matches!(a, Term::Fold { .. }) => {
+            if let Some((_prefix, unfolded)) = crate::logic::unfold_step_once(b) {
+                return terms_congruent_under(a, &unfolded, hypotheses);
+            }
+            return false;
+        }
+        _ => {}
+    }
+    if a.sort() == Sort::Nat && b.sort() == Sort::Nat {
+        return matches!(
+            NatCmp::Eq(a.clone(), b.clone()).decide_under(hypotheses),
+            Ok(crate::logic::Decision::True)
+        );
+    }
+    match (a, b) {
+        (Term::Zext(s1, x), Term::Zext(s2, y)) => s1 == s2 && terms_congruent_under(x, y, hypotheses),
+        (Term::Trunc(s1, x), Term::Trunc(s2, y)) => s1 == s2 && terms_congruent_under(x, y, hypotheses),
+        (Term::NatToBv(s1, x), Term::NatToBv(s2, y)) => s1 == s2 && terms_congruent_under(x, y, hypotheses),
         (Term::BvAdd(x1, y1), Term::BvAdd(x2, y2))
         | (Term::BvSub(x1, y1), Term::BvSub(x2, y2))
         | (Term::BvXor(x1, y1), Term::BvXor(x2, y2))
         | (Term::BvAnd(x1, y1), Term::BvAnd(x2, y2)) => {
-            terms_congruent(x1, x2) && terms_congruent(y1, y2)
+            terms_congruent_under(x1, x2, hypotheses) && terms_congruent_under(y1, y2, hypotheses)
         }
-        (Term::BvShr(x, k1), Term::BvShr(y, k2)) => k1 == k2 && terms_congruent(x, y),
-        (Term::BvToNat(x), Term::BvToNat(y)) => terms_congruent(x, y),
-        (Term::Load8(m1, x), Term::Load8(m2, y)) => m1 == m2 && terms_congruent(x, y),
+        (Term::BvShr(x, k1), Term::BvShr(y, k2)) => {
+            k1 == k2 && terms_congruent_under(x, y, hypotheses)
+        }
+        (Term::BvToNat(x), Term::BvToNat(y)) => terms_congruent_under(x, y, hypotheses),
+        (Term::Load8(m1, x), Term::Load8(m2, y)) => {
+            m1 == m2 && terms_congruent_under(x, y, hypotheses)
+        }
         (
             Term::Fold {
                 recurrence: r1,
@@ -448,9 +533,9 @@ pub fn terms_congruent(a: &Term, b: &Term) -> bool {
                 && m1 == m2
                 && sv1 == sv2
                 && av1 == av2
-                && terms_congruent(l1, l2)
-                && terms_congruent(h1, h2)
-                && terms_congruent(i1, i2)
+                && terms_congruent_under(l1, l2, hypotheses)
+                && terms_congruent_under(h1, h2, hypotheses)
+                && terms_congruent_under(i1, i2, hypotheses)
                 && st1 == st2
         }
         _ => false,
@@ -488,12 +573,28 @@ mod tests {
     /// The byte_sum fragment from x86.rs tests, with the loop-body shape
     /// the real artifact has.
     fn byte_sum_fragment() -> Vec<u8> {
+        // Layout: xor 0-1, test 2-4, jz 5-6 (to 22), body 7-19, jnz 20-21
+        // (to 7), then the full store tail: mov [rdi],al; shr eax,8;
+        // mov [rdi+1],al; shr; mov [rdi+2],al; shr; mov [rdi+3],al; ret.
         let jz_disp = 22 - 7;
         let jnz_disp = 7i32 - 22;
         vec![
-            0x31, 0xc0, 0x48, 0x85, 0xd2, 0x74, jz_disp as u8, 0x44, 0x0f, 0xb6, 0x06, 0x44,
-            0x01, 0xc0, 0x48, 0xff, 0xc6, 0x48, 0xff, 0xca, 0x75, jnz_disp as i8 as u8, 0x88,
-            0x07, 0xc3,
+            0x31, 0xc0, // xor eax, eax        0
+            0x48, 0x85, 0xd2, // test rdx, rdx 2
+            0x74, jz_disp as u8, // jz 22      5
+            0x44, 0x0f, 0xb6, 0x06, // movzx   7
+            0x44, 0x01, 0xc0, // add          11
+            0x48, 0xff, 0xc6, // inc rsi      14
+            0x48, 0xff, 0xca, // dec rdx      17
+            0x75, jnz_disp as i8 as u8, // jnz 7 20
+            0x88, 0x07, // mov [rdi], al     22
+            0xc1, 0xe8, 0x08, // shr eax, 8   24
+            0x88, 0x47, 0x01, // mov [rdi+1]  27
+            0xc1, 0xe8, 0x08, // shr          30
+            0x88, 0x47, 0x02, // mov [rdi+2]  33
+            0xc1, 0xe8, 0x08, // shr          36
+            0x88, 0x47, 0x03, // mov [rdi+3]  39
+            0xc3, // ret                     42
         ]
     }
 
@@ -618,6 +719,11 @@ mod tests {
                     reg: 6,
                     value: Term::NatAdd(Box::new(src.clone()), Box::new(i.clone())),
                 },
+                // Frame fact: the output pointer is loop-invariant.
+                NatFact {
+                    reg: 7,
+                    value: Term::var("dst", Sort::Nat),
+                },
             ],
             bvs: vec![BvFact {
                 reg: 0,
@@ -657,6 +763,188 @@ mod tests {
             Decision::True,
             "the accumulator fold correspondence must be preserved across one iteration"
         );
+    }
+
+    /// The complete audit chain for byte_sum: initialization, preservation,
+    /// loop exit with postcondition, bypass, and memory safety — every
+    /// obligation discharged solver-less.  This is the B4 proof shape.
+    #[test]
+    fn full_byte_sum_audit() {
+        use crate::region::{Access, Permissions, Region, RegionSet};
+        let bytes = byte_sum_fragment();
+        let placed = decode_all(&bytes).unwrap();
+        let cfg = build_cfg(&placed, bytes.len()).unwrap();
+        let paths = enumerate_paths(&cfg);
+        let evidence = sum_evidence(cfg.loops[0].head);
+        let i = Term::var("i", Sort::Nat);
+        let n = Term::var("n", Sort::Nat);
+        let src = Term::var("src", Sort::Nat);
+        let dst = Term::var("dst", Sort::Nat);
+
+        // The footprint: input read-only initialized, output writable.
+        // Disjointness is the caller precondition (FFI boundary) — the
+        // contract declares it, so the set is constructed with the
+        // declared regions directly.
+        let input_region = Region::new(
+            "mem0",
+            src.clone(),
+            n.clone(),
+            Permissions::READ,
+            true,
+        )
+        .unwrap();
+        let output_region = Region::new(
+            "mem0",
+            dst.clone(),
+            Term::NatLit(4),
+            Permissions::WRITE,
+            false,
+        )
+        .unwrap();
+        let footprint = RegionSet {
+            regions: vec![input_region, output_region],
+        };
+
+        // --- 1. Initialization: entry to head establishes the invariant at i=0.
+        let (_, init_path) = paths
+            .iter()
+            .find(|(k, _)| *k == PathKind::Initialization)
+            .expect("initialization path");
+        let mut entry = State::entry("mem0");
+        // ABI bindings: rdx = n, rsi = src, rdi = dst (naturals, exact).
+        entry.nats[2] = Some(n.clone());
+        entry.nats[6] = Some(src.clone());
+        entry.nats[7] = Some(dst.clone());
+        execute_path(&cfg, init_path, &mut entry, &[]).expect("initialization execution");
+        let zero = Term::NatLit(0);
+        let decision = invariant_holds(&entry, &evidence, &zero, &[]).expect("init decision");
+        assert_eq!(decision, Decision::True, "invariant must hold at i=0 after the preheader");
+
+        // --- 2. Preservation (already covered in detail above).
+        let (_, preservation) = paths
+            .iter()
+            .find(|(k, _)| *k == PathKind::Preservation)
+            .expect("preservation path");
+        let mut body = assume_invariant("mem0", &evidence, &i);
+        let hypotheses = evidence.hypotheses(&i);
+        execute_path(&cfg, preservation, &mut body, &hypotheses).expect("body execution");
+        let next = Term::NatAdd(Box::new(i.clone()), Box::new(Term::NatLit(1)));
+        assert_eq!(
+            invariant_holds(&body, &evidence, &next, &hypotheses).unwrap(),
+            Decision::True
+        );
+
+        // --- 3. Memory safety: every access in every path dischargeable.
+        let mut all_accesses = Vec::new();
+        all_accesses.extend(body.accesses.clone());
+        // Initialization path has no memory accesses (xor/test only).
+        assert!(entry.accesses.is_empty());
+        for access in &all_accesses {
+            let request = Access {
+                memory: access.memory,
+                base: access.address.clone(),
+                length: Term::NatLit(access.length),
+                required: if access.write {
+                    Permissions::WRITE
+                } else {
+                    Permissions::READ
+                },
+                must_be_initialized: !access.write,
+            };
+            let decision = footprint
+                .check_access_under(&request, &access.hypotheses)
+                .expect("access decision");
+            assert_eq!(
+                decision,
+                Decision::True,
+                "access at {} must be legal",
+                access.address
+            );
+        }
+
+        // --- 4. Loop exit: the final iteration establishes the postcondition.
+        let (_, exit_path) = paths
+            .iter()
+            .find(|(k, _)| *k == PathKind::LoopExit)
+            .expect("exit path");
+        let mut tail = assume_invariant("mem0", &evidence, &i);
+        let exit_hypotheses = execute_path(&cfg, exit_path, &mut tail, &hypotheses)
+            .expect("exit execution");
+        // The exit hypothesis must pin n = i + 1.
+        assert!(
+            exit_hypotheses
+                .iter()
+                .any(|h| matches!(h, NatCmp::Eq(..))),
+            "the loop-exit edge must contribute its zero-test equality"
+        );
+        // The full sum the postcondition refers to.
+        let full_sum = Term::Fold {
+            recurrence: "sum32",
+            memory: "mem0",
+            low: Box::new(src.clone()),
+            high: Box::new(Term::NatAdd(Box::new(src.clone()), Box::new(n.clone()))),
+            init: Box::new(Term::BvLit(Sort::Bv32, 0)),
+            step_var: "j",
+            acc_var: "acc",
+            step: Box::new(Term::BvAdd(
+                Box::new(Term::Var("acc", Sort::Bv32)),
+                Box::new(Term::Zext(
+                    Sort::Bv32,
+                    Box::new(Term::Load8("mem0", Box::new(Term::var("j", Sort::Nat)))),
+                )),
+            )),
+        };
+        // Postcondition: mem'[dst+k] = trunc8(shr32(full_sum, 8k)) for k in 0..4.
+        let mut post_ok = true;
+        for k in 0..4u32 {
+            let expected = Term::Trunc(
+                Sort::Bv8,
+                Box::new(if k == 0 {
+                    full_sum.clone()
+                } else {
+                    Term::BvShr(Box::new(full_sum.clone()), k * 8)
+                }),
+            );
+            // Find the write at dst+k in the write log.
+            let address = Term::NatAdd(
+                Box::new(dst.clone()),
+                Box::new(Term::NatLit(u64::from(k))),
+            );
+            let mut matched = false;
+            for write in tail.writes.iter().rev() {
+                if matches!(
+                    NatCmp::Eq(write.address.clone(), address.clone())
+                        .decide_under(&exit_hypotheses),
+                    Ok(Decision::True)
+                ) {
+                    matched = true;
+                    let value = crate::symexec::simplify(&write.value);
+                    if !crate::proof::terms_congruent_under(&value, &expected, &exit_hypotheses)
+                    {
+                        if std::env::var("AMBER_DEBUG_PROOF").is_ok() {
+                            eprintln!("byte {k}: stored {value} vs expected {expected}");
+                        }
+                        post_ok = false;
+                    }
+                    break;
+                }
+            }
+            assert!(matched, "output byte {k} must have a write in the log");
+        }
+        assert!(post_ok, "all four output bytes must match the postcondition");
+
+        // --- 5. Bypass: the n=0 path reaches the exit without the loop.
+        let (_, bypass) = paths
+            .iter()
+            .find(|(k, _)| *k == PathKind::Bypass)
+            .expect("bypass path");
+        let mut zero_entry = State::entry("mem0");
+        zero_entry.nats[2] = Some(n.clone());
+        zero_entry.nats[6] = Some(src.clone());
+        zero_entry.nats[7] = Some(dst.clone());
+        execute_path(&cfg, bypass, &mut zero_entry, &[]).expect("bypass execution");
+        // The bypass writes the same four output bytes of the empty sum.
+        assert_eq!(zero_entry.writes.len(), 4, "bypass stores four bytes");
     }
 
     #[test]

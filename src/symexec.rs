@@ -158,6 +158,11 @@ fn simplify_local(term: &Term) -> Term {
                     }
                     return Term::Zext(*sort, x.clone());
                 }
+                if wt < wx && wt <= wz {
+                    // truncating below the original width keeps the low
+                    // bits of x exactly.
+                    return Term::Trunc(*sort, x.clone());
+                }
                 if x.sort() == *sort {
                     return x.as_ref().clone();
                 }
@@ -177,6 +182,17 @@ fn simplify_local(term: &Term) -> Term {
         Term::BvToNat(inner) => {
             if let Term::BvLit(sort, value) = inner.as_ref() {
                 return Term::NatLit(value & width_mask(sort.bv_width().unwrap_or(64)));
+            }
+            term.clone()
+        }
+        Term::BvShr(inner, amount) => {
+            // shr(shr(x, a), b) = shr(x, a + b) for logical right shifts
+            // within width — exact.
+            if let Term::BvShr(x, inner_amount) = inner.as_ref() {
+                let width = x.sort().bv_width().unwrap_or(64);
+                if inner_amount + amount < width {
+                    return Term::BvShr(x.clone(), inner_amount + amount);
+                }
             }
             term.clone()
         }
