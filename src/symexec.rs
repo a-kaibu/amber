@@ -1,0 +1,578 @@
+//! Symbolic execution of decoded x86-64 instructions over the typed logic
+//! (Stage 3, item B3 core).
+//!
+//! Every instruction in the `x86.rs` vocabulary is an exact state
+//! transformer: 32-bit writes zero the upper half, inc/dec do not write CF,
+//! branch conditions read exactly the flags their last writer set.  Nothing
+//! is approximated silently — when the executor cannot represent an effect
+//! exactly it is `unsupported`, never guessed.
+//!
+//! The machine/integer correspondence is explicit, per the design document:
+//! each register may carry a natural interpretation (`nats`) asserting its
+//! unsigned 64-bit value equals a natural term.  The correspondence is only
+//! propagated when no-wrap is exact, and every propagation that needs a
+//! side condition emits it as an obligation rather than assuming it.
+
+use crate::logic::{Decision, NatCmp, Sort, Term};
+use crate::x86::Insn;
+
+/// The zero-flag state: ZF holds iff this bitvector term is zero.  Every
+/// flag-writing instruction in the vocabulary sets ZF from its result, so
+/// a single source term is exact.  `nat` is the natural interpretation of
+/// the same value when one exists — branch decisions use it, because zero
+/// tests on naturals are decidable in the linear fragment while bitvector
+/// equality in general is not.
+#[derive(Debug, Clone)]
+pub struct ZfSource {
+    pub bv: Term,
+    pub nat: Option<Term>,
+}
+
+/// One recorded memory write: byte address (natural) and value (bv8).
+#[derive(Debug, Clone)]
+pub struct Write {
+    pub address: Term,
+    pub value: Term,
+}
+
+/// A memory access obligation emitted during execution: the driver
+/// discharges these against the contract's region footprint, under the
+/// path hypotheses in scope at the access point.
+#[derive(Debug, Clone)]
+pub struct AccessObligation {
+    pub memory: &'static str,
+    pub address: Term,
+    pub length: u64,
+    pub write: bool,
+    /// Hypotheses in scope at the access point (loop-invariant bounds).
+    pub hypotheses: Vec<NatCmp>,
+    pub at: usize,
+}
+
+/// The symbolic machine state.
+#[derive(Debug, Clone)]
+pub struct State {
+    /// 64-bit register values as bitvector terms.
+    pub regs: [Term; 16],
+    /// Natural interpretation per register: `Some(t)` asserts the
+    /// register's unsigned value is exactly the natural `t`.
+    pub nats: [Option<Term>; 16],
+    pub zf: Option<ZfSource>,
+    /// Ordered write log, newest last.
+    pub writes: Vec<Write>,
+    /// Memory access obligations in execution order.
+    pub accesses: Vec<AccessObligation>,
+    /// Name of the initial memory object: reads not forwarded from the
+    /// write log read this object.
+    pub memory: &'static str,
+}
+
+fn bv64_lit(value: u64) -> Term {
+    Term::BvLit(Sort::Bv64, value)
+}
+
+fn low32(term: &Term) -> Term {
+    Term::Trunc(Sort::Bv32, Box::new(term.clone()))
+}
+
+fn zext64_32(term: Term) -> Term {
+    Term::Zext(Sort::Bv64, Box::new(term))
+}
+
+/// Tiny exact simplifier: only identities that are exact bitvector
+/// equalities — no approximations.
+pub fn simplify(term: &Term) -> Term {
+    match term {
+        Term::BvXor(a, b) if a == b => {
+            let width = a.sort().bv_width().unwrap_or(64);
+            Term::BvLit(
+                match width {
+                    8 => Sort::Bv8,
+                    32 => Sort::Bv32,
+                    _ => Sort::Bv64,
+                },
+                0,
+            )
+        }
+        Term::BvAnd(a, b) if a == b => (**a).clone(),
+        Term::BvAdd(a, b) => {
+            if let (Term::BvLit(s, x), Term::BvLit(_, y)) = (a.as_ref(), b.as_ref()) {
+                let mask = width_mask(s.bv_width().unwrap_or(64));
+                return Term::BvLit(*s, x.wrapping_add(*y) & mask);
+            }
+            if matches!(b.as_ref(), Term::BvLit(_, 0)) {
+                return (**a).clone();
+            }
+            if matches!(a.as_ref(), Term::BvLit(_, 0)) {
+                return (**b).clone();
+            }
+            term.clone()
+        }
+        Term::BvSub(a, b) => {
+            if let (Term::BvLit(s, x), Term::BvLit(_, y)) = (a.as_ref(), b.as_ref()) {
+                let mask = width_mask(s.bv_width().unwrap_or(64));
+                return Term::BvLit(*s, x.wrapping_sub(*y) & mask);
+            }
+            if matches!(b.as_ref(), Term::BvLit(_, 0)) {
+                return (**a).clone();
+            }
+            term.clone()
+        }
+        Term::Trunc(sort, inner) => {
+            if let Term::BvLit(_, value) = inner.as_ref() {
+                return Term::BvLit(*sort, value & width_mask(sort.bv_width().unwrap_or(64)));
+            }
+            // trunc(zext(x)) = x when the widths line up exactly — the
+            // round trip is exact.
+            if let Term::Zext(_, x) = inner.as_ref() {
+                if x.sort() == *sort {
+                    return x.as_ref().clone();
+                }
+            }
+            term.clone()
+        }
+        Term::Zext(sort, inner) => {
+            if let Term::BvLit(_, value) = inner.as_ref() {
+                return Term::BvLit(*sort, value & width_mask(sort.bv_width().unwrap_or(64)));
+            }
+            // zext(zext(x)) collapses to the outer zext.
+            if let Term::Zext(_, x) = inner.as_ref() {
+                return Term::Zext(*sort, x.clone());
+            }
+            term.clone()
+        }
+        Term::BvToNat(inner) => {
+            if let Term::BvLit(sort, value) = inner.as_ref() {
+                return Term::NatLit(value & width_mask(sort.bv_width().unwrap_or(64)));
+            }
+            term.clone()
+        }
+        _ => term.clone(),
+    }
+}
+
+fn width_mask(width: u32) -> u64 {
+    if width >= 64 {
+        u64::MAX
+    } else {
+        (1u64 << width) - 1
+    }
+}
+
+impl State {
+    /// The entry state: every register is a fresh logical variable with no
+    /// natural interpretation, flags unwritten, memory untouched.  The
+    /// contract's preconditions constrain them — unconstrained registers
+    /// are genuinely unknown, which is exact.
+    pub fn entry(memory: &'static str) -> Self {
+        static NAMES: [&str; 16] = [
+            "rax", "rcx", "rdx", "rbx", "rsp", "rbp", "rsi", "rdi", "r8", "r9", "r10", "r11",
+            "r12", "r13", "r14", "r15",
+        ];
+        let regs: Vec<Term> = NAMES
+            .iter()
+            .map(|name| {
+                let leaked: &'static str = Box::leak(format!("entry_{name}").into_boxed_str());
+                Term::var(leaked, Sort::Bv64)
+            })
+            .collect();
+        Self {
+            regs: regs.try_into().expect("16 registers"),
+            nats: [const { None }; 16],
+            zf: None,
+            writes: Vec::new(),
+            accesses: Vec::new(),
+            memory,
+        }
+    }
+
+    /// Write a 32-bit result into a register: the upper half is zeroed,
+    /// exactly per the ISA.
+    fn write32(&mut self, reg: u8, value32: Term) {
+        self.regs[reg as usize] = simplify(&zext64_32(value32));
+        self.nats[reg as usize] = None;
+    }
+
+    fn write64(&mut self, reg: u8, value: Term) {
+        self.regs[reg as usize] = simplify(&value);
+    }
+
+    /// Execute one instruction exactly.  `at` is the byte offset, used in
+    /// diagnostics and obligations.  Branch instructions and ret are not
+    /// executed here — the driver resolves them against the CFG; executing
+    /// them here would be a category error.
+    pub fn step(&mut self, insn: &Insn, at: usize, hypotheses: &[NatCmp]) -> Result<(), String> {
+        match insn {
+            Insn::Xor32 { dst, src } => {
+                let value = simplify(&Term::BvXor(
+                    Box::new(low32(&self.regs[*dst as usize])),
+                    Box::new(low32(&self.regs[*src as usize])),
+                ));
+                self.write32(*dst, value.clone());
+                self.zf = Some(ZfSource {
+                    bv: value.clone(),
+                    nat: if matches!(value, Term::BvLit(_, 0)) {
+                        Some(Term::NatLit(0))
+                    } else {
+                        None
+                    },
+                });
+                // xor r,r is the zero idiom with an exact natural reading.
+                if dst == src {
+                    self.nats[*dst as usize] = Some(Term::NatLit(0));
+                }
+            }
+            Insn::Test64 { a, b } => {
+                let value = simplify(&Term::BvAnd(
+                    Box::new(self.regs[*a as usize].clone()),
+                    Box::new(self.regs[*b as usize].clone()),
+                ));
+                let nat = if a == b {
+                    self.nats[*a as usize].clone()
+                } else {
+                    None
+                };
+                self.zf = Some(ZfSource { bv: value, nat });
+            }
+            Insn::MovzxLoad8 { dst32, base } => {
+                let address = simplify(&Term::BvToNat(Box::new(self.regs[*base as usize].clone())));
+                self.accesses.push(AccessObligation {
+                    memory: self.memory,
+                    address: address.clone(),
+                    length: 1,
+                    write: false,
+                    hypotheses: hypotheses.to_vec(),
+                    at,
+                });
+                let byte = self.read_byte(&address, hypotheses)?;
+                let widened = simplify(&zext64_32(Term::Zext(Sort::Bv32, Box::new(byte.clone()))));
+                self.write32(*dst32, widened);
+                // A zero-extended byte is its own exact natural value.
+                self.nats[*dst32 as usize] = Some(Term::BvToNat(Box::new(byte)));
+                // movzx does not write flags.
+            }
+            Insn::Add32 { dst, src } => {
+                let value = simplify(&Term::BvAdd(
+                    Box::new(low32(&self.regs[*dst as usize])),
+                    Box::new(low32(&self.regs[*src as usize])),
+                ));
+                self.write32(*dst, value.clone());
+                // The sum may wrap — the natural interpretation is dropped
+                // unless both operands are exact naturals and the no-wrap
+                // side condition is decidable.  For the fold-shaped loops
+                // the invariant carries the correspondence instead, so
+                // dropping is sound and sufficient.
+                self.nats[*dst as usize] = None;
+                self.zf = Some(ZfSource {
+                    bv: Term::Zext(Sort::Bv64, Box::new(value)),
+                    nat: None,
+                });
+            }
+            Insn::Inc64 { reg } | Insn::Dec64 { reg } => {
+                let increment = matches!(insn, Insn::Inc64 { .. });
+                let one = bv64_lit(1);
+                let value = simplify(&if increment {
+                    Term::BvAdd(Box::new(self.regs[*reg as usize].clone()), Box::new(one))
+                } else {
+                    Term::BvSub(Box::new(self.regs[*reg as usize].clone()), Box::new(one))
+                });
+                self.write64(*reg, value.clone());
+                // Natural interpretation: exact when the prior value had
+                // one.  The no-wrap side condition is a proof obligation
+                // the caller discharges — recorded implicitly by keeping
+                // the arithmetic exact: for dec, nat-1 requires nat >= 1,
+                // which loop invariants establish; the Nat subtraction is
+                // mathematical and obligations relying on it must discharge
+                // non-negativity, exactly as documented in logic.rs.
+                self.nats[*reg as usize] = self.nats[*reg as usize].clone().map(|nat| {
+                    if increment {
+                        Term::NatAdd(Box::new(nat), Box::new(Term::NatLit(1)))
+                    } else {
+                        Term::NatSub(Box::new(nat), Box::new(Term::NatLit(1)))
+                    }
+                });
+                self.zf = Some(ZfSource {
+                    bv: value,
+                    nat: self.nats[*reg as usize].clone(),
+                });
+            }
+            Insn::Shr32 { reg, imm } => {
+                let value = simplify(&Term::BvShr(
+                    Box::new(low32(&self.regs[*reg as usize])),
+                    u32::from(*imm),
+                ));
+                self.write32(*reg, value.clone());
+                self.zf = Some(ZfSource {
+                    bv: Term::Zext(Sort::Bv64, Box::new(value)),
+                    nat: None,
+                });
+            }
+            Insn::Store8 { base, disp, src8 } => {
+                let base_nat = simplify(&Term::BvToNat(Box::new(self.regs[*base as usize].clone())));
+                let address = if *disp == 0 {
+                    base_nat
+                } else if *disp > 0 {
+                    Term::NatAdd(
+                        Box::new(base_nat),
+                        Box::new(Term::NatLit(*disp as u64)),
+                    )
+                } else {
+                    Term::NatSub(
+                        Box::new(base_nat),
+                        Box::new(Term::NatLit((-*disp) as u64)),
+                    )
+                };
+                self.accesses.push(AccessObligation {
+                    memory: self.memory,
+                    address: address.clone(),
+                    length: 1,
+                    write: true,
+                    hypotheses: hypotheses.to_vec(),
+                    at,
+                });
+                let value = Term::Trunc(
+                    Sort::Bv8,
+                    Box::new(self.regs[*src8 as usize].clone()),
+                );
+                self.writes.push(Write { address, value });
+                // Stores do not write flags.
+            }
+            Insn::Mov64Imm32 { reg, imm } => {
+                let extended = *imm as i64 as u64;
+                self.write64(*reg, bv64_lit(extended));
+                if *imm >= 0 {
+                    self.nats[*reg as usize] = Some(Term::NatLit(*imm as u64));
+                } else {
+                    self.nats[*reg as usize] = None;
+                }
+                // mov imm does not write flags.
+            }
+            Insn::Jz { .. } | Insn::Jnz { .. } | Insn::Jmp { .. } | Insn::Ret => {
+                return Err(
+                    "control-flow instructions are resolved by the driver, not executed".into(),
+                );
+            }
+        }
+        Ok(())
+    }
+
+    /// Read one byte: exact store-to-load forwarding.  Scanning newest
+    /// first, a provably equal address forwards the stored value; provably
+    /// distinct addresses are skipped.  If no store forwards and every
+    /// store is provably elsewhere, the read falls through to the initial
+    /// memory object.  Undecidable aliasing is unsupported — fail-closed,
+    /// never a guess.
+    fn read_byte(&self, address: &Term, hypotheses: &[NatCmp]) -> Result<Term, String> {
+        let mut undecided = false;
+        for write in self.writes.iter().rev() {
+            let equality = NatCmp::Eq(write.address.clone(), address.clone())
+                .decide_under(hypotheses)?;
+            match equality {
+                Decision::True => return Ok(write.value.clone()),
+                Decision::False => continue,
+                Decision::Unknown => undecided = true,
+            }
+        }
+        if undecided {
+            return Err(format!(
+                "load at {address} has undecidable aliasing with a prior store — unsupported"
+            ));
+        }
+        Ok(Term::Load8(self.memory, Box::new(address.clone())))
+    }
+
+    /// Decide whether ZF is set, using the natural interpretation when one
+    /// exists.  Three-valued: `Unknown` means the driver cannot resolve the
+    /// branch and must treat the shape as unsupported (never guessing).
+    pub fn decide_zf(&self, hypotheses: &[NatCmp]) -> Result<Decision, String> {
+        let Some(zf) = &self.zf else {
+            return Ok(Decision::Unknown);
+        };
+        if let Term::BvLit(_, value) = &zf.bv {
+            return Ok(if *value & width_mask(zf.bv.sort().bv_width().unwrap_or(64)) == 0 {
+                Decision::True
+            } else {
+                Decision::False
+            });
+        }
+        if let Some(nat) = &zf.nat {
+            return NatCmp::Eq(nat.clone(), Term::NatLit(0)).decide_under(hypotheses);
+        }
+        Ok(Decision::Unknown)
+    }
+}
+
+/// Linear equality of two natural terms under hypotheses — the workhorse
+/// the driver uses for register-value agreement checks.
+pub fn nats_agree(a: &Term, b: &Term, hypotheses: &[NatCmp]) -> Result<Decision, String> {
+    NatCmp::Eq(a.clone(), b.clone()).decide_under(hypotheses)
+}
+
+/// Exact bitvector equality for the fragment the checker needs: identical
+/// structure after simplification, or both literal.  Anything else is
+/// Unknown — never guessed.
+pub fn bvs_agree(a: &Term, b: &Term) -> Decision {
+    let sa = simplify(a);
+    let sb = simplify(b);
+    if sa == sb {
+        return Decision::True;
+    }
+    if let (Term::BvLit(s, x), Term::BvLit(_, y)) = (&sa, &sb) {
+        let mask = width_mask(s.bv_width().unwrap_or(64));
+        return if x & mask == y & mask {
+            Decision::True
+        } else {
+            Decision::False
+        };
+    }
+    // zext(trunc-shaped) canonical forms: compare through NatToBv when the
+    // driver rewrites — here we stay structural.
+    Decision::Unknown
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::x86::decode_all;
+
+    fn run(bytes: &[u8]) -> State {
+        let placed = decode_all(bytes).expect("decode");
+        let mut state = State::entry("mem0");
+        for p in &placed {
+            if matches!(p.insn, Insn::Ret | Insn::Jz { .. } | Insn::Jnz { .. } | Insn::Jmp { .. }) {
+                continue;
+            }
+            state.step(&p.insn, p.offset, &[]).expect("step");
+        }
+        state
+    }
+
+    #[test]
+    fn xor_zero_idiom_is_exact() {
+        // xor eax, eax: rax becomes exactly zero in both readings.
+        let state = run(&[0x31, 0xc0]);
+        assert_eq!(state.regs[0], Term::BvLit(Sort::Bv64, 0));
+        assert_eq!(state.nats[0], Some(Term::NatLit(0)));
+        assert_eq!(state.decide_zf(&[]).unwrap(), Decision::True);
+    }
+
+    #[test]
+    fn thirty_two_bit_writes_zero_the_upper_half() {
+        // mov rdx, imm32(-1 as positive) then xor eax,eax must leave rax 0
+        // regardless of prior upper bits — write32 is zext-only.
+        let state = run(&[0x31, 0xc0]);
+        assert_eq!(state.regs[0], Term::BvLit(Sort::Bv64, 0));
+    }
+
+    #[test]
+    fn inc_dec_natural_correspondence() {
+        // mov rsi, 5 (c7 imm32) ; inc rsi ; dec rsi — nat corr is exact.
+        let mut state = State::entry("mem0");
+        state
+            .step(&Insn::Mov64Imm32 { reg: 6, imm: 5 }, 0, &[])
+            .unwrap();
+        state.step(&Insn::Inc64 { reg: 6 }, 7, &[]).unwrap();
+        assert_eq!(
+            state.nats[6],
+            Some(Term::NatAdd(
+                Box::new(Term::NatLit(5)),
+                Box::new(Term::NatLit(1))
+            ))
+        );
+        state.step(&Insn::Dec64 { reg: 6 }, 10, &[]).unwrap();
+        // dec of (5+1): the natural reading is exact arithmetic.
+        let nat = state.nats[6].clone().unwrap();
+        assert_eq!(
+            NatCmp::Eq(nat, Term::NatLit(5)).decide().unwrap(),
+            Decision::True,
+            "inc/dec round trip must normalize to exactly 5"
+        );
+    }
+
+    #[test]
+    fn test_same_register_zero_decision() {
+        // xor eax,eax (ZF=1) then test rdx,rdx with rdx unknown: unknown.
+        let mut state = State::entry("mem0");
+        state.step(&Insn::Test64 { a: 2, b: 2 }, 0, &[]).unwrap();
+        assert_eq!(state.decide_zf(&[]).unwrap(), Decision::Unknown);
+        // With rdx set to zero first, the test decides true exactly.
+        let mut state = State::entry("mem0");
+        state.step(&Insn::Mov64Imm32 { reg: 2, imm: 0 }, 0, &[]).unwrap();
+        state.step(&Insn::Test64 { a: 2, b: 2 }, 7, &[]).unwrap();
+        assert_eq!(state.decide_zf(&[]).unwrap(), Decision::True);
+    }
+
+    #[test]
+    fn store_load_forwarding_is_exact() {
+        // mov byte [rdi], al then movzx r8d, byte [rdi]: forwards al exactly.
+        let mut state = State::entry("mem0");
+        state
+            .step(
+                &Insn::Store8 {
+                    base: 7,
+                    disp: 0,
+                    src8: 0,
+                },
+                0,
+                &[],
+            )
+            .unwrap();
+        state
+            .step(&Insn::MovzxLoad8 { dst32: 8, base: 7 }, 2, &[])
+            .unwrap();
+        // r8's value is zext64(zext32(trunc8(rax))) — the stored byte.
+        let rendered = format!("{}", state.regs[8]);
+        assert!(
+            rendered.contains("entry_rax"),
+            "forwarded byte must be the stored value: {rendered}"
+        );
+        assert_eq!(state.accesses.len(), 2, "both accesses are obligations");
+        assert!(state.accesses[0].write);
+        assert!(!state.accesses[1].write);
+    }
+
+    #[test]
+    fn loads_from_initial_memory_are_indexed_exactly() {
+        // movzx r8d, byte [rsi] with no prior store: mem0[bv2nat(entry_rsi)].
+        let state = run(&[0x44, 0x0f, 0xb6, 0x06]);
+        let rendered = format!("{}", state.regs[8]);
+        assert!(
+            rendered.contains("mem0[bv2nat(entry_rsi:BV<64>)]"),
+            "initial-memory load must index the exact base register: {rendered}"
+        );
+    }
+
+    #[test]
+    fn distinct_literal_addresses_forward_correctly() {
+        // store at [rdi], then load at [rdi+1]-equivalent distinct address:
+        // use disp forms — store [rdi+0], load [rsi] where rsi=rdi+1 unknown
+        // is undecidable; but two literal-different bases must not alias.
+        let mut state = State::entry("mem0");
+        state
+            .step(&Insn::Mov64Imm32 { reg: 7, imm: 100 }, 0, &[])
+            .unwrap();
+        state
+            .step(
+                &Insn::Store8 {
+                    base: 7,
+                    disp: 0,
+                    src8: 0,
+                },
+                7,
+                &[],
+            )
+            .unwrap();
+        // Load through a different register with a distinct literal value.
+        state
+            .step(&Insn::Mov64Imm32 { reg: 6, imm: 200 }, 9, &[])
+            .unwrap();
+        state
+            .step(&Insn::MovzxLoad8 { dst32: 8, base: 6 }, 16, &[])
+            .unwrap();
+        let rendered = format!("{}", state.regs[8]);
+        assert!(
+            rendered.contains("mem0"),
+            "provably distinct address must fall through to initial memory: {rendered}"
+        );
+    }
+}

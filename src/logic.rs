@@ -84,6 +84,12 @@ pub enum Term {
     BvSub(Box<Term>, Box<Term>),
     /// Bitvector xor.
     BvXor(Box<Term>, Box<Term>),
+    /// Bitvector and.
+    BvAnd(Box<Term>, Box<Term>),
+    /// The unsigned value of a bitvector as a mathematical natural: the
+    /// canonical machine/integer correspondence.  Always exact; inverse of
+    /// NatToBv on values provably in range.
+    BvToNat(Box<Term>),
     /// Bitvector logical right shift by a literal amount.
     BvShr(Box<Term>, u32),
     /// A byte read from a memory object.  The memory object is identified
@@ -124,7 +130,8 @@ impl Term {
             Self::BvLit(sort, _) => *sort,
             Self::Var(_, sort) => *sort,
             Self::Zext(sort, _) | Self::Trunc(sort, _) | Self::NatToBv(sort, _) => *sort,
-            Self::BvAdd(a, _) | Self::BvSub(a, _) | Self::BvXor(a, _) => a.sort(),
+            Self::BvAdd(a, _) | Self::BvSub(a, _) | Self::BvXor(a, _) | Self::BvAnd(a, _) => a.sort(),
+            Self::BvToNat(_) => Sort::Nat,
             Self::BvShr(inner, _) => inner.sort(),
             Self::Load8(..) => Sort::Bv8,
             Self::Fold { step, .. } => step.sort(),
@@ -190,10 +197,17 @@ impl Term {
                 }
                 Ok(())
             }
-            Self::BvAdd(a, b) | Self::BvSub(a, b) | Self::BvXor(a, b) => {
+            Self::BvAdd(a, b) | Self::BvSub(a, b) | Self::BvXor(a, b) | Self::BvAnd(a, b) => {
                 binary(a, b, "bitvector arithmetic")?;
                 if a.sort().bv_width().is_none() {
                     return Err("bitvector arithmetic on naturals".into());
+                }
+                Ok(())
+            }
+            Self::BvToNat(inner) => {
+                inner.check()?;
+                if inner.sort().bv_width().is_none() {
+                    return Err("bv-to-nat of a non-bitvector".into());
                 }
                 Ok(())
             }
@@ -286,6 +300,11 @@ impl Term {
                 Box::new(a.substitute(name, sort, value)),
                 Box::new(b.substitute(name, sort, value)),
             ),
+            Self::BvAnd(a, b) => Self::BvAnd(
+                Box::new(a.substitute(name, sort, value)),
+                Box::new(b.substitute(name, sort, value)),
+            ),
+            Self::BvToNat(inner) => Self::BvToNat(Box::new(inner.substitute(name, sort, value))),
             Self::BvShr(inner, amount) => {
                 Self::BvShr(Box::new(inner.substitute(name, sort, value)), *amount)
             }
@@ -447,11 +466,21 @@ impl NatCmp {
             Self::Lt(a, b) => Self::Lt(rewrite(a), rewrite(b)),
         };
         match &comparison {
-            Self::Eq(a, b) => Ok(if LinearForm::equal(a, b)? {
-                Decision::True
-            } else {
-                Decision::Unknown
-            }),
+            Self::Eq(a, b) => {
+                if LinearForm::equal(a, b)? {
+                    return Ok(Decision::True);
+                }
+                // A definite nonzero constant difference is a definite
+                // inequality — exact for naturals.
+                let mut difference = LinearForm::of(a)?;
+                let mut neg = LinearForm::of(b)?;
+                neg.scale(-1);
+                difference.add(&neg);
+                if difference.coefficients.is_empty() && difference.constant != 0 {
+                    return Ok(Decision::False);
+                }
+                Ok(Decision::Unknown)
+            }
             Self::Le(a, b) | Self::Lt(a, b) => {
                 // Normalize a - b and inspect coefficient signs.
                 let mut difference = LinearForm::of(a)?;
@@ -571,6 +600,8 @@ impl fmt::Display for Term {
             Self::BvAdd(a, b) => write!(f, "({a} +bv {b})"),
             Self::BvSub(a, b) => write!(f, "({a} -bv {b})"),
             Self::BvXor(a, b) => write!(f, "({a} ^bv {b})"),
+            Self::BvAnd(a, b) => write!(f, "({a} &bv {b})"),
+            Self::BvToNat(inner) => write!(f, "bv2nat({inner})"),
             Self::BvShr(inner, amount) => write!(f, "({inner} >> {amount})"),
             Self::Load8(memory, index) => write!(f, "{memory}[{index}]"),
             Self::Fold { recurrence, memory, low, high, .. } => {
