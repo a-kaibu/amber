@@ -512,8 +512,13 @@ mod tests {
         // The audit runs on what actually ships: bytes produced by the
         // real toolchain for examples/byte-sum.amber, not a hand-crafted
         // fragment.
-        let package = crate::source::parse(include_str!("../examples/byte-sum.amber"))
-            .expect("package parses");
+        // Parse under a unique package name: registration is global and other
+        // tests hold older snapshots of this example, so reusing the original
+        // name would race their registration.  The package name is metadata
+        // only — the produced instruction bytes are identical.
+        let source = include_str!("../examples/byte-sum.amber")
+            .replace("amber-byte-sum", "amber-stage3-audit-byte-sum");
+        let package = crate::source::parse(&source).expect("package parses");
         let (bytes, spans, _) = crate::native::link(&package).expect("link");
         let role = crate::common::Role::Custom("byte_sum");
         let (start, end) = spans
