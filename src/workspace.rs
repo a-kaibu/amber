@@ -1030,6 +1030,24 @@ fn resolve(path: &Path, contents: &[u8]) -> Answer<(Loaded, Vec<u8>)> {
         }
         providers.insert(*target, target_lock);
     }
+    // Export declarations belong to the entry module: the component's
+    // external interface is a property of the composition root, not of
+    // whichever module happens to define an entry.  Declaring one
+    // elsewhere is almost certainly a mistake, so it is a precise error
+    // rather than silently ignored.
+    for ((scope, role), _) in &defs.exports {
+        let label = match role {
+            Role::Custom(name) => (*name).to_string(),
+            _ => format!("{:?}", role),
+        };
+        require(
+            scope == &entry,
+            format!(
+                "export of {label} belongs in the entry module {}::{}, not {}::{}",
+                entry.package, entry.name, scope.package, scope.name
+            ),
+        )?;
+    }
     let mut exports = BTreeMap::new();
     for ((scope, role), name) in &defs.exports {
         if scope == &entry {
