@@ -432,3 +432,48 @@ entry declares) while removing the application registry from the verifier.
    Layout; proves user-defined state representations and streaming.
 
 Only after both pass is PNG migrated, as migration stage 5.
+
+## Spec-to-audit contract translation (designed, implementation pending)
+
+The usability roadmap item: one contract drives both bounded and inductive
+verification, so users never double-manage a surface `spec` and an audit
+contract JSON.  Exploration against the committed byte-sum artifacts
+established that the audit contract IS a mechanical translation of the spec
+for the byte-processing fragment; the derivation rules are:
+
+**ABI and regions.**  `output-input-len` fixes SysV bindings
+`rdi=dst, rsi=src, rdx=n` (registers 7/6/2).  The input region is
+`[src, src+n)` read-only initialized; the output region is `[dst,
+dst+write_prefix)` write-only uninitialized, where the write prefix must be
+length-independent in the first slice (length-dependent prefixes are a
+precise error, not an approximation).
+
+**Expression translation.**  spec expressions map onto audit terms:
+`input(i)` becomes `Load8(mem0, addr)` with `addr = src + i` as a natural
+term; arithmetic maps onto the wrapping bitvector operators; `len` is the
+natural `n` (`Len32` via `NatToBv`).  Index expressions are affine —
+`constant + i + k*len` — and anything nonlinear, negatively-scaled, or
+non-uniformly divided is outside the fragment.
+
+**The fold domain shift.**  This is the one non-obvious rule.  spec folds
+iterate an index variable `i` over `[low, high)`; audit folds iterate an
+address variable `j` over `[src+low, src+high)`.  Because `j = src + i`,
+the occurrence of `input(i)` inside a step becomes exactly `Load8(mem0,
+j)` — the `src` offset is absorbed into the variable change.  Bare value
+uses of the iteration variable (`iter32`) do not translate under this
+correspondence and are out of the first slice.
+
+**Recurrence names.**  Fold terms carry a recurrence key used for
+structural equality, not semantics.  Derivation: the `def` name plus the
+accumulator width (`sum` at width 32 gives `sum32`), which reproduces the
+committed artifacts exactly.
+
+**Copy shapes.**  Contiguous `output[k] = trunc8(input(k))` enumerations
+translate to memory-prefix facts rather than per-byte equations, because
+positional byte obligations cannot match writes inside a symbolic-length
+loop.  This pattern detection is required for copy-shaped specs, not
+optional.
+
+**Failure discipline.**  Every unsupported form errors precisely; the
+hand-written-contract path (custom evidence input) remains as the escape
+hatch, and the derivation never guesses.
