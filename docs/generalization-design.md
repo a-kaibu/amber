@@ -395,9 +395,59 @@ copy-through-buffer shapes are inside the checkable composition
 
 Stage 3's call-composition acceptance is complete: result composition,
 memory chaining and loop-carried calls all verify end-to-end, each with
-generation-time refusal negatives.  Remaining roadmap for 0.1: module
-and multi-package connection, common CLI/test declarations, arbitrary
-C export.
+generation-time refusal negatives.
+
+- B5.8 done (e036c67, e3a545a): module and multi-package connection.
+  Workspace modules declare inline `spec` contracts for custom entries;
+  resolution registers them through the same trusted machinery as flat
+  custom packages, so a caller in one module composes verified helpers
+  from sibling modules exactly as within one file.  Visibility is
+  enforced at resolution — a non-`pub` callee is refused before
+  linking.  Contract-set generation emits the approved policy for the
+  workspace: custom entries with exact specification text, target
+  profiles, the workspace seal binding.  Acceptance:
+  examples/mathlib-ws composes mathlib::core::sum32 and
+  mathlib::words::xor32 inside app::consumer::sumxor; compositional
+  certgen through the workspace validates two cross-package callees
+  with independent audit, and corrupted callee evidence is refused at
+  generation with no certificate emitted.
+- B5.9 done (ed68fef): common CLI test declarations for custom
+  entries.  Workspace modules declare `test` blocks with corpus files;
+  the common `test` command audits the prover proof and runs every case
+  through the model, checking results against declared expectations.
+  Bounded verification executes custom calls by inlining the callee
+  through a continuation stack — register and memory state flow through
+  untouched, so the composed artifact verifies with obligations derived
+  from the approved policy itself, never annotations.  Acceptance: five
+  corpus cases pass through the common CLI; a wrong expectation fails
+  with the exact diff.
+- B5.10 done (b0c28db, 5100f12): arbitrary C export.  Workspace modules
+  declare `export entry as symbol` for whichever registered entries they
+  choose; the component linker is parameterized by the export set
+  instead of the hardcoded Up ABI (the P2 profile keeps its exact
+  byte-stable layout).  Resolution requires a native provider per export
+  and rejects duplicate symbols.  The approved export set is release
+  policy carried in the contract set; verification of shared and static
+  component layouts reproduces artifact bytes against exactly those
+  exports.  The `header` command emits C prototypes derived from each
+  export's contract ABI.  Acceptance: both library formats verify and
+  audit, the generated header compiles into a C client whose results
+  agree with an independent oracle end to end (Linux/CI), tampered
+  export tables are refused at verification.
+
+Self-review passes after stage 6 removed the test command's
+certificate-audit branch (the standard prover-proof path is strictly
+stronger once inlining covers custom calls — the certificate path could
+certify against a spec text differing from approved policy without
+detection), tightened export policy validation against missing entries
+and duplicate symbols, and pinned that mutated workspace artifacts
+never verify.  Composition remains native-first: wasm implementations
+of custom entries verify independently, but cross-entry calls are
+modeled for the native target.
+
+The 0.1 roadmap is complete: users define packages of verified entries
+in one contract language, compose them across modules, test them
+through the common CLI, and ship them as verified C libraries.
 
 
 ## Current hardcoded knowledge inventory (must all move out)

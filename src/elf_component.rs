@@ -194,21 +194,37 @@ fn symbols(spans: &Spans, shift: usize, exports: &[(Role, &str)]) -> (Vec<u8>, V
     (symbols, names)
 }
 
-fn shared(text: &[u8], spans: &Spans, exports: &[(Role, &str)]) -> Vec<u8> {
+fn soname(stage: Stage) -> String {
+    match stage {
+        Stage::Custom(name) => format!("lib{name}.so"),
+        _ => "libamber_up.so".to_string(),
+    }
+}
+
+fn shared(text: &[u8], spans: &Spans, exports: &[(Role, &str)], soname_name: &str) -> Vec<u8> {
     let mut bytes = vec![0; SHARED_ORIGIN];
     bytes.extend(text);
     let (symbols, mut names) = symbols(spans, 0, exports);
-    let soname = string(&mut names, "libamber_up.so");
+    let soname = string(&mut names, soname_name);
     let strtab = bytes.len();
     bytes.extend(&names);
     align(&mut bytes, 8);
     let symtab = bytes.len();
     bytes.extend(&symbols);
     let hash = bytes.len();
-    // One bucket chains the four exported symbol indices.
-    for word in [1, 5, 1, 0, 2, 3, 4, 0] {
-        u32out(&mut bytes, word);
+    // SysV hash: one bucket chains every exported symbol in order, so
+    // lookup walks the chain comparing names.  The count is exact - a
+    // chain running past the symbol table would leave the library
+    // unloadable by a real dynamic linker.
+    let count = exports.len() as u32 + 1;
+    u32out(&mut bytes, 1);
+    u32out(&mut bytes, count);
+    u32out(&mut bytes, 1);
+    u32out(&mut bytes, 0);
+    for index in 1..exports.len() as u32 {
+        u32out(&mut bytes, index + 1);
     }
+    u32out(&mut bytes, 0);
     let rx_len = bytes.len();
     align(&mut bytes, PAGE);
     let dynamic = bytes.len();
@@ -354,9 +370,9 @@ pub(crate) fn static_archive(text: &[u8], spans: &Spans) -> Vec<u8> {
     archive(text, spans, &EXPORTS)
 }
 
-fn wrap(format: Format, text: &[u8], spans: &Spans, exports: &[(Role, &str)]) -> Vec<u8> {
+fn wrap(format: Format, stage: Stage, text: &[u8], spans: &Spans, exports: &[(Role, &str)]) -> Vec<u8> {
     match format {
-        Format::Shared => shared(text, spans, exports),
+        Format::Shared => shared(text, spans, exports, &soname(stage)),
         Format::Static => archive(text, spans, exports),
         Format::LinkedStatic => unreachable!("linked executable is emitted by the host linker"),
     }
@@ -389,7 +405,7 @@ pub fn link(
     }
     let (text, spans, mut timing) = native::link_text(package, format.origin(exports), false)?;
     let measuring = Span::start();
-    let bytes = wrap(format, &text, &spans, exports);
+    let bytes = wrap(format, package.stage, &text, &spans, exports);
     timing.link = timing.link.then(measuring.finish());
     Ok((bytes, spans, timing))
 }
@@ -419,7 +435,7 @@ pub fn inspect(
         .ok_or("component text outside the file")?;
     let code = native::inspect_text(bytes, spans, stage, region, false)?;
     require(
-        bytes == wrap(format, text, spans, exports),
+        bytes == wrap(format, stage, text, spans, exports),
         "component ELF mappings, tables, exports or archive index are outside the expected profile",
     )?;
     Ok(code)

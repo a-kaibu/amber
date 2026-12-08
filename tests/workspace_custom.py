@@ -268,6 +268,23 @@ def main():
         assert process.returncode == 0, process.stderr
         assert process.stdout == bytes(expected), "static client results differ from the oracle"
         print(f"static C client: {len(cases)} cases x 3 entries agree with the independent oracle")
+
+        # The shared library must work with the real dynamic linker, not
+        # only reproduce its own bytes at verification: link the client
+        # against it and run with the library path.  This exercises the
+        # SysV hash chain and soname a byte-level audit cannot validate.
+        shared_client = out / "mathlib-client-shared"
+        subprocess.run(
+            [cxx, "-std=c++17", "-O2", "-no-pie",
+             "-I", str(out), str(WS / "client.cpp"), str(shared), "-o", str(shared_client)],
+            check=True, timeout=90,
+        )
+        import os
+        env = dict(os.environ, LD_LIBRARY_PATH=str(shared.parent.resolve()))
+        process = subprocess.run([str(shared_client)], input=bytes(request), capture_output=True, timeout=20, env=env)
+        assert process.returncode == 0, f"shared client failed: {process.stderr}"
+        assert process.stdout == bytes(expected), "shared client results differ from the oracle"
+        print(f"shared C client: dynamic linker resolves every export, results agree")
     else:
         print("linux-x86-64 C client execution not_run")
 
