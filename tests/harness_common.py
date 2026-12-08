@@ -11,14 +11,30 @@ case extraction, the independent oracle transcription, and the mutation
 selection.
 """
 import argparse
+import functools
 import hashlib
 import json
 import platform
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 from p0 import ROOT, cli, execute
+
+
+def timed(fn):
+    """Print the wall-clock duration of a pipeline phase when it completes.
+    The per-phase lines let CI attribute stream-harness time to proof
+    generation, model execution, engine runs or the gate."""
+    @functools.wraps(fn)
+    def wrapper(*args, **kwargs):
+        start = time.monotonic()
+        try:
+            return fn(*args, **kwargs)
+        finally:
+            print(f"[phase] {fn.__name__}: {time.monotonic() - start:.1f}s", flush=True)
+    return wrapper
 
 
 def parse_args():
@@ -49,6 +65,7 @@ def receipt(artifact, layout, lock, corpus, target, tag, runner, environment, co
         json.dumps(payload, indent=2) + "\n", encoding="utf-8")
 
 
+@timed
 def build_targets(tool, source, out, package):
     """Build both targets of the package; artifact names derive from the
     package name because the release gate locates artifacts that way."""
@@ -66,6 +83,7 @@ def layout_for(out, artifact):
     return out / f"{artifact.name}.layout.json"
 
 
+@timed
 def verify_targets(tool, prover, lock, artifacts, out, timeout=300):
     for target, artifact in artifacts.items():
         layout = layout_for(out, artifact)
@@ -78,6 +96,7 @@ def verify_targets(tool, prover, lock, artifacts, out, timeout=300):
         print(f"{target}: verified ({report['detail']['obligations']} obligations)")
 
 
+@timed
 def run_models(tool, lock, artifacts, out, model_inputs):
     """Execute the executable model of both artifacts on every input case.
     The native model runs against the ELF itself — only executions that
@@ -110,6 +129,7 @@ def run_models(tool, lock, artifacts, out, model_inputs):
     return model_outputs
 
 
+@timed
 def run_wasm_engine(node, artifact, runner_cases, out):
     inputs_file = out / "wasm-inputs.json"
     inputs_file.write_text(json.dumps({"cases": runner_cases}), encoding="utf-8")
@@ -119,6 +139,7 @@ def run_wasm_engine(node, artifact, runner_cases, out):
     ).stdout.strip())
 
 
+@timed
 def write_receipts(node, artifacts, lock, corpus_file, count, out):
     wasm_layout = layout_for(out, artifacts["wasm32-core"])
     node_info = subprocess.run(
@@ -134,6 +155,7 @@ def write_receipts(node, artifacts, lock, corpus_file, count, out):
     print("execution receipts written")
 
 
+@timed
 def run_linux_engine(tool_free_runner, artifacts, linux_rows, model_outputs, lock, corpus_file, out):
     """Hardware execution of the exact ELF on a Linux host.  Returns True if
     the engine ran (Linux only); the caller skips the engine receipt
@@ -159,6 +181,7 @@ def run_linux_engine(tool_free_runner, artifacts, linux_rows, model_outputs, loc
     return True
 
 
+@timed
 def run_gate(tool, out, lock, corpus_file):
     linux = platform.system() == "Linux"
     # The gate re-verifies every proof before auditing receipts; on shared
@@ -172,6 +195,7 @@ def run_gate(tool, out, lock, corpus_file):
     print(f"release gate: {gate['test']}")
 
 
+@timed
 def run_mutation_test(tool, prover, node, lock, artifacts, out, mutant_name, mutate):
     """Refutation evidence for a semantic mutation: the mutant must
     genuinely misbehave in the real engine on the same inputs the
