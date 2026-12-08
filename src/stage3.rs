@@ -497,20 +497,36 @@ fn check_exit_goals(
             );
             let mut matched = false;
             for write in state.writes.iter().rev() {
-                if matches!(
-                    NatCmp::Eq(write.address.clone(), address.clone())
-                        .decide_under(arrival),
-                    Ok(Decision::True)
-                ) {
-                    matched = true;
-                    let value = crate::symexec::simplify(&write.value);
-                    if !terms_congruent_under(&value, expected, arrival) {
+                // Newest-first scan for the write that determines this
+                // output byte.  Only a write proven to hit the address may
+                // be adopted, and only a write proven to MISS it may be
+                // skipped: when aliasing is undecidable the newer write
+                // could overwrite the byte, so no older value is sound to
+                // use — the byte's value is unprovable on this path.
+                match NatCmp::Eq(write.address.clone(), address.clone())
+                    .decide_under(arrival)
+                {
+                    Ok(Decision::True) => {
+                        matched = true;
+                        let value = crate::symexec::simplify(&write.value);
+                        if !terms_congruent_under(&value, expected, arrival) {
+                            return Some(fail(
+                                Verdict::Unproved,
+                                format!("output byte {offset}: stored {value} does not match {expected}"),
+                            ));
+                        }
+                        break;
+                    }
+                    Ok(Decision::False) => {}
+                    _ => {
                         return Some(fail(
                             Verdict::Unproved,
-                            format!("output byte {offset}: stored {value} does not match {expected}"),
+                            format!(
+                                "output byte {offset}: newer write at {} may alias the address; cannot decide",
+                                write.address
+                            ),
                         ));
                     }
-                    break;
                 }
             }
             if !matched {

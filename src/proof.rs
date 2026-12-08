@@ -431,7 +431,7 @@ pub fn invariant_holds(
         // Structural mismatch: try the fold-unfold congruence — the one
         // step expansion at the upper end, which is the shape preservation
         // obligations take.
-        if fold_congruent(&simplified, &expected) {
+        if fold_congruent(&simplified, &expected, hypotheses) {
             continue;
         }
         if std::env::var("AMBER_DEBUG_PROOF").is_ok() {
@@ -789,8 +789,23 @@ pub fn terms_congruent_under(a: &Term, b: &Term, hypotheses: &[NatCmp]) -> bool 
 /// The fold congruence: `prefix + step` matches `fold` exactly when `fold`
 /// unfolds once at the upper end into that shape.  General over recurrence
 /// structure — no algorithm-specific casing.
-pub fn fold_congruent(actual: &Term, expected: &Term) -> bool {
-    if let Term::Fold { .. } = expected {
+pub fn fold_congruent(actual: &Term, expected: &Term, hypotheses: &[NatCmp]) -> bool {
+    if let Term::Fold { low, high, .. } = expected {
+        // The one-step expansion fold(low..high) = step[high-1](fold(low..high-1))
+        // is the recurrence identity ONLY for a non-empty range: at
+        // low == high the fold is its initial value and the expansion is
+        // simply false.  Unfolding without establishing low < high here
+        // equates a possibly-empty fold with its expansion — the exact
+        // unsoundness the guarded congruence in terms_congruent_under
+        // already refuses.  Undecided means no unfolding: inconclusive,
+        // never wrong.
+        let nonempty = matches!(
+            NatCmp::Lt(low.as_ref().clone(), high.as_ref().clone()).decide_under(hypotheses),
+            Ok(Decision::True)
+        );
+        if !nonempty {
+            return false;
+        }
         if let Some((_prefix, unfolded)) = crate::logic::unfold_step_once(expected) {
             return terms_congruent(actual, &unfolded);
         }
@@ -816,6 +831,47 @@ pub enum Verdict {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The reviewer's empty-fold shape: F(m) = fold(0..m, init 1, step 0)
+    /// is 1 at m == 0 and 0 otherwise.  Unfolding it unconditionally
+    /// equates the register value 0 with F(m) even when nothing establishes
+    /// m > 0 — the wrong-Verified soundness bug.  The congruence must
+    /// refuse to unfold unless the hypotheses prove the range non-empty.
+    #[test]
+    fn fold_unfolding_requires_proven_nonempty_range() {
+        let m = || Term::Var("m", Sort::Nat);
+        let fold = Term::Fold {
+            recurrence: "const0",
+            memory: "src0",
+            low: Box::new(Term::NatLit(0)),
+            high: Box::new(m()),
+            init: Box::new(Term::BvLit(Sort::Bv32, 1)),
+            step_var: "i",
+            acc_var: "acc",
+            step: Box::new(Term::BvLit(Sort::Bv32, 0)),
+        };
+        let zero = Term::BvLit(Sort::Bv32, 0);
+        // No hypotheses: m may be 0, where the fold is its initial value 1,
+        // not 0 — the unfolded congruence would be unsound.
+        assert!(
+            !fold_congruent(&zero, &fold, &[]),
+            "undecided range must not unfold"
+        );
+        // m == 0 proven: the fold is 1, still not the zero step shape.
+        let empty = [NatCmp::Eq(m(), Term::NatLit(0))];
+        assert!(
+            !fold_congruent(&zero, &fold, &empty),
+            "empty range is the initial value, not the step"
+        );
+        // 0 < m proven: the one-step expansion of a constant-zero step is
+        // exactly zero, so the congruence holds.
+        let nonempty = [NatCmp::Lt(Term::NatLit(0), m())];
+        assert!(
+            fold_congruent(&zero, &fold, &nonempty),
+            "proven non-empty range unfolds soundly"
+        );
+    }
+
     use crate::x86::decode_all;
 
     /// The byte_sum fragment from x86.rs tests, with the loop-body shape

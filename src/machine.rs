@@ -1967,11 +1967,16 @@ fn native_run(
                         .bitvector_add32(&Value::number(1))
                         .map_err(unsupported)?
                 } else {
+                    // The mask is the instruction width, not the value's
+                    // representation width: a 32-bit INC operates on the low
+                    // half and zero-extends the result, which the u32 mask
+                    // models exactly for every numeric representation —
+                    // 0xffffffff + 1 is 0, not 0x100000000.
                     regs[index]
                         .arithmetic(
                             &Value::number(1),
                             false,
-                            u64::MAX,
+                            if width64 { u64::MAX } else { u32::MAX as u64 },
                             pointer_arithmetic_limit(role, len),
                         )
                         .map_err(unsupported)?
@@ -1996,11 +2001,14 @@ fn native_run(
                         .bitvector_sub64(&Value::number(1))
                         .map_err(unsupported)?
                 } else {
+                    // Same width rule as INC: a 32-bit DEC wraps at bit 31
+                    // and zero-extends — 0 - 1 is 0x00000000ffffffff in the
+                    // full register, never 0xffffffffffffffff.
                     regs[at]
                         .arithmetic(
                             &Value::number(1),
                             true,
-                            u64::MAX,
+                            if width64 { u64::MAX } else { u32::MAX as u64 },
                             pointer_arithmetic_limit(role, len),
                         )
                         .map_err(unsupported)?
@@ -4975,6 +4983,88 @@ mod tests {
         let wide =
             Word::literal(u32::MAX as u64 + 1).combine(&Word::literal(0), false, u32::MAX as u64);
         assert_eq!(wide.constant(), Some(0));
+    }
+
+    /// Drive a hand-built native program through the machine: the branch
+    /// observes ZF after the width-sensitive instruction sequence, and the
+    /// taken path stores a different output byte than the fallthrough.
+    fn branch_repro(steps: &[(usize, native::Op, usize)]) -> u8 {
+        let mut code = BTreeMap::new();
+        for (pc, op, next) in steps {
+            code.insert(*pc, (op.clone(), *next));
+        }
+        let mut program = BTreeMap::new();
+        program.insert(Role::Copy, code);
+        let result = native_run(
+            &program,
+            Role::Copy,
+            vec![Value::Pointer(Region::Output, 0)],
+            Memory::new(1),
+            64,
+        )
+        .expect("the repro programs terminate cleanly");
+        let inputs = [0u8; CAP];
+        result.memory.output[0]
+            .affine()
+            .expect("stored byte stays affine")
+            .eval(&inputs, &inputs, &inputs)
+            .expect("the stored output byte is a decided constant")
+    }
+
+    #[test]
+    fn inc32_and_dec32_wrap_at_bit31_and_zero_extend() {
+        use native::Op::*;
+        let a = Reg::A as usize;
+        let _ = a;
+        // mov eax, 0xffffffff; inc eax; jz zero
+        // Hardware: the low half wraps to zero, so the branch is taken and
+        // byte 2 is stored.  The width-64 misreading would fall through to
+        // byte 1.
+        let inc = [
+            (0, Imm(Reg::A, 0xffffffff), 1),
+            (1, Inc32(Reg::A), 2),
+            (2, Jump(true, 10), 3),
+            (3, Imm(Reg::A, 1), 4),
+            (4, Store, 5),
+            (5, Ret, 5),
+            (10, Imm(Reg::A, 2), 11),
+            (11, Store, 12),
+            (12, Ret, 12),
+        ];
+        assert_eq!(branch_repro(&inc), 2, "inc eax wraps to zero");
+        // mov eax, 0; dec eax; inc rax; jz zero
+        // Hardware: the 32-bit decrement zero-extends, so rax is
+        // 0x00000000ffffffff; the width-64 increment reaches 0x100000000,
+        // nonzero, and the branch is not taken (byte 1).  The width-64
+        // misreading of the decrement wraps the increment to exactly zero
+        // and takes the branch (byte 2).
+        let dec = [
+            (0, Imm(Reg::A, 0), 1),
+            (1, Dec32(Reg::A), 2),
+            (2, Inc64(Reg::A), 3),
+            (3, Jump(true, 10), 4),
+            (4, Imm(Reg::A, 1), 5),
+            (5, Store, 6),
+            (6, Ret, 6),
+            (10, Imm(Reg::A, 2), 11),
+            (11, Store, 12),
+            (12, Ret, 12),
+        ];
+        assert_eq!(branch_repro(&dec), 1, "dec eax zero-extends nonzero");
+        // The width-64 operations themselves are unchanged: inc rax on the
+        // same input keeps bit 32 and stays nonzero.
+        let wide = [
+            (0, Imm(Reg::A, 0xffffffff), 1),
+            (1, Inc64(Reg::A), 2),
+            (2, Jump(true, 10), 3),
+            (3, Imm(Reg::A, 1), 4),
+            (4, Store, 5),
+            (5, Ret, 5),
+            (10, Imm(Reg::A, 2), 11),
+            (11, Store, 12),
+            (12, Ret, 12),
+        ];
+        assert_eq!(branch_repro(&wide), 1, "inc rax keeps bit 32");
     }
 
     #[test]
