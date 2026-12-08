@@ -239,10 +239,67 @@ impl Term {
         }
     }
 
+    /// The free variables of a term, with sorts.  Fold binders are bound
+    /// inside their step and excluded there.
+    pub fn free_vars(&self) -> Vec<(&'static str, Sort)> {
+        let mut out = Vec::new();
+        self.collect_free(&mut out);
+        out.sort();
+        out.dedup();
+        out
+    }
+
+    fn collect_free(&self, out: &mut Vec<(&'static str, Sort)>) {
+        match self {
+            Self::Var(name, sort) => out.push((*name, *sort)),
+            Self::Fold {
+                low,
+                high,
+                init,
+                step_var,
+                acc_var,
+                step,
+                ..
+            } => {
+                low.collect_free(out);
+                high.collect_free(out);
+                init.collect_free(out);
+                let mut inner = Vec::new();
+                step.collect_free(&mut inner);
+                for (var, sort) in inner {
+                    if var != *step_var && var != *acc_var {
+                        out.push((var, sort));
+                    }
+                }
+            }
+            Self::NatLit(_) | Self::BvLit(..) => {}
+            Self::NatAdd(a, b)
+            | Self::NatSub(a, b)
+            | Self::BvAdd(a, b)
+            | Self::BvSub(a, b)
+            | Self::BvXor(a, b)
+            | Self::BvAnd(a, b) => {
+                a.collect_free(out);
+                b.collect_free(out);
+            }
+            Self::NatScale(_, inner)
+            | Self::Zext(_, inner)
+            | Self::Trunc(_, inner)
+            | Self::NatToBv(_, inner)
+            | Self::BvToNat(inner) => inner.collect_free(out),
+            Self::BvShr(inner, _) => inner.collect_free(out),
+            Self::Load8(_memory, address) => {
+                address.collect_free(out);
+            }
+        }
+    }
+
     /// Capture-avoiding substitution of `value` for the variable `name` of
     /// the same sort.  Fold binders shadowing `name` stop the substitution
     /// from entering their scope; since variables carry sorts, a binder of
-    /// a different sort does not shadow.
+    /// a different sort does not shadow.  Binders colliding with a free
+    /// variable of `value` are renamed fresh before descending — capture
+    /// would silently change the meaning of the substituted expression.
     pub fn substitute(&self, name: &'static str, sort: Sort, value: &Term) -> Term {
         match self {
             Self::Var(var, var_sort) if *var == name && *var_sort == sort => value.clone(),
@@ -257,6 +314,50 @@ impl Term {
                 step,
             } => {
                 let shadowed = *step_var == name || *acc_var == name;
+                if shadowed {
+                    return Self::Fold {
+                        recurrence,
+                        memory,
+                        low: Box::new(low.substitute(name, sort, value)),
+                        high: Box::new(high.substitute(name, sort, value)),
+                        init: Box::new(init.substitute(name, sort, value)),
+                        step_var,
+                        acc_var,
+                        step: step.clone(),
+                    };
+                }
+                // Renaming for capture avoidance: any binder occurring free
+                // in the substituted value must not bind the occurrences
+                // the substitution brings in.
+                use std::sync::atomic::{AtomicU64, Ordering};
+                static FRESH: AtomicU64 = AtomicU64::new(0);
+                let free: Vec<(&'static str, Sort)> = value.free_vars();
+                let mut step_var = *step_var;
+                let mut acc_var = *acc_var;
+                let step_binder_sorts = [(step_var, Sort::Nat), (acc_var, step.sort())];
+                let mut step_owned: Term = (**step).clone();
+                let mut renamed: Vec<(&'static str, &'static str, Sort)> = Vec::new();
+                for (binder, binder_sort) in step_binder_sorts {
+                    if free.iter().any(|(v, s)| *v == binder && *s == binder_sort) {
+                        let fresh: &'static str = Box::leak(
+                            format!("{binder}$f{}", FRESH.fetch_add(1, Ordering::Relaxed))
+                                .into_boxed_str(),
+                        );
+                        renamed.push((binder, fresh, binder_sort));
+                        if binder == step_var {
+                            step_var = fresh;
+                        } else {
+                            acc_var = fresh;
+                        }
+                    }
+                }
+                for (binder, fresh, binder_sort) in renamed {
+                    step_owned = step_owned.substitute(
+                        binder,
+                        binder_sort,
+                        &Term::var(fresh, binder_sort),
+                    );
+                }
                 Self::Fold {
                     recurrence,
                     memory,
@@ -265,11 +366,7 @@ impl Term {
                     init: Box::new(init.substitute(name, sort, value)),
                     step_var,
                     acc_var,
-                    step: if shadowed {
-                        step.clone()
-                    } else {
-                        Box::new(step.substitute(name, sort, value))
-                    },
+                    step: Box::new(step_owned.substitute(name, sort, value)),
                 }
             }
             Self::NatAdd(a, b) => Self::NatAdd(
@@ -337,9 +434,21 @@ impl LinearForm {
         }
     }
 
+    /// Identity key for a nonlinear residue.  Plain variables keep the
+    /// readable `name:Sort` shape the substitution machinery recognizes;
+    /// every other term keys on its full typed structure (Debug covers
+    /// every constructor field, conversion widths included) — display
+    /// strings omit widths and collapse distinct terms into one atom.
+    fn atom_key(term: &Term) -> String {
+        match term {
+            Term::Var(..) => term.to_string(),
+            other => format!("{other:?}"),
+        }
+    }
+
     fn atom(term: &Term) -> Self {
         let mut form = Self::zero();
-        form.coefficients.insert(term.to_string(), 1);
+        form.coefficients.insert(Self::atom_key(term), 1);
         form
     }
 
@@ -503,7 +612,14 @@ impl NatCmp {
                                     if rest.constant < 0 {
                                         continue;
                                     }
-                                    let result = Term::NatLit(rest.constant as u64);
+                                    // NatLit carries u64: a constant past
+                                    // the range cannot be rebuilt exactly
+                                    // — skip this candidate rather than
+                                    // silently changing the value.
+                                    let Ok(constant) = u64::try_from(rest.constant) else {
+                                        continue;
+                                    };
+                                    let result = Term::NatLit(constant);
                                     let mut terms: Vec<(&String, &i128)> =
                                         rest.coefficients.iter().collect();
                                     terms.sort();

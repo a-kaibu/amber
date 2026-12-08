@@ -753,9 +753,12 @@ fn audit_compositional(
         for (reg, value) in &entry.bindings {
             state.nats[*reg as usize] = Some(value.clone());
         }
-        if let Err(reason) = execute_path(cfg, path, &mut state, &[]) {
-            return fail(Verdict::Unsupported, format!("path execution: {reason}"));
-        }
+        let arrival = match execute_path(cfg, path, &mut state, &[]) {
+            Ok(accumulated) => accumulated,
+            Err(reason) => {
+                return fail(Verdict::Unsupported, format!("path execution: {reason}"));
+            }
+        };
         // Memory safety: every access — the caller's own and the
         // instantiated callee extents — inside the caller footprint.
         for access in &state.accesses {
@@ -833,34 +836,31 @@ fn audit_compositional(
                 Err(reason) => return fail(Verdict::Unsupported, reason),
             }
         }
-        // Memory postcondition: every declared prefix fact must be
-        // present in the final state, up to congruence.
+        // Output goals at every exit state — the SAME contract
+        // obligations as the loop-carrying audit: byte-level value
+        // requirements and copy-prefix provenance.  A loop-free entry is
+        // not exempt from the contract it claims to satisfy.
         if matches!(kind, PathKind::Bypass | PathKind::LoopExit) {
-            for expected in &entry.memory_postcondition {
-                let found = state.prefixes.iter().any(|prefix| {
-                    terms_congruent_under(&prefix.dst, &expected.dst, &[])
-                        && terms_congruent_under(&prefix.src, &expected.src, &[])
-                        && terms_congruent_under(&prefix.len, &expected.len, &[])
-                });
-                if !found {
-                    return fail(
-                        Verdict::Unproved,
-                        format!(
-                            "memory postcondition prefix dst={} src={} len={} not established",
-                            expected.dst, expected.src, expected.len
-                        ),
-                    );
-                }
+            if let Some(report) = check_exit_goals(entry, &state, &arrival) {
+                return report;
             }
-            if !entry.memory_postcondition.is_empty() {
+            if !entry.memory_postcondition.is_empty() || entry.postcondition.is_some() {
                 postcondition_checked = true;
             }
         }
     }
-    if !entry.memory_postcondition.is_empty() && !postcondition_checked {
+    if entry.postcondition.is_none() && entry.memory_postcondition.is_empty() {
+        return fail(
+            Verdict::InvalidEvidence,
+            "no output requirements: neither byte-level postcondition nor memory prefixes — there is nothing to verify against the contract",
+        );
+    }
+    if (!entry.memory_postcondition.is_empty() || entry.postcondition.is_some())
+        && !postcondition_checked
+    {
         return fail(
             Verdict::Unsupported,
-            "memory postcondition declared but no exit path reaches one",
+            "output requirements declared but no exit path reaches one",
         );
     }
     AuditReport {
@@ -1015,6 +1015,113 @@ mod tests {
         assert!(
             !matches!(report.verdict, Verdict::Verified),
             "an inverted loop copying one byte must not verify, got {:?}: {}",
+            report.verdict,
+            report.detail
+        );
+    }
+
+    #[test]
+    fn audit_rejects_loop_free_entry_ignoring_byte_postconditions() {
+        // A single ret satisfies nothing, yet a loop-free path must still
+        // answer the contract's byte-level requirements.  (Review
+        // reproduction: ret-only body under the byte-sum output contract.)
+        let (evidence, bindings, regions) = copy_evidence();
+        let report = audit(&EntryAudit {
+            bytes: vec![0xc3],
+            evidence,
+            bindings,
+            regions,
+            postcondition: Some(vec![(0, Term::NatLit(7))]),
+            output_base: Term::var("dst", Sort::Nat),
+            text: None,
+            entry_span: None,
+            callee_spans: Vec::new(),
+            callee_effects: Vec::new(),
+            memory_postcondition: Vec::new(),
+        });
+        assert!(
+            !matches!(report.verdict, Verdict::Verified),
+            "a ret-only body must not verify byte postconditions, got {:?}: {}",
+            report.verdict,
+            report.detail
+        );
+    }
+
+    #[test]
+    fn audit_rejects_copy2_with_post_copy_overwrite() {
+        // After both chunk copies complete, overwrite the first output
+        // byte.  The stale copy fact must not survive: the contract's
+        // first prefix no longer holds at return.  (Review reproduction.)
+        let callee: &[u8] = &[
+            0x48, 0x85, 0xd2, 0x74, 16, 0x0f, 0xb6, 0x06, 0x88, 0x07, 0x48, 0xff, 0xc6, 0x48,
+            0xff, 0xc7, 0x48, 0xff, 0xca, 0x75, (-16i8) as u8, 0xc3,
+        ];
+        let mut caller: Vec<u8> = vec![
+            0x49, 0x89, 0xf8, // mov r8, rdi
+            0x49, 0x89, 0xf1, // mov r9, rsi
+            0x49, 0x89, 0xd2, // mov r10, rdx
+        ];
+        let call1_at = caller.len();
+        caller.extend([0xe8, 0, 0, 0, 0]);
+        caller.extend([
+            0x4c, 0x89, 0xc7, 0x4c, 0x01, 0xd7, 0x4c, 0x89, 0xce, 0x4c, 0x01, 0xd6, 0x4c,
+            0x89, 0xd2,
+        ]);
+        let call2_at = caller.len();
+        caller.extend([0xe8, 0, 0, 0, 0]);
+        // The overwrite: xor eax,eax ; mov [r8], al — r8 is the original
+        // dst, inside the first copied prefix.
+        caller.extend([0x31, 0xc0, 0x41, 0x88, 0x00]);
+        caller.push(0xc3);
+        let callee_at = caller.len();
+        let mut text = caller.clone();
+        for at in [call1_at, call2_at] {
+            let disp = (callee_at as i64 - (at + 5) as i64) as i32;
+            text[at + 1..at + 5].copy_from_slice(&disp.to_le_bytes());
+        }
+        text.extend_from_slice(callee);
+        let caller_span = (0, callee_at);
+        let callee_span = (callee_at, text.len());
+
+        let n = Term::var("n", Sort::Nat);
+        let dst = Term::var("dst", Sort::Nat);
+        let src = Term::var("src", Sort::Nat);
+        let two_n = Term::NatAdd(Box::new(n.clone()), Box::new(n.clone()));
+        let regions = vec![
+            Region::new("mem0", src.clone(), two_n.clone(), Permissions::READ, true)
+                .expect("input region"),
+            Region::new("mem0", dst.clone(), two_n, Permissions::WRITE, false)
+                .expect("output region"),
+        ];
+        let (_, _, _, template) = copy2_audit();
+        let entry = EntryAudit {
+            bytes: text[caller_span.0..caller_span.1].to_vec(),
+            evidence: copy_evidence().0,
+            bindings: vec![(7, dst.clone()), (6, src.clone()), (2, n.clone())],
+            regions,
+            postcondition: None,
+            output_base: dst.clone(),
+            text: Some(text),
+            entry_span: Some(caller_span),
+            callee_spans: vec![callee_span],
+            callee_effects: template.callee_effects.clone(),
+            memory_postcondition: vec![
+                MemoryFact {
+                    dst: dst.clone(),
+                    src: src.clone(),
+                    len: n.clone(),
+                },
+                MemoryFact {
+                    dst: Term::NatAdd(Box::new(dst.clone()), Box::new(n.clone())),
+                    src: Term::NatAdd(Box::new(src.clone()), Box::new(n.clone())),
+                    len: n.clone(),
+                },
+            ],
+        };
+        let report = audit(&entry);
+        assert!(
+            !matches!(report.verdict, Verdict::Verified),
+            "overwriting copied output must invalidate the copy fact, got {:?}: {}",
             report.verdict,
             report.detail
         );

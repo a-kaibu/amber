@@ -1894,17 +1894,19 @@ fn native_run(
             }
             Test(reg) => zero = Some(regs[reg as usize].constant().map_err(unsupported)? == 0),
             Inc32(reg) | Inc64(reg) => {
-                // Width-32 bitvector dataflow is exact for either encoding:
-                // the model tracks dataflow values zero-extended, so the
-                // upper-zeroing of the 32-bit form is already implicit, and
-                // the 64-bit form agrees in every bit the model observes.
-                // Affine pointer arithmetic uses the model's existing
-                // no-wrap assumption for both widths.
+                // Width comes from the instruction, never the value's
+                // internal representation.  The bitvector algebra is
+                // 32-bit-only: a width-64 increment of a bitvector-tracked
+                // value cannot be computed exactly (0xffff_ffff + 1 in 64
+                // bits is not 0), so it is unsupported rather than wrong.
                 let index = reg as usize;
+                let width64 = matches!(op, Inc64(_));
                 regs[index] = if matches!(regs[index], Value::BitVector(_)) {
-                    // Dataflow values increment in the bitvector algebra like
-                    // any width-32 addition; the generic arithmetic path is
-                    // for pointers and affine bytes.
+                    if width64 {
+                        return Err(unsupported(
+                            "64-bit increment of a bitvector-tracked value: the 32-bit bitvector algebra cannot represent it",
+                        ));
+                    }
                     regs[index]
                         .bitvector_add32(&Value::number(1))
                         .map_err(unsupported)?
@@ -2102,15 +2104,15 @@ fn native_run(
                 zero = None;
             }
             Add64(to, from) => {
-                // 64-bit register addition, mirroring the inc/dec dual
-                // path: bitvector dataflow values add in the bitvector
-                // algebra, pointers and affine bytes in the generic
-                // arithmetic lattice with its no-wrap assumption.
+                // 64-bit register addition.  Width comes from the
+                // instruction: a bitvector-tracked value cannot be added
+                // in 64 bits by the 32-bit bitvector algebra, so that
+                // combination is unsupported rather than silently 32-bit.
                 let (to, from) = (to as usize, from as usize);
                 regs[to] = if matches!(regs[to], Value::BitVector(_)) {
-                    regs[to]
-                        .bitvector_add32(&regs[from])
-                        .map_err(unsupported)?
+                    return Err(unsupported(
+                        "64-bit addition of a bitvector-tracked value: the 32-bit bitvector algebra cannot represent it",
+                    ));
                 } else {
                     regs[to]
                         .arithmetic(

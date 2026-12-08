@@ -67,7 +67,7 @@ const STREAM_BRANCHES: &[(&str, Branch)] = &[
 #[derive(Debug, Clone, Eq, PartialEq)]
 pub enum Op {
     Mov(Reg, Reg),
-    Imm(Reg, u32),
+    Imm(Reg, u64),
     Add,
     Sub,
     Test(Reg),
@@ -1118,6 +1118,14 @@ fn encode_custom_family(text: &str, role: Role) -> Option<Vec<u8>> {
             first,
             "rax" | "rcx" | "rdx" | "rsi" | "rdi" | "r8" | "r9" | "r10" | "r11"
         ) {
+            // The c7 /0 form sign-extends its imm32: a source value at or
+            // above 2^31 would come out of the decoder as a different
+            // (negative-sign-extended) number.  Reject it — the source
+            // language must never write a byte sequence whose meaning
+            // differs from the literal the user wrote.
+            if value >= 0x8000_0000 {
+                return None;
+            }
             let mut bytes = vec![if index >= 8 { 0x49 } else { 0x48 }, 0xc7, 0xc0 | (index & 7)];
             bytes.extend_from_slice(&value.to_le_bytes());
             return Some(bytes);
@@ -1500,12 +1508,13 @@ fn decode_custom_family(bytes: &[u8], role: Role) -> Option<(Op, usize)> {
     // mov r32, imm32: the opcode byte embeds the destination encoding.
     if let Some((at, value, size)) = decode_movimm(bytes) {
         if declare(format!("mov {}, {}", reg_text(at), value)) {
-            return Some((Op::Imm(at, value), size));
+            return Some((Op::Imm(at, u64::from(value)), size));
         }
     }
-    // mov r64, imm32 (sign-extended): REX.W c7 /0.  For values below 2^31
-    // the sign extension is the zero extension, so the shared Op::Imm
-    // representation is exact for the constants entries actually load.
+    // mov r64, imm32 (sign-extended): REX.W c7 /0.  The immediate is
+    // sign-extended to 64 bits exactly as the hardware does — the model
+    // must agree with the real machine for every byte sequence, not only
+    // for values below 2^31.
     {
         let rex_b = match bytes.first() {
             Some(0x48) => false,
@@ -1519,7 +1528,7 @@ fn decode_custom_family(bytes: &[u8], role: Role) -> Option<(Op, usize)> {
             if modrm & 0xc0 == 0xc0 && (modrm >> 3) & 7 == 0 {
                 let index = (modrm & 7) | if rex_b { 8 } else { 0 };
                 if let Some(at) = reg_from_encoding(index) {
-                    let value = u32::from_le_bytes([rest[2], rest[3], rest[4], rest[5]]);
+                    let value = i32::from_le_bytes([rest[2], rest[3], rest[4], rest[5]]) as i64 as u64;
                     if declare(format!("mov {}, {}", reg_text64(at), value)) {
                         return Some((Op::Imm(at, value), 7));
                     }
@@ -1774,7 +1783,7 @@ fn decode(bytes: &[u8], start: usize, end: usize, role: Role, sse2: bool) -> Ans
                     0xbe => Reg::S,
                     _ => Reg::D,
                 };
-                (Op::Imm(reg, u32::from_le_bytes([*a, *c, *d, *e])), 5)
+                (Op::Imm(reg, u64::from(u32::from_le_bytes([*a, *c, *d, *e]))), 5)
             }
             [0xc3, ..] => (Op::Ret, 1),
             [0x0f, 0x05, ..] => (Op::Syscall, 2),
@@ -1796,13 +1805,13 @@ fn decode(bytes: &[u8], start: usize, end: usize, role: Role, sse2: bool) -> Ans
                             0xb9 => Reg::C,
                             _ => Reg::N,
                         },
-                        u32::from_le_bytes([*a, *x, *c, *d]),
+                        u64::from(u32::from_le_bytes([*a, *x, *c, *d])),
                     ),
                     5,
                 )
             }
             [0x41, 0xb8, a, x, c, d, ..] if role.uses_compact_png_crc() => {
-                (Op::Imm(Reg::R8, u32::from_le_bytes([*a, *x, *c, *d])), 6)
+                (Op::Imm(Reg::R8, u64::from(u32::from_le_bytes([*a, *x, *c, *d]))), 6)
             }
             [0x41, opcode @ (0xba | 0xbb), a, x, c, d, ..]
                 if role.is_zlib_stored() || (role.is_png_idat() || role.is_png_zlib_family()) =>
@@ -1810,7 +1819,7 @@ fn decode(bytes: &[u8], start: usize, end: usize, role: Role, sse2: bool) -> Ans
                 (
                     Op::Imm(
                         if *opcode == 0xba { Reg::R10 } else { Reg::R11 },
-                        u32::from_le_bytes([*a, *x, *c, *d]),
+                        u64::from(u32::from_le_bytes([*a, *x, *c, *d])),
                     ),
                     6,
                 )

@@ -123,6 +123,35 @@ pub fn clobber_of(placed: &[crate::x86::Placed]) -> Vec<u8> {
     written
 }
 
+/// Invalidate copy-prefix facts overlapping a written extent.
+/// Conservative and sound: a fact survives only when disjointness is
+/// decidable — anything uncertain is dropped, never silently stale.
+fn invalidate_prefixes_overlapping(
+    prefixes: &mut Vec<PrefixCopy>,
+    base: &Term,
+    len: &Term,
+    hypotheses: &[NatCmp],
+) {
+    let end = simplify(&Term::NatAdd(Box::new(base.clone()), Box::new(len.clone())));
+    let mut kept = Vec::new();
+    for prefix in prefixes.drain(..) {
+        let pend = simplify(&Term::NatAdd(
+            Box::new(prefix.dst.clone()),
+            Box::new(prefix.len.clone()),
+        ));
+        // Disjoint when the write ends at or below the prefix start,
+        // or starts at or above the prefix end.
+        let below = NatCmp::Le(end.clone(), prefix.dst.clone()).decide_under(hypotheses);
+        let above = NatCmp::Le(pend, base.clone()).decide_under(hypotheses);
+        let disjoint =
+            matches!(below, Ok(Decision::True)) || matches!(above, Ok(Decision::True));
+        if disjoint {
+            kept.push(prefix);
+        }
+    }
+    *prefixes = kept;
+}
+
 /// The symbolic machine state.
 #[derive(Debug, Clone)]
 pub struct State {
@@ -493,6 +522,12 @@ impl State {
                     Sort::Bv8,
                     Box::new(self.regs[*src8 as usize].clone()),
                 );
+                invalidate_prefixes_overlapping(
+                    &mut self.prefixes,
+                    &address,
+                    &Term::NatLit(1),
+                    hypotheses,
+                );
                 self.writes.push(Write { address, value });
                 // Stores do not write flags.
             }
@@ -598,6 +633,9 @@ impl State {
                 // 3. Shadows make the footprint opaque: reads resolving
                 //    neither in the write log nor in a prefix are
                 //    unsupported rather than unsound.
+                for (base, len) in &extents {
+                    invalidate_prefixes_overlapping(&mut self.prefixes, base, len, hypotheses);
+                }
                 self.shadows.extend(extents);
                 // 4. Copy postcondition: the prefix fact with the caller's
                 //    actuals.

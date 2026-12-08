@@ -702,16 +702,36 @@ pub fn terms_congruent_under(a: &Term, b: &Term, hypotheses: &[NatCmp]) -> bool 
     if let Some(init) = empty_init(b) {
         return terms_congruent_under(a, &init, hypotheses);
     }
+    // One-step unfolding of a fold is the recurrence identity
+    // fold(low..high) = step[high-1](fold(low..high-1)) — valid only when
+    // the range is non-empty.  Unfolding without establishing low < high
+    // equates the possibly-empty fold with its one-step expansion, which
+    // is simply false at low == high.  Undecided means no unfolding:
+    // inconclusive, never wrong.
+    let nonempty = |fold: &Term| -> bool {
+        if let Term::Fold { low, high, .. } = fold {
+            matches!(
+                NatCmp::Lt(low.as_ref().clone(), high.as_ref().clone()).decide_under(hypotheses),
+                Ok(Decision::True)
+            )
+        } else {
+            false
+        }
+    };
     match (a, b) {
         (Term::Fold { .. }, _) if !matches!(b, Term::Fold { .. }) => {
-            if let Some((_prefix, unfolded)) = crate::logic::unfold_step_once(a) {
-                return terms_congruent_under(&unfolded, b, hypotheses);
+            if nonempty(a) {
+                if let Some((_prefix, unfolded)) = crate::logic::unfold_step_once(a) {
+                    return terms_congruent_under(&unfolded, b, hypotheses);
+                }
             }
             return false;
         }
         (_, Term::Fold { .. }) if !matches!(a, Term::Fold { .. }) => {
-            if let Some((_prefix, unfolded)) = crate::logic::unfold_step_once(b) {
-                return terms_congruent_under(a, &unfolded, hypotheses);
+            if nonempty(b) {
+                if let Some((_prefix, unfolded)) = crate::logic::unfold_step_once(b) {
+                    return terms_congruent_under(a, &unfolded, hypotheses);
+                }
             }
             return false;
         }
