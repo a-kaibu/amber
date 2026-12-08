@@ -358,6 +358,51 @@ def main():
     assert "copysum_copy" in result.stderr, f"refusal should name the failing callee: {result.stderr}"
     assert not bad_cert.exists(), "certificate emitted for invalid chain evidence"
 
+    # --- Loop-with-call composition: a byte-at-a-time copy loop calling
+    # the verified copy helper once per iteration.  The loop invariant is
+    # the copied prefix of i bytes; preservation composes the invariant
+    # prefix with the callee's fresh one-byte copy exactly adjacently.
+    # This is the stage-3 loop shape at the user level. ---
+    loop_input = out / "copyloop-input.json"
+    loop_input.write_bytes((EXAMPLES / "copyloop-evidence.json").read_bytes())
+    loop_cert = out / "copyloop-certificate.json"
+    loop_contract = out / "copyloop-contract.json"
+    result = run_certgen(
+        gen, "custom", "copyloop", "examples/copyloop.amber",
+        str(loop_input), str(loop_cert), str(loop_contract),
+    )
+    assert result.returncode == 0, f"copyloop loop-call certgen failed: {result.stderr.strip()}"
+    certificate = json.loads(loop_cert.read_bytes())
+    composition = certificate.get("composition")
+    assert composition is not None, "loop certificate must carry the composition bundle"
+    assert len(composition["callees"]) == 1, "copy callee nested in the composition"
+    loop_elf = out / "copyloop.elf"
+    cli(tool, "build", str(EXAMPLES / "copyloop.amber"), "x86-64-linux", str(loop_elf), timeout=60)
+    loop_layout = json.loads(Path(layout_for(out, loop_elf)).read_bytes())
+    entries = loop_layout["entries"]
+    start = min(s for s, _ in entries.values())
+    end = max(e for _, e in entries.values())
+    text = out / "copyloop-text.bin"
+    text.write_bytes(loop_elf.read_bytes()[start:end])
+    audit = cli(tool, "audit-cert", text, loop_contract, loop_cert)
+    assert audit["proof"] == "verified", f"copyloop loop-call did not audit: {audit}"
+
+    # --- Negative: an invariant claiming one byte more copied than the
+    # loop establishes is false at initialization and must refuse the
+    # whole composition at generation time. ---
+    bad = json.loads(loop_input.read_bytes())
+    mem = bad["evidence"]["memory"][0]
+    mem["len"] = {"NatAdd": [{"Var": ["i", "Nat"]}, {"NatLit": 1}]}
+    bad_file = out / "copyloop-bad-input.json"
+    bad_file.write_text(json.dumps(bad))
+    bad_cert = out / "copyloop-bad-certificate.json"
+    result = run_certgen(
+        gen, "custom", "copyloop", "examples/copyloop.amber",
+        str(bad_file), str(bad_cert), out / "copyloop-bad-contract.json",
+    )
+    assert result.returncode != 0, "invalid loop invariant was certified"
+    assert not bad_cert.exists(), "certificate emitted for invalid loop evidence"
+
     print("certgen custom acceptance: all checks passed")
 
 

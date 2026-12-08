@@ -551,6 +551,44 @@ pub fn memory_fact_holds(
             }
         }
     }
+    // Rule 4: adjoining composition — two copy prefixes exactly adjacent in
+    // both memories compose into their contiguous union.  Exact byte
+    // equality over concatenated ranges; no approximation.  This is the
+    // shape loop-carried copy invariants take: the invariant prefix of i
+    // bytes plus the callee's fresh copy of the next chunk.
+    for first in &state.prefixes {
+        let first_end = Term::NatAdd(Box::new(first.dst.clone()), Box::new(first.len.clone()));
+        let first_src_end = Term::NatAdd(Box::new(first.src.clone()), Box::new(first.len.clone()));
+        for second in &state.prefixes {
+            if std::ptr::eq(first, second) {
+                continue;
+            }
+            let adjoined_dst = matches!(
+                NatCmp::Eq(second.dst.clone(), first_end.clone()).decide_under(hypotheses),
+                Ok(Decision::True)
+            );
+            let adjoined_src = matches!(
+                NatCmp::Eq(second.src.clone(), first_src_end.clone()).decide_under(hypotheses),
+                Ok(Decision::True)
+            );
+            if !adjoined_dst || !adjoined_src {
+                continue;
+            }
+            let total = simplify(&Term::NatAdd(
+                Box::new(first.len.clone()),
+                Box::new(second.len.clone()),
+            ));
+            let same = terms_congruent_under(&first.dst, dst, hypotheses)
+                && terms_congruent_under(&first.src, src, hypotheses)
+                && matches!(
+                    NatCmp::Eq(total.clone(), len.clone()).decide_under(hypotheses),
+                    Ok(Decision::True)
+                );
+            if same {
+                return Ok(Decision::True);
+            }
+        }
+    }
     // Rule 3: the empty prefix holds vacuously when len is provably zero —
     // the initialization shape.
     if matches!(

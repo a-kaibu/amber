@@ -1,0 +1,48 @@
+package amber-copyloop
+
+contract copyloop_copy.bytes.v1 = spec {
+  length 0..=64
+  abi output-input-len
+  output[0..len] = input
+}
+
+contract copyloop.chain.v1 = spec {
+  length 0..=64
+  abi output-input-len
+  output[0..len] = input
+}
+
+require_target x86-64-linux
+
+implementation x86-64-linux copyloop_copy implements copyloop_copy.bytes.v1 {
+  test rdx, rdx @ 4885d2
+  jz done
+again:
+  movzx eax, byte [rsi] @ 0fb606
+  mov byte [rdi], al @ 8807
+  inc rsi @ 48ffc6
+  inc rdi @ 48ffc7
+  dec rdx @ 48ffca
+  jnz again
+done:
+  ret @ c3
+}
+
+implementation x86-64-linux copyloop implements copyloop.chain.v1 {
+  mov r9, rsi @ 4989f1
+  mov r10, rdi @ 4989fa
+  mov r11, rdx @ 4989d3
+  test r11, r11 @ 4d85db
+  jz done
+again:
+  mov rdi, r10 @ 4c89d7
+  mov rsi, r9 @ 4c89ce
+  mov rdx, 1 @ 48c7c201000000
+  call copyloop_copy
+  inc r9 @ 49ffc1
+  inc r10 @ 49ffc2
+  dec r11 @ 49ffcb
+  jnz again
+done:
+  ret @ c3
+}

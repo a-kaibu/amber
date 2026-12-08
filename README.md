@@ -79,7 +79,7 @@ amber-certgen custom ENTRY SOURCE INPUT_JSON CERTIFICATE_JSON CONTRACT_JSON
 - ループを持つ entry には不変条件が必要。ループなし・call なしの直線コードでは evidence の内容は使われないが形だけは必要
 - `callees` フィールドに callee 名とその証拠を与えると合成経路になる。各 callee は発行前に監査で再帰的に検証され、caller の証明書はリンク済みテキスト全体と入れ子の callee 証明書を束縛する。callee のエフェクト(読み書き領域・コピー・レジスタ結果)は生成された callee 契約から機械導出され、注釈は受け付けない
 - call を含む合成では、callee が返す整数結果は呼出し側の実引数でインスタンス化され、callee のコピーはソースがスコープ内の接頭辞出力範囲と正確に一致すれば初期メモリへ連鎖する。`scratch len` で宣言した読み書き領域も合成できるが、コピー引数の前向き非交差と未一致ソースの pristine 証明を要求する(strict provenance)。アリーナ式配置(`arena + n` などの構造的オフセット)では非交差は線形に決定できる
-- ループ本体から検証済み callee を呼ぶ形は監査機構で検証できる(`stage3` の合成監査。rowsum の縦断テストがピン留め)。ループ不変条件は caller の語彙で書き、callee の結果インスタンス化と構造的に一致する必要がある(畳込みの再結合のような fold algebra は行わない)。callee が書くレジスタに不変条件の事実を置くと clobber で失われるため、保存レジスタを使うこと。certgen のユーザーレベル経路では、事後条件が spec 語彙で表現できる形(フラットな fold やコピー範囲)に限られる — 行ごと fold のような入れ子の fold は現行の spec 語彙では書けない
+- ループ本体から検証済み callee を呼ぶ形も検証できる。`examples/copyloop.amber` は1バイトずつ copy helper を呼ぶコピーループで、不変条件「i 反復時点で i バイトコピー済み」の保持は、不変条件の接頭辞と callee の新しいコピーの**正確な隣接合成**(両メモリで隣り合う2つのコピー接頭辞は連結 union になる — バイト等価の連結で近似なし)で証明される。独立監査 verified、負例(1バイト長い不変条件)は生成時拒否。整数結果を返す helper をループで呼ぶ形(rowsum)も監査機構で検証できる。ループ不変条件は caller の語彙で書き、callee の結果インスタンス化と構造的に一致する必要がある(畳込みの再結合のような fold algebra は行わない)。callee が書くレジスタに不変条件の事実を置くと clobber で失われるため、保存レジスタを使うこと。行ごと fold のような入れ子の fold は現行の spec 語彙では書けないため、rowsum 形のユーザーレベル契約は今後の言語拡張である
 - 項の変数名は証拠内で一貫させること。検査器は証拠の変数を契約のパラメータと対応付けて使う
 
 例: `examples/byte-sum-certificate.json` の `evidence` フィールドと `examples/byte-sum-audit-contract.json` の `abi`/`regions`/`output_bytes`/`output_base` が、そのまま入力の各フィールドに対応する。

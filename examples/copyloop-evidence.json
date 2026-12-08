@@ -1,0 +1,318 @@
+{
+ "evidence": {
+  "head": 18446744073709551615,
+  "iter": "i",
+  "bounds": [
+   {
+    "Le": [
+     {
+      "NatLit": 0
+     },
+     {
+      "Var": [
+       "i",
+       "Nat"
+      ]
+     }
+    ]
+   },
+   {
+    "Lt": [
+     {
+      "Var": [
+       "i",
+       "Nat"
+      ]
+     },
+     {
+      "Var": [
+       "n",
+       "Nat"
+      ]
+     }
+    ]
+   }
+  ],
+  "nats": [
+   {
+    "reg": 11,
+    "value": {
+     "NatSub": [
+      {
+       "Var": [
+        "n",
+        "Nat"
+       ]
+      },
+      {
+       "Var": [
+        "i",
+        "Nat"
+       ]
+      }
+     ]
+    }
+   },
+   {
+    "reg": 9,
+    "value": {
+     "NatAdd": [
+      {
+       "Var": [
+        "src",
+        "Nat"
+       ]
+      },
+      {
+       "Var": [
+        "i",
+        "Nat"
+       ]
+      }
+     ]
+    }
+   },
+   {
+    "reg": 10,
+    "value": {
+     "NatAdd": [
+      {
+       "Var": [
+        "dst",
+        "Nat"
+       ]
+      },
+      {
+       "Var": [
+        "i",
+        "Nat"
+       ]
+      }
+     ]
+    }
+   }
+  ],
+  "bvs": [],
+  "memory": [
+   {
+    "dst": {
+     "Var": [
+      "dst",
+      "Nat"
+     ]
+    },
+    "src": {
+     "Var": [
+      "src",
+      "Nat"
+     ]
+    },
+    "len": {
+     "Var": [
+      "i",
+      "Nat"
+     ]
+    }
+   }
+  ],
+  "measure": {
+   "NatSub": [
+    {
+     "Var": [
+      "n",
+      "Nat"
+     ]
+    },
+    {
+     "Var": [
+      "i",
+      "Nat"
+     ]
+    }
+   ]
+  },
+  "measure_lower": {
+   "Le": [
+    {
+     "NatLit": 0
+    },
+    {
+     "NatSub": [
+      {
+       "Var": [
+        "n",
+        "Nat"
+       ]
+      },
+      {
+       "Var": [
+        "i",
+        "Nat"
+       ]
+      }
+     ]
+    }
+   ]
+  }
+ },
+ "callees": {
+  "copyloop_copy": {
+   "evidence": {
+    "head": 18446744073709551615,
+    "iter": "i",
+    "bounds": [
+     {
+      "Le": [
+       {
+        "NatLit": 0
+       },
+       {
+        "Var": [
+         "i",
+         "Nat"
+        ]
+       }
+      ]
+     },
+     {
+      "Lt": [
+       {
+        "Var": [
+         "i",
+         "Nat"
+        ]
+       },
+       {
+        "Var": [
+         "n",
+         "Nat"
+        ]
+       }
+      ]
+     }
+    ],
+    "nats": [
+     {
+      "reg": 2,
+      "value": {
+       "NatSub": [
+        {
+         "Var": [
+          "n",
+          "Nat"
+         ]
+        },
+        {
+         "Var": [
+          "i",
+          "Nat"
+         ]
+        }
+       ]
+      }
+     },
+     {
+      "reg": 6,
+      "value": {
+       "NatAdd": [
+        {
+         "Var": [
+          "src",
+          "Nat"
+         ]
+        },
+        {
+         "Var": [
+          "i",
+          "Nat"
+         ]
+        }
+       ]
+      }
+     },
+     {
+      "reg": 7,
+      "value": {
+       "NatAdd": [
+        {
+         "Var": [
+          "dst",
+          "Nat"
+         ]
+        },
+        {
+         "Var": [
+          "i",
+          "Nat"
+         ]
+        }
+       ]
+      }
+     }
+    ],
+    "bvs": [],
+    "memory": [
+     {
+      "dst": {
+       "Var": [
+        "dst",
+        "Nat"
+       ]
+      },
+      "src": {
+       "Var": [
+        "src",
+        "Nat"
+       ]
+      },
+      "len": {
+       "Var": [
+        "i",
+        "Nat"
+       ]
+      }
+     }
+    ],
+    "measure": {
+     "NatSub": [
+      {
+       "Var": [
+        "n",
+        "Nat"
+       ]
+      },
+      {
+       "Var": [
+        "i",
+        "Nat"
+       ]
+      }
+     ]
+    },
+    "measure_lower": {
+     "Le": [
+      {
+       "NatLit": 0
+      },
+      {
+       "NatSub": [
+        {
+         "Var": [
+          "n",
+          "Nat"
+         ]
+        },
+        {
+         "Var": [
+          "i",
+          "Nat"
+         ]
+        }
+       ]
+      }
+     ]
+    }
+   }
+  }
+ }
+}
