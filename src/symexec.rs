@@ -217,7 +217,51 @@ pub fn simplify(term: &Term) -> Term {
         Term::BvToNat(inner) => Term::BvToNat(Box::new(simplify_shallow(inner))),
         other => other.clone(),
     };
-    simplify_local(&structural)
+    order_commutative(&simplify_local(&structural))
+}
+
+/// A total structural order key: the debug rendering is deterministic for
+/// identical terms, and any total order suffices for canonicalization -
+/// the mathematics does not depend on which order is chosen, only that
+/// every comparison chooses the same one.
+fn order_key(term: &Term) -> String {
+    format!("{:?}", term)
+}
+
+/// Canonicalize the operand order of the commutative bitvector operators.
+/// Addition, xor and conjunction are commutative in every bitvector
+/// width, so sorting the operands by the total order key is a
+/// semantics-preserving rewrite that makes congruence independent of the
+/// order a program happened to accumulate in.
+fn order_commutative(term: &Term) -> Term {
+    let reorder = |a: &Box<Term>, b: &Box<Term>| (order_key(a), order_key(b));
+    match term {
+        Term::BvAdd(a, b) => {
+            let (ka, kb) = reorder(a, b);
+            if ka > kb {
+                Term::BvAdd(b.clone(), a.clone())
+            } else {
+                term.clone()
+            }
+        }
+        Term::BvXor(a, b) => {
+            let (ka, kb) = reorder(a, b);
+            if ka > kb {
+                Term::BvXor(b.clone(), a.clone())
+            } else {
+                term.clone()
+            }
+        }
+        Term::BvAnd(a, b) => {
+            let (ka, kb) = reorder(a, b);
+            if ka > kb {
+                Term::BvAnd(b.clone(), a.clone())
+            } else {
+                term.clone()
+            }
+        }
+        _ => term.clone(),
+    }
 }
 
 fn simplify_shallow(term: &Term) -> Term {
@@ -882,6 +926,29 @@ mod tests {
             state.step(&p.insn, p.offset, &[]).expect("step");
         }
         state
+    }
+
+    #[test]
+    fn simplify_canonicalizes_commutative_operand_order() {
+        // Addition, xor and conjunction are commutative: the operand
+        // order a program accumulates in must not affect congruence, so
+        // simplification normalizes both directions to one canonical
+        // operand order.
+        let a = Term::var("x", Sort::Bv32);
+        let b = Term::var("y", Sort::Bv32);
+        for build in [
+            Term::BvAdd as fn(Box<Term>, Box<Term>) -> Term,
+            Term::BvXor,
+            Term::BvAnd,
+        ] {
+            let forward = simplify(&build(Box::new(a.clone()), Box::new(b.clone())));
+            let backward = simplify(&build(Box::new(b.clone()), Box::new(a.clone())));
+            assert_eq!(forward, backward, "commutative operands must canonicalize");
+        }
+        // Subtraction is not commutative and keeps its operand order.
+        let forward = simplify(&Term::BvSub(Box::new(a.clone()), Box::new(b.clone())));
+        let backward = simplify(&Term::BvSub(Box::new(b), Box::new(a)));
+        assert_ne!(forward, backward, "subtraction is not commutative");
     }
 
     #[test]
