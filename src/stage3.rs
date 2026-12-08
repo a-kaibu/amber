@@ -710,6 +710,29 @@ fn audit_compositional(
             "callee spans and effect declarations must match positionally",
         );
     }
+    // Composition is currently sound only for single-permission regions.
+    // The copy effect's provenance — destination bytes equal the source
+    // bytes of the initial memory — requires copy sources free of caller
+    // interference, and the disjointness of copy endpoints relies on
+    // distinct contract regions being disjoint allocations.  A read-write
+    // region breaks both: the caller could write the source before the
+    // call, and overlapping copy arguments drawn from one buffer satisfy
+    // every per-extent containment obligation while violating the callee's
+    // disjointness precondition.  Until the provenance tracks write-log
+    // contents and disjointness becomes an explicit obligation, RW regions
+    // are outside the checkable composition — reject them rather than
+    // verify a lie.  Leaf compositional entries carry no callees and are
+    // unaffected.
+    if !entry.callee_spans.is_empty() {
+        for region in &entry.regions {
+            if region.permissions.readable && region.permissions.writable {
+                return fail(
+                    Verdict::Unsupported,
+                    "read-write regions are outside the checkable composition: copy-source interference and argument overlap cannot be excluded yet",
+                );
+            }
+        }
+    }
     // Install contracts: clobber computed from the callee's own decoded
     // bytes — precise by construction, since the byte-exact audit of the
     // callee establishes nothing else is written.
@@ -1050,6 +1073,41 @@ mod tests {
             !matches!(report.verdict, Verdict::Verified),
             "a ret-only body must not verify byte postconditions, got {:?}: {}",
             report.verdict,
+            report.detail
+        );
+    }
+
+    #[test]
+    fn composition_rejects_read_write_regions() {
+        // The review reproduction shapes — zeroing the input before the
+        // copy, and overlapping copy arguments drawn from one buffer —
+        // both require a read-write region.  Until provenance tracks the
+        // write log and disjointness is an explicit obligation, such
+        // compositions are outside the checkable fragment and must be
+        // rejected rather than verified.
+        let (_text, _caller_span, _callee_span, mut entry) = copy2_audit();
+        entry.regions[0] = Region::new(
+            "mem0",
+            Term::var("src", Sort::Nat),
+            Term::NatAdd(
+                Box::new(Term::var("n", Sort::Nat)),
+                Box::new(Term::var("n", Sort::Nat)),
+            ),
+            Permissions::READ_WRITE,
+            true,
+        )
+        .expect("input region");
+        let report = audit(&entry);
+        assert_eq!(
+            report.verdict,
+            Verdict::Unsupported,
+            "read-write regions must be outside the checkable composition, got {:?}: {}",
+            report.verdict,
+            report.detail
+        );
+        assert!(
+            report.detail.contains("read-write"),
+            "the failure must name the restriction: {}",
             report.detail
         );
     }
