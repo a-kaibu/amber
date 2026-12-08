@@ -23,6 +23,9 @@ python3 tests/png_idat.py --tool "$D/amber-machine" --prover "$D/amber-prover" -
 python3 tests/png_zlib.py --tool "$D/amber-machine" --prover "$D/amber-prover" --node "$(command -v node)" --out "$O/png-zlib"
 python3 tests/wasi_stdout.py --tool "$D/amber-machine" --prover "$D/amber-prover" --node "$(command -v node)" --out "$O/wasi-stdout"
 python3 tests/attestation.py --tool "$D/amber-machine" --prover "$D/amber-prover" --out "$O/attestation"
+python3 tests/certgen_custom.py --tool "$D/amber-machine" --prover "$D/amber-prover" --node "$(command -v node)" --out "$O/certgen-custom"
+python3 tests/byte_sum_inductive.py --tool "$D/amber-machine" --prover "$D/amber-prover" --node "$(command -v node)" --out "$O/byte-sum-inductive"
+python3 tests/sum32_bounded.py --tool "$D/amber-machine" --prover "$D/amber-prover" --node "$(command -v node)" --out "$O/sum32-bounded"
 ```
 
 ゲートのポリシーは P0 が `examples/contract-set.json`、P1 が `examples/p1-stream-contract-set.json`、P2 のワークスペースが `examples/workspace/p2.contract-set.json`、WASI errno guard が `examples/wasi-stdout-contract-set.json`、zlib stored slice が `examples/zlib-stored-contract-set.json`、PNG IDAT slice が `examples/png-idat-contract-set.json`、PNG IDAT+zlib stored 合成 slice が `examples/png-zlib-contract-set.json`。CI は候補、レイアウト、証拠、入力・出力の digest を含む実行記録、反例、計測レポートを保存する。Windows の再監査では、Linux の記録を候補と同じディレクトリに置いて `gate` を実行する。Windows 自身で Linux 実行が済んだという記録は生成しない。WASI は wasm32-core だけの release なので、77 errno ケースの model/Node receipt が揃えば Windows でもゲートを通過する。
