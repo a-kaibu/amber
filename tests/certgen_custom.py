@@ -313,6 +313,51 @@ def main():
     assert "xor32" in result.stderr, f"refusal should name the failing callee: {result.stderr}"
     assert not bad_cert.exists(), "certificate emitted for invalid compositional evidence"
 
+    # --- Memory-chain composition: copy input -> scratch, then sum the
+    # scratch.  The result fold relocates through the copy prefix, so the
+    # caller contract speaks of the original input only.  The scratch
+    # arena is a read-write region of the caller contract - strict
+    # provenance with arena-decidable disjointness. ---
+    chain_input = out / "copysum-input.json"
+    chain_input.write_bytes((EXAMPLES / "copysum-evidence.json").read_bytes())
+    chain_cert = out / "copysum-certificate.json"
+    chain_contract = out / "copysum-contract.json"
+    result = run_certgen(
+        gen, "custom", "copysum", "examples/copysum.amber",
+        str(chain_input), str(chain_cert), str(chain_contract),
+    )
+    assert result.returncode == 0, f"copysum chain certgen failed: {result.stderr.strip()}"
+    certificate = json.loads(chain_cert.read_bytes())
+    composition = certificate.get("composition")
+    assert composition is not None, "chain certificate must carry the composition bundle"
+    assert len(composition["callees"]) == 2, "copy and sum callees nested in the composition"
+    chain_elf = out / "copysum.elf"
+    cli(tool, "build", str(EXAMPLES / "copysum.amber"), "x86-64-linux", str(chain_elf), timeout=60)
+    chain_layout = json.loads(Path(layout_for(out, chain_elf)).read_bytes())
+    entries = chain_layout["entries"]
+    start = min(s for s, _ in entries.values())
+    end = max(e for _, e in entries.values())
+    text = out / "copysum-text.bin"
+    text.write_bytes(chain_elf.read_bytes()[start:end])
+    audit = cli(tool, "audit-cert", text, chain_contract, chain_cert)
+    assert audit["proof"] == "verified", f"copysum chain did not audit: {audit}"
+
+    # --- Negative: a copy invariant claiming one byte more than the loop
+    # establishes must refuse the whole chain at generation time. ---
+    bad = json.loads(chain_input.read_bytes())
+    mem = bad["callees"]["copysum_copy"]["evidence"]["memory"][0]
+    mem["len"] = {"NatAdd": [{"Var": ["i", "Nat"]}, {"NatLit": 1}]}
+    bad_file = out / "copysum-bad-input.json"
+    bad_file.write_text(json.dumps(bad))
+    bad_cert = out / "copysum-bad-certificate.json"
+    result = run_certgen(
+        gen, "custom", "copysum", "examples/copysum.amber",
+        str(bad_file), str(bad_cert), out / "copysum-bad-contract.json",
+    )
+    assert result.returncode != 0, "invalid chain callee evidence was certified"
+    assert "copysum_copy" in result.stderr, f"refusal should name the failing callee: {result.stderr}"
+    assert not bad_cert.exists(), "certificate emitted for invalid chain evidence"
+
     print("certgen custom acceptance: all checks passed")
 
 

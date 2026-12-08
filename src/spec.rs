@@ -308,6 +308,11 @@ pub struct Spec {
     /// Integer result expression for `abi input-len` entries: at exit eax
     /// holds this value.  None for memory-output shapes.
     result: Option<Expr>,
+    /// Scratch arena declaration: a read-write region of `scratch` bytes
+    /// immediately following the input region `[input, input+len)`.  Chain
+    /// compositions stage intermediate results there; the region is part
+    /// of the contract footprint, so callers provide the whole arena.
+    scratch: Option<Index>,
 }
 
 impl Spec {
@@ -345,6 +350,11 @@ impl Spec {
     }
 
     /// The declared integer result expression, if any.
+    /// The declared scratch arena size expression, when present.
+    pub fn scratch(&self) -> Option<&Index> {
+        self.scratch.as_ref()
+    }
+
     pub fn result_expr(&self) -> Option<&Expr> {
         self.result.as_ref()
     }
@@ -1162,6 +1172,7 @@ pub fn parse_spec(text: &str) -> Result<Spec, String> {
     let mut parser = Parser { tokens, at: 0 };
     let mut length = None;
     let mut abi = None;
+    let mut scratch = None;
     let mut input_slack = None;
     let mut layout = BTreeMap::new();
     let mut definitions = BTreeMap::new();
@@ -1261,6 +1272,12 @@ pub fn parse_spec(text: &str) -> Result<Spec, String> {
                 parser.expect(Token::Assign)?;
                 result = Some(parser.expr()?);
             }
+            "scratch" => {
+                if scratch.is_some() {
+                    return Err("duplicate scratch declaration".into());
+                }
+                scratch = Some(parser.index()?);
+            }
             "output" => {
                 parser.expect(Token::OpenBracket)?;
                 let first = parser.index()?;
@@ -1325,6 +1342,11 @@ pub fn parse_spec(text: &str) -> Result<Spec, String> {
             "result-returning entries do not take output memory rules in this slice".into(),
         );
     }
+    if scratch.is_some() && abi != Abi::InputLen {
+        return Err(
+            "scratch arena declarations are currently supported for abi input-len entries".into(),
+        );
+    }
     Ok(Spec {
         min_len,
         max_len,
@@ -1335,6 +1357,7 @@ pub fn parse_spec(text: &str) -> Result<Spec, String> {
         definitions,
         outputs,
         result,
+        scratch,
     })
 }
 
@@ -1374,6 +1397,7 @@ mod tests {
             layout: BTreeMap::new(),
             input_slack: 0,
             result: None,
+            scratch: None,
             definitions,
             outputs: vec![
                 OutputRule::Expr(Index::Const(0), shift(0)),

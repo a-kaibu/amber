@@ -1,0 +1,67 @@
+package amber-copysum
+
+contract copysum_copy.bytes.v1 = spec {
+  length 0..=64
+  abi output-input-len
+  output[0..len] = input
+}
+
+contract copysum_sum.words.v1 = spec {
+  length 0..=64
+  abi input-len
+  def sum = fold(i, 0, len, const32(0), add32(acc, zext32(input(i))))
+  result u32 = sum
+}
+
+contract copysum.chain.v1 = spec {
+  length 0..=64
+  abi input-len
+  scratch len
+  def sum = fold(i, 0, len, const32(0), add32(acc, zext32(input(i))))
+  result u32 = sum
+}
+
+require_target x86-64-linux
+
+implementation x86-64-linux copysum_copy implements copysum_copy.bytes.v1 {
+  test rdx, rdx @ 4885d2
+  jz done
+again:
+  movzx eax, byte [rsi] @ 0fb606
+  mov byte [rdi], al @ 8807
+  inc rsi @ 48ffc6
+  inc rdi @ 48ffc7
+  dec rdx @ 48ffca
+  jnz again
+done:
+  ret @ c3
+}
+
+implementation x86-64-linux copysum_sum implements copysum_sum.words.v1 {
+  xor eax, eax @ 31c0
+  test rsi, rsi @ 4885f6
+  jz done
+again:
+  movzx r8d, byte [rdi] @ 440fb607
+  add eax, r8d @ 4401c0
+  inc rdi @ 48ffc7
+  dec rsi @ 48ffce
+  jnz again
+done:
+  ret @ c3
+}
+
+implementation x86-64-linux copysum implements copysum.chain.v1 {
+  mov r8, rdi @ 4989f8
+  mov r9, rsi @ 4989f1
+  mov r10, r8 @ 4d89c2
+  add r10, r9 @ 4d01ca
+  mov rdi, r10 @ 4c89d7
+  mov rsi, r8 @ 4c89c6
+  mov rdx, r9 @ 4c89ca
+  call copysum_copy
+  mov rdi, r10 @ 4c89d7
+  mov rsi, r9 @ 4c89ce
+  call copysum_sum
+  ret @ c3
+}

@@ -407,6 +407,18 @@ pub fn derive(spec: &Spec) -> Result<DerivedContract, String> {
                 .map_err(|e| format!("output region: {e}"))?,
         );
     }
+    // Scratch arena: a read-write region of the declared size immediately
+    // after the input region.  Chain compositions stage intermediate
+    // results there; the strict-provenance composition checks are
+    // linear-decidable exactly because the layout is structural.
+    if let Some(scratch_index) = spec.scratch() {
+        let scratch_len = index_term(scratch_index, None)?;
+        let scratch_base = nat_add(src(), n());
+        regions.push(
+            Region::new("mem0", scratch_base, scratch_len, Permissions::READ_WRITE, true)
+                .map_err(|e| format!("scratch region: {e}"))?,
+        );
+    }
     let register_postcondition = if integer_result {
         let expr = spec
             .result_expr()
