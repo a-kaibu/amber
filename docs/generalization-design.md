@@ -342,17 +342,62 @@ Soundness fixes the compositional path forced, both fail-closed:
   every natural-sorted atom — without it the integer system is strictly
   weaker than the natural one
 
-Known compositional-shape restriction (must be enforced or modelled
-before generalizing): the copy effect instantiated at a call site
-claims destination bytes equal the source bytes of the INITIAL memory.
-That provenance is exact only when the copy source is free of caller
-interference at the call point — writes or prior callee effects
-overlapping the source would invalidate it.  In the current contracts
-copy sources are read-only input regions, so the caller-footprint
-memory-safety check already excludes every interfering write; chained
-copy-through-buffer shapes (copy A->B then B->C) are outside the
-checkable composition until the provenance either tracks write-log
-contents or the interference check is made explicit.
+Known compositional-shape restriction — RESOLVED since c835424.  The
+copy effect instantiated at a call site claims destination bytes equal
+the source bytes of the INITIAL memory.  The resolution is exact
+provenance tracking, in three parts: copy effects whose source extent
+exactly matches an in-scope prefix's output extent chain through to the
+initial-memory original (byte-equality chaining, no approximation);
+result folds whose ranges are covered by copy prefixes relocate to the
+initial-memory source range (a trusted fold rule on par with the unfold
+rules); and anything unmatched must be proven pristine under strict
+provenance — forward disjointness of copy arguments, disjointness from
+byte stores, opaque call shadows and prefix-described writes — with
+arena layouts (`arena + n` structural offsets) making disjointness
+linearly decidable.  Single-permission contracts keep the ambient
+separation; read-write regions compose under the strict rule.  Chained
+copy-through-buffer shapes are inside the checkable composition
+(copy_chain / copysum acceptance).
+
+- B5.5 done (4159dbb, 6325935): integer-result composition.  `Insn::Call`
+  instantiates the callee's result template with caller actuals instead
+  of havocing the result register; callee effects carry the result
+  template and ABI parameter mapping, machine-derived from produced
+  callee contracts, never annotated.  Interference is conservative:
+  caller writes that may touch memory the result reads fail verification
+  rather than approximate.  certgen compositional generation generalized:
+  callee-keyed input triggers recursive callee validation before any
+  certification; the caller certificate binds the whole linked text and
+  nested callee certificates.  Commutative bitvector operands are
+  canonicalized so congruence is computation-order-independent.
+  Acceptance: examples/sumxor.amber, two aggregations combined in the
+  caller, independent audit verified; one-byte-short callee evidence
+  refused at generation.
+- B5.6 done (c835424, 845c8c6): memory-update chaining, user level.
+  examples/copysum.amber copies input into a `scratch len` arena then
+  sums the scratch; the result fold relocates through the copy prefix,
+  so the caller contract speaks of the original input only.  Strict
+  provenance composes read-write regions.  Independent audit verified;
+  over-long copy invariant refused at generation.
+- B5.7 done (8932c0c, 537ee3e): loops calling verified helpers.  The
+  inductive driver installs call contracts into loop-head and body
+  states through the same shared mechanism as straight-line code — a
+  call inside a loop is the same atomic abstraction.  Two shapes pinned:
+  rowsum (audit level — per-row integer results congruent to the
+  invariant's nested fold; off-by-one and cursor-less negatives refuse)
+  and copyloop (user level — byte-at-a-time copy loop, invariant "i
+  bytes copied after i iterations").  copyloop needed one new exact
+  rule: adjoining composition of copy prefixes contiguous in both
+  memories, the shape loop-carried copy invariants take.  Independent
+  audit verified through certgen; one-byte-long invariant refused at
+  generation.  rowsum's user-level contract awaits a spec-language
+  nested fold, a future extension — the audit-level machinery is proven.
+
+Stage 3's call-composition acceptance is complete: result composition,
+memory chaining and loop-carried calls all verify end-to-end, each with
+generation-time refusal negatives.  Remaining roadmap for 0.1: module
+and multi-package connection, common CLI/test declarations, arbitrary
+C export.
 
 
 ## Current hardcoded knowledge inventory (must all move out)
