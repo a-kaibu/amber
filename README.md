@@ -53,6 +53,35 @@ amber-machine trust OUTPUT PUBLIC_KEY...
 
 `replay` は記録した入口、長さ、入力バッファー、初期状態を使ってモデル上で命令を実行する。契約違反の値が確認できるか、同じ命令位置で同じ実行時の違反に到達した場合に `model_replayed: true` を返す。具体的な入力で再現できない診断には反例ファイルを出力しない。
 
+## 第三者の証拠による帰納的検証（custom 証明書生成）
+
+任意の custom entry に、利用者が書いた不変条件・measure・対応付けを渡して帰納的証明書を発行できる。生成は証拠を検査してから行い、検証できない証拠の証明書は発行されない。
+
+```text
+amber-certgen custom ENTRY SOURCE INPUT_JSON CERTIFICATE_JSON CONTRACT_JSON
+```
+
+`INPUT_JSON` は監査入力の形をそのまま JSON にしたもので、項の語彙は証明書と同じ wire 形式を使う。
+
+| フィールド | 内容 |
+| --- | --- |
+| `evidence` | ループ証拠。`head`(CFG ブロック)、`iter`(反復変数名)、`bounds`(不変条件の境界)、`nats`/`bvs`/`memory`(レジスタ・メモリ対応)、`measure`(終了尺度)、`measure_lower`(従来型式、検査器は参照しない) |
+| `bindings` | ABI 対応付け。`[{"reg": 7, "term": ...}]` — 入口レジスタが運ぶ自然数パラメータ |
+| `regions` | メモリ領域。`memory`/`base`/`length`/`readable`/`writable`/`initialized` |
+| `postcondition` | バイト単位の出力要件 `[{"offset": 0, "term": ...}]`。範囲等価のときは省略し `memory_postcondition` を使う |
+| `output_base` | 出力領域のベース項 |
+| `memory_postcondition` | コピー範囲の事後条件 `[{"dst","src","len"}]` |
+
+制約と注意:
+
+- 証拠は発行前に `audit` で検証され、失敗時は verdict と理由付きで拒否される(証明書は出力されない)
+- 出力要件が byte でも範囲でもない契約は検証できない
+- ループを持つ entry には不変条件が必要。ループなし・call なしの直線コードでは evidence の内容は使われないが形だけは必要
+- `readable` と `writable` を両方持つ領域を含む合成(call あり)は現在拒否される
+- 項の変数名は証拠内で一貫させること。検査器は証拠の変数を契約のパラメータと対応付けて使う
+
+例: `examples/byte-sum-certificate.json` の `evidence` フィールドと `examples/byte-sum-audit-contract.json` の `abi`/`regions`/`output_bytes`/`output_base` が、そのまま入力の各フィールドに対応する。
+
 ## 形式検証の範囲
 
 | 対象 | 入口 | 保証する性質 |

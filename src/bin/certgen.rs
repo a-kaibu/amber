@@ -39,11 +39,152 @@ fn extract(root: &PathBuf, example: &str, role: Role) -> Result<Vec<u8>, String>
     Ok(bytes[start..end].to_vec())
 }
 
+/// The user-supplied audit input for `custom` mode: the evidence a third
+/// party writes by hand (loop invariant, measure, correspondences) plus
+/// the goal shape (regions, bindings, postconditions) the contract is
+/// derived from.  Terms use the same wire vocabulary as certificates.
+#[derive(serde::Deserialize)]
+struct CustomInput {
+    evidence: cert::WireLoopEvidence,
+    bindings: Vec<CustomBinding>,
+    regions: Vec<cert::WireRegion>,
+    #[serde(default)]
+    postcondition: Option<Vec<CustomOutputByte>>,
+    output_base: cert::WireTerm,
+    #[serde(default)]
+    memory_postcondition: Vec<cert::WireMemoryFact>,
+}
+
+#[derive(serde::Deserialize)]
+struct CustomBinding {
+    reg: u8,
+    term: cert::WireTerm,
+}
+
+#[derive(serde::Deserialize)]
+struct CustomOutputByte {
+    offset: u64,
+    term: cert::WireTerm,
+}
+
+fn custom_input_to_audit(
+    bytes: Vec<u8>,
+    input: &CustomInput,
+) -> Result<stage3::EntryAudit, String> {
+    let evidence = cert::evidence_from_wire(&input.evidence)
+        .map_err(|e| format!("evidence malformed: {e}"))?;
+    let mut bindings = Vec::new();
+    for binding in &input.bindings {
+        bindings.push((
+            binding.reg,
+            cert::term_from_wire(&binding.term).map_err(|e| format!("binding malformed: {e}"))?,
+        ));
+    }
+    let mut regions = Vec::new();
+    for region in &input.regions {
+        let base = cert::term_from_wire(&region.base).map_err(|e| format!("region base: {e}"))?;
+        let length =
+            cert::term_from_wire(&region.length).map_err(|e| format!("region length: {e}"))?;
+        let memory: &'static str = Box::leak(region.memory.clone().into_boxed_str());
+        regions.push(
+            amber_machine_poc::region::Region::new(
+                memory,
+                base,
+                length,
+                amber_machine_poc::region::Permissions {
+                    readable: region.readable,
+                    writable: region.writable,
+                },
+                region.initialized,
+            )
+            .map_err(|e| format!("region: {e}"))?,
+        );
+    }
+    let postcondition = match &input.postcondition {
+        Some(bytes) => {
+            let mut converted = Vec::new();
+            for byte in bytes {
+                converted.push((
+                    byte.offset,
+                    cert::term_from_wire(&byte.term)
+                        .map_err(|e| format!("postcondition byte: {e}"))?,
+                ));
+            }
+            Some(converted)
+        }
+        None => None,
+    };
+    let mut memory_postcondition = Vec::new();
+    for fact in &input.memory_postcondition {
+        memory_postcondition.push(amber_machine_poc::proof::MemoryFact {
+            dst: cert::term_from_wire(&fact.dst).map_err(|e| format!("prefix dst: {e}"))?,
+            src: cert::term_from_wire(&fact.src).map_err(|e| format!("prefix src: {e}"))?,
+            len: cert::term_from_wire(&fact.len).map_err(|e| format!("prefix len: {e}"))?,
+        });
+    }
+    Ok(stage3::EntryAudit {
+        bytes,
+        evidence,
+        bindings,
+        regions,
+        postcondition,
+        output_base: cert::term_from_wire(&input.output_base)
+            .map_err(|e| format!("output_base: {e}"))?,
+        text: None,
+        entry_span: None,
+        callee_spans: Vec::new(),
+        callee_effects: Vec::new(),
+        memory_postcondition,
+    })
+}
+
 fn run() -> Result<(), String> {
     let mut args = env::args().skip(1);
-    let entry = args
+    let first = args
         .next()
-        .ok_or("usage: amber-certgen ENTRY CERTIFICATE_JSON CONTRACT_JSON")?;
+        .ok_or("usage: amber-certgen ENTRY CERTIFICATE_JSON CONTRACT_JSON
+       amber-certgen custom ENTRY SOURCE INPUT_JSON CERTIFICATE_JSON CONTRACT_JSON")?;
+    if first == "custom" {
+        // Third-party evidence entry point: the user writes the invariant,
+        // measure and correspondences by hand; certgen extracts the real
+        // artifact bytes from the source, validates the evidence with the
+        // same audit the checker runs — invalid evidence is never
+        // certified — and only then emits certificate and contract.
+        let entry = args.next().ok_or("custom mode: entry name missing")?;
+        let source_file = args.next().ok_or("custom mode: source file missing")?;
+        let input_file = args.next().ok_or("custom mode: input JSON missing")?;
+        let output = args.next().ok_or("custom mode: certificate output missing")?;
+        let contract_output = args.next().ok_or("custom mode: contract output missing")?;
+        let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+        let body = extract(&root, &source_file, Role::Custom(Box::leak(entry.clone().into_boxed_str())))?;
+        let input_text = fs::read_to_string(&input_file).map_err(|e| e.to_string())?;
+        let input: CustomInput = serde_json::from_str(&input_text)
+            .map_err(|e| format!("input JSON does not parse: {e}"))?;
+        let audit_input = custom_input_to_audit(body.clone(), &input)?;
+        // Validate before certifying: the same audit the independent
+        // checker runs.  Generation must never emit a certificate for
+        // evidence that does not verify — fail fast with the real verdict.
+        let report = stage3::audit(&audit_input);
+        if !matches!(report.verdict, amber_machine_poc::proof::Verdict::Verified) {
+            return Err(format!(
+                "evidence does not verify — no certificate emitted: {:?}: {}",
+                report.verdict, report.detail
+            ));
+        }
+        let memory_prefixes = audit_input.memory_postcondition.clone();
+        let contract = cert::produce_contract(&entry, &audit_input, &memory_prefixes)?;
+        let contract_file = format!("{contract}
+");
+        let certificate =
+            cert::produce_certificate(&entry, &body, contract_file.as_bytes(), &audit_input)?;
+        fs::write(&output, format!("{certificate}
+")).map_err(|e| e.to_string())?;
+        fs::write(&contract_output, format!("{contract}
+")).map_err(|e| e.to_string())?;
+        println!("wrote {output} and {contract_output} (evidence validated by audit)");
+        return Ok(());
+    }
+    let entry = first;
     let output = args
         .next()
         .ok_or("usage: amber-certgen ENTRY CERTIFICATE_JSON CONTRACT_JSON")?;
@@ -234,7 +375,7 @@ fn run() -> Result<(), String> {
             )?;
             (certificate, contract)
         }
-        other => return Err(format!("unknown entry {other}: byte_sum | copy_disjoint | copy2_chunked")),
+        other => return Err(format!("unknown entry {other}: byte_sum | copy_disjoint | copy2_chunked | custom")),
     };
     fs::write(&output, format!("{certificate}\n")).map_err(|e| e.to_string())?;
     fs::write(&contract_output, format!("{contract}\n")).map_err(|e| e.to_string())?;

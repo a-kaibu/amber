@@ -1,0 +1,120 @@
+"""Regression harness for the generalized certgen entry point (strategic
+item: third-party evidence for arbitrary entries).  A third party writes
+the loop invariant, measure and correspondences by hand as JSON; certgen
+must validate the evidence with the same audit the checker runs and emit
+a certificate byte-identical to the hardcoded generation path — and must
+refuse to certify evidence that does not verify.
+
+Guards against:
+  * the custom mode drifting from the hardcoded generation paths
+    (certificate/contract byte equality with the committed artifacts),
+  * generation-time validation being bypassed (corrupted evidence must
+    never yield a certificate),
+  * the wire evidence schema losing a field the audit path needs.
+"""
+import json
+import sys
+import subprocess
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from p0 import ROOT, cli, execute
+from harness_common import parse_args, layout_for
+
+EXAMPLES = ROOT / "examples"
+
+
+def certgen(tool):
+    exe = "amber-certgen.exe" if sys.platform == "win32" else "amber-certgen"
+    path = Path(tool).resolve().parent / exe
+    assert path.exists(), f"certgen binary missing at {path}"
+    return path
+
+
+def run_certgen(binary, *args):
+    result = subprocess.run(
+        [str(binary), *args], capture_output=True, text=True,
+        encoding="utf-8", errors="replace", timeout=120,
+    )
+    return result
+
+
+def main():
+    args = parse_args()
+    out = Path(args.out)
+    out.mkdir(parents=True, exist_ok=True)
+    tool = Path(args.tool).resolve()
+    gen = certgen(tool)
+
+    # --- Build the real artifact and extract the byte_sum body. ---
+    elf = out / "byte-sum.elf"
+    report = cli(tool, "build", str(EXAMPLES / "byte-sum.amber"), "x86-64-linux", str(elf), timeout=60)
+    assert report["proof"] == "unknown", f"build failed: {report}"
+    layout = json.loads(Path(layout_for(out, elf)).read_bytes())
+    start, end = layout["entries"]["byte_sum"]
+    body = elf.read_bytes()[start:end]
+    body_file = out / "byte-sum-body.bin"
+    body_file.write_bytes(body)
+
+    # --- Assemble the input JSON a third party would write: evidence from
+    # the committed certificate, goal shape from the committed contract. ---
+    committed_cert = json.loads((EXAMPLES / "byte-sum-certificate.json").read_bytes())
+    committed_contract = json.loads((EXAMPLES / "byte-sum-audit-contract.json").read_bytes())
+    inp = {
+        "evidence": committed_cert["evidence"],
+        "bindings": [{"reg": reg, "term": term} for reg, term in committed_contract["abi"]],
+        "regions": committed_contract["regions"],
+        "postcondition": [
+            {"offset": off, "term": term}
+            for off, term in (committed_contract.get("output_bytes") or [])
+        ],
+        "output_base": committed_contract["output_base"],
+        "memory_postcondition": committed_contract.get("output_prefixes", []),
+    }
+    if not inp["postcondition"]:
+        del inp["postcondition"]
+    input_file = out / "byte-sum-input.json"
+    input_file.write_text(json.dumps(inp, indent=1))
+
+    # --- Roundtrip: custom mode must reproduce the committed artifacts. ---
+    cert_file = out / "custom-certificate.json"
+    contract_file = out / "custom-contract.json"
+    result = run_certgen(
+        gen, "custom", "byte_sum", "examples/byte-sum.amber",
+        str(input_file), str(cert_file), str(contract_file),
+    )
+    assert result.returncode == 0, f"custom certgen failed: {result.stderr.strip()}"
+    produced_cert = json.loads(cert_file.read_bytes())
+    produced_contract = json.loads(contract_file.read_bytes())
+    assert produced_cert == committed_cert, (
+        "custom-mode certificate differs from the hardcoded generation path"
+    )
+    assert produced_contract == committed_contract, (
+        "custom-mode contract differs from the hardcoded generation path"
+    )
+
+    # --- End to end: the independent checker accepts the custom certificate. ---
+    audit = cli(tool, "audit-cert", body_file, contract_file, cert_file)
+    assert audit["proof"] == "verified", f"custom certificate did not audit: {audit}"
+
+    # --- Negative: evidence whose measure does not decrease must never
+    # be certified — generation-time validation is not optional. ---
+    bad = dict(inp)
+    bad["evidence"] = dict(inp["evidence"])
+    bad["evidence"]["measure"] = {"Var": ["i", "Nat"]}
+    bad_file = out / "bad-input.json"
+    bad_file.write_text(json.dumps(bad))
+    bad_cert = out / "bad-certificate.json"
+    result = run_certgen(
+        gen, "custom", "byte_sum", "examples/byte-sum.amber",
+        str(bad_file), str(bad_cert), out / "bad-contract.json",
+    )
+    assert result.returncode != 0, "corrupted evidence was certified"
+    assert "measure" in result.stderr, f"refusal should name the failed obligation: {result.stderr}"
+    assert not bad_cert.exists(), "certificate emitted for invalid evidence"
+
+    print("certgen custom acceptance: all checks passed")
+
+
+if __name__ == "__main__":
+    main()

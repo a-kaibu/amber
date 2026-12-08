@@ -346,7 +346,7 @@ fn evidence_to_wire(evidence: &LoopEvidence) -> WireLoopEvidence {
     }
 }
 
-fn evidence_from_wire(wire: &WireLoopEvidence) -> Result<LoopEvidence, String> {
+pub fn evidence_from_wire(wire: &WireLoopEvidence) -> Result<LoopEvidence, String> {
     Ok(LoopEvidence {
         head: wire.head,
         iter: intern(&wire.iter),
