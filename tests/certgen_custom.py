@@ -31,10 +31,10 @@ def certgen(tool):
     return path
 
 
-def run_certgen(binary, *args):
+def run_certgen(binary, *args, cwd=None):
     result = subprocess.run(
         [str(binary), *args], capture_output=True, text=True,
-        encoding="utf-8", errors="replace", timeout=120,
+        encoding="utf-8", errors="replace", timeout=120, cwd=cwd,
     )
     return result
 
@@ -112,6 +112,30 @@ def main():
     assert result.returncode != 0, "corrupted evidence was certified"
     assert "measure" in result.stderr, f"refusal should name the failed obligation: {result.stderr}"
     assert not bad_cert.exists(), "certificate emitted for invalid evidence"
+
+    # --- Outside the build tree, relative paths must work: a user running
+    # the distributed binary from their own project directory resolves the
+    # source against their working directory, not the compiler build dir. ---
+    foreign = out / "foreign-project"
+    foreign.mkdir(exist_ok=True)
+    (foreign / "kernel.amber").write_bytes((EXAMPLES / "byte-sum.amber").read_bytes())
+    (foreign / "input.json").write_bytes(input_file.read_bytes())
+    foreign_cert = foreign / "certificate.json"
+    foreign_contract = foreign / "contract.json"
+    result = run_certgen(
+        gen, "custom", "byte_sum", "kernel.amber",
+        "input.json", "certificate.json", "contract.json",
+        cwd=foreign,
+    )
+    assert result.returncode == 0, (
+        f"relative-path custom generation outside the build tree failed: {result.stderr.strip()}"
+    )
+    assert json.loads(foreign_cert.read_bytes()) == committed_cert, (
+        "foreign-project certificate differs from the roundtrip artifact"
+    )
+    assert json.loads(foreign_contract.read_bytes()) == committed_contract
+    audit = cli(tool, "audit-cert", body_file, foreign_contract, foreign_cert)
+    assert audit["proof"] == "verified", f"foreign certificate did not audit: {audit}"
 
     print("certgen custom acceptance: all checks passed")
 

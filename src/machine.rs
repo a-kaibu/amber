@@ -739,9 +739,21 @@ impl Value {
         subtract: bool,
         mask: u64,
         len: usize,
+        narrow_pointer: bool,
     ) -> Result<Self, &'static str> {
         match self {
             Self::Pointer(write, offset) => {
+                if mask != u64::MAX && !narrow_pointer {
+                    // A 32-bit operation zeroes the upper half of the full
+                    // runtime address, after which the value no longer
+                    // points into the region at all — the region-plus-offset
+                    // representation cannot express the truncated result, so
+                    // narrow arithmetic on an abstract pointer is refused
+                    // rather than modelled as if the base survived.
+                    return Err(
+                        "32-bit arithmetic on an abstract pointer truncates the base: unsupported",
+                    );
+                }
                 let step =
                     usize::try_from(rhs.constant()?).map_err(|_| "address increment too large")?;
                 let result = if subtract {
@@ -1941,6 +1953,7 @@ fn native_run(
                         matches!(op, Sub),
                         u64::MAX,
                         pointer_arithmetic_limit(role, len),
+                        false,
                     )
                     .map_err(unsupported)?;
                 call_result[a] = false;
@@ -1978,6 +1991,7 @@ fn native_run(
                             false,
                             if width64 { u64::MAX } else { u32::MAX as u64 },
                             pointer_arithmetic_limit(role, len),
+                            false,
                         )
                         .map_err(unsupported)?
                 };
@@ -2000,6 +2014,14 @@ fn native_run(
                     regs[at]
                         .bitvector_sub64(&Value::number(1))
                         .map_err(unsupported)?
+                } else if matches!(&regs[at], Value::BitVector(expression) if expression.constant_value().is_none())
+                {
+                    // Same dispatch as Inc32: input-dependent bitvectors
+                    // decrement inside the width-32 nonlinear algebra —
+                    // byte - 1 wraps mod 2^32 exactly as the hardware does.
+                    regs[at]
+                        .bitvector_sub32(&Value::number(1))
+                        .map_err(unsupported)?
                 } else {
                     // Same width rule as INC: a 32-bit DEC wraps at bit 31
                     // and zero-extends — 0 - 1 is 0x00000000ffffffff in the
@@ -2010,6 +2032,7 @@ fn native_run(
                             true,
                             if width64 { u64::MAX } else { u32::MAX as u64 },
                             pointer_arithmetic_limit(role, len),
+                            false,
                         )
                         .map_err(unsupported)?
                 };
@@ -2197,6 +2220,7 @@ fn native_run(
                             false,
                             u64::MAX,
                             pointer_arithmetic_limit(role, len),
+                            false,
                         )
                         .map_err(unsupported)?
                 };
@@ -2508,6 +2532,7 @@ fn native_run(
                         reg == Reg::C,
                         u64::MAX,
                         pointer_arithmetic_limit(role, len),
+                        false,
                     )
                     .map_err(unsupported)?;
                 zero = regs[i].constant().ok().map(|value| value == 0);
@@ -2645,6 +2670,7 @@ fn wasm_run(
                         matches!(insn.op, I32Sub | I64Sub),
                         mask,
                         pointer_arithmetic_limit(root, len),
+                        true,
                     )
                     .map_err(unsupported)?
                 };
@@ -5065,6 +5091,95 @@ mod tests {
             (12, Ret, 12),
         ];
         assert_eq!(branch_repro(&wide), 1, "inc rax keeps bit 32");
+    }
+
+    /// Run a hand-built native program with the given register arguments,
+    /// returning either the machine error or the final memory.
+    fn run_repro(
+        steps: &[(usize, native::Op, usize)],
+        arguments: Vec<Value>,
+    ) -> Result<ResultValue, Diagnostic> {
+        let mut code = BTreeMap::new();
+        for (pc, op, next) in steps {
+            code.insert(*pc, (op.clone(), *next));
+        }
+        let mut program = BTreeMap::new();
+        program.insert(Role::Copy, code);
+        native_run(&program, Role::Copy, arguments, Memory::new(1), 64)
+    }
+
+    #[test]
+    fn narrow_pointer_arithmetic_is_refused_not_mismodelled() {
+        use native::Op::*;
+        // inc edi on an output pointer: the hardware zeroes the upper half
+        // of the full address, so the region base cannot survive.  The
+        // model must refuse rather than keep a base+offset that the real
+        // execution does not have — the reviewer's repro segfaulted on
+        // Linux while the old model verified a store through it.
+        let narrow = [(0, Inc32(Reg::D), 1), (1, Ret, 1)];
+        let outcome = run_repro(&narrow, vec![Value::Pointer(Region::Output, 0)]);
+        let error = match outcome {
+            Err(error) => error,
+            Ok(_) => panic!("32-bit pointer arithmetic is unsupported"),
+        };
+        assert!(
+            error.message.contains("abstract pointer"),
+            "unexpected diagnostic: {}",
+            error.message
+        );
+        // The width-64 forms keep working: inc rdi / dec rdi roundtrip
+        // back onto the original pointer, and the store lands exactly
+        // where the output contract expects it.
+        let wide = [
+            (0, Inc64(Reg::D), 1),
+            (1, Dec64(Reg::D), 2),
+            (2, Imm(Reg::A, 1), 3),
+            (3, Store, 4),
+            (4, Ret, 4),
+        ];
+        let outcome = run_repro(&wide, vec![Value::Pointer(Region::Output, 0)]);
+        assert!(outcome.is_ok(), "64-bit pointer arithmetic must keep working: {:?}", outcome.err().map(|d| d.message));
+        // dec edi is equally refused.
+        let narrow_dec = [(0, Dec32(Reg::D), 1), (1, Ret, 1)];
+        assert!(run_repro(&narrow_dec, vec![Value::Pointer(Region::Output, 0)]).is_err());
+    }
+
+    #[test]
+    fn dec32_of_input_dependent_bitvector_uses_the_width32_algebra() {
+        use native::Op::*;
+        // movzx eax, byte [rsi]; dec eax; mov byte [rdi], al — the
+        // reviewer's repro.  The decrement of an input-dependent bitvector
+        // previously fell into the affine path and died as unsupported
+        // even though the algebra can express it exactly.
+        let input_dependent = Value::BitVector(Box::new(
+            Bv::atom8(Region::Input, 0).zext32().expect("byte zero-extends"),
+        ));
+        let program = [
+            (0, Dec32(Reg::C), 1),
+            (1, Mov32(Reg::A, Reg::C), 2),
+            (2, Store, 3),
+            (3, Ret, 3),
+        ];
+        let result = run_repro(
+            &program,
+            vec![
+                Value::Pointer(Region::Output, 0),
+                Value::Pointer(Region::Input, 0),
+                Value::number(0),
+                input_dependent,
+            ],
+        );
+        let Ok(result) = result else {
+            panic!("dec eax of an input byte must not be unsupported: {:?}", result.err().map(|d| d.message));
+        };
+        // The stored byte evaluates input-by-input exactly like the
+        // hardware: byte - 1 wrapping at width 32, low byte observed.
+        let byte = result.memory.output[0].bitvector().expect("bitvector output");
+        for (x, expected) in [(0u8, 255u8), (1, 0), (127, 126), (128, 127), (255, 254)] {
+            let input = [x; CAP];
+            let lanes = byte.eval_all(&input, &input, &input).expect("decided");
+            assert_eq!(*lanes.last().expect("root node") as u8, expected, "input {x}");
+        }
     }
 
     #[test]

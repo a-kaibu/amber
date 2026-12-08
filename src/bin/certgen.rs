@@ -28,8 +28,16 @@ fn extract_linked(
 }
 
 fn extract(root: &PathBuf, example: &str, role: Role) -> Result<Vec<u8>, String> {
+    extract_at(&root.join(example), role)
+}
+
+/// Read the source from exactly the path given.  Custom mode is a user
+/// facing tool: the source path is resolved against the caller's working
+/// directory like every other CLI input, never against the directory the
+/// compiler itself was built in.
+fn extract_at(path: &PathBuf, role: Role) -> Result<Vec<u8>, String> {
     let source_text =
-        fs::read_to_string(root.join(example)).map_err(|e| e.to_string())?;
+        fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
     let package = source::parse(&source_text)?;
     let (bytes, spans, _) = native::link(&package)?;
     let (start, end) = spans
@@ -155,8 +163,7 @@ fn run() -> Result<(), String> {
         let input_file = args.next().ok_or("custom mode: input JSON missing")?;
         let output = args.next().ok_or("custom mode: certificate output missing")?;
         let contract_output = args.next().ok_or("custom mode: contract output missing")?;
-        let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-        let body = extract(&root, &source_file, Role::Custom(Box::leak(entry.clone().into_boxed_str())))?;
+        let body = extract_at(&PathBuf::from(&source_file), Role::Custom(Box::leak(entry.clone().into_boxed_str())))?;
         let input_text = fs::read_to_string(&input_file).map_err(|e| e.to_string())?;
         let input: CustomInput = serde_json::from_str(&input_text)
             .map_err(|e| format!("input JSON does not parse: {e}"))?;
