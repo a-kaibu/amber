@@ -483,6 +483,11 @@ impl Value {
             Self::BitVector(expression) => {
                 let byte = if expression.width() == 8 {
                     (**expression).clone()
+                } else if expression.width() == 64 {
+                    expression
+                        .trunc32()
+                        .and_then(|narrowed| narrowed.trunc8())
+                        .map_err(|_| "machine value is not a truncatable width-64 bitvector")?
                 } else {
                     expression
                         .trunc8()
@@ -556,6 +561,51 @@ impl Value {
             Self::Bits32(word) => word.constant_value().map(Bv::const32).ok_or(INVALID_VALUE),
             _ => Err(INVALID_VALUE),
         }
+    }
+
+    /// Lift a machine value into the width-64 nonlinear bitvector fragment.
+    /// Width-32 and width-8 bitvectors zero-extend — faithful because
+    /// x86-64 32-bit instructions architecturally zero the upper half of
+    /// their register and byte loads zero-extend — and constants convert
+    /// at full width, since 64-bit instructions consume the whole register
+    /// rather than truncating like 32-bit ones do.
+    fn bitvector64(&self) -> Result<Bv, &'static str> {
+        match self {
+            Self::BitVector(expression) => match expression.width() {
+                64 => Ok((**expression).clone()),
+                32 => expression.zext64(),
+                8 => expression.zext32()?.zext64(),
+                _ => Err(INVALID_VALUE),
+            },
+            Self::Word(word) => {
+                let value = word.constant().ok_or(INVALID_VALUE)?;
+                Ok(Bv::const64(value))
+            }
+            Self::Byte(byte) | Self::WideByte(byte) if byte.terms.is_empty() => {
+                Ok(Bv::const64(u64::from(byte.constant)))
+            }
+            Self::BitByte(byte) => byte
+                .constant_value()
+                .map(|value| Bv::const64(u64::from(value)))
+                .ok_or(INVALID_VALUE),
+            Self::Bits32(word) => word
+                .constant_value()
+                .map(|value| Bv::const64(u64::from(value)))
+                .ok_or(INVALID_VALUE),
+            _ => Err(INVALID_VALUE),
+        }
+    }
+
+    fn bitvector_add64(&self, rhs: &Self) -> Result<Self, &'static str> {
+        let lhs = self.bitvector64()?;
+        let rhs = rhs.bitvector64()?;
+        Ok(Self::BitVector(Box::new(Bv::add64(&lhs, &rhs)?)))
+    }
+
+    fn bitvector_sub64(&self, rhs: &Self) -> Result<Self, &'static str> {
+        let lhs = self.bitvector64()?;
+        let rhs = rhs.bitvector64()?;
+        Ok(Self::BitVector(Box::new(Bv::sub64(&lhs, &rhs)?)))
     }
 
     fn bitvector_add32(&self, rhs: &Self) -> Result<Self, &'static str> {
@@ -1895,18 +1945,20 @@ fn native_run(
             Test(reg) => zero = Some(regs[reg as usize].constant().map_err(unsupported)? == 0),
             Inc32(reg) | Inc64(reg) => {
                 // Width comes from the instruction, never the value's
-                // internal representation.  The bitvector algebra is
-                // 32-bit-only: a width-64 increment of a bitvector-tracked
-                // value cannot be computed exactly (0xffff_ffff + 1 in 64
-                // bits is not 0), so it is unsupported rather than wrong.
+                // internal representation.  Width-64 increments lift the
+                // operand into the width-64 nonlinear algebra — zero-
+                // extending exactly as the hardware's 32-bit instructions
+                // zero the upper half — so carry past bit 31 is exact
+                // rather than silently dropped or refused.
                 let index = reg as usize;
                 let width64 = matches!(op, Inc64(_));
-                regs[index] = if matches!(regs[index], Value::BitVector(_)) {
-                    if width64 {
-                        return Err(unsupported(
-                            "64-bit increment of a bitvector-tracked value: the 32-bit bitvector algebra cannot represent it",
-                        ));
-                    }
+                regs[index] = if width64
+                    && matches!(&regs[index], Value::BitVector(expression) if expression.constant_value().is_none())
+                {
+                    regs[index]
+                        .bitvector_add64(&Value::number(1))
+                        .map_err(unsupported)?
+                } else if matches!(regs[index], Value::BitVector(_)) && !width64 {
                     regs[index]
                         .bitvector_add32(&Value::number(1))
                         .map_err(unsupported)?
@@ -1932,14 +1984,23 @@ fn native_run(
             }
             Dec32(reg) | Dec64(reg) => {
                 let at = reg as usize;
-                regs[at] = regs[at]
-                    .arithmetic(
-                        &Value::number(1),
-                        true,
-                        u64::MAX,
-                        pointer_arithmetic_limit(role, len),
-                    )
-                    .map_err(unsupported)?;
+                let width64 = matches!(op, Dec64(_));
+                regs[at] = if width64
+                    && matches!(&regs[at], Value::BitVector(expression) if expression.constant_value().is_none())
+                {
+                    regs[at]
+                        .bitvector_sub64(&Value::number(1))
+                        .map_err(unsupported)?
+                } else {
+                    regs[at]
+                        .arithmetic(
+                            &Value::number(1),
+                            true,
+                            u64::MAX,
+                            pointer_arithmetic_limit(role, len),
+                        )
+                        .map_err(unsupported)?
+                };
                 call_result[at] = false;
                 zero = regs[at].constant().ok().map(|value| value == 0);
                 // DEC writes SF/ZF but preserves CF, exactly like INC.
@@ -2105,14 +2166,18 @@ fn native_run(
             }
             Add64(to, from) => {
                 // 64-bit register addition.  Width comes from the
-                // instruction: a bitvector-tracked value cannot be added
-                // in 64 bits by the 32-bit bitvector algebra, so that
-                // combination is unsupported rather than silently 32-bit.
+                // instruction: bitvector-tracked operands lift into the
+                // width-64 nonlinear algebra, zero-extending exactly like
+                // the hardware zeroes upper halves on 32-bit writes, so
+                // carry past bit 31 is exact rather than dropped.
                 let (to, from) = (to as usize, from as usize);
-                regs[to] = if matches!(regs[to], Value::BitVector(_)) {
-                    return Err(unsupported(
-                        "64-bit addition of a bitvector-tracked value: the 32-bit bitvector algebra cannot represent it",
-                    ));
+                let nonconstant_bitvector = |value: &Value| {
+                    matches!(value, Value::BitVector(expression) if expression.constant_value().is_none())
+                };
+                regs[to] = if nonconstant_bitvector(&regs[to]) || nonconstant_bitvector(&regs[from]) {
+                    regs[to]
+                        .bitvector_add64(&regs[from])
+                        .map_err(unsupported)?
                 } else {
                     regs[to]
                         .arithmetic(

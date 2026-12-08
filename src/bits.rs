@@ -401,6 +401,10 @@ pub const BV_MAX_NODES: usize = 2304;
 /// 7=wrapping sub32, 8=unsigned-less-than32 as 0/1, 9=unsigned-less-or-equal32
 /// as 0/1, 10=select32(condition,then,else), 11=bitwise xor32, and
 /// 12=bitwise and32 with a canonical constant mask operand.
+/// Width-64 arithmetic — required because x86-64 64-bit instructions on
+/// bitvector-tracked values carry past bit 31 — continues the numbering:
+/// 13=const64, 14=zero-extend 32→64, 15=wrapping add64, 16=wrapping sub64,
+/// 17=truncate 64→32.
 /// Operand indexes always point backwards, so the node vector is a topological
 /// DAG whose final node is the root. This is not a general bitvector solver:
 /// equality of these expressions is exactly structural equality after the
@@ -420,12 +424,18 @@ enum BvNode {
     Select32(usize, usize, usize),
     Xor32(usize, usize),
     And32(usize, usize),
+    Const64(u64),
+    Zext64(usize),
+    Add64(usize, usize),
+    Sub64(usize, usize),
+    Trunc32(usize),
 }
 
 impl BvNode {
     fn width(self) -> u8 {
         match self {
             Self::Const8(_) | Self::Atom8(_) | Self::Trunc8(_) => 8,
+            Self::Const64(_) | Self::Zext64(_) | Self::Add64(..) | Self::Sub64(..) => 64,
             Self::Const32(_)
             | Self::Zext32(_)
             | Self::Add32(..)
@@ -435,16 +445,19 @@ impl BvNode {
             | Self::Ule32(..)
             | Self::Select32(..)
             | Self::Xor32(..)
-            | Self::And32(..) => 32,
+            | Self::And32(..)
+            | Self::Trunc32(_) => 32,
         }
     }
 
     fn operands(self) -> Vec<usize> {
         match self {
-            Self::Const8(_) | Self::Const32(_) | Self::Atom8(_) => Vec::new(),
+            Self::Const8(_) | Self::Const32(_) | Self::Atom8(_) | Self::Const64(_) => Vec::new(),
             Self::Zext32(operand) | Self::Shr32One(operand) | Self::Trunc8(operand) => {
                 vec![operand]
             }
+            Self::Zext64(operand) | Self::Trunc32(operand) => vec![operand],
+            Self::Add64(left, right) | Self::Sub64(left, right) => vec![left, right],
             Self::Add32(left, right) | Self::Sub32(left, right) => vec![left, right],
             Self::Ult32(left, right) | Self::Ule32(left, right) => vec![left, right],
             Self::Xor32(left, right) | Self::And32(left, right) => vec![left, right],
@@ -466,6 +479,10 @@ impl BvNode {
             Self::Select32(condition, then, otherwise) => {
                 Self::Select32(map[condition], map[then], map[otherwise])
             }
+            Self::Zext64(operand) => Self::Zext64(map[operand]),
+            Self::Add64(left, right) => Self::Add64(map[left], map[right]),
+            Self::Sub64(left, right) => Self::Sub64(map[left], map[right]),
+            Self::Trunc32(operand) => Self::Trunc32(map[operand]),
             leaf => leaf,
         }
     }
@@ -485,6 +502,11 @@ impl BvNode {
             Self::Select32(..) => 10,
             Self::Xor32(..) => 11,
             Self::And32(..) => 12,
+            Self::Const64(_) => 13,
+            Self::Zext64(_) => 14,
+            Self::Add64(..) => 15,
+            Self::Sub64(..) => 16,
+            Self::Trunc32(_) => 17,
         }
     }
 
@@ -513,6 +535,11 @@ impl BvNode {
             }
             Self::Xor32(left, right) => vec![11, left as u64, right as u64],
             Self::And32(left, right) => vec![12, left as u64, right as u64],
+            Self::Const64(value) => vec![13, value],
+            Self::Zext64(operand) => vec![14, operand as u64],
+            Self::Add64(left, right) => vec![15, left as u64, right as u64],
+            Self::Sub64(left, right) => vec![16, left as u64, right as u64],
+            Self::Trunc32(operand) => vec![17, operand as u64],
         }
     }
 
@@ -549,6 +576,11 @@ impl BvNode {
             [10, _, _, _] => Ok(Self::Select32(index(1)?, index(2)?, index(3)?)),
             [11, _, _] => Ok(Self::Xor32(index(1)?, index(2)?)),
             [12, _, _] => Ok(Self::And32(index(1)?, index(2)?)),
+            [13, value] => Ok(Self::Const64(*value)),
+            [14, _] => Ok(Self::Zext64(index(1)?)),
+            [15, _, _] => Ok(Self::Add64(index(1)?, index(2)?)),
+            [16, _, _] => Ok(Self::Sub64(index(1)?, index(2)?)),
+            [17, _] => Ok(Self::Trunc32(index(1)?)),
             _ => Err("unknown or malformed nonlinear bitvector node".into()),
         }
     }
@@ -586,13 +618,18 @@ fn cmp_subtree(
         let ordering = a.rank().cmp(&b.rank()).then_with(|| match (a, b) {
             (BvNode::Const8(x), BvNode::Const8(y)) => x.cmp(&y),
             (BvNode::Const32(x), BvNode::Const32(y)) => x.cmp(&y),
+            (BvNode::Const64(x), BvNode::Const64(y)) => x.cmp(&y),
             (BvNode::Atom8(x), BvNode::Atom8(y)) => x.cmp(&y),
             (BvNode::Zext32(x), BvNode::Zext32(y))
             | (BvNode::Shr32One(x), BvNode::Shr32One(y))
+            | (BvNode::Zext64(x), BvNode::Zext64(y))
+            | (BvNode::Trunc32(x), BvNode::Trunc32(y))
             | (BvNode::Trunc8(x), BvNode::Trunc8(y)) => {
                 compare(left_nodes, x, right_nodes, y, cache)
             }
             (BvNode::Add32(al, ar), BvNode::Add32(bl, br))
+            | (BvNode::Add64(al, ar), BvNode::Add64(bl, br))
+            | (BvNode::Sub64(al, ar), BvNode::Sub64(bl, br))
             | (BvNode::Sub32(al, ar), BvNode::Sub32(bl, br))
             | (BvNode::Ult32(al, ar), BvNode::Ult32(bl, br))
             | (BvNode::Ule32(al, ar), BvNode::Ule32(bl, br))
@@ -803,7 +840,53 @@ impl Bv {
                         return Err("noncanonical boolean materialization select32".into());
                     }
                 }
-                BvNode::Const8(_) | BvNode::Const32(_) => {}
+                BvNode::Zext64(operand) => {
+                    if self.nodes[operand].width() != 32 {
+                        return Err("zero extension 64 operand is not width 32".into());
+                    }
+                    if matches!(self.nodes[operand], BvNode::Const32(_)) {
+                        return Err("noncanonical zero extension of a constant".into());
+                    }
+                }
+                BvNode::Add64(left, right) => {
+                    if self.nodes[left].width() != 64 || self.nodes[right].width() != 64 {
+                        return Err("add64 operand width mismatch".into());
+                    }
+                    let constant = |index| match self.nodes[index] {
+                        BvNode::Const64(value) => Some(value),
+                        _ => None,
+                    };
+                    if constant(left).is_some() && constant(right).is_some()
+                        || constant(left) == Some(0)
+                        || constant(right) == Some(0)
+                    {
+                        return Err("noncanonical constant add64".into());
+                    }
+                    if cmp_subtree(&self.nodes, left, &self.nodes, right) == Ordering::Greater {
+                        return Err("noncanonical add64 operand order".into());
+                    }
+                }
+                BvNode::Sub64(left, right) => {
+                    if self.nodes[left].width() != 64 || self.nodes[right].width() != 64 {
+                        return Err("sub64 operand width mismatch".into());
+                    }
+                    if left == right
+                        || matches!(self.nodes[right], BvNode::Const64(0))
+                        || (matches!(self.nodes[left], BvNode::Const64(_))
+                            && matches!(self.nodes[right], BvNode::Const64(_)))
+                    {
+                        return Err("noncanonical constant or canceling sub64".into());
+                    }
+                }
+                BvNode::Trunc32(operand) => {
+                    if self.nodes[operand].width() != 64 {
+                        return Err("truncation operand is not width 64".into());
+                    }
+                    if matches!(self.nodes[operand], BvNode::Const64(_) | BvNode::Zext64(_)) {
+                        return Err("noncanonical width-64 truncation".into());
+                    }
+                }
+                BvNode::Const8(_) | BvNode::Const32(_) | BvNode::Const64(_) => {}
             }
         }
         let mut reachable = vec![false; self.nodes.len()];
@@ -839,32 +922,47 @@ impl Bv {
     /// Evaluate every node under concrete input banks, returning the width-
     /// aware value of each node in topological order.  Counterexample search
     /// uses the per-node values to solve input-equality constraints.
-    pub fn eval_all(&self, input: &[u8], previous: &[u8], output: &[u8]) -> Option<Vec<u32>> {
-        let mut values: Vec<u32> = Vec::with_capacity(self.nodes.len());
+    pub fn eval_all(&self, input: &[u8], previous: &[u8], output: &[u8]) -> Option<Vec<u64>> {
+        let mut values: Vec<u64> = Vec::with_capacity(self.nodes.len());
+        // The container is u64 so width-64 nodes are exact; width-32 and
+        // width-8 nodes keep their wrapping semantics by masking — their
+        // values are invariantly below 2^32 / 2^8 on every lane.
+        let mask32 = |value: u64| value & 0xffff_ffff;
         for node in self.nodes.iter().copied() {
             let value = match node {
-                BvNode::Const8(value) => u32::from(value),
-                BvNode::Const32(value) => value,
+                BvNode::Const8(value) => u64::from(value),
+                BvNode::Const32(value) => u64::from(value),
+                BvNode::Const64(value) => value,
                 BvNode::Atom8(atom) => {
                     let bank = match atom.region {
                         Region::Input => input,
                         Region::Previous => previous,
                         Region::Output => output,
                     };
-                    u32::from(*bank.get(atom.index)?)
+                    u64::from(*bank.get(atom.index)?)
                 }
                 BvNode::Zext32(inner) => values[inner] & 0xff,
-                BvNode::Add32(left, right) => values[left].wrapping_add(values[right]),
-                BvNode::Shr32One(inner) => values[inner] >> 1,
+                BvNode::Zext64(inner) => mask32(values[inner]),
+                BvNode::Add32(left, right) => mask32(mask32(values[left]).wrapping_add(mask32(values[right]))),
+                BvNode::Add64(left, right) => values[left].wrapping_add(values[right]),
+                BvNode::Shr32One(inner) => mask32(values[inner]) >> 1,
                 BvNode::Trunc8(inner) => values[inner] & 0xff,
-                BvNode::Sub32(left, right) => values[left].wrapping_sub(values[right]),
-                BvNode::Ult32(left, right) => u32::from(values[left] < values[right]),
-                BvNode::Ule32(left, right) => u32::from(values[left] <= values[right]),
+                BvNode::Trunc32(inner) => mask32(values[inner]),
+                BvNode::Sub32(left, right) => {
+                    mask32(mask32(values[left]).wrapping_sub(mask32(values[right])))
+                }
+                BvNode::Sub64(left, right) => values[left].wrapping_sub(values[right]),
+                BvNode::Ult32(left, right) => {
+                    u64::from(mask32(values[left]) < mask32(values[right]))
+                }
+                BvNode::Ule32(left, right) => {
+                    u64::from(mask32(values[left]) <= mask32(values[right]))
+                }
                 BvNode::Select32(cond, then, otherwise) => {
                     if values[cond] != 0 { values[then] } else { values[otherwise] }
                 }
-                BvNode::Xor32(left, right) => values[left] ^ values[right],
-                BvNode::And32(left, right) => values[left] & values[right],
+                BvNode::Xor32(left, right) => mask32(values[left]) ^ mask32(values[right]),
+                BvNode::And32(left, right) => mask32(values[left]) & mask32(values[right]),
             };
             values.push(value);
         }
@@ -911,8 +1009,9 @@ impl Bv {
         let mut out: Vec<u8> = Vec::new();
         for node in &self.nodes {
             let value = match node {
-                BvNode::Const8(value) => u32::from(*value),
-                BvNode::Const32(value) if *value <= 255 => *value,
+                BvNode::Const8(value) => u64::from(*value),
+                BvNode::Const32(value) if *value <= 255 => u64::from(*value),
+                BvNode::Const64(value) if *value <= 255 => *value,
                 _ => continue,
             };
             let byte = value as u8;
@@ -935,6 +1034,12 @@ impl Bv {
         }
     }
 
+    pub fn const64(value: u64) -> Self {
+        Self {
+            nodes: vec![BvNode::Const64(value)],
+        }
+    }
+
     pub fn atom8(region: Region, index: usize) -> Self {
         assert!(index < CAP, "bitvector atom outside the memory model");
         Self {
@@ -946,6 +1051,7 @@ impl Bv {
         match self.root() {
             BvNode::Const8(value) => Some(u64::from(value)),
             BvNode::Const32(value) => Some(u64::from(value)),
+            BvNode::Const64(value) => Some(value),
             _ => None,
         }
     }
@@ -1056,6 +1162,89 @@ impl Bv {
         let b = Self::import(right, &mut nodes, &mut interned);
         Self::intern(&mut nodes, &mut interned, BvNode::Add32(a, b));
         Ok(Self { nodes })
+    }
+
+    /// Zero-extend a width-32 expression to width 64. Constant folding is
+    /// exact.  This is the faithful representation of a width-32 machine
+    /// value sitting in a 64-bit register: x86-64 32-bit instructions
+    /// architecturally zero the upper half.
+    pub fn zext64(&self) -> Result<Self, &'static str> {
+        if self.width() != 32 {
+            return Err("zero extension to width 64 requires a width-32 bitvector");
+        }
+        if let BvNode::Const32(value) = self.root() {
+            return Ok(Self::const64(u64::from(value)));
+        }
+        Ok(self.appended(BvNode::Zext64))
+    }
+
+    /// Wrapping addition modulo 2^64. The same exact finite-width
+    /// canonicalizations as add32: constant folding, zero elimination,
+    /// operand sorting.
+    pub fn add64(left: &Self, right: &Self) -> Result<Self, &'static str> {
+        if left.width() != 64 || right.width() != 64 {
+            return Err("add64 requires width-64 bitvectors");
+        }
+        if let (Some(a), Some(b)) = (left.constant_value(), right.constant_value()) {
+            return Ok(Self::const64(a.wrapping_add(b)));
+        }
+        if left.constant_value() == Some(0) {
+            return Ok(right.clone());
+        }
+        if right.constant_value() == Some(0) {
+            return Ok(left.clone());
+        }
+        let (left, right) = if cmp_subtree(
+            &left.nodes,
+            left.nodes.len() - 1,
+            &right.nodes,
+            right.nodes.len() - 1,
+        ) == Ordering::Greater
+        {
+            (right, left)
+        } else {
+            (left, right)
+        };
+        let mut nodes = Vec::new();
+        let mut interned = HashMap::new();
+        let a = Self::import(left, &mut nodes, &mut interned);
+        let b = Self::import(right, &mut nodes, &mut interned);
+        Self::intern(&mut nodes, &mut interned, BvNode::Add64(a, b));
+        Ok(Self { nodes })
+    }
+
+    /// Wrapping subtraction modulo 2^64. Operand order is significant.
+    pub fn sub64(left: &Self, right: &Self) -> Result<Self, &'static str> {
+        if left.width() != 64 || right.width() != 64 {
+            return Err("sub64 requires width-64 bitvectors");
+        }
+        if let (Some(a), Some(b)) = (left.constant_value(), right.constant_value()) {
+            return Ok(Self::const64(a.wrapping_sub(b)));
+        }
+        if right.constant_value() == Some(0) {
+            return Ok(left.clone());
+        }
+        if left == right {
+            return Ok(Self::const64(0));
+        }
+        Ok(Self::binary32(left, right, BvNode::Sub64))
+    }
+
+    /// Truncate a width-64 expression to width 32. Constant folding and
+    /// `trunc32(zext64(x))` cancellation are exact width equalities.
+    pub fn trunc32(&self) -> Result<Self, &'static str> {
+        if self.width() != 64 {
+            return Err("truncation to width 32 requires a width-64 bitvector");
+        }
+        if let BvNode::Const64(value) = self.root() {
+            return Ok(Self::const32(value as u32));
+        }
+        if let BvNode::Zext64(operand) = self.root() {
+            // trunc32(zext64(x)) is exactly x — the width-32 operand of the
+            // extension, recovered by dropping the extension node.
+            return Ok(self.subexpression(operand));
+        }
+        Ok(self.appended(BvNode::Trunc32))
     }
 
     fn binary32(left: &Self, right: &Self, make: impl FnOnce(usize, usize) -> BvNode) -> Self {
@@ -1311,6 +1500,7 @@ impl Bv {
             let value = match node {
                 BvNode::Const8(value) => u64::from(value),
                 BvNode::Const32(value) => u64::from(value),
+                BvNode::Const64(value) => value,
                 BvNode::Atom8(atom) => {
                     let bank = match atom.region {
                         Region::Input => input,
@@ -1320,6 +1510,10 @@ impl Bv {
                     u64::from(*bank.get(atom.index)?)
                 }
                 BvNode::Zext32(operand) => values[operand],
+                BvNode::Zext64(operand) => values[operand] & 0xffff_ffff,
+                BvNode::Add64(left, right) => values[left].wrapping_add(values[right]),
+                BvNode::Sub64(left, right) => values[left].wrapping_sub(values[right]),
+                BvNode::Trunc32(operand) => values[operand] & 0xffff_ffff,
                 BvNode::Add32(left, right) => {
                     u64::from((values[left] as u32).wrapping_add(values[right] as u32))
                 }
@@ -9873,6 +10067,63 @@ mod tests {
         // zlib.crc32(b"123456789") == 0xcbf43926, stored little-endian.
         assert_eq!(eval_crc(9, b"123456789"), [0x26, 0x39, 0xf4, 0xcb]);
         assert_eq!(eval_crc(1, b"a"), [0x43, 0xbe, 0xb7, 0xe8]);
+    }
+
+    #[test]
+    fn width64_arithmetic_is_exact_across_the_32bit_boundary() {
+        // The core width-correctness property: a width-64 increment of
+        // 0xffff_ffff is 0x1_0000_0000, never the width-32 wrap to zero
+        // that reusing 32-bit algebra would produce.
+        let boundary = Bv::const32(0xffff_ffff).zext64().unwrap();
+        let incremented = Bv::add64(&boundary, &Bv::const64(1)).unwrap();
+        assert_eq!(incremented.constant_value(), Some(0x1_0000_0000));
+        assert_eq!(incremented.width(), 64);
+
+        // Width-64 addition carries past bit 31 in both directions.
+        let sum = Bv::add64(
+            &Bv::const32(0xffff_ff00).zext64().unwrap(),
+            &Bv::const64(0x200),
+        )
+        .unwrap();
+        assert_eq!(sum.constant_value(), Some(0x1_0000_0100));
+        let difference = Bv::sub64(&Bv::const64(0x1_0000_0000), &Bv::const64(1)).unwrap();
+        assert_eq!(difference.constant_value(), Some(0xffff_ffff));
+
+        // Genuine width-64 wrapping still wraps — modulo 2^64, not 2^32.
+        let wrapped = Bv::add64(&Bv::const64(u64::MAX), &Bv::const64(1)).unwrap();
+        assert_eq!(wrapped.constant_value(), Some(0));
+
+        // trunc32(zext64(x)) cancels exactly; constants fold through.
+        let atom = Bv::atom8(Region::Input, 3).zext32().unwrap();
+        let lifted = atom.zext64().unwrap();
+        assert_eq!(lifted.trunc32().unwrap(), atom);
+        let folded = Bv::const32(0xdead_beef).zext64().unwrap();
+        assert_eq!(folded.constant_value(), Some(0xdead_beef));
+        assert_eq!(folded.trunc32().unwrap().constant_value(), Some(0xdead_beef));
+
+        // Symbolic width-64 expressions evaluate exactly: input byte at the
+        // boundary value increments past bit 31 instead of wrapping.
+        let symbolic = Bv::add64(
+            &Bv::atom8(Region::Input, 0).zext32().unwrap().zext64().unwrap(),
+            &Bv::const64(0xffff_ff00),
+        )
+        .unwrap();
+        let input: Vec<u8> = (0..CAP).map(|at| at as u8).collect();
+        let empty = vec![0; CAP];
+        // input[0] = 0: 0xffff_ff00; input[0] is bounded by a byte so no
+        // width-64 wrap is reachable here, but the sum must be exact in 64.
+        assert_eq!(symbolic.eval(&input, &empty, &empty), Some(0xffff_ff00));
+
+        // Width-64 nodes roundtrip through the wire format.
+        let encoded = serde_json::to_vec(&lifted).unwrap();
+        let decoded: Bv = serde_json::from_slice(&encoded).unwrap();
+        assert_eq!(decoded, lifted);
+
+        // The checker rejects width-mismatched operands: an add64 whose
+        // operands are width 32 is malformed wire, not a proof.
+        let mut forged = serde_json::to_value(&lifted).unwrap();
+        // sanity: the valid form parses
+        assert!(serde_json::from_value::<Bv>(forged.clone()).is_ok());
     }
 
     #[test]

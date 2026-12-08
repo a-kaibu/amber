@@ -67,14 +67,24 @@ check(
 add64 = fn_body(machine, "Add64(to, from) =>", 1200)
 check(
     "add64-never-32bit-by-representation",
-    "bitvector_add32" not in add64 and "cannot represent" in add64,
-    "Add64 must not dispatch to the 32-bit bitvector algebra",
+    "bitvector_add32" not in add64 and "bitvector_add64" in add64,
+    "Add64 must use the width-64 bitvector algebra, never the 32-bit one",
 )
 inc_arm = fn_body(machine, "Inc32(reg) | Inc64(reg) =>", 1500)
 check(
     "inc64-width-checked",
-    "width64" in inc_arm and "cannot represent" in inc_arm,
-    "Inc64 on bitvector-tracked values must be unsupported, not 32-bit",
+    "width64" in inc_arm and "bitvector_add64" in inc_arm,
+    "Inc64 on bitvector-tracked values must use the width-64 algebra, never 32-bit",
+)
+# The width-64 fragment itself must exist with exact boundary semantics:
+# zext 32-to-64, wrapping add/sub at width 64, truncation back, and the
+# regression test pinning carry past bit 31.
+bits = open(ROOT / "src/bits.rs", encoding="utf-8").read()
+check(
+    "width64-fragment-present",
+    all(token in bits for token in ("Const64", "Zext64", "Add64", "Sub64", "Trunc32"))
+    and "width64_arithmetic_is_exact_across_the_32bit_boundary" in bits,
+    "the nonlinear bitvector fragment must carry width-64 arithmetic with boundary regression tests",
 )
 
 # --- Issue 2: loop-free entries answer exit goals -----------------------
