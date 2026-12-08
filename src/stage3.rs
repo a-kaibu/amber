@@ -771,16 +771,18 @@ fn audit_compositional(
     // are outside the checkable composition — reject them rather than
     // verify a lie.  Leaf compositional entries carry no callees and are
     // unaffected.
-    if !entry.callee_spans.is_empty() {
-        for region in &entry.regions {
-            if region.permissions.readable && region.permissions.writable {
-                return fail(
-                    Verdict::Unsupported,
-                    "read-write regions are outside the checkable composition: copy-source interference and argument overlap cannot be excluded yet",
-                );
-            }
-        }
-    }
+    // Read-write regions no longer exclude composition outright: strict
+    // provenance tracks write-log contents through the call chain, and the
+    // copy-effect instantiation then requires positive disjointness and
+    // untouched-source proofs.  Arena layouts make those obligations
+    // linear-decidable; shapes that cannot prove them are unsupported
+    // rather than verified.  Single-permission contracts keep the ambient
+    // allocation-separation argument and need no value-level proofs.
+    let strict_provenance = !entry.callee_spans.is_empty()
+        && entry
+            .regions
+            .iter()
+            .any(|region| region.permissions.readable && region.permissions.writable);
     // Install contracts: clobber computed from the callee's own decoded
     // bytes — precise by construction, since the byte-exact audit of the
     // callee establishes nothing else is written.
@@ -822,6 +824,7 @@ fn audit_compositional(
     let mut postcondition_checked = false;
     for (kind, path) in &paths {
         let mut state = State::entry("mem0");
+        state.strict_provenance = strict_provenance;
         state.calls = contracts.clone();
         for (reg, value) in &entry.bindings {
             state.nats[*reg as usize] = Some(value.clone());
@@ -1141,13 +1144,15 @@ mod tests {
     }
 
     #[test]
-    fn composition_rejects_read_write_regions() {
-        // The review reproduction shapes — zeroing the input before the
-        // copy, and overlapping copy arguments drawn from one buffer —
-        // both require a read-write region.  Until provenance tracks the
-        // write log and disjointness is an explicit obligation, such
-        // compositions are outside the checkable fragment and must be
-        // rejected rather than verified.
+    fn composition_rejects_unprovable_read_write_shapes() {
+        // Read-write composition is checkable under strict provenance, but
+        // only where the obligations are decidable.  With symbolic
+        // independent buffers the copy arguments are not provably disjoint
+        // and the copy source is not provably untouched - the very shapes
+        // the review reproductions exercised (zeroing the input before the
+        // copy, overlapping copy arguments drawn from one buffer).  Such
+        // compositions must be unsupported rather than verified; arena
+        // layouts are the shape that verifies, as the copy-chain tests pin.
         let (_text, _caller_span, _callee_span, mut entry) = copy2_audit();
         entry.regions[0] = Region::new(
             "mem0",
@@ -1164,13 +1169,13 @@ mod tests {
         assert_eq!(
             report.verdict,
             Verdict::Unsupported,
-            "read-write regions must be outside the checkable composition, got {:?}: {}",
+            "unprovable read-write shapes must be unsupported, got {:?}: {}",
             report.verdict,
             report.detail
         );
         assert!(
-            report.detail.contains("read-write"),
-            "the failure must name the restriction: {}",
+            report.detail.contains("disjoint") || report.detail.contains("provenance"),
+            "the failure must name the provenance obligation: {}",
             report.detail
         );
     }
@@ -1767,6 +1772,370 @@ register_postcondition: Vec::new(),
             memory_postcondition: Vec::new(),
             register_postcondition: vec![(0, doubled)],
         }
+    }
+
+    /// Copy-chain caller over one arena: input at [arena, arena+n),
+    /// scratch at [arena+n, arena+2n), output at [arena+2n, arena+3n).
+    /// copy(input -> scratch) then copy(scratch -> output); the composed
+    /// memory fact is output copying the original input directly.
+    fn copychain_text() -> (Vec<u8>, (usize, usize), (usize, usize)) {
+        let callee: &[u8] = &[
+            0x48, 0x85, 0xd2, 0x74, 16, 0x0f, 0xb6, 0x06, 0x88, 0x07, 0x48, 0xff, 0xc6, 0x48,
+            0xff, 0xc7, 0x48, 0xff, 0xca, 0x75, (-16i8) as u8, 0xc3,
+        ];
+        let mut caller: Vec<u8> = Vec::new();
+        caller.extend([
+            0x49, 0x89, 0xf8, // mov r8, rdi      arena
+            0x49, 0x89, 0xf1, // mov r9, rsi      n
+            0x4d, 0x89, 0xc2, // mov r10, r8      r10 = arena
+            0x4d, 0x01, 0xca, // add r10, r9      r10 = arena + n   (scratch)
+            0x4d, 0x89, 0xd3, // mov r11, r10     r11 = arena + n
+            0x4d, 0x01, 0xcb, // add r11, r9      r11 = arena + 2n  (output)
+        ]);
+        // r10 = arena + n  (scratch), r11 = arena + 2n  (output)
+        caller.extend([
+            0x4c, 0x89, 0xc2, // mov rdx, r8 -- scratch base step uses rdx as temp? no: use r10 directly
+        ]);
+        caller.clear();
+        caller.extend([
+            0x49, 0x89, 0xf8, // mov r8, rdi     arena
+            0x49, 0x89, 0xf1, // mov r9, rsi     n
+            0x4c, 0x89, 0xc2, // mov rdx, r8     placeholder, fixed below
+        ]);
+        caller.clear();
+        caller.extend([
+            0x49, 0x89, 0xf8, // mov r8, rdi      arena
+            0x49, 0x89, 0xf1, // mov r9, rsi      n
+            0x4d, 0x89, 0xc2, // mov r10, r8      r10 = arena
+            0x4d, 0x01, 0xca, // add r10, r9      r10 = arena + n   (scratch)
+            0x4d, 0x89, 0xd3, // mov r11, r10     r11 = arena + n
+            0x4d, 0x01, 0xcb, // add r11, r9      r11 = arena + 2n  (output)
+        ]);
+        // call1: copy(dst = scratch, src = input = arena, len = n)
+        caller.extend([
+            0x4c, 0x89, 0xd7, // mov rdi, r10    dst = scratch
+            0x4c, 0x89, 0xc6, // mov rsi, r8     src = arena
+            0x4c, 0x89, 0xca, // mov rdx, r9     len = n
+        ]);
+        let call1_at = caller.len();
+        caller.extend([0xe8, 0, 0, 0, 0]);
+        // call2: copy(dst = output, src = scratch, len = n)
+        caller.extend([
+            0x4c, 0x89, 0xdf, // mov rdi, r11    dst = output
+            0x4c, 0x89, 0xd6, // mov rsi, r10    src = scratch
+            0x4c, 0x89, 0xca, // mov rdx, r9     len = n
+        ]);
+        let call2_at = caller.len();
+        caller.extend([0xe8, 0, 0, 0, 0]);
+        caller.push(0xc3);
+        let callee_at = caller.len();
+        let mut text = caller.clone();
+        for at in [call1_at, call2_at] {
+            let disp = (callee_at as i64 - (at + 5) as i64) as i32;
+            text[at + 1..at + 5].copy_from_slice(&disp.to_le_bytes());
+        }
+        text.extend_from_slice(callee);
+        (text.clone(), (0, callee_at), (callee_at, text.len()))
+    }
+
+    fn copychain_audit() -> EntryAudit {
+        let (text, caller_span, callee_span) = copychain_text();
+        let n = Term::var("n", Sort::Nat);
+        let arena = Term::var("arena", Sort::Nat);
+        let input = arena.clone();
+        let scratch = Term::NatAdd(Box::new(arena.clone()), Box::new(n.clone()));
+        let output = Term::NatAdd(
+            Box::new(arena.clone()),
+            Box::new(Term::NatAdd(Box::new(n.clone()), Box::new(n.clone()))),
+        );
+        let rw = Permissions {
+            readable: true,
+            writable: true,
+        };
+        EntryAudit {
+            bytes: text[caller_span.0..caller_span.1].to_vec(),
+            evidence: copy_evidence().0,
+            bindings: vec![(7, arena.clone()), (6, n.clone())],
+            regions: vec![
+                Region::new("mem0", input.clone(), n.clone(), Permissions::READ, true)
+                    .expect("input region"),
+                // Arena memory is initialized memory: the machine model's
+                // reads are total over mem0, and the scratch region models
+                // a zeroed arena allocation rather than uninit memory.
+                Region::new("mem0", scratch.clone(), n.clone(), rw, true)
+                    .expect("scratch region"),
+                Region::new("mem0", output.clone(), n.clone(), Permissions::WRITE, false)
+                    .expect("output region"),
+            ],
+            postcondition: None,
+            output_base: output.clone(),
+            text: Some(text.clone()),
+            entry_span: Some(caller_span),
+            callee_spans: vec![callee_span],
+            callee_effects: vec![CalleeEffect {
+                reads: vec![(6, 2)],
+                writes: vec![(7, 2)],
+                copy_effect: Some((7, 6, 2)),
+                result: None,
+                param_vars: Vec::new(),
+            }],
+            memory_postcondition: vec![crate::proof::MemoryFact {
+                dst: output.clone(),
+                src: input.clone(),
+                len: n.clone(),
+            }],
+            register_postcondition: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn copy_chain_composes_through_the_scratch_prefix() {
+        let report = audit(&copychain_audit());
+        assert_eq!(
+            report.verdict,
+            Verdict::Verified,
+            "the copy chain must compose through the scratch prefix: {}",
+            report.detail
+        );
+    }
+
+    fn fold_over(low: Term, high: Term) -> Term {
+        Term::Fold {
+            recurrence: "sum32",
+            memory: "mem0",
+            low: Box::new(low),
+            high: Box::new(high),
+            init: Box::new(Term::BvLit(Sort::Bv32, 0)),
+            step_var: "j",
+            acc_var: "acc",
+            step: Box::new(Term::BvAdd(
+                Box::new(Term::var("acc", Sort::Bv32)),
+                Box::new(Term::Zext(
+                    Sort::Bv32,
+                    Box::new(Term::Load8("mem0", Box::new(Term::var("j", Sort::Nat)))),
+                )),
+            )),
+        }
+    }
+
+    /// Copy-then-sum chain over the arena: copy(input -> scratch) then
+    /// sum32(scratch, n).  The result fold over scratch relocates through
+    /// the copy prefix to a fold over the original input.
+    fn copysum_text() -> (Vec<u8>, (usize, usize), (usize, usize), (usize, usize)) {
+        let copy_callee: &[u8] = &[
+            0x48, 0x85, 0xd2, 0x74, 16, 0x0f, 0xb6, 0x06, 0x88, 0x07, 0x48, 0xff, 0xc6, 0x48,
+            0xff, 0xc7, 0x48, 0xff, 0xca, 0x75, (-16i8) as u8, 0xc3,
+        ];
+        let mut caller: Vec<u8> = Vec::new();
+        caller.extend([
+            0x49, 0x89, 0xf8, // mov r8, rdi      arena
+            0x49, 0x89, 0xf1, // mov r9, rsi      n
+            0x4d, 0x89, 0xc2, // mov r10, r8
+            0x4d, 0x01, 0xca, // add r10, r9      scratch = arena + n
+        ]);
+        // call1: copy(dst = scratch, src = arena, len = n)
+        caller.extend([
+            0x4c, 0x89, 0xd7, // mov rdi, r10
+            0x4c, 0x89, 0xc6, // mov rsi, r8
+            0x4c, 0x89, 0xca, // mov rdx, r9
+        ]);
+        let call1_at = caller.len();
+        caller.extend([0xe8, 0, 0, 0, 0]);
+        // call2: sum32(rdi = scratch, rsi = n)
+        caller.extend([
+            0x4c, 0x89, 0xd7, // mov rdi, r10
+            0x4c, 0x89, 0xce, // mov rsi, r9
+        ]);
+        let call2_at = caller.len();
+        caller.extend([0xe8, 0, 0, 0, 0]);
+        caller.push(0xc3);
+        let copy_at = caller.len();
+        let mut text = caller.clone();
+        let sum_at = copy_at + copy_callee.len();
+        let disp1 = (copy_at as i64 - (call1_at + 5) as i64) as i32;
+        text[call1_at + 1..call1_at + 5].copy_from_slice(&disp1.to_le_bytes());
+        let disp2 = (sum_at as i64 - (call2_at + 5) as i64) as i32;
+        text[call2_at + 1..call2_at + 5].copy_from_slice(&disp2.to_le_bytes());
+        text.extend_from_slice(copy_callee);
+        text.extend_from_slice(sum32_callee());
+        (
+            text.clone(),
+            (0, copy_at),
+            (copy_at, sum_at),
+            (sum_at, text.len()),
+        )
+    }
+
+    fn copysum_audit() -> EntryAudit {
+        let (text, caller_span, copy_span, sum_span) = copysum_text();
+        let n = Term::var("n", Sort::Nat);
+        let arena = Term::var("arena", Sort::Nat);
+        let input = arena.clone();
+        let scratch = Term::NatAdd(Box::new(arena.clone()), Box::new(n.clone()));
+        let src = Term::var("src", Sort::Nat);
+        let rw = Permissions {
+            readable: true,
+            writable: true,
+        };
+        // The caller's contract speaks of the original input only: the
+        // result is the sum fold over the input range - the composition
+        // must relocate the scratch fold to establish it.
+        let input_end = Term::NatAdd(Box::new(input.clone()), Box::new(n.clone()));
+        EntryAudit {
+            bytes: text[caller_span.0..caller_span.1].to_vec(),
+            evidence: copy_evidence().0,
+            bindings: vec![(7, arena.clone()), (6, n.clone())],
+            regions: vec![
+                Region::new("mem0", input.clone(), n.clone(), Permissions::READ, true)
+                    .expect("input region"),
+                Region::new("mem0", scratch.clone(), n.clone(), rw, true)
+                    .expect("scratch region"),
+            ],
+            postcondition: None,
+            output_base: Term::NatLit(0),
+            text: Some(text.clone()),
+            entry_span: Some(caller_span),
+            callee_spans: vec![copy_span, sum_span],
+            callee_effects: vec![
+                CalleeEffect {
+                    reads: vec![(6, 2)],
+                    writes: vec![(7, 2)],
+                    copy_effect: Some((7, 6, 2)),
+                    result: None,
+                    param_vars: Vec::new(),
+                },
+                CalleeEffect {
+                    reads: vec![(7, 6)],
+                    writes: Vec::new(),
+                    copy_effect: None,
+                    result: Some((0, {
+                        let whole = Term::NatAdd(
+                            Box::new(src.clone()),
+                            Box::new(n.clone()),
+                        );
+                        sum32_fold(whole)
+                    })),
+                    param_vars: vec![(6, "n"), (7, "src")],
+                },
+            ],
+            memory_postcondition: Vec::new(),
+            register_postcondition: vec![(0, fold_over(input.clone(), input_end))],
+        }
+    }
+
+    #[test]
+    fn copy_then_sum_relocates_the_result_fold() {
+        let report = audit(&copysum_audit());
+        assert_eq!(
+            report.verdict,
+            Verdict::Verified,
+            "the sum over the copied scratch must relocate to the input: {}",
+            report.detail
+        );
+    }
+
+    #[test]
+    fn copy_then_sum_rejects_a_wrong_fold() {
+        // Claiming the result sums one byte past the input end is a lie:
+        // the relocated fold has exactly the input range.
+        let mut input = copysum_audit();
+        let n = Term::var("n", Sort::Nat);
+        let arena = Term::var("arena", Sort::Nat);
+        let past_end = Term::NatAdd(
+            Box::new(arena.clone()),
+            Box::new(Term::NatAdd(Box::new(n.clone()), Box::new(Term::NatLit(1)))),
+        );
+        input.register_postcondition = vec![(0, fold_over(arena, past_end))];
+        let report = audit(&input);
+        assert!(
+            !matches!(report.verdict, Verdict::Verified),
+            "a wrong fold must not verify, got {:?}: {}",
+            report.verdict,
+            report.detail
+        );
+    }
+
+    #[test]
+    fn copy_chain_refuses_interference_before_the_second_call() {
+        // A byte the caller writes into the scratch region between the two
+        // copies breaks the chain: the first copy's prefix is invalidated
+        // and the second copy's source is no longer provably pristine, so
+        // strict provenance must fail closed rather than compose a lie.
+        let (mut text, caller_span, callee_span) = copychain_text();
+        // Rebuild the text with a byte store into scratch after call1:
+        // xor eax,eax ; mov [r10], al — one byte of scratch clobbered.
+        let callee: &[u8] = &text[callee_span.0..callee_span.1];
+        let callee_bytes: Vec<u8> = callee.to_vec();
+        let mut caller: Vec<u8> = Vec::new();
+        caller.extend([
+            0x49, 0x89, 0xf8, // mov r8, rdi      arena
+            0x49, 0x89, 0xf1, // mov r9, rsi      n
+            0x4d, 0x89, 0xc2, // mov r10, r8
+            0x4d, 0x01, 0xca, // add r10, r9      scratch
+            0x4d, 0x89, 0xd3, // mov r11, r10
+            0x4d, 0x01, 0xcb, // add r11, r9      output
+            0x4c, 0x89, 0xd7, // mov rdi, r10
+            0x4c, 0x89, 0xc6, // mov rsi, r8
+            0x4c, 0x89, 0xca, // mov rdx, r9
+        ]);
+        let call1_at = caller.len();
+        caller.extend([0xe8, 0, 0, 0, 0]);
+        caller.extend([
+            0x31, 0xc0, // xor eax, eax
+            0x41, 0x88, 0x02, // mov [r10], al   clobber scratch[0]
+        ]);
+        caller.extend([
+            0x4c, 0x89, 0xdf, // mov rdi, r11
+            0x4c, 0x89, 0xd6, // mov rsi, r10
+            0x4c, 0x89, 0xca, // mov rdx, r9
+        ]);
+        let call2_at = caller.len();
+        caller.extend([0xe8, 0, 0, 0, 0]);
+        caller.push(0xc3);
+        let callee_at = caller.len();
+        let mut text2 = caller.clone();
+        for at in [call1_at, call2_at] {
+            let disp = (callee_at as i64 - (at + 5) as i64) as i32;
+            text2[at + 1..at + 5].copy_from_slice(&disp.to_le_bytes());
+        }
+        text2.extend_from_slice(&callee_bytes);
+        let mut input = copychain_audit();
+        input.bytes = text2[0..callee_at].to_vec();
+        input.text = Some(text2.clone());
+        input.entry_span = Some((0, callee_at));
+        input.callee_spans = vec![(callee_at, text2.len())];
+        let report = audit(&input);
+        assert!(
+            !matches!(report.verdict, Verdict::Verified),
+            "interference before the second call must not verify, got {:?}: {}",
+            report.verdict,
+            report.detail
+        );
+    }
+
+    #[test]
+    fn copy_chain_rejects_a_wrong_provenance() {
+        // Claiming the output copies memory one byte into the input is a
+        // lie the composed fact must not prove.
+        let mut input = copychain_audit();
+        let n = Term::var("n", Sort::Nat);
+        let arena = Term::var("arena", Sort::Nat);
+        let output = Term::NatAdd(
+            Box::new(arena.clone()),
+            Box::new(Term::NatAdd(Box::new(n.clone()), Box::new(n.clone()))),
+        );
+        input.memory_postcondition = vec![crate::proof::MemoryFact {
+            dst: output,
+            src: Term::NatAdd(Box::new(arena), Box::new(Term::NatLit(1))),
+            len: n,
+        }];
+        let report = audit(&input);
+        assert!(
+            !matches!(report.verdict, Verdict::Verified),
+            "a wrong provenance must not verify, got {:?}: {}",
+            report.verdict,
+            report.detail
+        );
     }
 
     #[test]

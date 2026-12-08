@@ -78,6 +78,164 @@ pub struct PrefixCopy {
     pub len: Term,
 }
 
+/// Memory ranges a term reads, as `(low, high)` natural pairs: every
+/// fold range, and every bare byte read as a one-byte range.  The result
+/// template interference analysis is over these ranges - after fold
+/// relocation the remaining reads are exactly the ones still dependent on
+/// memory as it stood at the call instant.
+pub fn memory_ranges_of(term: &Term) -> Vec<(Term, Term)> {
+    let mut ranges = Vec::new();
+    collect_memory_ranges(term, &mut ranges);
+    ranges
+}
+
+fn collect_memory_ranges(term: &Term, ranges: &mut Vec<(Term, Term)>) {
+    collect_memory_ranges_under(term, ranges, None);
+}
+
+fn collect_memory_ranges_under(
+    term: &Term,
+    ranges: &mut Vec<(Term, Term)>,
+    fold_binder: Option<&'static str>,
+) {
+    match term {
+        Term::Fold { low, high, step, init, step_var, .. } => {
+            ranges.push(((**low).clone(), (**high).clone()));
+            collect_memory_ranges_under(step, ranges, Some(step_var));
+            collect_memory_ranges_under(init, ranges, fold_binder);
+            collect_memory_ranges_under(low, ranges, fold_binder);
+            collect_memory_ranges_under(high, ranges, fold_binder);
+        }
+        Term::Load8(_, index) => {
+            // A load at the fold binder is the per-index read the range
+            // already accounts for; every other load is a dependency of
+            // its own.
+            let at_binder = matches!(
+                (fold_binder, index.as_ref()),
+                (Some(name), Term::Var(var, Sort::Nat)) if *var == name
+            );
+            if !at_binder {
+                let end = Term::NatAdd(Box::new((**index).clone()), Box::new(Term::NatLit(1)));
+                ranges.push(((**index).clone(), end));
+            }
+            collect_memory_ranges_under(index, ranges, fold_binder);
+        }
+        Term::Zext(_, inner) | Term::Trunc(_, inner) | Term::NatToBv(_, inner)
+        | Term::BvToNat(inner) => collect_memory_ranges_under(inner, ranges, fold_binder),
+        Term::BvShr(inner, _) => collect_memory_ranges_under(inner, ranges, fold_binder),
+        Term::NatAdd(a, b)
+        | Term::NatSub(a, b)
+        | Term::BvAdd(a, b)
+        | Term::BvSub(a, b)
+        | Term::BvXor(a, b)
+        | Term::BvAnd(a, b) => {
+            collect_memory_ranges_under(a, ranges, fold_binder);
+            collect_memory_ranges_under(b, ranges, fold_binder);
+        }
+        Term::NatScale(_, inner) => collect_memory_ranges_under(inner, ranges, fold_binder),
+        _ => {}
+    }
+}
+
+/// Relocate folds whose range exactly matches the destination range of a
+/// copy prefix in scope: the bytes in that range are byte-for-byte the
+/// prefix's source bytes of the initial memory, so the fold over memory
+/// at the call instant equals the fold over the initial memory at the
+/// source range.  The equality itself is inductive - pointwise-equal
+/// ranges fold equally by induction on the range - and is a trusted rule
+/// of the fold calculus here, exactly the status of the unfold rules.
+/// Anything short of an exact match is left in place, where the
+/// interference analysis treats it as at-call memory.
+pub fn relocate_folds(term: &Term, prefixes: &[PrefixCopy], hypotheses: &[crate::logic::NatCmp]) -> Result<Term, String> {
+    use crate::logic::NatCmp;
+    Ok(match term {
+        Term::Fold {
+            recurrence,
+            memory,
+            low,
+            high,
+            init,
+            step_var,
+            acc_var,
+            step,
+        } => {
+            let mut relocated_low = (**low).clone();
+            let mut relocated_high = (**high).clone();
+            for prefix in prefixes {
+                let same_low = NatCmp::Eq((**low).clone(), prefix.dst.clone())
+                    .decide_under(hypotheses)?;
+                let prefix_high = Term::NatAdd(
+                    Box::new(prefix.dst.clone()),
+                    Box::new(prefix.len.clone()),
+                );
+                let same_high = NatCmp::Eq((**high).clone(), prefix_high)
+                    .decide_under(hypotheses)?;
+                if same_low == Decision::True && same_high == Decision::True {
+                    relocated_low = prefix.src.clone();
+                    relocated_high = Term::NatAdd(
+                        Box::new(prefix.src.clone()),
+                        Box::new(prefix.len.clone()),
+                    );
+                    break;
+                }
+            }
+            Term::Fold {
+                recurrence,
+                memory,
+                low: Box::new(relocate_folds(&relocated_low, prefixes, hypotheses)?),
+                high: Box::new(relocate_folds(&relocated_high, prefixes, hypotheses)?),
+                init: Box::new(relocate_folds(init, prefixes, hypotheses)?),
+                step_var,
+                acc_var,
+                step: step.clone(),
+            }
+        }
+        Term::Zext(sort, inner) => {
+            Term::Zext(*sort, Box::new(relocate_folds(inner, prefixes, hypotheses)?))
+        }
+        Term::Trunc(sort, inner) => {
+            Term::Trunc(*sort, Box::new(relocate_folds(inner, prefixes, hypotheses)?))
+        }
+        Term::NatToBv(sort, inner) => {
+            Term::NatToBv(*sort, Box::new(relocate_folds(inner, prefixes, hypotheses)?))
+        }
+        Term::BvToNat(inner) => {
+            Term::BvToNat(Box::new(relocate_folds(inner, prefixes, hypotheses)?))
+        }
+        Term::BvShr(inner, k) => {
+            Term::BvShr(Box::new(relocate_folds(inner, prefixes, hypotheses)?), *k)
+        }
+        Term::NatAdd(a, b) => Term::NatAdd(
+            Box::new(relocate_folds(a, prefixes, hypotheses)?),
+            Box::new(relocate_folds(b, prefixes, hypotheses)?),
+        ),
+        Term::NatSub(a, b) => Term::NatSub(
+            Box::new(relocate_folds(a, prefixes, hypotheses)?),
+            Box::new(relocate_folds(b, prefixes, hypotheses)?),
+        ),
+        Term::NatScale(k, inner) => {
+            Term::NatScale(*k, Box::new(relocate_folds(inner, prefixes, hypotheses)?))
+        }
+        Term::BvAdd(a, b) => Term::BvAdd(
+            Box::new(relocate_folds(a, prefixes, hypotheses)?),
+            Box::new(relocate_folds(b, prefixes, hypotheses)?),
+        ),
+        Term::BvSub(a, b) => Term::BvSub(
+            Box::new(relocate_folds(a, prefixes, hypotheses)?),
+            Box::new(relocate_folds(b, prefixes, hypotheses)?),
+        ),
+        Term::BvXor(a, b) => Term::BvXor(
+            Box::new(relocate_folds(a, prefixes, hypotheses)?),
+            Box::new(relocate_folds(b, prefixes, hypotheses)?),
+        ),
+        Term::BvAnd(a, b) => Term::BvAnd(
+            Box::new(relocate_folds(a, prefixes, hypotheses)?),
+            Box::new(relocate_folds(b, prefixes, hypotheses)?),
+        ),
+        _ => term.clone(),
+    })
+}
+
 /// A callee contract for compositional call checking, expressed as data
 /// over parameter registers.  Nothing in the checker branches on the
 /// callee's identity: the summary is instantiated with the caller's
@@ -170,6 +328,15 @@ pub struct State {
     pub writes: Vec<Write>,
     /// Copy-prefix summaries in scope (from assumed invariants).
     pub prefixes: Vec<PrefixCopy>,
+    /// Strict write provenance: set by the compositional driver when the
+    /// caller contract has read-write regions.  With only single-permission
+    /// regions the ambient allocation separation keeps every copy source
+    /// pristine without value-level proofs; with read-write memory that
+    /// argument no longer applies, so copy-effect instantiation must
+    /// resolve the source through in-scope prefix facts or prove it
+    /// untouched, and copy arguments must be provably disjoint.  Arena
+    /// layouts make these obligations linear-decidable.
+    pub strict_provenance: bool,
     /// Memory access obligations in execution order.
     pub accesses: Vec<AccessObligation>,
     /// Arithmetic no-wrap obligations in execution order.
@@ -395,6 +562,7 @@ impl State {
             zf: None,
             writes: Vec::new(),
             prefixes: Vec::new(),
+            strict_provenance: false,
             accesses: Vec::new(),
             arith: Vec::new(),
             shadows: Vec::new(),
@@ -687,79 +855,195 @@ impl State {
                 }
                 self.shadows.extend(extents);
                 // 4. Copy postcondition: the prefix fact with the caller's
-                //    actuals.
+                //    actuals.  The callee's contract speaks of memory at the
+                //    call instant; anchoring the fact in initial memory
+                //    resolves what those source bytes are.
+                //
+                //    Exact chain composition: when the source range is
+                //    exactly the destination range of a prefix already in
+                //    scope, the copied bytes are themselves copies - the
+                //    composed fact points through both.  Sound because a
+                //    prefix in scope is a currently valid fact: overlapping
+                //    writes since it was recorded would have invalidated it.
+                //
+                //    Otherwise the fact anchors in initial memory directly.
+                //    With single-permission regions the ambient allocation
+                //    separation keeps copy sources pristine in every
+                //    execution that survives the footprint check.  With
+                //    read-write regions that argument no longer applies, so
+                //    strict provenance additionally requires the copy
+                //    arguments provably disjoint (the callee's own audit
+                //    assumed it) and the source provably untouched by every
+                //    write the log tracks - arena layouts make these
+                //    obligations linear-decidable; anything short of a proof
+                //    is unsupported rather than a guess.
                 if let Some((dst_reg, src_reg, len_reg)) = contract.copy_effect {
-                    self.prefixes.push(PrefixCopy {
-                        dst: nat_of(dst_reg),
-                        src: nat_of(src_reg),
-                        len: nat_of(len_reg),
-                    });
-                }
-                // 5. Integer-result instantiation: the callee's verified
-                //    register postcondition, with contract variables replaced
-                //    by the caller's actuals.  The result reads memory as it
-                //    stood at the call instant - any caller write or copy
-                //    prefix possibly overlapping a callee read extent would
-                //    make the initial-memory template unsound, so that shape
-                //    is unsupported here rather than approximated.
-                let result_reg = if let Some((reg, template)) = &contract.result {
-                    for write in &self.writes {
-                        for (base_reg, len_reg) in &contract.reads {
-                            let base = nat_of(*base_reg);
-                            let end = Term::NatAdd(
-                                Box::new(base.clone()),
-                                Box::new(nat_of(*len_reg)),
+                    let dst = nat_of(dst_reg);
+                    let src = nat_of(src_reg);
+                    let len = nat_of(len_reg);
+                    if self.strict_provenance {
+                        let dst_end = simplify(&Term::NatAdd(
+                            Box::new(dst.clone()),
+                            Box::new(len.clone()),
+                        ));
+                        let src_end = simplify(&Term::NatAdd(
+                            Box::new(src.clone()),
+                            Box::new(len.clone()),
+                        ));
+                        let dst_below = crate::logic::NatCmp::Le(dst_end, src.clone())
+                            .decide_under(hypotheses)?;
+                        let src_below = crate::logic::NatCmp::Le(src_end, dst.clone())
+                            .decide_under(hypotheses)?;
+                        if dst_below != Decision::True && src_below != Decision::True {
+                            return Err(
+                                "copy arguments are not provably disjoint - the callee's                                  disjointness precondition does not transfer to overlapping                                  actuals; arena layouts make this decidable"
+                                    .into(),
                             );
-                            let inside_low = NatCmp::Le(base, write.address.clone())
-                                .decide_under(hypotheses)?;
-                            let inside_high = NatCmp::Lt(write.address.clone(), end)
-                                .decide_under(hypotheses)?;
-                            if !matches!(
-                                (inside_low, inside_high),
-                                (Decision::False, _) | (_, Decision::False)
-                            ) {
-                                return Err(format!(
-                                    "caller write at {} may interfere with the callee's                                      result input extent - result instantiation over the                                      initial memory is unsound here",
-                                    write.address
-                                ));
-                            }
                         }
                     }
+                    let mut anchored = None;
                     for prefix in &self.prefixes {
-                        for (base_reg, len_reg) in &contract.reads {
-                            let base = nat_of(*base_reg);
-                            let read_end = Term::NatAdd(
+                        let same_base = crate::logic::NatCmp::Eq(src.clone(), prefix.dst.clone())
+                            .decide_under(hypotheses)?;
+                        let same_len = crate::logic::NatCmp::Eq(len.clone(), prefix.len.clone())
+                            .decide_under(hypotheses)?;
+                        if same_base == Decision::True && same_len == Decision::True {
+                            anchored = Some(PrefixCopy {
+                                dst: dst.clone(),
+                                src: prefix.src.clone(),
+                                len: len.clone(),
+                            });
+                            break;
+                        }
+                    }
+                    if anchored.is_none() && self.strict_provenance {
+                        // The source must be provably pristine: disjoint
+                        // from every byte store, every opaque call shadow
+                        // and every prefix-described write since entry.
+                        let src_end = simplify(&Term::NatAdd(
+                            Box::new(src.clone()),
+                            Box::new(len.clone()),
+                        ));
+                        let overlaps = |base: &Term, extent: &Term| -> Result<bool, String> {
+                            let end = simplify(&Term::NatAdd(
                                 Box::new(base.clone()),
-                                Box::new(nat_of(*len_reg)),
-                            );
-                            let prefix_end = Term::NatAdd(
-                                Box::new(prefix.dst.clone()),
-                                Box::new(prefix.len.clone()),
-                            );
-                            // Ranges disjoint iff read_end <= prefix.dst or
-                            // prefix_end <= base; anything short of a proof
-                            // either way is interference risk.
-                            let before = NatCmp::Le(read_end, prefix.dst.clone())
+                                Box::new(extent.clone()),
+                            ));
+                            let below = crate::logic::NatCmp::Le(src_end.clone(), base.clone())
                                 .decide_under(hypotheses)?;
-                            let after = NatCmp::Le(prefix_end, base)
+                            let above = crate::logic::NatCmp::Le(end, src.clone())
                                 .decide_under(hypotheses)?;
-                            if before != Decision::True && after != Decision::True {
+                            Ok(below != Decision::True && above != Decision::True)
+                        };
+                        for write in &self.writes {
+                            if overlaps(&write.address, &Term::NatLit(1))? {
                                 return Err(
-                                    "copy-prefix output may overlap the callee's result                                      input extent - result instantiation over the initial                                      memory is unsound here"
+                                    "copy source may overlap a byte the caller wrote -                                      provenance cannot resolve it"
+                                        .into(),
+                                );
+                            }
+                        }
+                        for (base, extent) in &self.shadows {
+                            if overlaps(base, extent)? {
+                                return Err(
+                                    "copy source may overlap memory a call wrote opaquely -                                      provenance cannot resolve it"
+                                        .into(),
+                                );
+                            }
+                        }
+                        for prefix in &self.prefixes {
+                            if overlaps(&prefix.dst, &prefix.len)? {
+                                return Err(
+                                    "copy source overlaps a callee-written region the                                      composition does not cover exactly - provenance cannot                                      resolve it"
                                         .into(),
                                 );
                             }
                         }
                     }
-                    let mut instantiated = template.clone();
+                    self.prefixes.push(anchored.unwrap_or(PrefixCopy { dst, src, len }));
+                }
+                // 5. Integer-result instantiation: the callee's verified
+                //    register postcondition, with contract variables replaced
+                //    by the caller's actuals.  The result reads memory as it
+                //    stood at the call instant, so the instantiation is
+                //    sound only where that memory agrees with the initial
+                //    memory the template is expressed over:
+                //
+                //    - a fold whose range is exactly a copy prefix's
+                //    destination range reads bytes that are initial-memory
+                //    copies; relocation rewrites the fold to the source
+                //    range, an exact equality of the fold calculus;
+                //    - every remaining memory range the template reads must
+                //    be provably untouched by byte stores, opaque call
+                //    shadows and prefix-described writes - anything less is
+                //    unsupported rather than an approximated read.
+                let result_reg = if let Some((reg, template)) = &contract.result {
+                    let mut substituted = template.clone();
                     for (reg, name) in &contract.param_vars {
-                        instantiated =
-                            instantiated.substitute(name, Sort::Nat, &nat_of(*reg));
+                        substituted =
+                            substituted.substitute(name, Sort::Nat, &nat_of(*reg));
                     }
+                    // Ranges matching a prefix exactly relocate; the rest
+                    // must be provably pristine.
+                    let pristine_required: Vec<(Term, Term)> = memory_ranges_of(&substituted)
+                        .into_iter()
+                        .map(|(low, high)| {
+                            let mut covered = false;
+                            for prefix in &self.prefixes {
+                                let same_low = crate::logic::NatCmp::Eq(low.clone(), prefix.dst.clone())
+                                    .decide_under(hypotheses)?;
+                                let prefix_high = Term::NatAdd(
+                                    Box::new(prefix.dst.clone()),
+                                    Box::new(prefix.len.clone()),
+                                );
+                                let same_high = crate::logic::NatCmp::Eq(high.clone(), prefix_high)
+                                    .decide_under(hypotheses)?;
+                                if same_low == Decision::True && same_high == Decision::True {
+                                    covered = true;
+                                    break;
+                                }
+                            }
+                            Ok::<(bool, (Term, Term)), String>((covered, (low, high)))
+                        })
+                        .filter_map(|outcome| match outcome {
+                            Ok((true, _)) => None,
+                            Ok((false, range)) => Some(Ok(range)),
+                            Err(e) => Some(Err(e)),
+                        })
+                        .collect::<Result<Vec<_>, _>>()?;
+                    for (low, high) in &pristine_required {
+                        let mut threatens = |base: &Term, extent: &Term, what: &str| -> Result<(), String> {
+                            let end = simplify(&Term::NatAdd(
+                                Box::new(base.clone()),
+                                Box::new(extent.clone()),
+                            ));
+                            let below = crate::logic::NatCmp::Le(high.clone(), base.clone())
+                                .decide_under(hypotheses)?;
+                            let above = crate::logic::NatCmp::Le(end, low.clone())
+                                .decide_under(hypotheses)?;
+                            if below != Decision::True && above != Decision::True {
+                                return Err(format!(
+                                    "memory the callee result reads at {low} may overlap {what} - \
+                                     result instantiation over the initial memory is unsound here"
+                                ));
+                            }
+                            Ok(())
+                        };
+                        for write in &self.writes {
+                            threatens(&write.address, &Term::NatLit(1), "a byte the caller wrote")?;
+                        }
+                        for (base, extent) in &self.shadows {
+                            threatens(base, extent, "memory a call wrote opaquely")?;
+                        }
+                        for prefix in &self.prefixes {
+                            threatens(&prefix.dst, &prefix.len, "a callee-written region outside the exact composition")?;
+                        }
+                    }
+                    let instantiated = simplify(&relocate_folds(&substituted, &self.prefixes, hypotheses)?);
                     // A width-32 architectural register result zero-extends
                     // into the 64-bit register file exactly like the hardware.
                     self.regs[*reg as usize] =
-                        zext64_32(simplify(&instantiated));
+                        zext64_32(instantiated.clone());
                     self.nats[*reg as usize] = None;
                     Some(*reg)
                 } else {
