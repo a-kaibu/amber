@@ -646,13 +646,17 @@ fn expect(bytes: &[u8]) -> Answer<Expect> {
         "expected contract IDs, bounds, package or target set differ from the supported policy",
     )?;
     require(
-        lock.c_exports.keys().all(|role| {
-            if matches!(lock.stage, Stage::Custom(_)) {
-                matches!(role, Role::Custom(name) if lock.custom_entries.contains_key(*name))
-            } else {
-                elf_component::EXPORTS.iter().any(|(approved, _)| approved == role)
-            }
-        }),
+        if matches!(lock.stage, Stage::Custom(_)) {
+            lock.c_exports
+                .keys()
+                .all(|role| matches!(role, Role::Custom(name) if lock.custom_entries.contains_key(*name)))
+        } else {
+            // Built-in stages own their hardcoded export ABI and the
+            // component path never consults policy exports for them -
+            // a non-empty map would be silently disregarded, so the
+            // only honest policy is an empty one.
+            lock.c_exports.is_empty()
+        },
         "C export policy names entries outside the approved contract set",
     )?;
     require(
@@ -2130,7 +2134,6 @@ fn model_workspace_tests(
     if !policy.component_loaders.is_empty() {
         loaded.require_c_exports()?;
     }
-    let custom = matches!(loaded.package.stage, Stage::Custom(_));
     let mut targets = BTreeMap::new();
     for target in loaded.package.targets() {
         let artifact = directory.join(artifact_filename(loaded.package.stage, target));
@@ -2142,44 +2145,12 @@ fn model_workspace_tests(
                 && c.layout.format.is_none(),
             "test artifact was not built from this workspace lock and target",
         )?;
-        let evidence_digest = if custom {
-            // Custom workspaces verify through composition certificates,
-            // not prover proofs: the certificate validates the whole
-            // artifact text instruction by instruction, including every
-            // callee composition, with the same audit the checker runs.
-            // The certificate file and its contract travel next to the
-            // artifact exactly as prover proofs do for built-in workspaces.
-            let certificate = suffix(&artifact, ".certificate.json");
-            let contract = suffix(&artifact, ".cert-contract.json");
-            let bytes = read(&artifact)?;
-            let start = c
-                .layout
-                .entries
-                .values()
-                .map(|(start, _)| *start)
-                .min()
-                .ok_or("workspace artifact has no entries")?;
-            let end = c
-                .layout
-                .entries
-                .values()
-                .map(|(_, end)| *end)
-                .max()
-                .ok_or("workspace artifact has no entries")?;
-            let report = amber_machine_poc::cert::audit_certificate(
-                &bytes[start..end],
-                &read(&contract)?,
-                &read(&certificate)?,
-            );
-            require(
-                report.verdict == amber_machine_poc::proof::Verdict::Verified,
-                format!("custom workspace certificate does not verify: {}", report.detail),
-            )?;
-            digest(&read(&certificate)?)
-        } else {
-            audit(&c, &proof, trust)?;
-            digest(&read(&proof)?)
-        };
+        // Custom workspaces verify through the same prover-proof pipeline
+        // as built-in ones: bounded verification inlines custom calls, so
+        // the proof covers the composed artifact with obligations derived
+        // from the approved contract-set policy itself.
+        audit(&c, &proof, trust)?;
+        let evidence_digest = digest(&read(&proof)?);
         let mut cases = BTreeMap::new();
         for test in &loaded.tests {
             let count = workspace_test::run(&c.program, test, &loaded.corpus(test)?)?;

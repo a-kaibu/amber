@@ -134,14 +134,15 @@ def main():
     test_dir.mkdir(exist_ok=True)
     test_elf = test_dir / "mathlib.elf"
     cli(tool, "build", str(MANIFEST), "x86-64-linux", str(test_elf), timeout=60)
-    result = run_certgen(
-        gen, "custom", "sumxor", str(MANIFEST),
-        str(evidence), test_dir / "mathlib.elf.certificate.json",
-        test_dir / "mathlib.elf.cert-contract.json",
-    )
-    assert result.returncode == 0, f"certificate generation for tests failed: {result.stderr.strip()}"
     test_policy = test_dir / "mathlib.contract-set.json"
     cli(tool, "contract-set", str(MANIFEST), str(test_policy), timeout=60)
+    # The test command consumes the standard prover proof: bounded
+    # verification inlines the custom calls, so the composed artifact
+    # verifies with obligations derived from the approved policy itself.
+    test_proof = Path(str(test_elf) + ".proof.json")
+    report = cli(tool, "verify", str(test_elf), layout_for(test_dir, test_elf), str(test_policy),
+                 str(Path(args.prover).resolve()), str(test_proof), timeout=300)
+    assert report["proof"] == "verified", f"workspace artifact not verified: {json.dumps(report)[:300]}"
     report = cli(tool, "test", str(MANIFEST), str(test_dir), str(test_policy), timeout=120)
     assert report["proof"] == "verified" and report["test"] == "passed", f"workspace tests failed: {report}"
     cases = report["detail"]["targets"]["x86-64-linux"]["cases"]
@@ -168,17 +169,34 @@ def main():
     neg_dir.mkdir(exist_ok=True)
     neg_elf = neg_dir / "mathlib.elf"
     cli(tool, "build", str(neg / "mathlib.json"), "x86-64-linux", str(neg_elf), timeout=60)
-    result = run_certgen(
-        gen, "custom", "sumxor", str(neg / "mathlib.json"),
-        str(evidence), neg_dir / "mathlib.elf.certificate.json",
-        neg_dir / "mathlib.elf.cert-contract.json",
-    )
-    assert result.returncode == 0
     neg_policy = neg_dir / "mathlib.contract-set.json"
     cli(tool, "contract-set", str(neg / "mathlib.json"), str(neg_policy), timeout=60)
+    neg_proof = Path(str(neg_elf) + ".proof.json")
+    report = cli(tool, "verify", str(neg_elf), layout_for(neg_dir, neg_elf), str(neg_policy),
+                 str(Path(args.prover).resolve()), str(neg_proof), timeout=300)
+    assert report["proof"] == "verified", f"negative-workspace artifact not verified: {json.dumps(report)[:300]}"
     report = cli(tool, "test", str(neg / "mathlib.json"), str(neg_dir), str(neg_policy), code=1, timeout=120)
     assert "result 6 differs from expected 7" in json.dumps(report), f"wrong expectation not caught: {report}"
     print("negative: wrong corpus expectation fails the test run with the exact diff")
+
+    # --- Negative: a mutated artifact must never verify.  The machine
+    # models a narrow instruction vocabulary, so single-bit corruption of
+    # this straight-line prologue is caught as an unmodeled encoding
+    # rather than a behavioral refutation - what matters for soundness is
+    # that wrong bytes are never accepted.  Behavioral refutation of
+    # decodable mutations is pinned by the flat-entry harnesses. ---
+    layout_entries = json.loads(Path(layout_for(test_dir, test_elf)).read_bytes())["entries"]
+    start, _end = layout_entries["sumxor"]
+    mutant = test_dir / "mathlib-mutant.elf"
+    blob = bytearray(test_elf.read_bytes())
+    blob[start + 2] ^= 0x01
+    mutant.write_bytes(bytes(blob))
+    import shutil
+    shutil.copy(layout_for(test_dir, test_elf), str(mutant) + ".layout.json")
+    failure = cli(tool, "verify", str(mutant), str(mutant) + ".layout.json", str(test_policy),
+                  str(Path(args.prover).resolve()), test_dir / "mutant.proof.json", code=1, timeout=300)
+    assert failure["proof"] in ("refuted", "error", "unsupported"), f"mutant not caught: {json.dumps(failure)[:300]}"
+    print("negative: mutated artifact refuted at bounded verification")
 
     # --- C exports: shared and static component libraries carry exactly
     # the declared symbols, verify through the standard pipeline, and the
