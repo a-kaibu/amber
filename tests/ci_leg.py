@@ -8,86 +8,101 @@ leg: the leg's wall time is the slowest member, not the sum, while the
 checkout / toolchain / artifact-download setup cost is paid once per
 leg instead of once per harness.
 
+Harnesses write directly into ``target/leg-results/<name>`` — the upload
+artifact path — so completed results survive even when a slower sibling
+is still running or the job times out.  Per-harness logs go to
+``target/leg-logs`` instead of the output directories, because some
+harnesses delete and recreate their own output directory.
+
 Usage: python3 tests/ci_leg.py <leg-name>
 Exit status is nonzero if any member harness fails; all members always
 run to completion so one failure never hides the others.
 """
 
+import json
 import shutil
 import subprocess
 import sys
 import threading
+import time
 from pathlib import Path
 
-# Exact harness commands, preserved verbatim from the individual jobs
-# this driver replaces.  Each entry is one shell command line.
-def harness(outdir, script, pre="", post=""):
-    return (
-        f'python3 tests/{script} {pre}--tool target/release/amber-machine '
-        f'--prover target/release/amber-prover --node "$(command -v node)" '
-        f'--out {outdir}{post}'
-    )
+NODE = shutil.which("node") or "node"
+TOOL = "target/release/amber-machine"
+PROVER = "target/release/amber-prover"
+RESULTS = Path("target/leg-results")
+LOGS = Path("target/leg-logs")
 
 
-ROWS2 = [
-    "paeth-avg", "paeth-paeth", "paeth-up", "paeth-sub",
-    "up-paeth", "up-avg", "up-sub",
-    "sub-paeth", "sub-avg", "sub-sub", "sub-up",
-    "avg-paeth", "avg-avg", "avg-sub", "avg-up",
-]
+def harness(out_name, script, node=True, pre=None):
+    """One harness invocation as an argv list - never a shell string.
+
+    attestation.py parses only --tool/--prover/--out, so the node flag is
+    per-harness: passing it uniformly was the core-leg failure.
+    """
+    argv = [sys.executable, f"tests/{script}"]
+    if pre:
+        argv += pre
+    argv += ["--tool", TOOL, "--prover", PROVER]
+    if node:
+        argv += ["--node", NODE]
+    argv += ["--out", str(RESULTS / out_name)]
+    return argv
 
 
 def rows2(name):
     script = name.replace("-", "_") + "_rows2_stream.py"
-    return harness(f"target/{name}-rows2-stream-linux", script)
+    return harness(f"{name}-rows2-stream-linux", script)
 
 
 LEGS = {
     "core": [
-        harness("target/p0-linux", "p0.py"),
-        harness("target/header-parse-linux", "header_parse.py"),
-        harness("target/compose-demo-linux", "compose_demo.py"),
-        harness("target/attestation", "attestation.py"),
+        harness("p0-linux", "p0.py"),
+        harness("header-parse-linux", "header_parse.py"),
+        harness("compose-demo-linux", "compose_demo.py"),
+        harness("attestation", "attestation.py", node=False),
     ],
     "byte-family": [
-        harness("target/byte-sum-linux", "byte_sum.py"),
-        harness("target/byte-sum-inductive-linux", "byte_sum_inductive.py"),
-        harness("target/copy-disjoint-inductive-linux", "copy_disjoint_inductive.py"),
-        harness("target/copy2-acceptance-linux", "copy2_acceptance.py"),
-        harness("target/certgen-custom-linux", "certgen_custom.py"),
+        harness("byte-sum-linux", "byte_sum.py"),
+        harness("byte-sum-inductive-linux", "byte_sum_inductive.py"),
+        harness("copy-disjoint-inductive-linux", "copy_disjoint_inductive.py"),
+        harness("copy2-acceptance-linux", "copy2_acceptance.py"),
+        harness("certgen-custom-linux", "certgen_custom.py"),
     ],
-    "rows2-a": [rows2(n) for n in ROWS2[0:4]],
-    "rows2-b": [rows2(n) for n in ROWS2[4:8]],
-    "rows2-c": [rows2(n) for n in ROWS2[8:12]],
-    "rows2-d": [rows2(n) for n in ROWS2[12:15]]
-    + [harness("target/filter2-rows2-stream-linux", "filter2_rows2_stream.py")],
+    "rows2-a": [rows2(n) for n in
+                ("paeth-avg", "paeth-paeth", "paeth-up", "paeth-sub")],
+    "rows2-b": [rows2(n) for n in
+                ("up-paeth", "up-avg", "up-sub", "sub-paeth")],
+    "rows2-c": [rows2(n) for n in
+                ("sub-avg", "sub-sub", "sub-up", "avg-paeth")],
+    "rows2-d": [rows2(n) for n in ("avg-avg", "avg-sub", "avg-up")]
+    + [harness("filter2-rows2-stream-linux", "filter2_rows2_stream.py")],
     "filters": [
-        harness("target/filter0-stream-linux", "filter0_stream.py"),
-        harness("target/filter1-stream-linux", "filter1_stream.py"),
-        harness("target/filter3-stream-linux", "filter3_stream.py"),
+        harness("filter0-stream-linux", "filter0_stream.py"),
+        harness("filter1-stream-linux", "filter1_stream.py"),
+        harness("filter3-stream-linux", "filter3_stream.py"),
     ],
     "streams-a": [
-        harness("target/zlib-stored-stream-linux", "zlib_stored_stream.py"),
-        harness("target/up-span-stream-linux", "up_span_stream.py"),
-        harness("target/avg-span-stream-linux", "avg_span_stream.py"),
+        harness("zlib-stored-stream-linux", "zlib_stored_stream.py"),
+        harness("up-span-stream-linux", "up_span_stream.py"),
+        harness("avg-span-stream-linux", "avg_span_stream.py"),
     ],
     "streams-b": [
-        harness("target/png-idat-stream-linux", "png_idat_stream.py"),
-        harness("target/png-zlib-stream-linux", "png_zlib_stream.py"),
+        harness("png-idat-stream-linux", "png_idat_stream.py"),
+        harness("png-zlib-stream-linux", "png_zlib_stream.py"),
     ],
     "components-a": [
-        harness("target/p3-sub-linux", "p3_sub.py"),
-        harness("target/zlib-stored-linux", "zlib_stored.py"),
-        harness("target/wasi-stdout", "wasi_stdout.py"),
+        harness("p3-sub-linux", "p3_sub.py"),
+        harness("zlib-stored-linux", "zlib_stored.py"),
+        harness("wasi-stdout", "wasi_stdout.py"),
     ],
     "components-b": [
-        harness("target/png-idat-linux", "png_idat.py"),
-        harness("target/png-zlib-linux", "png_zlib.py"),
+        harness("png-idat-linux", "png_idat.py"),
     ],
     "parts": [
-        harness("target/p1-parts-linux", "p1_parts.py"),
-        harness("target/p2-parts-linux", "p1_parts.py", pre="--simd "),
-        harness("target/p1-stream", "p1_stream.py"),
+        harness("p1-parts-linux", "p1_parts.py"),
+        harness("p2-parts-linux", "p1_parts.py", pre=["--simd"]),
+        harness("p1-stream", "p1_stream.py"),
     ],
 }
 
@@ -97,56 +112,65 @@ def main():
         print(f"usage: ci_leg.py <one of: {', '.join(sorted(LEGS))}>", file=sys.stderr)
         return 2
     leg = sys.argv[1]
-    commands = LEGS[leg]
+    members = LEGS[leg]
+    LOGS.mkdir(parents=True, exist_ok=True)
+    RESULTS.mkdir(parents=True, exist_ok=True)
 
-    # Run the members concurrently.  Output is line-buffered with the
-    # harness index prefixed so concurrent logs stay decipherable.
     procs = []
-    locks = []
+    threads = []
+    started = []
 
-    def stream(idx, pipe):
-        for line in iter(pipe.readline, ""):
-            sys.stdout.write(f"[{leg}:{idx}] {line}")
-            sys.stdout.flush()
+    def stream(idx, pipe, log_file):
+        with open(log_file, "w", encoding="utf-8", errors="replace") as log:
+            for line in iter(pipe.readline, ""):
+                log.write(line)
+                sys.stdout.write(f"[{leg}:{idx}] {line}")
+                sys.stdout.flush()
 
-    for idx, cmd in enumerate(commands):
+    for idx, argv in enumerate(members):
+        log_file = LOGS / f"{leg}-{idx}.log"
         proc = subprocess.Popen(
-            cmd, shell=True, stdout=subprocess.PIPE,
+            argv, stdout=subprocess.PIPE,
             stderr=subprocess.STDOUT, text=True, encoding="utf-8",
             errors="replace",
         )
-        t = threading.Thread(target=stream, args=(idx, proc.stdout), daemon=True)
+        t = threading.Thread(target=stream, args=(idx, proc.stdout, log_file), daemon=True)
         t.start()
         procs.append(proc)
-        locks.append(t)
+        threads.append(t)
+        started.append(time.monotonic())
 
+    summary = []
     failures = []
     for idx, proc in enumerate(procs):
         proc.wait()
+        duration = time.monotonic() - started[idx]
+        entry = {
+            "index": idx,
+            "argv": members[idx],
+            "exit": proc.returncode,
+            "seconds": round(duration, 1),
+        }
+        summary.append(entry)
         if proc.returncode != 0:
-            failures.append((idx, proc.returncode, commands[idx]))
-    for t in locks:
+            failures.append(entry)
+    for t in threads:
         t.join(timeout=10)
 
-    # Collect every member's output directory under one results root so
-    # the workflow can upload a single artifact path per leg.
-    results = Path("target/leg-results")
-    for cmd in commands:
-        marker = "--out "
-        if marker in cmd:
-            out = cmd.split(marker, 1)[1].split()[0]
-            src = Path(out)
-            if src.is_dir():
-                dst = results / Path(out).name
-                if dst.exists():
-                    shutil.rmtree(dst)
-                shutil.copytree(src, dst)
+    (LOGS / f"{leg}-summary.json").write_text(
+        json.dumps({"leg": leg, "members": summary}, indent=1) + "\n",
+        encoding="utf-8",
+    )
 
     if failures:
-        for idx, code, cmd in failures:
-            print(f"FAIL[{leg}:{idx}] exit {code}: {cmd[:120]}", file=sys.stderr)
+        for entry in failures:
+            print(
+                f"FAIL[{leg}:{entry['index']}] exit {entry['exit']}: "
+                f"{' '.join(entry['argv'])[:120]}",
+                file=sys.stderr,
+            )
         return 1
-    print(f"leg {leg}: all {len(commands)} harnesses passed")
+    print(f"leg {leg}: all {len(members)} harnesses passed")
     return 0
 
 

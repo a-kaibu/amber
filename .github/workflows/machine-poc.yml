@@ -2,6 +2,14 @@ name: Machine-first Amber
 
 on: [push, pull_request]
 
+# Cancel superseded runs: a push invalidates the heavy PNG work of every
+# older run on the same ref, so runner time goes to the newest change.
+# The group keys on PR number when present so independent pull requests
+# never serialize against each other.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
 permissions:
   contents: read
 
@@ -17,17 +25,19 @@ jobs:
       - uses: actions/checkout@v6
         with:
           persist-credentials: false
+      - name: Install the pinned Rust toolchain
+        run: rustup toolchain install 1.100.0 --profile minimal
       - name: Cache the Rust toolchain build artifacts
         uses: Swatinem/rust-cache@v2
         with:
           # The locked dependency set plus the pinned toolchain make the
           # cache key exact; workspace member targets are shared between
-          # the build and test invocations below.
+          # the build and test invocations below.  The toolchain install
+          # must precede this step: the cache keys its compiler hash on
+          # what is installed.
           shared-key: release-1.100.0
       - name: Build the tool and external prover
-        run: |
-          rustup toolchain install 1.100.0 --profile minimal
-          cargo +1.100.0 build --release --locked
+        run: cargo +1.100.0 build --release --locked
       - uses: actions/upload-artifact@v4
         with:
           name: amber-binaries
@@ -44,14 +54,14 @@ jobs:
       - uses: actions/checkout@v6
         with:
           persist-credentials: false
+      - name: Install the pinned Rust toolchain
+        run: rustup toolchain install 1.100.0 --profile minimal
       - name: Cache the Rust toolchain build artifacts
         uses: Swatinem/rust-cache@v2
         with:
           shared-key: release-1.100.0
       - name: Test the Up stream specification
-        run: |
-          rustup toolchain install 1.100.0 --profile minimal
-          cargo +1.100.0 test --release --locked
+        run: cargo +1.100.0 test --release --locked
       - name: Self-audit lint (structural recurrence prevention)
         run: python3 tests/selflint.py
 
@@ -94,7 +104,69 @@ jobs:
         if: always()
         with:
           name: amber-machine-suites-${{ matrix.leg }}
-          path: target/leg-results
+          path: |
+            target/leg-results
+            target/leg-logs
+
+  png-zlib-positive:
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '26.14.0'
+      - uses: actions/download-artifact@v4
+        with:
+          name: amber-binaries
+          path: target/release
+      - name: Restore executable permissions
+        run: chmod +x target/release/amber-machine target/release/amber-prover target/release/amber-certgen
+      - name: Prove, audit, execute and gate the png-zlib artifact once
+        run: |
+          python3 tests/png_zlib.py             --tool target/release/amber-machine             --prover target/release/amber-prover             --node "$(command -v node)" --out target/png-zlib-positive             --positive-only
+      - uses: actions/upload-artifact@v4
+        with:
+          name: amber-machine-png-zlib-positive
+          path: target/png-zlib-positive
+          retention-days: 1
+
+  png-zlib-negatives:
+    needs: png-zlib-positive
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [0, 1, 2, 3, 4, 5]
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '26.14.0'
+      - uses: actions/download-artifact@v4
+        with:
+          name: amber-binaries
+          path: target/release
+      - uses: actions/download-artifact@v4
+        with:
+          name: amber-machine-png-zlib-positive
+          path: target/png-zlib-positive
+      - name: Restore executable permissions
+        run: chmod +x target/release/amber-machine target/release/amber-prover target/release/amber-certgen
+      - name: Run mutation shard ${{ matrix.shard }}
+        run: |
+          python3 tests/png_zlib.py             --tool target/release/amber-machine             --prover target/release/amber-prover             --node "$(command -v node)" --out target/png-zlib-negatives             --negative-shards ${{ matrix.shard }}             --artifacts target/png-zlib-positive/artifacts
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: amber-machine-png-zlib-negatives-${{ matrix.shard }}
+          path: target/png-zlib-negatives
 
   p2-stream-linux:
     needs: build

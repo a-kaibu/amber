@@ -1785,17 +1785,20 @@ def positive(tool, prover, node, work):
     return artifacts, linux
 
 
-def negatives(tool, prover, node, work, artifacts):
+def _negative_verify(tool, prover, work, results, mutant, original, status, name):
+    outcome = cli(tool, "verify", mutant, sidecar(original, ".layout.json"), LOCK, prover,
+                  work / f"{name}.proof.json", code=1, timeout=60)
+    assert outcome["proof"] == status, outcome
+    results[name] = outcome["diagnostic"]
+    return outcome
+
+
+def _negative_s0(tool, prover, node, work, artifacts, results):
     elf = artifacts / "png-zlib.elf"
     wasm = artifacts / "png-zlib.wasm"
-    results = {}
 
     def verify(mutant, original, status, name):
-        outcome = cli(tool, "verify", mutant, sidecar(original, ".layout.json"), LOCK, prover,
-                      work / f"{name}.proof.json", code=1, timeout=60)
-        assert outcome["proof"] == status, outcome
-        results[name] = outcome["diagnostic"]
-        return outcome
+        return _negative_verify(tool, prover, work, results, mutant, original, status, name)
 
     # Changing the ASCII type constant refutes the validity flag with a replayable witness.
     for suffix, artifact, before, after in [
@@ -1936,6 +1939,15 @@ def negatives(tool, prover, node, work, artifacts):
         assert replay["detail"]["model_replayed"]
         assert replay["detail"]["input"]["input"] == "png_zlib2"
 
+
+
+def _negative_s1(tool, prover, node, work, artifacts, results):
+    elf = artifacts / "png-zlib.elf"
+    wasm = artifacts / "png-zlib.wasm"
+
+    def verify(mutant, original, status, name):
+        return _negative_verify(tool, prover, work, results, mutant, original, status, name)
+
     # The non-final block NLEN byte is unique to the two-block x86 body.
     first_nlen = work / "n14-zlib2-first-nlen.elf"
     change_first(elf, first_nlen, bytes.fromhex("baf7000000"), bytes.fromhex("baf8000000"))
@@ -2037,6 +2049,15 @@ def negatives(tool, prover, node, work, artifacts):
     assert replay["detail"]["model_replayed"]
     assert replay["detail"]["input"]["input"] == "png_zlib4"
 
+
+
+def _negative_s2(tool, prover, node, work, artifacts, results):
+    elf = artifacts / "png-zlib.elf"
+    wasm = artifacts / "png-zlib.wasm"
+
+    def verify(mutant, original, status, name):
+        return _negative_verify(tool, prover, work, results, mutant, original, status, name)
+
     # The fixed-image container is the final role. Its copy loop reads the
     # scanline through a zero-offset load; moving that load by one byte makes
     # even a valid scanline copy the first pixel into byte 0. The final
@@ -2137,6 +2158,15 @@ def negatives(tool, prover, node, work, artifacts):
                  Path(outcome["detail"]["replay"]))
     assert replay["detail"]["model_replayed"]
     assert replay["detail"]["input"]["input"] == "png_image_filter2_rows2_zlib"
+
+
+
+def _negative_s3(tool, prover, node, work, artifacts, results):
+    elf = artifacts / "png-zlib.elf"
+    wasm = artifacts / "png-zlib.wasm"
+
+    def verify(mutant, original, status, name):
+        return _negative_verify(tool, prover, work, results, mutant, original, status, name)
 
     # The mixed Sub/Up row contract has the same distinct row1 type equality.
     # The same comparison shape also occurs in the filter2, Average/Up and
@@ -2250,6 +2280,15 @@ def negatives(tool, prover, node, work, artifacts):
                  Path(outcome["detail"]["replay"]))
     assert replay["detail"]["model_replayed"]
     assert replay["detail"]["input"]["input"] == "png_image_sub_paeth_rows2_zlib"
+
+
+
+def _negative_s4(tool, prover, node, work, artifacts, results):
+    elf = artifacts / "png-zlib.elf"
+    wasm = artifacts / "png-zlib.wasm"
+
+    def verify(mutant, original, status, name):
+        return _negative_verify(tool, prover, work, results, mutant, original, status, name)
 
     # The final mixed row contract requires PNG Up type 2 on row0.  The same
     # comparison shape occurs in the filter2, Up/Paeth, Up/Average and
@@ -2377,6 +2416,15 @@ def negatives(tool, prover, node, work, artifacts):
     assert replay["detail"]["model_replayed"]
     assert replay["detail"]["input"]["input"] == "png_image_avg_avg_rows2_zlib"
 
+
+
+def _negative_s5(tool, prover, node, work, artifacts, results):
+    elf = artifacts / "png-zlib.elf"
+    wasm = artifacts / "png-zlib.wasm"
+
+    def verify(mutant, original, status, name):
+        return _negative_verify(tool, prover, work, results, mutant, original, status, name)
+
     # The row0 Paeth filter type equality uses i32.const 4.  Both rows use
     # type 4 here, but this byte pattern for the row0 fixed-offset comparison
     # is unique across the module because every other Paeth row1 comparison
@@ -2462,6 +2510,8 @@ def negatives(tool, prover, node, work, artifacts):
     results["N11-bitvector-substitution"] = outcome["diagnostic"]
 
     # Proofs are artifact/layout/target/model bindings, not reusable witnesses.
+    change_first(elf, work / "n01-type.elf",
+                 bytes.fromhex("ba49000000"), bytes.fromhex("ba4a000000"))
     stale = cli(tool, "audit", work / "n01-type.elf", sidecar(elf, ".layout.json"), LOCK, proof, code=1)
     assert "binding" in stale["diagnostic"]["message"]
     results["N12-stale-proof"] = stale["diagnostic"]
@@ -2469,17 +2519,53 @@ def negatives(tool, prover, node, work, artifacts):
     assert "binding" in wrong_target["diagnostic"]["message"]
     results["N12-wrong-target-proof"] = wrong_target["diagnostic"]
 
+
+
+
+def negatives(tool, prover, node, work, artifacts, segments=None):
+    """Run the mutation cases.  segments=None runs everything (legacy
+    single-job behavior); otherwise only the listed shard indices run.
+    """
+    results = {}
+    parts = [_negative_s0, _negative_s1, _negative_s2, _negative_s3, _negative_s4, _negative_s5]
+    wanted = range(len(parts)) if segments is None else segments
+    for index in wanted:
+        parts[index](tool, prover, node, work, artifacts, results)
     write(work / "negative-results.json", results)
+    return results
+
+
 
 
 def main():
     parser = argparse.ArgumentParser()
     for name in ("tool", "prover", "node", "out"):
         parser.add_argument(f"--{name}", required=True, type=Path)
+    parser.add_argument("--positive-only", action="store_true",
+                        help="run the positive pipeline only; the artifacts it produces are the handoff to negative shards")
+    parser.add_argument("--negative-shards", type=str, default=None,
+                        help="comma-separated shard indices (0-5): run only those mutation shards")
+    parser.add_argument("--artifacts", type=Path, default=None,
+                        help="artifacts directory produced by the positive run, for shard-only execution")
     args = parser.parse_args()
     tool, prover, node, work = (path.resolve() for path in (args.tool, args.prover, args.node, args.out))
     work.mkdir(parents=True, exist_ok=True)
+    if args.negative_shards is not None:
+        assert args.artifacts is not None, "--negative-shards requires --artifacts from the positive run"
+        shards = [int(part) for part in args.negative_shards.split(",")]
+        artifacts = args.artifacts.resolve()
+        results = negatives(tool, prover, node, work, artifacts, segments=shards)
+        # coverage validation: every shard emits the cases it ran, and the
+        # union across shards must reconstruct the full mutation list.
+        coverage = sorted(results.keys())
+        write(work / "negative-coverage.json", {"shards": shards, "cases": coverage, "count": len(coverage)})
+        print(f"png zlib negative shards {shards}: {len(coverage)} cases passed")
+        return
     artifacts, linux = positive(tool, prover, node, work)
+    if args.positive_only:
+        print("png zlib positive pipeline passed; artifacts ready for negative shards")
+        print("Linux ELF execution " + ("passed" if linux else "not_run"))
+        return
     negatives(tool, prover, node, work, artifacts)
     print("png zlib ELF/Wasm proofs, audits, model tests, Wasm engine, gate and mutations passed")
     print("Linux ELF execution " + ("passed" if linux else "not_run"))
