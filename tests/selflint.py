@@ -1,0 +1,173 @@
+"""Self-audit lint: mechanical recurrence prevention for every soundness
+issue found in review.  Each rule pins either a protective pattern that
+must exist or a dangerous pattern that must not — a regression fails CI
+before the bug can come back.
+
+Behavioral reproductions live in the Rust regression tests; this suite
+covers the structural invariants those tests cannot see.
+
+Run: python3 tests/selflint.py
+"""
+import re
+import sys
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+failures = []
+
+
+def read(rel):
+    return (ROOT / rel).read_text(encoding="utf-8")
+
+
+def check(name, condition, detail):
+    if condition:
+        print(f"  ok   {name}")
+    else:
+        failures.append(name)
+        print(f"  FAIL {name}: {detail}")
+
+
+def fn_body(source, fn_name, span=8000):
+    """Approximate extraction of a function body for scoped checks."""
+    at = source.find(fn_name)
+    if at < 0:
+        return ""
+    return source[at:at + span]
+
+
+print("self-audit lint: structural recurrence prevention")
+
+native = read("src/native.rs")
+machine = read("src/machine.rs")
+symexec = read("src/symexec.rs")
+stage3 = read("src/stage3.rs")
+logic = read("src/logic.rs")
+proof = read("src/proof.rs")
+cert = read("src/cert.rs")
+
+# --- Issue 1a: sign extension of mov r64,imm32 -------------------------
+check(
+    "c7-decode-sign-extends",
+    "i32::from_le_bytes([rest[2], rest[3], rest[4], rest[5]]) as i64 as u64" in native,
+    "the REX.W c7 /0 decode must sign-extend imm32 as the hardware does",
+)
+check(
+    "encoder-rejects-inexact-imm64",
+    "value >= 0x8000_0000" in fn_body(native, 'if mnemonic == "mov" && second.parse', 2500),
+    "the 64-bit mov encoder must reject immediates the sign extension cannot represent",
+)
+check(
+    "op-imm-is-u64",
+    re.search(r"Imm\(Reg, u64\)", native) is not None,
+    "Op::Imm must carry u64 so sign-extended values are representable",
+)
+
+# --- Issue 1b: width comes from the instruction -------------------------
+add64 = fn_body(machine, "Add64(to, from) =>", 1200)
+check(
+    "add64-never-32bit-by-representation",
+    "bitvector_add32" not in add64 and "cannot represent" in add64,
+    "Add64 must not dispatch to the 32-bit bitvector algebra",
+)
+inc_arm = fn_body(machine, "Inc32(reg) | Inc64(reg) =>", 1500)
+check(
+    "inc64-width-checked",
+    "width64" in inc_arm and "cannot represent" in inc_arm,
+    "Inc64 on bitvector-tracked values must be unsupported, not 32-bit",
+)
+
+# --- Issue 2: loop-free entries answer exit goals -----------------------
+check(
+    "compositional-uses-check-exit-goals",
+    stage3.count("check_exit_goals") >= 3,
+    "the compositional audit must apply the shared exit-goal check (definition plus both audit call sites)",
+)
+check(
+    "compositional-rejects-empty-contract",
+    stage3.count("there is nothing to verify against the contract") >= 2,
+    "loop-free entries with no output requirements must not verify — both audits need the guard",
+)
+
+# --- Issue 3: copy facts invalidated by writes --------------------------
+check(
+    "store-invalidate-prefixes",
+    "invalidate_prefixes_overlapping" in fn_body(symexec, "Insn::Store8", 1800),
+    "stores must invalidate overlapping copy-prefix facts",
+)
+check(
+    "call-invalidate-prefixes",
+    symexec.count("invalidate_prefixes_overlapping") >= 3,
+    "the callee write extents must invalidate copy-prefix facts too",
+)
+
+# --- Issue 4: measure non-negativity is checker-generated ---------------
+lower = fn_body(proof, "measure non-negativity", 1500)
+check(
+    "measure-nonneg-generated",
+    "0 <= measure at this loop-head arrival" in proof and "measure_lower field is not consulted" in proof,
+    "the audit must generate 0 <= measure itself, never read the certificate's choice",
+)
+
+# --- Issue 5: fold unfolding requires non-emptiness ---------------------
+check(
+    "fold-unfold-requires-nonempty",
+    "nonempty" in proof and "valid only when" in proof and "the range is non-empty" in proof,
+    "one-step unfolding must first decide low < high",
+)
+
+# --- Issue 6: structural atom identity ----------------------------------
+check(
+    "atom-keys-structural",
+    "atom_key" in logic and "term.to_string(), 1" not in logic,
+    "atom keys must encode full typed structure, not display strings",
+)
+
+# --- Logic base ---------------------------------------------------------
+check(
+    "substitution-capture-avoiding",
+    "free_vars" in logic and "$f" in logic,
+    "substitution must rename colliding binders",
+)
+check(
+    "no-unchecked-constant-rebuild",
+    "u64::try_from(rest.constant)" in logic,
+    "out-of-range constants must not be truncated into NatLit",
+)
+check(
+    "linear-arithmetic-checked",
+    "checked_mul" in logic and "checked_add" in logic,
+    "linear-form arithmetic must be overflow-checked",
+)
+
+# --- Round-1 structural invariants --------------------------------------
+check(
+    "certificate-carries-no-postcondition-choice",
+    "postcondition" not in re.sub(r"//[^\n]*", "", fn_body(cert, "struct WireCertificate", 2000)).lower(),
+    "certificates carry evidence only — verification goals come from the audit contract",
+)
+check(
+    "fm-nonnegativity-atoms",
+    "non-negative by typing" in logic,
+    "the FM refutation system must include atom non-negativity",
+)
+check(
+    "rsp-not-observable",
+    "rsp is outside the observable vocabulary" in stage3,
+    "the audit must reject any instruction reading rsp — the atomic call abstraction depends on it",
+)
+
+# --- Issue 7: sample contract consistency -------------------------------
+sample = read("examples/copy2-chunked.amber")
+callee_contract = fn_body(sample, "contract copy_chunk", 3000)
+check(
+    "copy-chunk-contract-matches-usage",
+    "length 32..=32" in callee_contract and "output[31]" in callee_contract and "preserve" not in callee_contract,
+    "the callee source contract must match the implementation (copies all passed bytes) and the caller (passes 32)",
+)
+
+print()
+if failures:
+    print(f"selflint: {len(failures)} rule(s) failing")
+    sys.exit(1)
+print("selflint: all structural invariants hold")

@@ -69,19 +69,47 @@ contract copy2.bytes64.v1 = spec {
   output[63] = trunc8(input(63))
 }
 
-contract copy_chunk.bytes64.v1 = spec {
-  length 64..=64
+contract copy_chunk.bytes32.v1 = spec {
+  length 32..=32
   abi output-input-len
   output[0] = trunc8(input(0))
   output[1] = trunc8(input(1))
   output[2] = trunc8(input(2))
   output[3] = trunc8(input(3))
-  output[4..64] = preserve
+  output[4] = trunc8(input(4))
+  output[5] = trunc8(input(5))
+  output[6] = trunc8(input(6))
+  output[7] = trunc8(input(7))
+  output[8] = trunc8(input(8))
+  output[9] = trunc8(input(9))
+  output[10] = trunc8(input(10))
+  output[11] = trunc8(input(11))
+  output[12] = trunc8(input(12))
+  output[13] = trunc8(input(13))
+  output[14] = trunc8(input(14))
+  output[15] = trunc8(input(15))
+  output[16] = trunc8(input(16))
+  output[17] = trunc8(input(17))
+  output[18] = trunc8(input(18))
+  output[19] = trunc8(input(19))
+  output[20] = trunc8(input(20))
+  output[21] = trunc8(input(21))
+  output[22] = trunc8(input(22))
+  output[23] = trunc8(input(23))
+  output[24] = trunc8(input(24))
+  output[25] = trunc8(input(25))
+  output[26] = trunc8(input(26))
+  output[27] = trunc8(input(27))
+  output[28] = trunc8(input(28))
+  output[29] = trunc8(input(29))
+  output[30] = trunc8(input(30))
+  output[31] = trunc8(input(31))
 }
+
 
 require_target x86-64-linux
 
-implementation x86-64-linux copy_chunk implements copy_chunk.bytes64.v1 {
+implementation x86-64-linux copy_chunk implements copy_chunk.bytes32.v1 {
   test rdx, rdx @ 4885d2
   jz done
 again:

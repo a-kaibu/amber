@@ -963,12 +963,18 @@ mod tests {
     }
 
     #[test]
-    fn audit_rejects_false_measure_lower_bound() {
-        // A measure lower bound of 1000000 <= 0 is false — the
-        // termination argument is broken and must not verify.
-        // (Review reproduction.)
+    fn audit_ignores_certificate_chosen_measure_lower_bound() {
+        // The measure's lower bound is a checker-generated obligation
+        // (0 <= measure at every loop-head arrival), never a certificate
+        // choice: a false measure_lower field is vestigial and irrelevant,
+        // while a measure that is itself negative fails regardless of
+        // what the field claims (covered by
+        // pipeline_rejects_non_natural_measure).
         let (mut evidence, bindings, regions, postcondition, dst) = byte_sum_evidence();
-        evidence.measure_lower = NatCmp::Le(Term::NatLit(1_000_000), Term::NatLit(0));
+        evidence.measure_lower = NatCmp::Le(
+            Term::NatLit(1_000_000),
+            Term::NatLit(0),
+        );
         let report = audit(&EntryAudit {
             bytes: byte_sum_fragment(),
             evidence,
@@ -982,9 +988,10 @@ mod tests {
             callee_effects: Vec::new(),
             memory_postcondition: Vec::new(),
         });
-        assert!(
-            !matches!(report.verdict, Verdict::Verified),
-            "a false measure lower bound must not verify, got {:?}: {}",
+        assert_eq!(
+            report.verdict,
+            Verdict::Verified,
+            "the vestigial field must be irrelevant — the real measure still satisfies the generated obligation, got {:?}: {}",
             report.verdict,
             report.detail
         );
@@ -1338,6 +1345,41 @@ memory_postcondition: Vec::new(),
         assert!(
             report.detail.contains("measure"),
             "the failure must name the measure: {}",
+            report.detail
+        );
+    }
+
+    #[test]
+    fn pipeline_rejects_non_natural_measure() {
+        // The review reproduction: measure = 0 - i with a certificate-
+        // chosen lower bound of 0 <= 0 — both "true" yet unrelated, and
+        // the measure is negative for any positive iteration count.  The
+        // checker now generates the non-negativity obligation itself:
+        // 0 <= 0 - i is unprovable, so the evidence must fail regardless
+        // of what the vestigial measure_lower field claims.
+        let (mut evidence, bindings, regions, postcondition, dst) = byte_sum_evidence();
+        evidence.measure = Term::NatSub(
+            Box::new(Term::NatLit(0)),
+            Box::new(Term::var("i", Sort::Nat)),
+        );
+        evidence.measure_lower = NatCmp::Le(Term::NatLit(0), Term::NatLit(0));
+        let report = audit(&EntryAudit {
+            bytes: byte_sum_fragment(),
+            evidence,
+            bindings,
+            regions,
+            postcondition: Some(postcondition),
+            output_base: dst,
+            text: None,
+            entry_span: None,
+            callee_spans: Vec::new(),
+            callee_effects: Vec::new(),
+            memory_postcondition: Vec::new(),
+        });
+        assert!(
+            !matches!(report.verdict, Verdict::Verified),
+            "a negative measure must not verify whatever lower bound the certificate claims, got {:?}: {}",
+            report.verdict,
             report.detail
         );
     }
