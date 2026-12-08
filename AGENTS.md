@@ -57,6 +57,14 @@ Stage-3 composition gates (call composition, memory chaining, loop-carried calls
 "$PY" tests/sum32_bounded.py --tool target/release/amber-machine.exe --prover target/release/amber-prover.exe --node "$NODE" --out target/s32b-check
 ```
 
+Stage-4/5/6 workspace gate (custom entries composed across modules, common-CLI
+tests, verified C component libraries with header generation; slow - several
+bounded verifications):
+
+```sh
+"$PY" tests/workspace_custom.py --tool target/release/amber-machine.exe --prover target/release/amber-prover.exe --node "$NODE" --out target/ws-check
+```
+
 On this Windows host, Linux execution is expected to be reported as `not_run`. Do not treat that as a test failure; full Linux execution requires CI or a Linux x86-64 host.
 
 ## Evidence discipline
