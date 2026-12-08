@@ -12,7 +12,7 @@
   },
   "representation": null,
   "sources": {
-    "consumer.amber": "b701b84ae478325a7c7b5685806367aee50f92b9e967bf51e44fbaec81ffb846",
+    "consumer.amber": "2e7a4650ddcca5d98909211e32659c6dd1b72c911e1d99b9958a32754b409770",
     "core.amber": "c76b469cdc5ca6050ad14364e1bee81b8b17262dcf6fc538ff6f54a2f06b45c8",
     "words.amber": "3b205ebf512bf6d111fee8361d1c278f4a0bad4afdb06d726a464a0a25b25711"
   },
@@ -35,7 +35,11 @@
       }
     }
   },
-  "exports": {},
+  "exports": {
+    "sum32": "amber_sum32",
+    "sumxor": "amber_sumxor",
+    "xor32": "amber_xor32"
+  },
   "tests": [
     {
       "name": "app::consumer::sumxor_cases",

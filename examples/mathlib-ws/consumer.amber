@@ -21,3 +21,7 @@ pub implementation x86-64-linux x86_sumxor implements consumer::sumxor {
 }
 
 test sumxor_cases contract sumxor corpus sumxor-corpus.json
+
+export sumxor as amber_sumxor
+export sum32 as amber_sum32
+export xor32 as amber_xor32

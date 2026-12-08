@@ -240,6 +240,18 @@ pub struct Loaded {
 
 impl Loaded {
     pub fn require_c_exports(&self) -> Answer<()> {
+        if matches!(self.package.stage, Stage::Custom(_)) {
+            // Custom workspaces export exactly the entries their modules
+            // declare: at least one, and every one a selected entry - the
+            // resolution already validated native providers for each.
+            require(
+                self.exports
+                    .as_ref()
+                    .is_some_and(|exports| !exports.is_empty()),
+                "custom component build requires at least one export declaration",
+            )?;
+            return Ok(());
+        }
         if let Some(exports) = &self.exports {
             require(
                 exports.len() == EXPORTS.len()
@@ -472,10 +484,42 @@ impl Definitions {
                             matches!(visibility, Visibility::Module),
                             "export is independent of visibility",
                         )?;
-                        let role = Role::parse(role)?;
+                        // Built-in profiles export exactly their hardcoded
+                        // ABI entries; custom workspaces export whichever
+                        // registered entries they choose.  The symbol must
+                        // be a valid C identifier either way: it becomes
+                        // the linkable name a C client declares.
+                        let role = match Role::parse(role) {
+                            Ok(role) => {
+                                require(
+                                    EXPORTS.iter().any(|(r, name)| *r == role && name == symbol),
+                                    "unsupported C ABI export",
+                                )?;
+                                role
+                            }
+                            Err(error) => {
+                                // Unregistered names cannot validate here:
+                                // parsing runs before registration.  Any
+                                // valid identifier shape becomes a custom
+                                // candidate; resolution rejects it unless a
+                                // selected entry with that exact name
+                                // exists, so a misspelled export still
+                                // fails - one stage later, with the same
+                                // certainty.
+                                if custom_identifier(role).is_ok() {
+                                    Role::Custom(intern(role))
+                                } else {
+                                    return Err(error);
+                                }
+                            }
+                        };
                         require(
-                            EXPORTS.iter().any(|(r, name)| *r == role && name == symbol),
-                            "unsupported C ABI export",
+                            !symbol.is_empty()
+                                && symbol
+                                    .bytes()
+                                    .all(|b| b.is_ascii_alphanumeric() || b == b'_')
+                                && !symbol.bytes().next().unwrap().is_ascii_digit(),
+                            "C export symbol is not a valid C identifier",
                         )?;
                         require(
                             self.exports
@@ -994,6 +1038,10 @@ fn resolve(path: &Path, contents: &[u8]) -> Answer<(Loaded, Vec<u8>)> {
                     .get(&Target::Native)
                     .is_some_and(|entries| entries.contains_key(role)),
                 "C export has no native provider",
+            )?;
+            require(
+                !exports.values().any(|existing| existing == name),
+                format!("duplicate C export symbol {name}"),
             )?;
             exports.insert(*role, name.clone());
         }

@@ -1069,6 +1069,7 @@ pub fn compose(plan_path: &Path) -> Answer<Composition> {
                 &spans,
                 Stage::P2Stream,
                 elf_component::Format::Static,
+                &elf_component::EXPORTS,
             )?;
             bytes
         }
@@ -1528,7 +1529,8 @@ mod tests {
         let directory = test_dir(name);
         let package = package();
         let entries = fragment_entries(&directory, &package);
-        let (monolithic, spans, _) = elf_component::link(&package, Format::Static).unwrap();
+        let (monolithic, spans, _) =
+            elf_component::link(&package, Format::Static, &elf_component::EXPORTS).unwrap();
         (directory, entries, monolithic, spans)
     }
 

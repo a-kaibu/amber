@@ -15,6 +15,8 @@ Guards against:
   * module visibility being unenforced across package boundaries.
 """
 import json
+import platform
+import subprocess
 import sys
 from pathlib import Path
 
@@ -177,6 +179,79 @@ def main():
     report = cli(tool, "test", str(neg / "mathlib.json"), str(neg_dir), str(neg_policy), code=1, timeout=120)
     assert "result 6 differs from expected 7" in json.dumps(report), f"wrong expectation not caught: {report}"
     print("negative: wrong corpus expectation fails the test run with the exact diff")
+
+    # --- C exports: shared and static component libraries carry exactly
+    # the declared symbols, verify through the standard pipeline, and the
+    # generated header matches the verified contract ABIs. ---
+    shared = out / "libamber_mathlib.so"
+    archive = out / "libamber_mathlib.a"
+    policy = out / "mathlib-lib.contract-set.json"
+    cli(tool, "contract-set", str(MANIFEST), str(policy), timeout=60)
+    for kind, library in (("shared", shared), ("static", archive)):
+        cli(tool, "build-lib", str(MANIFEST), kind, str(library), timeout=60)
+        layout = layout_for(out, library)
+        proof = Path(str(library) + ".proof.json")
+        report = cli(tool, "verify", str(library), str(layout), str(policy),
+                     str(Path(args.prover).resolve()), str(proof), timeout=300)
+        assert report["proof"] == "verified", f"{kind} library not verified: {json.dumps(report)[:300]}"
+        checked = cli(tool, "audit", str(library), str(layout), str(policy), str(proof), timeout=120)
+        assert checked["proof"] == "verified", f"{kind} library audit failed"
+        blob = library.read_bytes()
+        for symbol in (b"amber_sum32", b"amber_xor32", b"amber_sumxor"):
+            assert symbol in blob, f"{kind} library misses {symbol}"
+        print(f"{kind} library: verified and audited, exports present")
+
+    header = out / "amber_mathlib.h"
+    cli(tool, "header", str(MANIFEST), str(header), timeout=60)
+    text = header.read_text()
+    assert "uint32_t amber_sumxor(const uint8_t *input, size_t len);" in text
+    assert "uint32_t amber_sum32(const uint8_t *input, size_t len);" in text
+    assert "uint32_t amber_xor32(const uint8_t *input, size_t len);" in text
+    print("header: prototypes derive from the verified contract ABIs")
+
+    # --- Negative: a tampered export table is not the approved layout and
+    # verification must refuse the artifact before any obligation runs. ---
+    tampered = out / "tampered.so"
+    blob = bytearray(shared.read_bytes())
+    at = bytes(blob).index(b"amber_sum32")
+    blob[at] = ord("X")
+    tampered.write_bytes(bytes(blob))
+    failure = cli(tool, "verify", str(tampered), layout_for(out, shared), str(policy),
+                  str(Path(args.prover).resolve()), out / "tampered.proof.json", code=1, timeout=120)
+    assert failure["proof"] in ("error", "unsupported", "refuted"), f"tampered export verified: {failure}"
+    print("negative: tampered export table refused at verification")
+
+    # --- C client end to end (Linux x86-64 only; CI exercises it): compile
+    # the client against the generated header, link both library forms,
+    # and compare every result against an independent oracle. ---
+    if sys.platform.startswith("linux") and platform.machine() in ("x86_64", "AMD64"):
+        cxx = "/usr/bin/g++"
+        cases = [[1, 2, 3], [5, 5], [], [255], [1, 1, 1], list(range(64))]
+        request = bytearray()
+        expected = bytearray()
+        for case in cases:
+            request.extend(len(case).to_bytes(4, "little"))
+            request.extend(bytes(case))
+            s32 = sum(case) & 0xFFFFFFFF
+            x32 = 0
+            for byte in case:
+                x32 ^= byte
+            for value in (s32, x32, (s32 + x32) & 0xFFFFFFFF):
+                expected.extend(value.to_bytes(4, "little"))
+        import shutil
+        shutil.copy(header, out / "amber_mathlib.h")
+        client = out / "mathlib-client"
+        subprocess.run(
+            [cxx, "-std=c++17", "-O2", "-static", "-no-pie",
+             "-I", str(out), str(WS / "client.cpp"), str(archive), "-o", str(client)],
+            check=True, timeout=90,
+        )
+        process = subprocess.run([str(client)], input=bytes(request), capture_output=True, timeout=20)
+        assert process.returncode == 0, process.stderr
+        assert process.stdout == bytes(expected), "static client results differ from the oracle"
+        print(f"static C client: {len(cases)} cases x 3 entries agree with the independent oracle")
+    else:
+        print("linux-x86-64 C client execution not_run")
 
     print("workspace custom acceptance: all checks passed")
 

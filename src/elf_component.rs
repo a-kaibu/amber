@@ -49,10 +49,10 @@ impl Format {
         }
     }
 
-    fn origin(self) -> usize {
+    fn origin(self, exports: &[(Role, &str)]) -> usize {
         match self {
             Self::Shared => SHARED_ORIGIN,
-            Self::Static => archive_object_start() + ELF_HEADER,
+            Self::Static => archive_object_start(exports) + ELF_HEADER,
             Self::LinkedStatic => unreachable!("linked executable defines its own text range"),
         }
     }
@@ -180,10 +180,10 @@ fn sections(bytes: &mut Vec<u8>, sections: &[Section]) -> usize {
     shoff
 }
 
-fn symbols(spans: &Spans, shift: usize) -> (Vec<u8>, Vec<u8>) {
+fn symbols(spans: &Spans, shift: usize, exports: &[(Role, &str)]) -> (Vec<u8>, Vec<u8>) {
     let mut names = vec![0];
     let mut symbols = vec![0; SYMBOL_SIZE];
-    for (role, name) in EXPORTS {
+    for (role, name) in exports {
         let (start, end) = spans[&role];
         u32out(&mut symbols, string(&mut names, name) as u32);
         symbols.extend([0x12, 0]); // STB_GLOBAL | STT_FUNC, STV_DEFAULT.
@@ -194,10 +194,10 @@ fn symbols(spans: &Spans, shift: usize) -> (Vec<u8>, Vec<u8>) {
     (symbols, names)
 }
 
-fn shared(text: &[u8], spans: &Spans) -> Vec<u8> {
+fn shared(text: &[u8], spans: &Spans, exports: &[(Role, &str)]) -> Vec<u8> {
     let mut bytes = vec![0; SHARED_ORIGIN];
     bytes.extend(text);
-    let (symbols, mut names) = symbols(spans, 0);
+    let (symbols, mut names) = symbols(spans, 0, exports);
     let soname = string(&mut names, "libamber_up.so");
     let strtab = bytes.len();
     bytes.extend(&names);
@@ -273,20 +273,20 @@ fn shared(text: &[u8], spans: &Spans) -> Vec<u8> {
     bytes
 }
 
-fn archive_symbol_size() -> usize {
-    4 + 4 * EXPORTS.len()
-        + EXPORTS
+fn archive_symbol_size(exports: &[(Role, &str)]) -> usize {
+    4 + 4 * exports.len()
+        + exports
             .iter()
             .map(|(_, name)| name.len() + 1)
             .sum::<usize>()
 }
 
-fn archive_member_start() -> usize {
-    8 + AR_HEADER + archive_symbol_size().next_multiple_of(2)
+fn archive_member_start(exports: &[(Role, &str)]) -> usize {
+    8 + AR_HEADER + archive_symbol_size(exports).next_multiple_of(2)
 }
 
-fn archive_object_start() -> usize {
-    archive_member_start() + AR_HEADER
+fn archive_object_start(exports: &[(Role, &str)]) -> usize {
+    archive_member_start(exports) + AR_HEADER
 }
 
 fn ar_member(bytes: &mut Vec<u8>, name: &str, body: &[u8]) {
@@ -306,13 +306,13 @@ fn ar_member(bytes: &mut Vec<u8>, name: &str, body: &[u8]) {
 }
 
 pub(crate) fn static_text_origin() -> usize {
-    Format::Static.origin()
+    Format::Static.origin(&EXPORTS)
 }
 
-fn archive(text: &[u8], spans: &Spans) -> Vec<u8> {
+fn archive(text: &[u8], spans: &Spans, exports: &[(Role, &str)]) -> Vec<u8> {
     let mut object = vec![0; ELF_HEADER];
     object.extend(text);
-    let (symbols, strings) = symbols(spans, Format::Static.origin());
+    let (symbols, strings) = symbols(spans, Format::Static.origin(exports), exports);
     align(&mut object, 8);
     let symtab = object.len();
     object.extend(&symbols);
@@ -338,11 +338,11 @@ fn archive(text: &[u8], spans: &Spans) -> Vec<u8> {
     object[..ELF_HEADER].copy_from_slice(&elf_header(1, 0, shoff, 6, 5));
 
     let mut ar = b"!<arch>\n".to_vec();
-    let mut index = (EXPORTS.len() as u32).to_be_bytes().to_vec();
-    for _ in EXPORTS {
-        index.extend((archive_member_start() as u32).to_be_bytes());
+    let mut index = (exports.len() as u32).to_be_bytes().to_vec();
+    for _ in exports {
+        index.extend((archive_member_start(exports) as u32).to_be_bytes());
     }
-    for (_, name) in EXPORTS {
+    for (_, name) in exports {
         string(&mut index, name);
     }
     ar_member(&mut ar, "/", &index);
@@ -351,25 +351,45 @@ fn archive(text: &[u8], spans: &Spans) -> Vec<u8> {
 }
 
 pub(crate) fn static_archive(text: &[u8], spans: &Spans) -> Vec<u8> {
-    archive(text, spans)
+    archive(text, spans, &EXPORTS)
 }
 
-fn wrap(format: Format, text: &[u8], spans: &Spans) -> Vec<u8> {
+fn wrap(format: Format, text: &[u8], spans: &Spans, exports: &[(Role, &str)]) -> Vec<u8> {
     match format {
-        Format::Shared => shared(text, spans),
-        Format::Static => archive(text, spans),
+        Format::Shared => shared(text, spans, exports),
+        Format::Static => archive(text, spans, exports),
         Format::LinkedStatic => unreachable!("linked executable is emitted by the host linker"),
     }
 }
 
-pub fn link(package: &source::Package, format: Format) -> Answer<(Vec<u8>, Spans, BuildTiming)> {
+/// Link a component library exporting exactly the given role/symbol pairs.
+/// The P2 stream profile keeps its four hardcoded ABI exports; custom
+/// workspaces export whichever registered entries their modules declare,
+/// with the same deterministic layout discipline - exports are sorted by
+/// role so one workspace always produces byte-identical artifacts.
+pub fn link(
+    package: &source::Package,
+    format: Format,
+    exports: &[(Role, &str)],
+) -> Answer<(Vec<u8>, Spans, BuildTiming)> {
     require(
-        package.stage == Stage::P2Stream && format != Format::LinkedStatic,
-        "component output requires the P2 stream profile",
+        format != Format::LinkedStatic,
+        "linked executables are emitted by the host linker",
     )?;
-    let (text, spans, mut timing) = native::link_text(package, format.origin(), false)?;
+    if package.stage == Stage::P2Stream {
+        require(
+            exports == EXPORTS,
+            "the P2 stream profile exports exactly its four C ABI entries",
+        )?;
+    } else {
+        require(
+            matches!(package.stage, Stage::Custom(_)) && !exports.is_empty(),
+            "component output requires the P2 stream profile or a custom workspace with exports",
+        )?;
+    }
+    let (text, spans, mut timing) = native::link_text(package, format.origin(exports), false)?;
     let measuring = Span::start();
-    let bytes = wrap(format, &text, &spans);
+    let bytes = wrap(format, &text, &spans, exports);
     timing.link = timing.link.then(measuring.finish());
     Ok((bytes, spans, timing))
 }
@@ -379,25 +399,27 @@ pub fn inspect(
     spans: &Spans,
     stage: Stage,
     format: Format,
+    exports: &[(Role, &str)],
 ) -> Answer<BTreeMap<Role, native::Code>> {
     require(
-        stage == Stage::P2Stream,
-        "component layout requires the P2 stream profile",
+        stage == Stage::P2Stream || matches!(stage, Stage::Custom(_)),
+        "component layout requires the P2 stream profile or a custom stage",
     )?;
     if format == Format::LinkedStatic {
         return inspect_linked(bytes, spans, stage);
     }
     let end = spans
-        .get(&Role::UpReset)
-        .ok_or("missing final component entry")?
-        .1;
-    let region = format.origin()..end;
+        .values()
+        .map(|(_, end)| *end)
+        .max()
+        .ok_or("missing final component entry")?;
+    let region = format.origin(exports)..end;
     let text = bytes
         .get(region.clone())
         .ok_or("component text outside the file")?;
     let code = native::inspect_text(bytes, spans, stage, region, false)?;
     require(
-        bytes == wrap(format, text, spans),
+        bytes == wrap(format, text, spans, exports),
         "component ELF mappings, tables, exports or archive index are outside the expected profile",
     )?;
     Ok(code)
@@ -675,7 +697,7 @@ impl<'a> Linked<'a> {
 pub fn attach_static(host: &[u8], archive_spans: &Spans, stage: Stage) -> Answer<Spans> {
     let linked = Linked::read(host)?;
     let area = linked.locate()?;
-    let origin = Format::Static.origin();
+    let origin = Format::Static.origin(&EXPORTS);
     let mut spans = Spans::new();
     for (&role, &(lo, hi)) in archive_spans {
         let relocate = |pos: usize| {

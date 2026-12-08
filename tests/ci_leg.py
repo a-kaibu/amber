@@ -70,6 +70,7 @@ LEGS = {
         harness("copy2-acceptance-linux", "copy2_acceptance.py"),
         harness("certgen-custom-linux", "certgen_custom.py"),
         harness("sum32-bounded-linux", "sum32_bounded.py"),
+        harness("workspace-custom-linux", "workspace_custom.py"),
     ],
     "rows2-a": [rows2(n) for n in
                 ("paeth-avg", "paeth-paeth", "paeth-up", "paeth-sub")],
