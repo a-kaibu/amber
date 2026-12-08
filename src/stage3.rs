@@ -289,8 +289,17 @@ pub fn audit(entry: &EntryAudit) -> AuditReport {
     let mut all_accesses = Vec::new();
     let mut all_arith = Vec::new();
 
+    // Calls inside loop bodies compose exactly as in straight-line code:
+    // the same contract table, the same strict provenance discipline.
+    let loop_contracts = match install_contracts(entry, &decoded) {
+        Ok(contracts) => contracts,
+        Err(reason) => return fail(Verdict::InvalidEvidence, reason),
+    };
+    let loop_strict = strict_provenance(entry);
     let fresh_entry_state = |entry: &EntryAudit| {
         let mut state = State::entry("mem0");
+        state.calls = loop_contracts.clone();
+        state.strict_provenance = loop_strict;
         for (reg, value) in &entry.bindings {
             state.nats[*reg as usize] = Some(value.clone());
         }
@@ -331,6 +340,8 @@ pub fn audit(entry: &EntryAudit) -> AuditReport {
     // invariant at i+1, with the back-edge arrival hypotheses in scope.
     for (_, preservation) in &preservation_paths {
         let mut body = assume_invariant("mem0", &evidence, &iter);
+        body.calls = loop_contracts.clone();
+        body.strict_provenance = loop_strict;
         let arrival = match execute_path(&cfg, preservation, &mut body, &hypotheses) {
             Ok(h) => h,
             Err(reason) => {
@@ -375,6 +386,8 @@ pub fn audit(entry: &EntryAudit) -> AuditReport {
     let mut exit_states = Vec::new();
     for (_, exit_path) in &exit_paths {
         let mut tail = assume_invariant("mem0", &evidence, &iter);
+        tail.calls = loop_contracts.clone();
+        tail.strict_provenance = loop_strict;
         let arrival = match execute_path(&cfg, exit_path, &mut tail, &hypotheses) {
             Ok(h) => h,
             Err(reason) => {
@@ -741,6 +754,54 @@ pub fn copy_evidence() -> (LoopEvidence, Vec<(u8, Term)>, Vec<Region>) {
     (evidence, bindings, regions)
 }
 
+/// Build the call-contract table for an entry's callees: the same
+/// installation for the compositional and the inductive drivers, since a
+/// call inside a loop body is the same atomic abstraction as one in
+/// straight-line code.  Returns Err on span misalignment.
+fn install_contracts(
+    entry: &EntryAudit,
+    decoded: &[crate::x86::Placed],
+) -> Result<std::collections::BTreeMap<usize, crate::symexec::CallContract>, String> {
+    let mut contracts = std::collections::BTreeMap::new();
+    for ((start, end), effect) in entry.callee_spans.iter().zip(entry.callee_effects.iter()) {
+        let callee_slice: Vec<_> = decoded
+            .iter()
+            .filter(|p| p.offset >= *start && p.offset < *end)
+            .cloned()
+            .collect();
+        if callee_slice.is_empty()
+            || callee_slice[0].offset != *start
+            || callee_slice.last().expect("non-empty").offset + callee_slice.last().expect("non-empty").length != *end
+        {
+            return Err(format!(
+                "callee span {start:#x}..{end:#x} does not align with instructions"
+            ));
+        }
+        contracts.insert(
+            *start,
+            crate::symexec::CallContract {
+                reads: effect.reads.clone(),
+                writes: effect.writes.clone(),
+                copy_effect: effect.copy_effect,
+                clobber: crate::symexec::clobber_of(&callee_slice),
+                result: effect.result.clone(),
+                param_vars: effect.param_vars.clone(),
+            },
+        );
+    }
+    Ok(contracts)
+}
+
+/// Whether the entry composes over read-write regions: strict provenance
+/// then applies in both drivers.
+fn strict_provenance(entry: &EntryAudit) -> bool {
+    !entry.callee_spans.is_empty()
+        && entry
+            .regions
+            .iter()
+            .any(|region| region.permissions.readable && region.permissions.writable)
+}
+
 /// Loop-free compositional audit: straight-line entries that compose
 /// verified callees through direct calls.  No induction is needed — the
 /// paths are finite — but every obligation class still applies: memory
@@ -778,42 +839,14 @@ fn audit_compositional(
     // linear-decidable; shapes that cannot prove them are unsupported
     // rather than verified.  Single-permission contracts keep the ambient
     // allocation-separation argument and need no value-level proofs.
-    let strict_provenance = !entry.callee_spans.is_empty()
-        && entry
-            .regions
-            .iter()
-            .any(|region| region.permissions.readable && region.permissions.writable);
+    let strict = strict_provenance(entry);
     // Install contracts: clobber computed from the callee's own decoded
     // bytes — precise by construction, since the byte-exact audit of the
     // callee establishes nothing else is written.
-    let mut contracts = std::collections::BTreeMap::new();
-    for ((start, end), effect) in entry.callee_spans.iter().zip(entry.callee_effects.iter()) {
-        let callee_slice: Vec<_> = decoded
-            .iter()
-            .filter(|p| p.offset >= *start && p.offset < *end)
-            .cloned()
-            .collect();
-        if callee_slice.is_empty()
-            || callee_slice[0].offset != *start
-            || callee_slice.last().expect("non-empty").offset + callee_slice.last().expect("non-empty").length != *end
-        {
-            return fail(
-                Verdict::InvalidEvidence,
-                format!("callee span {start:#x}..{end:#x} does not align with instructions"),
-            );
-        }
-        contracts.insert(
-            *start,
-            crate::symexec::CallContract {
-                reads: effect.reads.clone(),
-                writes: effect.writes.clone(),
-                copy_effect: effect.copy_effect,
-                clobber: crate::symexec::clobber_of(&callee_slice),
-                result: effect.result.clone(),
-                param_vars: effect.param_vars.clone(),
-            },
-        );
-    }
+    let contracts = match install_contracts(entry, decoded) {
+        Ok(contracts) => contracts,
+        Err(reason) => return fail(Verdict::InvalidEvidence, reason),
+    };
     let footprint = RegionSet {
         regions: entry.regions.clone(),
     };
@@ -824,7 +857,7 @@ fn audit_compositional(
     let mut postcondition_checked = false;
     for (kind, path) in &paths {
         let mut state = State::entry("mem0");
-        state.strict_provenance = strict_provenance;
+        state.strict_provenance = strict;
         state.calls = contracts.clone();
         for (reg, value) in &entry.bindings {
             state.nats[*reg as usize] = Some(value.clone());
@@ -2133,6 +2166,222 @@ register_postcondition: Vec::new(),
         assert!(
             !matches!(report.verdict, Verdict::Verified),
             "a wrong provenance must not verify, got {:?}: {}",
+            report.verdict,
+            report.detail
+        );
+    }
+
+    /// Loop-with-call layout: rowsum sums n rows of 4 bytes, calling the
+    /// sum32 callee once per row.  The row width 4 rides in rcx across
+    /// the call - the callee never writes rcx, so exact preservation keeps
+    /// it.  r9 cursor, r10 countdown, r11d accumulator.
+    fn rowsum_text() -> (Vec<u8>, (usize, usize), (usize, usize)) {
+        let mut caller: Vec<u8> = vec![
+            0x49, 0x89, 0xf9, // mov r9, rdi      cursor = input
+            0x49, 0x89, 0xf2, // mov r10, rsi     countdown = n
+            0x45, 0x31, 0xdb, // xor r11d, r11d   acc = 0
+            0x48, 0xc7, 0xc1, 0x04, 0x00, 0x00, 0x00, // mov rcx, 4   row width
+            0x4d, 0x85, 0xd2, // test r10, r10
+            0x74, 0x00, // jz done - patched below
+        ];
+        let head_at = caller.len();
+        caller.extend([
+            0x4c, 0x89, 0xcf, // mov rdi, r9
+            0x48, 0x89, 0xce, // mov rsi, rcx
+        ]);
+        let call_at = caller.len();
+        caller.extend([0xe8, 0, 0, 0, 0]);
+        caller.extend([
+            0x41, 0x01, 0xc3, // add r11d, eax
+            0x49, 0x01, 0xc9, // add r9, rcx
+            0x49, 0xff, 0xca, // dec r10
+            0x75, 0x00, // jnz again - patched below
+        ]);
+        let done_at = caller.len();
+        caller.extend([0x4c, 0x89, 0xd8]); // mov rax, r11   result = accumulator
+        caller.push(0xc3);
+        let callee_at = caller.len();
+        // patch jz (at head_at-2) to done, jnz back to head
+        let jz_at = head_at - 2;
+        let jz_disp = (done_at as i64 - (jz_at + 2) as i64) as i8 as u8;
+        caller[jz_at + 1] = jz_disp;
+        let jnz_at = done_at - 2;
+        let jnz_disp = (head_at as i64 - (jnz_at + 2) as i64) as i8 as u8;
+        caller[done_at - 1] = jnz_disp;
+        let mut text = caller.clone();
+        let disp = (callee_at as i64 - (call_at + 5) as i64) as i32;
+        text[call_at + 1..call_at + 5].copy_from_slice(&disp.to_le_bytes());
+        text.extend_from_slice(sum32_callee());
+        (text.clone(), (0, callee_at), (callee_at, text.len()))
+    }
+
+    /// The fold of row sums over rows [0, k): step reads row j as the
+    /// sum32 fold over its four bytes.  Structural congruence does the
+    /// composition - no fold algebra, because the invariant's recurrence
+    /// matches the implementation structure exactly.
+    fn rowsum_fold(high: Term) -> Term {
+        let src = Term::var("src", Sort::Nat);
+        let row = |k: Term| -> Term {
+            let base = Term::NatAdd(
+                Box::new(src.clone()),
+                Box::new(Term::NatScale(4, Box::new(k))),
+            );
+            Term::Fold {
+                recurrence: "sum32",
+                memory: "mem0",
+                low: Box::new(base.clone()),
+                high: Box::new(Term::NatAdd(
+                    Box::new(base),
+                    Box::new(Term::NatLit(4)),
+                )),
+                init: Box::new(Term::BvLit(Sort::Bv32, 0)),
+                step_var: "j",
+                acc_var: "acc",
+                step: Box::new(Term::BvAdd(
+                    Box::new(Term::var("acc", Sort::Bv32)),
+                    Box::new(Term::Zext(
+                        Sort::Bv32,
+                        Box::new(Term::Load8("mem0", Box::new(Term::var("j", Sort::Nat)))),
+                    )),
+                )),
+            }
+        };
+        Term::Fold {
+            recurrence: "rowsum32",
+            memory: "mem0",
+            low: Box::new(Term::NatLit(0)),
+            high: Box::new(high),
+            init: Box::new(Term::BvLit(Sort::Bv32, 0)),
+            step_var: "k",
+            acc_var: "acc",
+            step: Box::new(Term::BvAdd(
+                Box::new(Term::var("acc", Sort::Bv32)),
+                Box::new(row(Term::var("k", Sort::Nat))),
+            )),
+        }
+    }
+
+    fn rowsum_audit() -> EntryAudit {
+        let (text, caller_span, callee_span) = rowsum_text();
+        let i = Term::var("i", Sort::Nat);
+        let n = Term::var("n", Sort::Nat);
+        let src = Term::var("src", Sort::Nat);
+        let evidence = LoopEvidence {
+            head: usize::MAX,
+            iter: "i",
+            bounds: vec![
+                crate::logic::NatCmp::Le(Term::NatLit(0), i.clone()),
+                crate::logic::NatCmp::Lt(i.clone(), n.clone()),
+            ],
+            nats: vec![
+                crate::proof::NatFact {
+                    reg: 10,
+                    value: Term::NatSub(Box::new(n.clone()), Box::new(i.clone())),
+                },
+                crate::proof::NatFact {
+                    reg: 9,
+                    value: Term::NatAdd(
+                        Box::new(src.clone()),
+                        Box::new(Term::NatScale(4, Box::new(i.clone()))),
+                    ),
+                },
+                crate::proof::NatFact {
+                    reg: 1,
+                    value: Term::NatLit(4),
+                },
+            ],
+            bvs: vec![crate::proof::BvFact {
+                reg: 11,
+                value: rowsum_fold(i.clone()),
+            }],
+            memory: Vec::new(),
+            measure: Term::NatSub(Box::new(n.clone()), Box::new(i.clone())),
+            measure_lower: crate::logic::NatCmp::Le(
+                Term::NatLit(0),
+                Term::NatSub(Box::new(n.clone()), Box::new(i.clone())),
+            ),
+        };
+        EntryAudit {
+            bytes: text[caller_span.0..caller_span.1].to_vec(),
+            evidence,
+            bindings: vec![(7, src.clone()), (6, n.clone())],
+            regions: vec![
+                Region::new(
+                    "mem0",
+                    src.clone(),
+                    Term::NatScale(4, Box::new(n.clone())),
+                    Permissions::READ,
+                    true,
+                )
+                .expect("input region"),
+            ],
+            postcondition: None,
+            output_base: Term::NatLit(0),
+            text: Some(text.clone()),
+            entry_span: Some(caller_span),
+            callee_spans: vec![callee_span],
+            callee_effects: vec![CalleeEffect {
+                reads: vec![(7, 6)],
+                writes: Vec::new(),
+                copy_effect: None,
+                result: Some((0, {
+                    let whole = Term::NatAdd(
+                        Box::new(src.clone()),
+                        Box::new(n.clone()),
+                    );
+                    sum32_fold(whole)
+                })),
+                param_vars: vec![(6, "n"), (7, "src")],
+            }],
+            memory_postcondition: Vec::new(),
+            register_postcondition: vec![(0, rowsum_fold(n.clone()))],
+        }
+    }
+
+    #[test]
+    fn loop_with_call_verifies_row_accumulation() {
+        let report = audit(&rowsum_audit());
+        assert_eq!(
+            report.verdict,
+            Verdict::Verified,
+            "the row-accumulation loop must verify with the per-row call: {}",
+            report.detail
+        );
+    }
+
+    #[test]
+    fn loop_with_call_rejects_an_off_by_one_invariant() {
+        // Claiming the accumulator already holds i+1 rows at the head is a
+        // lie: at the base iteration it claims one row summed when nothing
+        // has been.  The audit must not verify it.
+        let mut input = rowsum_audit();
+        let i = Term::var("i", Sort::Nat);
+        input.evidence.bvs = vec![crate::proof::BvFact {
+            reg: 11,
+            value: rowsum_fold(Term::NatAdd(
+                Box::new(i.clone()),
+                Box::new(Term::NatLit(1)),
+            )),
+        }];
+        let report = audit(&input);
+        assert!(
+            !matches!(report.verdict, Verdict::Verified),
+            "an off-by-one invariant must not verify, got {:?}: {}",
+            report.verdict,
+            report.detail
+        );
+    }
+
+    #[test]
+    fn loop_with_call_rejects_a_missing_cursor_fact() {
+        // Dropping the cursor correspondence leaves the call instantiation
+        // unmoored: the row being summed is no longer the invariant's row.
+        let mut input = rowsum_audit();
+        input.evidence.nats.retain(|fact| fact.reg != 9);
+        let report = audit(&input);
+        assert!(
+            !matches!(report.verdict, Verdict::Verified),
+            "a missing cursor fact must not verify, got {:?}: {}",
             report.verdict,
             report.detail
         );
