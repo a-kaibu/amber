@@ -97,6 +97,11 @@ pub struct CallContract {
     /// never annotated: the byte-exact audit makes this precise, and
     /// everything outside the set is preserved exactly.
     pub clobber: Vec<u8>,
+    /// Integer-result template `(register, term)` in the callee's contract
+    /// variables, instantiated with caller actuals at the call site.
+    pub result: Option<(u8, Term)>,
+    /// ABI parameter mapping `(register, variable name)` for instantiation.
+    pub param_vars: Vec<(u8, &'static str)>,
 }
 
 /// Compute the exact register-write set of a decoded instruction slice —
@@ -646,10 +651,85 @@ impl State {
                         len: nat_of(len_reg),
                     });
                 }
-                // 5. Havoc exactly the callee's clobber set — computed
+                // 5. Integer-result instantiation: the callee's verified
+                //    register postcondition, with contract variables replaced
+                //    by the caller's actuals.  The result reads memory as it
+                //    stood at the call instant - any caller write or copy
+                //    prefix possibly overlapping a callee read extent would
+                //    make the initial-memory template unsound, so that shape
+                //    is unsupported here rather than approximated.
+                let result_reg = if let Some((reg, template)) = &contract.result {
+                    for write in &self.writes {
+                        for (base_reg, len_reg) in &contract.reads {
+                            let base = nat_of(*base_reg);
+                            let end = Term::NatAdd(
+                                Box::new(base.clone()),
+                                Box::new(nat_of(*len_reg)),
+                            );
+                            let inside_low = NatCmp::Le(base, write.address.clone())
+                                .decide_under(hypotheses)?;
+                            let inside_high = NatCmp::Lt(write.address.clone(), end)
+                                .decide_under(hypotheses)?;
+                            if !matches!(
+                                (inside_low, inside_high),
+                                (Decision::False, _) | (_, Decision::False)
+                            ) {
+                                return Err(format!(
+                                    "caller write at {} may interfere with the callee's                                      result input extent - result instantiation over the                                      initial memory is unsound here",
+                                    write.address
+                                ));
+                            }
+                        }
+                    }
+                    for prefix in &self.prefixes {
+                        for (base_reg, len_reg) in &contract.reads {
+                            let base = nat_of(*base_reg);
+                            let read_end = Term::NatAdd(
+                                Box::new(base.clone()),
+                                Box::new(nat_of(*len_reg)),
+                            );
+                            let prefix_end = Term::NatAdd(
+                                Box::new(prefix.dst.clone()),
+                                Box::new(prefix.len.clone()),
+                            );
+                            // Ranges disjoint iff read_end <= prefix.dst or
+                            // prefix_end <= base; anything short of a proof
+                            // either way is interference risk.
+                            let before = NatCmp::Le(read_end, prefix.dst.clone())
+                                .decide_under(hypotheses)?;
+                            let after = NatCmp::Le(prefix_end, base)
+                                .decide_under(hypotheses)?;
+                            if before != Decision::True && after != Decision::True {
+                                return Err(
+                                    "copy-prefix output may overlap the callee's result                                      input extent - result instantiation over the initial                                      memory is unsound here"
+                                        .into(),
+                                );
+                            }
+                        }
+                    }
+                    let mut instantiated = template.clone();
+                    for (reg, name) in &contract.param_vars {
+                        instantiated =
+                            instantiated.substitute(name, Sort::Nat, &nat_of(*reg));
+                    }
+                    // A width-32 architectural register result zero-extends
+                    // into the 64-bit register file exactly like the hardware.
+                    self.regs[*reg as usize] =
+                        zext64_32(simplify(&instantiated));
+                    self.nats[*reg as usize] = None;
+                    Some(*reg)
+                } else {
+                    None
+                };
+                // 6. Havoc exactly the callee's clobber set — computed
                 //    from its decoded bytes — everything else is preserved
-                //    exactly.  Flags are always clobbered.
+                //    exactly.  The result register holds the instantiated
+                //    postcondition instead of a havoc.  Flags are always
+                //    clobbered.
                 for reg in &contract.clobber {
+                    if Some(*reg) == result_reg {
+                        continue;
+                    }
                     let name: &'static str =
                         Box::leak(format!("havoc_r{reg}_{at}").into_boxed_str());
                     self.regs[*reg as usize] = Term::var(name, Sort::Bv64);

@@ -2601,6 +2601,14 @@ pub(crate) fn inspect_text(
                         .into_iter()
                         .any(|callee| *to == spans[&callee].0),
                     Role::UpStep => *to == spans[&Role::UpCommit].0,
+                    // Custom entries compose within their own package: the
+                    // exact-target discipline is enforced by the
+                    // compositional audit (span starts only, effects
+                    // established by the callee's own certificate), so the
+                    // loader admits the shape rather than re-deciding it.
+                    Role::Custom(_) => spans
+                        .keys()
+                        .any(|target| matches!(target, Role::Custom(_)) && spans[target].0 == *to),
                     _ => false,
                 };
                 require(allowed, format!("unapproved call target at file byte {at}"))?;

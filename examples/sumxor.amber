@@ -1,0 +1,65 @@
+package amber-sumxor
+
+contract sum32.words.v1 = spec {
+  length 0..=64
+  abi input-len
+  def sum = fold(i, 0, len, const32(0), add32(acc, zext32(input(i))))
+  result u32 = sum
+}
+
+contract xor32.words.v1 = spec {
+  length 0..=64
+  abi input-len
+  def x = fold(i, 0, len, const32(0), xor32(acc, zext32(input(i))))
+  result u32 = x
+}
+
+contract sumxor.words.v1 = spec {
+  length 0..=64
+  abi input-len
+  def sum = fold(i, 0, len, const32(0), add32(acc, zext32(input(i))))
+  def x = fold(i, 0, len, const32(0), xor32(acc, zext32(input(i))))
+  result u32 = add32(sum, x)
+}
+
+require_target x86-64-linux
+
+implementation x86-64-linux sum32 implements sum32.words.v1 {
+  xor eax, eax @ 31c0
+  test rsi, rsi @ 4885f6
+  jz done
+again:
+  movzx r8d, byte [rdi] @ 440fb607
+  add eax, r8d @ 4401c0
+  inc rdi @ 48ffc7
+  dec rsi @ 48ffce
+  jnz again
+done:
+  ret @ c3
+}
+
+implementation x86-64-linux xor32 implements xor32.words.v1 {
+  xor eax, eax @ 31c0
+  test rsi, rsi @ 4885f6
+  jz done
+again:
+  movzx r8d, byte [rdi] @ 440fb607
+  xor eax, r8d @ 4431c0
+  inc rdi @ 48ffc7
+  dec rsi @ 48ffce
+  jnz again
+done:
+  ret @ c3
+}
+
+implementation x86-64-linux sumxor implements sumxor.words.v1 {
+  mov r9, rdi @ 4989f9
+  mov r10, rsi @ 4989f2
+  call xor32
+  mov rcx, rax @ 4889c1
+  mov rdi, r9 @ 4c89cf
+  mov rsi, r10 @ 4c89d6
+  call sum32
+  add eax, ecx @ 01c8
+  ret @ c3
+}

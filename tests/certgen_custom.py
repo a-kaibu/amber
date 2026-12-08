@@ -264,6 +264,55 @@ def main():
     assert result.returncode != 0, "evidence for the wrong result was certified"
     assert not wrong_cert.exists(), "certificate emitted for invalid result evidence"
 
+    # --- Compositional entries: two integer-returning callees composed in
+    # one caller.  The user supplies per-callee loop evidence plus the
+    # (unused but structurally required) caller evidence; certgen validates
+    # every callee recursively, derives the effects from the produced
+    # contracts, and emits the composition certificate.  The independent
+    # audit of the whole text must verify it. ---
+    comp_input = out / "sumxor-input.json"
+    comp_input.write_bytes((EXAMPLES / "sumxor-evidence.json").read_bytes())
+    comp_cert = out / "sumxor-certificate.json"
+    comp_contract = out / "sumxor-contract.json"
+    result = run_certgen(
+        gen, "custom", "sumxor", "examples/sumxor.amber",
+        str(comp_input), str(comp_cert), str(comp_contract),
+    )
+    assert result.returncode == 0, f"sumxor compositional certgen failed: {result.stderr.strip()}"
+    certificate = json.loads(comp_cert.read_bytes())
+    composition = certificate.get("composition")
+    assert composition is not None, "caller certificate must carry the composition bundle"
+    assert len(composition["callees"]) == 2, "both callees nested in the composition"
+    sum_elf = out / "sumxor.elf"
+    cli(tool, "build", str(EXAMPLES / "sumxor.amber"), "x86-64-linux", str(sum_elf), timeout=60)
+    sum_layout = json.loads(Path(layout_for(out, sum_elf)).read_bytes())
+    entries = sum_layout["entries"]
+    start = min(s for s, _ in entries.values())
+    end = max(e for _, e in entries.values())
+    text = out / "sumxor-text.bin"
+    text.write_bytes(sum_elf.read_bytes()[start:end])
+    audit = cli(tool, "audit-cert", text, comp_contract, comp_cert)
+    assert audit["proof"] == "verified", f"sumxor composition did not audit: {audit}"
+
+    # --- Negative: callee evidence that does not establish the callee's
+    # own contract must refuse the whole composition at generation time. ---
+    bad = json.loads(comp_input.read_bytes())
+    fold = bad["callees"]["xor32"]["evidence"]["bvs"][0]["value"]["Fold"]
+    fold["high"] = {"NatSub": [
+        {"NatAdd": [{"Var": ["src", "Nat"]}, {"Var": ["i", "Nat"]}]},
+        {"NatLit": 1},
+    ]}
+    bad_file = out / "sumxor-bad-input.json"
+    bad_file.write_text(json.dumps(bad))
+    bad_cert = out / "sumxor-bad-certificate.json"
+    result = run_certgen(
+        gen, "custom", "sumxor", "examples/sumxor.amber",
+        str(bad_file), str(bad_cert), out / "sumxor-bad-contract.json",
+    )
+    assert result.returncode != 0, "invalid callee evidence was certified"
+    assert "xor32" in result.stderr, f"refusal should name the failing callee: {result.stderr}"
+    assert not bad_cert.exists(), "certificate emitted for invalid compositional evidence"
+
     print("certgen custom acceptance: all checks passed")
 
 

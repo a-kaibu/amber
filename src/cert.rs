@@ -722,7 +722,7 @@ fn audit_certificate_at(
 /// parameter the ABI binds to a register: anything richer is outside
 /// what the compositional checker can instantiate, hence unsupported
 /// rather than approximated.
-fn derive_callee_effect(goal: &AuditContract) -> Result<crate::stage3::CalleeEffect, String> {
+pub fn derive_callee_effect(goal: &AuditContract) -> Result<crate::stage3::CalleeEffect, String> {
     let reg_of = |wire: &WireTerm| -> Result<u8, String> {
         let term = term_from_wire(wire)?;
         goal.abi
@@ -753,10 +753,40 @@ fn derive_callee_effect(goal: &AuditContract) -> Result<crate::stage3::CalleeEff
             )
         }
     };
+    // Integer-result template: the register postcondition travels in the
+    // callee's contract variables; the ABI bindings must be bare variables
+    // so the call site can substitute them with actuals.
+    let mut param_vars = Vec::new();
+    let result = match goal.register_results.as_slice() {
+        [] => None,
+        [(reg, wire)] => {
+            for (bind_reg, bound) in &goal.abi {
+                match term_from_wire(bound)? {
+                    crate::logic::Term::Var(name, crate::logic::Sort::Nat) => {
+                        param_vars.push((*bind_reg, name))
+                    }
+                    other => {
+                        return Err(format!(
+                            "ABI binding {other} is not a bare variable - result                              instantiation cannot map actuals"
+                        ))
+                    }
+                }
+            }
+            Some((*reg, term_from_wire(wire)?))
+        }
+        _ => {
+            return Err(
+                "multiple register results are outside the compositional effect language"
+                    .to_string(),
+            )
+        }
+    };
     Ok(crate::stage3::CalleeEffect {
         reads,
         writes,
         copy_effect,
+        result,
+        param_vars,
     })
 }
 

@@ -47,11 +47,23 @@ fn extract_at(path: &PathBuf, role: Role) -> Result<Vec<u8>, String> {
     Ok(bytes[start..end].to_vec())
 }
 
+/// Link the source at exactly the path given and return the whole text
+/// with every entry span - the compositional extraction shape.
+fn extract_linked_at(
+    path: &PathBuf,
+) -> Result<(Vec<u8>, Vec<(Role, (usize, usize))>), String> {
+    let source_text =
+        fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    let package = source::parse(&source_text)?;
+    let (bytes, spans, _) = native::link(&package)?;
+    Ok((bytes, spans.into_iter().collect()))
+}
+
 /// The user-supplied audit input for `custom` mode: the evidence a third
 /// party writes by hand (loop invariant, measure, correspondences) plus
 /// the goal shape (regions, bindings, postconditions) the contract is
 /// derived from.  Terms use the same wire vocabulary as certificates.
-#[derive(serde::Deserialize)]
+#[derive(serde::Deserialize, Clone)]
 struct CustomInput {
     evidence: cert::WireLoopEvidence,
     #[serde(default)]
@@ -64,15 +76,26 @@ struct CustomInput {
     output_base: Option<cert::WireTerm>,
     #[serde(default)]
     memory_postcondition: Option<Vec<cert::WireMemoryFact>>,
+    /// Compositional entries: callee entries of the same source with the
+    /// evidence establishing each one's own contract.  Presence switches
+    /// generation to the compositional path - the caller certificate then
+    /// binds the whole text and the nested callee certificates.
+    #[serde(default)]
+    callees: std::collections::BTreeMap<String, CustomCalleeInput>,
 }
 
-#[derive(serde::Deserialize)]
+#[derive(serde::Deserialize, Clone)]
+struct CustomCalleeInput {
+    evidence: cert::WireLoopEvidence,
+}
+
+#[derive(serde::Deserialize, Clone)]
 struct CustomBinding {
     reg: u8,
     term: cert::WireTerm,
 }
 
-#[derive(serde::Deserialize)]
+#[derive(serde::Deserialize, Clone)]
 struct CustomOutputByte {
     offset: u64,
     term: cert::WireTerm,
@@ -209,10 +232,139 @@ fn run() -> Result<(), String> {
         let input_file = args.next().ok_or("custom mode: input JSON missing")?;
         let output = args.next().ok_or("custom mode: certificate output missing")?;
         let contract_output = args.next().ok_or("custom mode: contract output missing")?;
-        let body = extract_at(&PathBuf::from(&source_file), Role::Custom(Box::leak(entry.clone().into_boxed_str())))?;
         let input_text = fs::read_to_string(&input_file).map_err(|e| e.to_string())?;
         let input: CustomInput = serde_json::from_str(&input_text)
             .map_err(|e| format!("input JSON does not parse: {e}"))?;
+        if !input.callees.is_empty() {
+            // Compositional generation: the caller certificate binds the
+            // whole linked text and the nested callee certificates.  Every
+            // callee is validated by the same audit the checker runs before
+            // anything is certified; the caller's effects are derived from
+            // the produced callee contracts - never annotated.
+            let (linked, spans) = extract_linked_at(&PathBuf::from(&source_file))?;
+            let span_of = |name: &str| -> Result<(usize, usize), String> {
+                spans
+                    .iter()
+                    .find_map(|(r, span)| {
+                        (*r == Role::Custom(Box::leak(name.to_string().into_boxed_str())))
+                            .then_some(*span)
+                    })
+                    .ok_or_else(|| format!("entry {name} span missing from the linked artifact"))
+            };
+            let raw_caller_span = span_of(&entry)?;
+            let mut raw_callee_spans = Vec::new();
+            for name in input.callees.keys() {
+                raw_callee_spans.push((name.clone(), span_of(name)?));
+            }
+            // Canonical order: span start in the linked text.
+            raw_callee_spans.sort_by_key(|(_, span)| span.0);
+            let mut text_start = raw_caller_span.0;
+            let mut text_end = raw_caller_span.1;
+            for (_, span) in &raw_callee_spans {
+                text_start = text_start.min(span.0);
+                text_end = text_end.max(span.1);
+            }
+            let shift = |span: (usize, usize)| (span.0 - text_start, span.1 - text_start);
+            let caller_span = shift(raw_caller_span);
+            let text = linked[text_start..text_end].to_vec();
+            // Validate and certify every callee first: effects derive from
+            // produced contracts, so callee order is generation order.
+            let mut wire_callees = Vec::new();
+            let mut callee_spans = Vec::new();
+            let mut callee_effects = Vec::new();
+            for (name, raw_span) in &raw_callee_spans {
+                let span = shift(*raw_span);
+                let body = text[span.0..span.1].to_vec();
+                let callee_input = input.callees.get(name).expect("keyed");
+                let leaf = CustomInput {
+                    evidence: callee_input.evidence.clone(),
+                    bindings: None,
+                    regions: None,
+                    postcondition: None,
+                    output_base: None,
+                    memory_postcondition: None,
+                    callees: Default::default(),
+                };
+                let callee_audit = custom_input_to_audit(body.clone(), &leaf, name)?;
+                let report = stage3::audit(&callee_audit);
+                if !matches!(report.verdict, amber_machine_poc::proof::Verdict::Verified) {
+                    return Err(format!(
+                        "callee {name} evidence does not verify - no certificate emitted: {:?}: {}",
+                        report.verdict, report.detail
+                    ));
+                }
+                let memory_prefixes = callee_audit.memory_postcondition.clone();
+                let contract = cert::produce_contract(name, &callee_audit, &memory_prefixes)?;
+                let contract_file = format!("{contract}
+");
+                let certificate = cert::produce_certificate(
+                    name,
+                    &body,
+                    contract_file.as_bytes(),
+                    &callee_audit,
+                )?;
+                // The caller instantiates what the callee's contract
+                // establishes - derived, never annotated.
+                let parsed: cert::AuditContract = serde_json::from_str(&contract)
+                    .map_err(|e| format!("produced callee contract does not parse: {e}"))?;
+                callee_effects.push(
+                    cert::derive_callee_effect(&parsed)
+                        .map_err(|e| format!("callee {name} effect: {e}"))?,
+                );
+                callee_spans.push(span);
+                wire_callees.push(cert::WireCallee {
+                    entry: name.clone(),
+                    span,
+                    certificate,
+                    contract: contract_file,
+                });
+            }
+            // The caller contract derives from its spec exactly like leaf
+            // entries; the compositional pieces come from the linked text.
+            let caller_body = text[caller_span.0..caller_span.1].to_vec();
+            let leaf = CustomInput {
+                evidence: input.evidence.clone(),
+                bindings: input.bindings.clone(),
+                regions: input.regions.clone(),
+                postcondition: input.postcondition.clone(),
+                output_base: input.output_base.clone(),
+                memory_postcondition: input.memory_postcondition.clone(),
+                callees: Default::default(),
+            };
+            let mut audit_input = custom_input_to_audit(caller_body, &leaf, &entry)?;
+            audit_input.text = Some(text.clone());
+            audit_input.entry_span = Some(caller_span);
+            audit_input.callee_spans = callee_spans;
+            audit_input.callee_effects = callee_effects;
+            let report = stage3::audit(&audit_input);
+            if !matches!(report.verdict, amber_machine_poc::proof::Verdict::Verified) {
+                return Err(format!(
+                    "caller evidence does not verify - no certificate emitted: {:?}: {}",
+                    report.verdict, report.detail
+                ));
+            }
+            let memory_prefixes = audit_input.memory_postcondition.clone();
+            let contract = cert::produce_contract(&entry, &audit_input, &memory_prefixes)?;
+            let contract_file = format!("{contract}
+");
+            let certificate = cert::produce_certificate_with_composition(
+                &entry,
+                &text,
+                contract_file.as_bytes(),
+                &audit_input,
+                Some(cert::WireComposition {
+                    entry_span: caller_span,
+                    callees: wire_callees,
+                }),
+            )?;
+            fs::write(&output, format!("{certificate}
+")).map_err(|e| e.to_string())?;
+            fs::write(&contract_output, format!("{contract}
+")).map_err(|e| e.to_string())?;
+            println!("wrote {output} and {contract_output} (compositional evidence validated by audit)");
+            return Ok(());
+        }
+        let body = extract_at(&PathBuf::from(&source_file), Role::Custom(Box::leak(entry.clone().into_boxed_str())))?;
         let audit_input = custom_input_to_audit(body.clone(), &input, &entry)?;
         // Validate before certifying: the same audit the independent
         // checker runs.  Generation must never emit a certificate for

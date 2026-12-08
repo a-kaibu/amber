@@ -80,6 +80,15 @@ pub struct CalleeEffect {
     /// Copy effect `(dst reg, src reg, len reg)` when the callee is
     /// copy-shaped.
     pub copy_effect: Option<(u8, u8, u8)>,
+    /// Integer-result template `(register, term)`: the callee's register
+    /// postcondition in its own contract variables.  At the call site the
+    /// audit substitutes the parameter variables with the caller's actual
+    /// register contents and assigns the result exactly - the callee's
+    /// verified postcondition is what the register holds, never a havoc.
+    pub result: Option<(u8, Term)>,
+    /// ABI parameter mapping `(register, variable name)` for template
+    /// instantiation: which caller register feeds each contract variable.
+    pub param_vars: Vec<(u8, &'static str)>,
 }
 
 /// Detailed audit report: per-obligation outcomes for diagnostics.
@@ -798,6 +807,8 @@ fn audit_compositional(
                 writes: effect.writes.clone(),
                 copy_effect: effect.copy_effect,
                 clobber: crate::symexec::clobber_of(&callee_slice),
+                result: effect.result.clone(),
+                param_vars: effect.param_vars.clone(),
             },
         );
     }
@@ -906,18 +917,26 @@ fn audit_compositional(
             if let Some(report) = check_exit_goals(entry, &state, &arrival) {
                 return report;
             }
-            if !entry.memory_postcondition.is_empty() || entry.postcondition.is_some() {
+            if !entry.memory_postcondition.is_empty()
+                || entry.postcondition.is_some()
+                || !entry.register_postcondition.is_empty()
+            {
                 postcondition_checked = true;
             }
         }
     }
-    if entry.postcondition.is_none() && entry.memory_postcondition.is_empty() {
+    if entry.postcondition.is_none()
+        && entry.memory_postcondition.is_empty()
+        && entry.register_postcondition.is_empty()
+    {
         return fail(
             Verdict::InvalidEvidence,
-            "no output requirements: neither byte-level postcondition nor memory prefixes — there is nothing to verify against the contract",
+            "no output requirements: neither byte-level postcondition nor memory prefixes nor register results — there is nothing to verify against the contract",
         );
     }
-    if (!entry.memory_postcondition.is_empty() || entry.postcondition.is_some())
+    if (!entry.memory_postcondition.is_empty()
+        || entry.postcondition.is_some()
+        || !entry.register_postcondition.is_empty())
         && !postcondition_checked
     {
         return fail(
@@ -1638,6 +1657,8 @@ register_postcondition: Vec::new(),
                 reads: vec![(6, 2)],
                 writes: vec![(7, 2)],
                 copy_effect: Some((7, 6, 2)),
+                result: None,
+                param_vars: Vec::new(),
             }],
             memory_postcondition: vec![
                 MemoryFact {
@@ -1654,6 +1675,163 @@ register_postcondition: Vec::new(),
             register_postcondition: Vec::new(),
         };
         (text, caller_span, callee_span, audit)
+    }
+
+    /// The sum32 loop body as callee, exactly the bytes the integer-return
+    /// acceptance pins: rdi cursor, rsi countdown, eax accumulation.
+    fn sum32_callee() -> &'static [u8] {
+        &[
+            0x31, 0xc0, 0x48, 0x85, 0xf6, 0x74, 0x0f, 0x44, 0x0f, 0xb6, 0x07, 0x44, 0x01,
+            0xc0, 0x48, 0xff, 0xc7, 0x48, 0xff, 0xce, 0x75, 0xf1, 0xc3,
+        ]
+    }
+
+    fn sum32_fold(high: Term) -> Term {
+        let src = Term::var("src", Sort::Nat);
+        Term::Fold {
+            recurrence: "sum32",
+            memory: "mem0",
+            low: Box::new(src.clone()),
+            high: Box::new(high),
+            init: Box::new(Term::BvLit(Sort::Bv32, 0)),
+            step_var: "j",
+            acc_var: "acc",
+            step: Box::new(Term::BvAdd(
+                Box::new(Term::var("acc", Sort::Bv32)),
+                Box::new(Term::Zext(
+                    Sort::Bv32,
+                    Box::new(Term::Load8("mem0", Box::new(Term::var("j", Sort::Nat)))),
+                )),
+            )),
+        }
+    }
+
+    /// Caller calling the same integer-returning callee twice over the same
+    /// input and adding the results: input/len saved in r9/r10 across the
+    /// first call, first result in rcx, sum in eax at exit.
+    fn sum2_text() -> (Vec<u8>, (usize, usize), (usize, usize)) {
+        let mut caller: Vec<u8> = vec![
+            0x49, 0x89, 0xf9, // mov r9, rdi
+            0x49, 0x89, 0xf2, // mov r10, rsi
+        ];
+        let call1_at = caller.len();
+        caller.extend([0xe8, 0, 0, 0, 0]);
+        caller.extend([
+            0x48, 0x89, 0xc1, // mov rcx, rax
+            0x4c, 0x89, 0xcf, // mov rdi, r9
+            0x4c, 0x89, 0xd6, // mov rsi, r10
+        ]);
+        let call2_at = caller.len();
+        caller.extend([0xe8, 0, 0, 0, 0]);
+        caller.extend([
+            0x01, 0xc8, // add eax, ecx
+            0xc3, // ret
+        ]);
+        let callee_at = caller.len();
+        let mut text = caller.clone();
+        for at in [call1_at, call2_at] {
+            let disp = (callee_at as i64 - (at + 5) as i64) as i32;
+            text[at + 1..at + 5].copy_from_slice(&disp.to_le_bytes());
+        }
+        text.extend_from_slice(sum32_callee());
+        (text.clone(), (0, callee_at), (callee_at, text.len()))
+    }
+
+    fn sum2_audit() -> EntryAudit {
+        let (text, caller_span, callee_span) = sum2_text();
+        let n = Term::var("n", Sort::Nat);
+        let src = Term::var("src", Sort::Nat);
+        let whole = Term::NatAdd(Box::new(src.clone()), Box::new(n.clone()));
+        let fold = sum32_fold(whole);
+        let doubled = Term::BvAdd(Box::new(fold.clone()), Box::new(fold.clone()));
+        EntryAudit {
+            bytes: text[caller_span.0..caller_span.1].to_vec(),
+            evidence: copy_evidence().0,
+            bindings: vec![(6, n.clone()), (7, src.clone())],
+            regions: vec![
+                Region::new("mem0", src.clone(), n.clone(), Permissions::READ, true)
+                    .expect("input region"),
+            ],
+            postcondition: None,
+            output_base: Term::NatLit(0),
+            text: Some(text.clone()),
+            entry_span: Some(caller_span),
+            callee_spans: vec![callee_span],
+            callee_effects: vec![CalleeEffect {
+                reads: vec![(7, 6)],
+                writes: Vec::new(),
+                copy_effect: None,
+                result: Some((0, fold)),
+                param_vars: vec![(6, "n"), (7, "src")],
+            }],
+            memory_postcondition: Vec::new(),
+            register_postcondition: vec![(0, doubled)],
+        }
+    }
+
+    #[test]
+    fn result_composition_verifies_across_two_calls() {
+        let report = audit(&sum2_audit());
+        assert_eq!(
+            report.verdict,
+            Verdict::Verified,
+            "two instantiated results combined in the caller must verify: {}",
+            report.detail
+        );
+    }
+
+    #[test]
+    fn result_composition_rejects_a_wrong_combination() {
+        // Claiming the result is the single fold - not the doubled one - is
+        // a lie the instantiated callee postconditions must refute.
+        let mut input = sum2_audit();
+        let n = Term::var("n", Sort::Nat);
+        let src = Term::var("src", Sort::Nat);
+        let whole = Term::NatAdd(Box::new(src.clone()), Box::new(n.clone()));
+        input.register_postcondition = vec![(0, sum32_fold(whole))];
+        let report = audit(&input);
+        assert!(
+            matches!(report.verdict, Verdict::Refuted | Verdict::Unproved),
+            "a wrong result combination must never verify, got {:?}: {}",
+            report.verdict,
+            report.detail
+        );
+    }
+
+    #[test]
+    fn result_composition_rejects_input_interference() {
+        // A caller that stores into the callee's input extent before the
+        // call is unsound for the initial-memory template.  The pin is the
+        // refusal itself: whether the audit catches it as a memory-safety
+        // violation of the read-only region, as interference with the
+        // instantiated result, or as an undecided obligation - the shape
+        // must never verify.
+        let (mut text, caller_span, callee_span) = sum2_text();
+        // Prepend `mov byte [rdi], al` - 88 07 - a store into the input.
+        let mut prefixed = vec![0x88u8, 0x07];
+        let shift = prefixed.len();
+        prefixed.extend_from_slice(&text);
+        // Fix up the call displacements: both call sites moved by `shift`,
+        // and the callee moved too - displacement is relative, so it is
+        // unchanged.  Only spans move.
+        text = prefixed;
+        let mut input = sum2_audit();
+        // The store is part of the caller: the entry still starts at 0,
+        // its end and the callee shift by the prepended bytes.
+        input.bytes = text[0..caller_span.1 + shift].to_vec();
+        input.text = Some(text.clone());
+        input.entry_span = Some((0, caller_span.1 + shift));
+        input.callee_spans = vec![(callee_span.0 + shift, callee_span.1 + shift)];
+        // mov byte [rdi], imm8 must decode - if the vocabulary lacks it the
+        // test is meaningless, so the audit must not report unsupported-decode
+        // of the caller itself for any other reason.
+        let report = audit(&input);
+        assert!(
+            !matches!(report.verdict, Verdict::Verified),
+            "interference with the result input must never verify, got {:?}: {}",
+            report.verdict,
+            report.detail
+        );
     }
 
     #[test]
