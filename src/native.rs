@@ -1275,6 +1275,37 @@ fn encode_custom_family(text: &str, role: Role) -> Option<Vec<u8>> {
         }
         return Some(bytes);
     }
+    // 64-bit register-direct pairs: both operand names wide, REX.W set.
+    // The width comes from the written register names, exactly like the
+    // inc/dec path - narrow names never silently widen, wide names never
+    // silently truncate.
+    let wide_index = |name: &str| -> Option<u8> {
+        Some(match name {
+            "rax" => 0, "rcx" => 1, "rdx" => 2, "rbx" => 3,
+            "rsi" => 6, "rdi" => 7, "r8" => 8, "r9" => 9,
+            "r10" => 10, "r11" => 11, "r12" => 12, "r13" => 13,
+            "r14" => 14, "r15" => 15,
+            _ => return None,
+        })
+    };
+    if let (Some(a64), Some(b64)) = (wide_index(first), wide_index(second)) {
+        let (opcode, reg_field, rm_field) = match mnemonic {
+            "mov" => (vec![0x89u8], b64, a64),
+            "add" => (vec![0x01], b64, a64),
+            "sub" => (vec![0x29], b64, a64),
+            "xor" => (vec![0x31], b64, a64),
+            "cmp" => (vec![0x39], b64, a64),
+            "test" if first == second => (vec![0x85], b64, a64),
+            _ => return None,
+        };
+        let rex = 0x48
+            | (if reg_field >= 8 { 4u8 } else { 0 })
+            | (if rm_field >= 8 { 1u8 } else { 0 });
+        let mut bytes = vec![rex];
+        bytes.extend_from_slice(&opcode);
+        bytes.push(0xc0 | ((reg_field & 7) << 3) | (rm_field & 7));
+        return Some(bytes);
+    }
     let (a, b) = (reg_from_text(first)?, reg_from_text(second)?);
     // Register-direct pair encodings; the modrm field assignment follows the
     // architectural operand direction for each operation.
@@ -1347,6 +1378,16 @@ fn decode_custom_family(bytes: &[u8], role: Role) -> Option<(Op, usize)> {
         let (to, from) = (reg_from_encoding(rm)?, reg_from_encoding(reg)?);
         if declare(format!("add {}, {}", reg_text64(to), reg_text64(from))) {
             return Some((Op::Add64(to, from), size));
+        }
+    }
+    // test r64, r64: REX.W 85 /r, same-register nonzero form - mirrors the
+    // 32-bit arm below and the general x86 decoder the audit uses.
+    if let Some((reg, rm, size)) = decode_regpair64(bytes, 0x85) {
+        if reg == rm {
+            let at = reg_from_encoding(reg)?;
+            if declare(format!("test {}, {}", reg_text64(at), reg_text64(at))) {
+                return Some((Op::Test(at), size));
+            }
         }
     }
     // mov r32, r32: the modrm reg field is the source, rm the destination.

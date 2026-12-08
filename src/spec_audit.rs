@@ -32,6 +32,7 @@ pub struct DerivedContract {
     pub postcondition: Option<Vec<(u64, Term)>>,
     pub output_base: Term,
     pub memory_postcondition: Vec<MemoryFact>,
+    pub register_postcondition: Vec<(u8, Term)>,
 }
 
 fn n() -> Term {
@@ -377,8 +378,11 @@ fn write_prefix(spec: &Spec) -> Result<u64, String> {
 /// translation the design documents: one contract drives both the bounded
 /// evidence pipeline and the inductive audit.
 pub fn derive(spec: &Spec) -> Result<DerivedContract, String> {
+    let integer_result = spec.abi == Abi::InputLen;
     let bindings = match spec.abi {
         Abi::OutputInputLen => vec![(2u8, n()), (6u8, src()), (7u8, dst())],
+        // input-len: rdi carries the input base, rsi the length.
+        Abi::InputLen => vec![(6u8, n()), (7u8, src())],
         Abi::OutputInputPreviousLen => {
             return Err(
                 "output-input-previous-len is outside the first audit translation slice".into(),
@@ -393,13 +397,29 @@ pub fn derive(spec: &Spec) -> Result<DerivedContract, String> {
     let prefix = write_prefix(spec)?;
     let copy = copy_shape(spec, prefix)?;
     let output_length = if copy { n() } else { Term::NatLit(prefix) };
-    let regions = vec![
+    let mut regions = vec![
         Region::new("mem0", src(), input_length, Permissions::READ, true)
             .map_err(|e| format!("input region: {e}"))?,
-        Region::new("mem0", dst(), output_length, Permissions::WRITE, false)
-            .map_err(|e| format!("output region: {e}"))?,
     ];
-    let (postcondition, memory_postcondition) = if copy {
+    if !integer_result {
+        regions.push(
+            Region::new("mem0", dst(), output_length, Permissions::WRITE, false)
+                .map_err(|e| format!("output region: {e}"))?,
+        );
+    }
+    let register_postcondition = if integer_result {
+        let expr = spec
+            .result_expr()
+            .expect("input-len specs carry a result declaration");
+        vec![(0u8, expr_term(expr, spec, None, 0)?)]
+    } else {
+        Vec::new()
+    };
+    let (postcondition, memory_postcondition) = if integer_result {
+        // Integer-returning entries carry their whole contract in the
+        // register postcondition; there is no output memory at all.
+        (None, Vec::new())
+    } else if copy {
         (
             None,
             vec![MemoryFact {
@@ -438,8 +458,9 @@ pub fn derive(spec: &Spec) -> Result<DerivedContract, String> {
         bindings,
         regions,
         postcondition,
-        output_base: dst(),
+        output_base: if integer_result { Term::NatLit(0) } else { dst() },
         memory_postcondition,
+        register_postcondition,
     })
 }
 
@@ -513,6 +534,42 @@ mod tests {
         );
         let error = derive(&spec).err().expect("length-dependent prefix rejected");
         assert!(error.contains("write prefix"), "{error}");
+    }
+
+    /// Integer-returning entries derive the input-len bindings, a single
+    /// read-only input region, and the register postcondition - with no
+    /// memory obligations at all.
+    #[test]
+    fn input_len_derivation_produces_register_postcondition() {
+        let spec = spec_of(
+            "length 0..=64
+             abi input-len
+             def sum = fold(i, 0, len, const32(0), add32(acc, zext32(input(i))))
+             result u32 = sum
+",
+        );
+        let derived = derive(&spec).expect("input-len spec derives");
+        assert_eq!(
+            derived.bindings,
+            vec![(6u8, n()), (7u8, src())]
+        );
+        assert_eq!(derived.regions.len(), 1);
+        assert!(derived.regions[0]
+            .permissions
+            .permits(crate::region::Permissions::READ));
+        assert!(!derived.regions[0]
+            .permissions
+            .permits(crate::region::Permissions::WRITE));
+        assert!(derived.postcondition.is_none());
+        assert!(derived.memory_postcondition.is_empty());
+        // rax (0) carries the fold over the whole input range.
+        assert_eq!(derived.register_postcondition.len(), 1);
+        let (reg, term) = &derived.register_postcondition[0];
+        assert_eq!(*reg, 0);
+        let Term::Fold { recurrence, .. } = term else {
+            panic!("register result must be the fold, got {term:?}");
+        };
+        assert_eq!(*recurrence, "sum32");
     }
 
     /// The range declaration output[0..len] = input is the canonical

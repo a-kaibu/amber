@@ -121,6 +121,7 @@ fn custom_input_to_audit(
             callee_spans: Vec::new(),
             callee_effects: Vec::new(),
             memory_postcondition: derived.memory_postcondition,
+            register_postcondition: derived.register_postcondition,
         });
     }
     let mut bindings = Vec::new();
@@ -187,6 +188,7 @@ fn custom_input_to_audit(
         callee_spans: Vec::new(),
         callee_effects: Vec::new(),
         memory_postcondition,
+        register_postcondition: Vec::new(),
     })
 }
 
@@ -258,6 +260,7 @@ fn run() -> Result<(), String> {
                 callee_spans: Vec::new(),
                 callee_effects: Vec::new(),
                 memory_postcondition: Vec::new(),
+                register_postcondition: Vec::new(),
             };
             let contract = cert::produce_contract(&entry, &audit_input, &[])?;
             // The certificate must bind the exact bytes the contract file
@@ -288,6 +291,7 @@ fn run() -> Result<(), String> {
                 callee_spans: Vec::new(),
                 callee_effects: Vec::new(),
                 memory_postcondition: stage3::copy_memory_postcondition(),
+                register_postcondition: Vec::new(),
             };
             let contract = cert::produce_contract(
                 &entry,
@@ -338,6 +342,7 @@ fn run() -> Result<(), String> {
                 callee_spans: Vec::new(),
                 callee_effects: Vec::new(),
                 memory_postcondition: stage3::copy_memory_postcondition(),
+                register_postcondition: Vec::new(),
             };
             let callee_contract = cert::produce_contract(
                 "copy_chunk",
@@ -403,6 +408,7 @@ fn run() -> Result<(), String> {
                 callee_spans: vec![callee_span],
                 callee_effects: Vec::new(),
                 memory_postcondition: memory_postcondition.clone(),
+                register_postcondition: Vec::new(),
             };
             if std::env::var("CERTGEN_DUMP_TEXT").is_ok() {
                 fs::write("target/certgen-text.bin", &text).map_err(|e| e.to_string())?;

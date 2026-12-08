@@ -262,6 +262,14 @@ pub struct AuditContract {
     /// Copy-range output requirements, when the contract is range-shaped.
     #[serde(default)]
     pub output_prefixes: Vec<WireMemoryFact>,
+    /// Register-result requirements `(register, value term)`: at every
+    /// reachable exit the low 32 bits of the register must hold the term.
+    /// This is the integer-returning shape — no output memory is involved.
+    /// Empty results keep the byte-identical wire shape of memory-only
+    /// contracts; the field appears only when a contract actually carries
+    /// register postconditions.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub register_results: Vec<(u8, WireTerm)>,
 }
 
 pub const CONTRACT_VERSION: u32 = 1;
@@ -468,6 +476,11 @@ pub fn produce_contract(
                 len: term_to_wire(&fact.len),
             })
             .collect(),
+        register_results: audit_input
+            .register_postcondition
+            .iter()
+            .map(|(reg, value)| (*reg, term_to_wire(value)))
+            .collect(),
     };
     serde_json::to_string_pretty(&contract).map_err(|e| format!("contract serialization: {e}"))
 }
@@ -606,6 +619,15 @@ fn audit_certificate_at(
             }
         }
     }
+    let mut register_postcondition = Vec::new();
+    for (reg, value) in &goal.register_results {
+        match term_from_wire(value) {
+            Ok(value) => register_postcondition.push((*reg, value)),
+            Err(reason) => {
+                return invalid(format!("contract register result malformed: {reason}"))
+            }
+        }
+    }
     let output_base = match term_from_wire(&goal.output_base) {
         Ok(output_base) => output_base,
         Err(reason) => return invalid(format!("contract output base malformed: {reason}")),
@@ -690,6 +712,7 @@ fn audit_certificate_at(
         callee_spans,
         callee_effects,
         memory_postcondition,
+        register_postcondition,
     })
 }
 
@@ -762,6 +785,7 @@ mod tests {
             callee_spans: Vec::new(),
             callee_effects: Vec::new(),
             memory_postcondition: Vec::new(),
+            register_postcondition: Vec::new(),
         };
         let contract = produce_contract("byte_sum", &audit_input, &[])
             .expect("contract serializes")
@@ -825,6 +849,7 @@ mod tests {
             callee_spans: Vec::new(),
             callee_effects: Vec::new(),
             memory_postcondition: copy_memory_postcondition(),
+            register_postcondition: Vec::new(),
         };
         let contract = produce_contract("copy_disjoint", &audit_input, &copy_memory_postcondition())
             .expect("callee contract");
@@ -867,6 +892,7 @@ mod tests {
             callee_spans: vec![callee_span],
             callee_effects: Vec::new(),
             memory_postcondition: memory_postcondition.clone(),
+            register_postcondition: Vec::new(),
         };
         let contract = produce_contract("copy2_chunked", &audit_input, &memory_postcondition)
             .expect("caller contract");
@@ -961,6 +987,7 @@ mod tests {
             callee_spans: Vec::new(),
             callee_effects: Vec::new(),
             memory_postcondition: Vec::new(),
+            register_postcondition: Vec::new(),
         };
         let weak_contract = produce_contract("copy_disjoint", &weak_input, &[])
             .expect("weak contract");

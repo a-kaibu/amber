@@ -204,6 +204,66 @@ def main():
     audit = cli(tool, "audit-cert", copy_body, copy_contract, copy_cert)
     assert audit["proof"] == "verified", f"copy spec-derived certificate did not audit: {audit}"
 
+    # --- Integer-returning entries: an input-len function whose spec
+    # declares `result u32` derives bindings, a read-only input region and
+    # the register postcondition — with no memory obligations at all.  The
+    # user invariant mentions the countdown/cursor registers of the
+    # input-len ABI; everything else comes from the spec. ---
+    sum_evidence = json.loads((EXAMPLES / "sum32-evidence.json").read_bytes())
+    sum_input = out / "sum32-input.json"
+    sum_input.write_text(json.dumps(sum_evidence, indent=1))
+    sum_cert = out / "sum32-certificate.json"
+    sum_contract = out / "sum32-contract.json"
+    result = run_certgen(
+        gen, "custom", "sum32", "examples/sum32.amber",
+        str(sum_input), str(sum_cert), str(sum_contract),
+    )
+    assert result.returncode == 0, f"sum32 spec-derived certgen failed: {result.stderr.strip()}"
+    contract = json.loads(sum_contract.read_bytes())
+    assert contract["abi"] == [[6, {"Var": ["n", "Nat"]}], [7, {"Var": ["src", "Nat"]}]], (
+        f"input-len bindings must place length in rsi and input base in rdi: {contract['abi']}"
+    )
+    assert len(contract["regions"]) == 1, "integer-returning entries have no output region"
+    results = contract.get("register_results") or []
+    assert len(results) == 1 and results[0][0] == 0, (
+        f"the result must be a single rax register postcondition: {results}"
+    )
+    assert not (contract.get("output_bytes") or []), "no per-byte memory obligations"
+    assert not (contract.get("output_prefixes") or []), "no memory-prefix obligations"
+    sum_elf = out / "sum32.elf"
+    cli(tool, "build", str(EXAMPLES / "sum32.amber"), "x86-64-linux", str(sum_elf), timeout=60)
+    sum_layout = json.loads(Path(layout_for(out, sum_elf)).read_bytes())
+    sstart, send = sum_layout["entries"]["sum32"]
+    sum_body = out / "sum32-body.bin"
+    sum_body.write_bytes(sum_elf.read_bytes()[sstart:send])
+    audit = cli(tool, "audit-cert", sum_body, sum_contract, sum_cert)
+    assert audit["proof"] == "verified", f"sum32 certificate did not audit: {audit}"
+
+    # --- Negative: a wrong result invariant must never be certified.  The
+    # measure still decreases and the correspondences still hold at the
+    # loop head, but the accumulator fold spans one byte too few — at the
+    # exit edge the register postcondition cannot follow. ---
+    wrong = json.loads(sum_input.read_bytes())
+    wrong["evidence"] = dict(wrong["evidence"])
+    wrong["evidence"]["bvs"] = [dict(wrong["evidence"]["bvs"][0])]
+    fold = dict(wrong["evidence"]["bvs"][0]["value"]["Fold"])
+    # fold high becomes src + i - 1: one byte short at every iteration,
+    # so the exit edge cannot establish the contract's src + n fold.
+    fold["high"] = {"NatSub": [
+        {"NatAdd": [{"Var": ["src", "Nat"]}, {"Var": ["i", "Nat"]}]},
+        {"NatLit": 1},
+    ]}
+    wrong["evidence"]["bvs"][0]["value"] = {"Fold": fold}
+    wrong_file = out / "sum32-wrong-input.json"
+    wrong_file.write_text(json.dumps(wrong))
+    wrong_cert = out / "sum32-wrong-certificate.json"
+    result = run_certgen(
+        gen, "custom", "sum32", "examples/sum32.amber",
+        str(wrong_file), str(wrong_cert), out / "sum32-wrong-contract.json",
+    )
+    assert result.returncode != 0, "evidence for the wrong result was certified"
+    assert not wrong_cert.exists(), "certificate emitted for invalid result evidence"
+
     print("certgen custom acceptance: all checks passed")
 
 

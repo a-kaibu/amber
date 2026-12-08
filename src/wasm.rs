@@ -884,6 +884,9 @@ fn signature(role: Role) -> (&'static [Type], &'static [Type]) {
             // the final I32 parameter, and there are no results.
             Some(crate::spec::Abi::OutputInputLen) => (&[Type::I32; 3], &[]),
             Some(crate::spec::Abi::OutputInputPreviousLen) => (&[Type::I32; 4], &[]),
+            // Integer-returning entries take (input, len) and produce an
+            // i32 result - the wasm shape of the eax contract.
+            Some(crate::spec::Abi::InputLen) => (&[Type::I32; 2], &[I32]),
             None => (&[], &[]),
         },
     }

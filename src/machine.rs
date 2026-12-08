@@ -1650,6 +1650,10 @@ fn arguments(role: Role, len: usize) -> Vec<Value> {
                     Pointer(Previous, 0),
                     Value::number(len as u64),
                 ],
+                crate::spec::Abi::InputLen => vec![
+                    Pointer(Input, 0),
+                    Value::number(len as u64),
+                ],
             }
         }
         _ => unreachable!("no proof execution for stream entries"),
@@ -3054,6 +3058,16 @@ impl Program {
                     format!("custom entry {name} is not registered"),
                 )
             })?;
+            if entry.spec.abi == crate::spec::Abi::InputLen {
+                return Err(Diagnostic::machine(
+                    Status::Unsupported,
+                    "specification",
+                    role,
+                    value.offset,
+                    len,
+                    "bounded verification of integer-returning entries is not yet                      implemented: the inductive audit path verifies them",
+                ));
+            }
             for at in 0..CAP {
                 let expected = entry.spec.output(len, at).map_err(|error| {
                     Diagnostic::machine(

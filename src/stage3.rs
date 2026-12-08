@@ -61,6 +61,10 @@ pub struct EntryAudit {
     /// entry parameters.  Byte-exact postconditions are impossible over
     /// symbolic lengths; provenance-exact prefixes are the honest shape.
     pub memory_postcondition: Vec<MemoryFact>,
+    /// Register-result postcondition `(register, value term)`: at every
+    /// reachable exit the low 32 bits of the register must hold the term.
+    /// The integer-returning contract shape — no output memory involved.
+    pub register_postcondition: Vec<(u8, Term)>,
 }
 
 /// The memory-effect shape of one callee, in parameter registers —
@@ -463,7 +467,10 @@ pub fn audit(entry: &EntryAudit) -> AuditReport {
     // --- Output goals at every reachable exit state.  A contract with
     // no output requirements at all cannot be Verified — the audit
     // would otherwise be proving nothing about results.
-    if entry.postcondition.is_none() && entry.memory_postcondition.is_empty() {
+    if entry.postcondition.is_none()
+        && entry.memory_postcondition.is_empty()
+        && entry.register_postcondition.is_empty()
+    {
         return fail(
             Verdict::InvalidEvidence,
             "no output requirements: neither byte-level postcondition nor memory prefixes —              there is nothing to verify against the contract",
@@ -535,6 +542,22 @@ fn check_exit_goals(
                     format!("output byte {offset} has no write in this exit path"),
                 ));
             }
+        }
+    }
+    for (reg, expected) in &entry.register_postcondition {
+        let actual = crate::symexec::simplify(&Term::Trunc(
+            crate::logic::Sort::Bv32,
+            Box::new(state.regs[*reg as usize].clone()),
+        ));
+        let rewritten = crate::proof::rewrite_readbacks(&actual, &state.nats, &state.regs);
+        let simplified = crate::symexec::simplify(&rewritten);
+        if !terms_congruent_under(&simplified, &crate::symexec::simplify(expected), arrival) {
+            return Some(fail(
+                Verdict::Unproved,
+                format!(
+                    "register result r{reg}: holds {simplified}, expected {expected}"
+                ),
+            ));
         }
     }
     for fact in &entry.memory_postcondition {
@@ -963,6 +986,7 @@ mod tests {
             callee_spans: Vec::new(),
             callee_effects: Vec::new(),
             memory_postcondition: Vec::new(),
+            register_postcondition: Vec::new(),
         });
         assert!(
             !matches!(report.verdict, Verdict::Verified),
@@ -992,6 +1016,7 @@ mod tests {
             callee_spans: Vec::new(),
             callee_effects: Vec::new(),
             memory_postcondition: Vec::new(),
+            register_postcondition: Vec::new(),
         });
         assert!(
             !matches!(report.verdict, Verdict::Verified),
@@ -1026,6 +1051,7 @@ mod tests {
             callee_spans: Vec::new(),
             callee_effects: Vec::new(),
             memory_postcondition: Vec::new(),
+            register_postcondition: Vec::new(),
         });
         assert_eq!(
             report.verdict,
@@ -1057,6 +1083,7 @@ mod tests {
             callee_spans: Vec::new(),
             callee_effects: Vec::new(),
             memory_postcondition: copy_memory_postcondition(),
+            register_postcondition: Vec::new(),
         });
         assert!(
             !matches!(report.verdict, Verdict::Verified),
@@ -1084,6 +1111,7 @@ mod tests {
             callee_spans: Vec::new(),
             callee_effects: Vec::new(),
             memory_postcondition: Vec::new(),
+            register_postcondition: Vec::new(),
         });
         assert!(
             !matches!(report.verdict, Verdict::Verified),
@@ -1198,6 +1226,7 @@ mod tests {
                     len: n.clone(),
                 },
             ],
+            register_postcondition: Vec::new(),
         };
         let report = audit(&entry);
         assert!(
@@ -1232,6 +1261,7 @@ mod tests {
             callee_spans: Vec::new(),
             callee_effects: Vec::new(),
             memory_postcondition: copy_memory_postcondition(),
+            register_postcondition: Vec::new(),
         });
         assert!(
             matches!(report.verdict, Verdict::Refuted | Verdict::Unproved | Verdict::Unsupported),
@@ -1259,6 +1289,7 @@ mod tests {
             callee_spans: Vec::new(),
             callee_effects: Vec::new(),
             memory_postcondition: Vec::new(),
+            register_postcondition: Vec::new(),
         });
         assert!(
             matches!(report.verdict, Verdict::InvalidEvidence | Verdict::Unproved),
@@ -1283,6 +1314,7 @@ entry_span: None,
 callee_spans: Vec::new(),
 callee_effects: Vec::new(),
 memory_postcondition: Vec::new(),
+register_postcondition: Vec::new(),
         });
         assert_eq!(
             report.verdict,
@@ -1307,6 +1339,7 @@ entry_span: None,
 callee_spans: Vec::new(),
 callee_effects: Vec::new(),
 memory_postcondition: copy_memory_postcondition(),
+register_postcondition: Vec::new(),
         });
         assert_eq!(
             report.verdict,
@@ -1334,6 +1367,7 @@ entry_span: None,
 callee_spans: Vec::new(),
 callee_effects: Vec::new(),
 memory_postcondition: copy_memory_postcondition(),
+register_postcondition: Vec::new(),
         });
         assert_ne!(
             report.verdict,
@@ -1381,6 +1415,7 @@ entry_span: None,
 callee_spans: Vec::new(),
 callee_effects: Vec::new(),
 memory_postcondition: Vec::new(),
+register_postcondition: Vec::new(),
         });
         assert_eq!(
             report.verdict,
@@ -1408,6 +1443,7 @@ entry_span: None,
 callee_spans: Vec::new(),
 callee_effects: Vec::new(),
 memory_postcondition: Vec::new(),
+register_postcondition: Vec::new(),
         });
         assert_eq!(
             report.verdict,
@@ -1449,6 +1485,7 @@ memory_postcondition: Vec::new(),
             callee_spans: Vec::new(),
             callee_effects: Vec::new(),
             memory_postcondition: Vec::new(),
+            register_postcondition: Vec::new(),
         });
         assert!(
             !matches!(report.verdict, Verdict::Verified),
@@ -1484,6 +1521,7 @@ entry_span: None,
 callee_spans: Vec::new(),
 callee_effects: Vec::new(),
 memory_postcondition: Vec::new(),
+register_postcondition: Vec::new(),
         });
         assert!(
             matches!(report.verdict, Verdict::Refuted | Verdict::Unproved),
@@ -1516,6 +1554,7 @@ entry_span: None,
 callee_spans: Vec::new(),
 callee_effects: Vec::new(),
 memory_postcondition: Vec::new(),
+register_postcondition: Vec::new(),
         });
         assert!(
             matches!(
@@ -1612,6 +1651,7 @@ memory_postcondition: Vec::new(),
                     len: n.clone(),
                 },
             ],
+            register_postcondition: Vec::new(),
         };
         (text, caller_span, callee_span, audit)
     }
@@ -1723,6 +1763,7 @@ memory_postcondition: Vec::new(),
             callee_spans: vec![callee_span],
             callee_effects: Vec::new(),
             memory_postcondition: copy_memory_postcondition(),
+            register_postcondition: Vec::new(),
         });
         assert!(
             matches!(report.verdict, Verdict::InvalidEvidence),
@@ -1750,6 +1791,7 @@ entry_span: None,
 callee_spans: Vec::new(),
 callee_effects: Vec::new(),
 memory_postcondition: copy_memory_postcondition(),
+register_postcondition: Vec::new(),
         });
         // With no memory facts there is nothing left to disprove — but the
         // frame/termination obligations still verify, so this shape verifies
@@ -1769,6 +1811,7 @@ entry_span: None,
 callee_spans: Vec::new(),
 callee_effects: Vec::new(),
 memory_postcondition: copy_memory_postcondition(),
+register_postcondition: Vec::new(),
         });
         assert_ne!(
             report2.verdict,
@@ -1815,6 +1858,7 @@ entry_span: None,
 callee_spans: Vec::new(),
 callee_effects: Vec::new(),
 memory_postcondition: copy_memory_postcondition(),
+register_postcondition: Vec::new(),
         });
         assert_eq!(
             report.verdict,
@@ -1844,6 +1888,7 @@ entry_span: None,
 callee_spans: Vec::new(),
 callee_effects: Vec::new(),
 memory_postcondition: copy_memory_postcondition(),
+register_postcondition: Vec::new(),
         });
         assert_eq!(
             report.verdict,
@@ -1870,6 +1915,7 @@ entry_span: None,
 callee_spans: Vec::new(),
 callee_effects: Vec::new(),
 memory_postcondition: copy_memory_postcondition(),
+register_postcondition: Vec::new(),
         });
         assert_eq!(report.verdict, Verdict::Unsupported);
     }

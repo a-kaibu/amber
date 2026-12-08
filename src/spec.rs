@@ -287,6 +287,9 @@ pub enum Abi {
     OutputInputLen,
     /// (output, input, previous, len).
     OutputInputPreviousLen,
+    /// (input, len) with the result returned in eax: the integer-returning
+    /// shape, declared with a `result u32` spec statement.
+    InputLen,
 }
 
 #[derive(Debug, Clone)]
@@ -302,6 +305,9 @@ pub struct Spec {
     pub input_slack: usize,
     definitions: BTreeMap<String, Expr>,
     outputs: Vec<OutputRule>,
+    /// Integer result expression for `abi input-len` entries: at exit eax
+    /// holds this value.  None for memory-output shapes.
+    result: Option<Expr>,
 }
 
 impl Spec {
@@ -336,6 +342,20 @@ impl Spec {
 
     pub(crate) fn output_rules(&self) -> &[OutputRule] {
         &self.outputs
+    }
+
+    /// The declared integer result expression, if any.
+    pub fn result_expr(&self) -> Option<&Expr> {
+        self.result.as_ref()
+    }
+
+    /// The result value lowered at one concrete length: the bounded
+    /// comparison expects this bitvector in eax at exit.
+    pub fn result_at(&self, len: usize) -> Result<Option<Bv>, String> {
+        match &self.result {
+            Some(expr) => Ok(Some(self.lower(expr, len, None)?)),
+            None => Ok(None),
+        }
     }
 
     pub(crate) fn definition(&self, name: &str) -> Option<&Expr> {
@@ -1146,6 +1166,7 @@ pub fn parse_spec(text: &str) -> Result<Spec, String> {
     let mut layout = BTreeMap::new();
     let mut definitions = BTreeMap::new();
     let mut outputs = Vec::new();
+    let mut result = None;
     while parser.peek().is_some() {
         match parser.ident()?.as_str() {
             "length" => {
@@ -1187,6 +1208,7 @@ pub fn parse_spec(text: &str) -> Result<Spec, String> {
                 abi = Some(match parser.ident()?.as_str() {
                     "output-input-len" => Abi::OutputInputLen,
                     "output-input-previous-len" => Abi::OutputInputPreviousLen,
+                    "input-len" => Abi::InputLen,
                     other => return Err(format!("unsupported abi shape {other}")),
                 });
             }
@@ -1225,6 +1247,19 @@ pub fn parse_spec(text: &str) -> Result<Spec, String> {
                 if definitions.insert(name.clone(), expr).is_some() {
                     return Err(format!("duplicate definition {name}"));
                 }
+            }
+            "result" => {
+                // `result u32 = expr`: the integer-returning declaration.
+                // Only the 32-bit shape exists in this slice.
+                if result.is_some() {
+                    return Err("duplicate result declaration".into());
+                }
+                let width = parser.ident()?;
+                if width != "u32" {
+                    return Err(format!("unsupported result width {width}"));
+                }
+                parser.expect(Token::Assign)?;
+                result = Some(parser.expr()?);
             }
             "output" => {
                 parser.expect(Token::OpenBracket)?;
@@ -1272,8 +1307,23 @@ pub fn parse_spec(text: &str) -> Result<Spec, String> {
     }
     let (min_len, max_len, len_step) = length.ok_or("missing length declaration")?;
     let abi = abi.ok_or("missing abi declaration")?;
-    if outputs.is_empty() {
-        return Err("spec assigns no output bytes".into());
+    if outputs.is_empty() && result.is_none() {
+        return Err("spec assigns no output bytes and declares no result".into());
+    }
+    match (&result, abi) {
+        (Some(_), Abi::InputLen) => {}
+        (Some(_), _) => {
+            return Err("result declarations require abi input-len".into());
+        }
+        (None, Abi::InputLen) => {
+            return Err("abi input-len requires a result declaration".into());
+        }
+        (None, _) => {}
+    }
+    if result.is_some() && !outputs.is_empty() {
+        return Err(
+            "result-returning entries do not take output memory rules in this slice".into(),
+        );
     }
     Ok(Spec {
         min_len,
@@ -1284,6 +1334,7 @@ pub fn parse_spec(text: &str) -> Result<Spec, String> {
         input_slack: input_slack.unwrap_or(0),
         definitions,
         outputs,
+        result,
     })
 }
 
@@ -1322,6 +1373,7 @@ mod tests {
             abi: Abi::OutputInputLen,
             layout: BTreeMap::new(),
             input_slack: 0,
+            result: None,
             definitions,
             outputs: vec![
                 OutputRule::Expr(Index::Const(0), shift(0)),
