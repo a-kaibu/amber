@@ -49,6 +49,14 @@ Representative custom-package migration gates (all on `harness_common`; each ver
 "$PY" tests/compose_demo.py --tool target/release/amber-machine.exe --prover target/release/amber-prover.exe --node "$NODE" --out target/cd-check
 ```
 
+Stage-3 composition gates (call composition, memory chaining, loop-carried calls; the certgen harness covers sumxor/copysum/copyloop positive+negative):
+
+```sh
+"$PY" tests/certgen_custom.py --tool target/release/amber-machine.exe --prover target/release/amber-prover.exe --node "$NODE" --out target/certgen-custom-check
+"$PY" tests/byte_sum_inductive.py --tool target/release/amber-machine.exe --prover target/release/amber-prover.exe --node "$NODE" --out target/bsi-check
+"$PY" tests/sum32_bounded.py --tool target/release/amber-machine.exe --prover target/release/amber-prover.exe --node "$NODE" --out target/s32b-check
+```
+
 On this Windows host, Linux execution is expected to be reported as `not_run`. Do not treat that as a test failure; full Linux execution requires CI or a Linux x86-64 host.
 
 ## Evidence discipline
