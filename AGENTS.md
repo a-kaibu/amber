@@ -58,3 +58,11 @@ Stream witness hints in prover requests are untrusted generation input only. Aud
 ## Digest-bound JSON files on Windows
 
 Contract locks and corpora are hashed as file bytes. Python text-mode writes on this Windows host emit CRLF, while the repository canonicalizes text files to LF (`eol=lf`). After editing digest-bound files such as `examples/*contract-set.json` or `examples/*corpus.json`, write them as binary LF (for example `Path.write_bytes((json.dumps(..., indent=2) + "\n").encode())`) and recompute digests from those bytes. Otherwise Windows-generated lock/corpus digests will not match a Linux checkout.
+
+## Local harness invocation on Windows
+
+Bare `python` may resolve to the Windows Store stub (`WindowsApps/python`),
+which dies silently after printing `Python ` — harnesses exit 49 with no
+traceback.  Always invoke acceptance harnesses with the explicit interpreter
+`/c/Users/kota/AppData/Roaming/uv/python/cpython-3.11.13-windows-x86_64-none/python.exe`
+and a forward-slash `--node` path.
