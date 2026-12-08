@@ -19,3 +19,5 @@ pub implementation x86-64-linux x86_sumxor implements consumer::sumxor {
   add eax, ecx @ 01c8
   ret @ c3
 }
+
+test sumxor_cases contract sumxor corpus sumxor-corpus.json

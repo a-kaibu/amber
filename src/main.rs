@@ -2092,6 +2092,7 @@ fn model_workspace_tests(
     if !policy.component_loaders.is_empty() {
         loaded.require_c_exports()?;
     }
+    let custom = matches!(loaded.package.stage, Stage::Custom(_));
     let mut targets = BTreeMap::new();
     for target in loaded.package.targets() {
         let artifact = directory.join(artifact_filename(loaded.package.stage, target));
@@ -2103,7 +2104,44 @@ fn model_workspace_tests(
                 && c.layout.format.is_none(),
             "test artifact was not built from this workspace lock and target",
         )?;
-        audit(&c, &proof, trust)?;
+        let evidence_digest = if custom {
+            // Custom workspaces verify through composition certificates,
+            // not prover proofs: the certificate validates the whole
+            // artifact text instruction by instruction, including every
+            // callee composition, with the same audit the checker runs.
+            // The certificate file and its contract travel next to the
+            // artifact exactly as prover proofs do for built-in workspaces.
+            let certificate = suffix(&artifact, ".certificate.json");
+            let contract = suffix(&artifact, ".cert-contract.json");
+            let bytes = read(&artifact)?;
+            let start = c
+                .layout
+                .entries
+                .values()
+                .map(|(start, _)| *start)
+                .min()
+                .ok_or("workspace artifact has no entries")?;
+            let end = c
+                .layout
+                .entries
+                .values()
+                .map(|(_, end)| *end)
+                .max()
+                .ok_or("workspace artifact has no entries")?;
+            let report = amber_machine_poc::cert::audit_certificate(
+                &bytes[start..end],
+                &read(&contract)?,
+                &read(&certificate)?,
+            );
+            require(
+                report.verdict == amber_machine_poc::proof::Verdict::Verified,
+                format!("custom workspace certificate does not verify: {}", report.detail),
+            )?;
+            digest(&read(&certificate)?)
+        } else {
+            audit(&c, &proof, trust)?;
+            digest(&read(&proof)?)
+        };
         let mut cases = BTreeMap::new();
         for test in &loaded.tests {
             let count = workspace_test::run(&c.program, test, &loaded.corpus(test)?)?;
@@ -2113,7 +2151,7 @@ fn model_workspace_tests(
             target,
             WorkspaceTargetTests {
                 artifact: c.binding.artifact,
-                proof: digest(&read(&proof)?),
+                proof: evidence_digest,
                 runner: "amber-model".into(),
                 environment: format!("{} {}", env::consts::OS, env::consts::ARCH),
                 cases,

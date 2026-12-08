@@ -1897,7 +1897,7 @@ fn native_run(
     // Linux process entry has an aligned stack and a writable return slot.
     // The SysV UpCommit entry has its caller's return address at rsp and an
     // exclusive stack frame below it. Only admitted push, pop and call use it.
-    let mut continuation = None;
+    let mut continuations: Vec<(Role, usize)> = Vec::new();
     let mut call_result = [false; 15];
     let mut called_add = false;
     let mut saved = Vec::new();
@@ -2391,19 +2391,42 @@ fn native_run(
                     cmov_sign = None;
                     cmov_above_equal = None;
                     cmov_nonzero = None;
-                } else if role != Role::Start || continuation.is_some() || called_add {
+                } else if let Some(callee) = code
+                    .keys()
+                    .copied()
+                    .find(|candidate| {
+                        matches!(candidate, Role::Custom(_))
+                            && *candidate != role
+                            && code[candidate]
+                                .first_key_value()
+                                .is_some_and(|(start, _)| *start == to)
+                    })
+                {
+                    // Custom entries call one another by jumping to the
+                    // callee entry exactly as the linker laid it out.
+                    // Execution inlines the callee: the continuation stack
+                    // carries the return point, register and memory state
+                    // flow through untouched, so both concrete model runs
+                    // and bounded verification see precisely the callee's
+                    // real behavior - never an annotation.  Fuel bounds
+                    // execution, so a recursive call cycle exhausts
+                    // honestly instead of diverging.
+                    continuations.push((role, next));
+                    role = callee;
+                    next = to;
+                } else if role != Role::Start || !continuations.is_empty() || called_add {
                     return Err(unsupported("unmodeled call or stack alignment"));
                 } else {
                     called_add = true;
-                    continuation = Some(next);
+                    continuations.push((Role::Start, next));
                     role = Role::Add;
                     next = to;
                 }
             }
             Ret => {
-                if let Some(restore) = continuation.take() {
+                if let Some((caller, restore)) = continuations.pop() {
                     call_result[a] = true;
-                    role = Role::Start;
+                    role = caller;
                     next = restore;
                 } else {
                     if root == Role::Start {
@@ -2472,7 +2495,7 @@ fn native_run(
             }
             Syscall => {
                 if role != Role::Start
-                    || continuation.is_some()
+                    || !continuations.is_empty()
                     || regs[a].constant().map_err(unsupported)? != 60
                 {
                     return Err(unsupported(
@@ -4205,7 +4228,28 @@ impl Program {
             } => {
                 shape(*len, &[source, prior_output])?;
                 concrete(*entry, *len, source, previous, prior_output)
-                    .map(|value| json!({"output":stored_bytes(&value.memory.output[..cap])}))
+                    .map(|value| {
+                        let mut result = json!({"output":stored_bytes(&value.memory.output[..cap])});
+                        // Integer-returning entries speak through eax, not
+                        // memory: the width-32 exit value is part of the
+                        // observable output whenever the contract declares
+                        // it, so model executions surface it for corpus
+                        // comparison exactly as they surface output bytes.
+                        if let Role::Custom(name) = entry {
+                            if crate::registry::entry(name)
+                                .is_some_and(|entry| entry.spec.result_expr().is_some())
+                            {
+                                if let Some(value32) = value
+                                    .result32
+                                    .as_ref()
+                                    .and_then(|result| result.constant_value())
+                                {
+                                    result["result"] = json!(value32);
+                                }
+                            }
+                        }
+                        result
+                    })
             }
             Input::Sub {
                 len,

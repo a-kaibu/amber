@@ -1,0 +1,43 @@
+{
+  "schema": "amber-custom-test-v1",
+  "cases": [
+    {
+      "len": 3,
+      "input": [
+        1,
+        2,
+        3
+      ],
+      "result": 6
+    },
+    {
+      "len": 2,
+      "input": [
+        5,
+        5
+      ],
+      "result": 10
+    },
+    {
+      "len": 0,
+      "input": [],
+      "result": 0
+    },
+    {
+      "len": 1,
+      "input": [
+        255
+      ],
+      "result": 510
+    },
+    {
+      "len": 3,
+      "input": [
+        1,
+        1,
+        1
+      ],
+      "result": 4
+    }
+  ]
+}

@@ -12,7 +12,7 @@
   },
   "representation": null,
   "sources": {
-    "consumer.amber": "0614f323763386034129eb166367415a0054c08393eacc55caa5d53da14f2154",
+    "consumer.amber": "b701b84ae478325a7c7b5685806367aee50f92b9e967bf51e44fbaec81ffb846",
     "core.amber": "c76b469cdc5ca6050ad14364e1bee81b8b17262dcf6fc538ff6f54a2f06b45c8",
     "words.amber": "3b205ebf512bf6d111fee8361d1c278f4a0bad4afdb06d726a464a0a25b25711"
   },
@@ -36,5 +36,15 @@
     }
   },
   "exports": {},
-  "tests": []
+  "tests": [
+    {
+      "name": "app::consumer::sumxor_cases",
+      "contract": "app::consumer::sumxor",
+      "id": "sumxor.words.v1",
+      "source": "consumer.amber",
+      "corpus": "sumxor-corpus.json",
+      "corpus_digest": "f00c41616fdb365e01e2353c17cfb6ad74d6929b0792170458215fd1ac541001",
+      "entry": "sumxor"
+    }
+  ]
 }

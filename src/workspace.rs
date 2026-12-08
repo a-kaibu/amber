@@ -195,6 +195,11 @@ pub struct TestPlan {
     pub source: String,
     pub corpus: String,
     pub corpus_digest: String,
+    /// The custom entry role under test, resolved from the selection during
+    /// resolution.  Built-in test drivers dispatch on the contract id and
+    /// carry none, keeping committed built-in test-plan digests exact.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub entry: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -688,16 +693,42 @@ fn tests(
     defs: &Definitions,
     specs: &BTreeMap<String, &PackageSpec>,
     root: &Path,
+    selected: &BTreeMap<Target, BTreeMap<Role, (Name, Option<Name>)>>,
 ) -> Answer<Vec<TestPlan>> {
     defs.tests
         .values()
         .map(|item| {
             let contract = visible_contract(defs, &item.name.module, &item.contract, specs, true)?;
-            require(
-                matches!(contract.id.as_str(), COPY | COPY64 | UP_STEP),
-                format!("no supported test driver for {}", contract.id),
-            )?;
             let bytes = read(&workspace_file(root, &item.corpus)?)?;
+            let entry = if matches!(contract.id.as_str(), COPY | COPY64 | UP_STEP) {
+                None
+            } else {
+                // Custom spec contracts test through the custom corpus
+                // driver.  The entry under test is the selected role whose
+                // provider implements this contract; resolution already
+                // guarantees the selection is consistent across targets
+                // because registration binds one contract per role.
+                require(
+                    contract.spec.is_some(),
+                    format!("no supported test driver for {}", contract.id),
+                )?;
+                let qualified = item.contract.qualified();
+                let mut roles = selected
+                    .values()
+                    .flat_map(|entries| entries.iter())
+                    .filter(|(_, (_, contract_name))| {
+                        contract_name.as_ref().map(Name::qualified).as_deref()
+                            == Some(qualified.as_str())
+                    })
+                    .map(|(role, _)| *role);
+                let role = roles.next().ok_or_else(|| {
+                    format!("test contract {qualified} has no selected provider")
+                })?;
+                let Role::Custom(name) = role else {
+                    return Err(format!("test contract {qualified} selects a built-in role"));
+                };
+                Some(name.to_owned())
+            };
             let plan = TestPlan {
                 name: item.name.qualified(),
                 contract: item.contract.qualified(),
@@ -705,6 +736,7 @@ fn tests(
                 source: item.source.clone(),
                 corpus: item.corpus.clone(),
                 corpus_digest: digest(&bytes),
+                entry,
             };
             crate::workspace_test::parse(&plan, &bytes)?;
             Ok(plan)
@@ -882,7 +914,7 @@ fn resolve(path: &Path, contents: &[u8]) -> Answer<(Loaded, Vec<u8>)> {
         crate::registry::set_context(Some(package_name));
     }
     let selected = select(&manifest, &entry, &defs, &specs, stage)?;
-    let tests = tests(&defs, &specs, &root)?;
+    let tests = tests(&defs, &specs, &root, &selected)?;
     let selected_contracts: BTreeSet<_> = selected
         .values()
         .flat_map(|entries| {

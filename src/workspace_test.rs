@@ -1,5 +1,6 @@
 use crate::{
-    common::{Answer, CAP, COPY, COPY64, UP_STEP, parse_json, require},
+    common::{Answer, CAP, COPY, COPY64, FUEL, UP_STEP, parse_json, require},
+    evidence::Input,
     machine::Program,
     up,
     workspace::TestPlan,
@@ -29,9 +30,34 @@ struct StreamCorpus {
     operations: Vec<up::Operation>,
 }
 
+/// One case of a custom-entry corpus: the input bytes and length, plus the
+/// expectations the entry's contract shape supports.  `result` is the
+/// integer register result of an input-len entry; `output` is the output
+/// region contents at capacity for a memory-writing entry.  A case must
+/// carry at least one expectation, and every expectation is checked — a
+/// case that expects nothing tests nothing.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CustomCase {
+    len: usize,
+    input: Vec<u8>,
+    #[serde(default)]
+    result: Option<u32>,
+    #[serde(default)]
+    output: Option<Vec<u8>>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CustomCorpus {
+    schema: String,
+    cases: Vec<CustomCase>,
+}
+
 pub enum TestData {
     Copy(Vec<CopyCase>),
     Stream(Vec<up::Operation>),
+    Custom(Vec<CustomCase>),
 }
 
 pub fn parse(test: &TestPlan, bytes: &[u8]) -> Answer<TestData> {
@@ -59,7 +85,48 @@ pub fn parse(test: &TestPlan, bytes: &[u8]) -> Answer<TestData> {
             )?;
             Ok(TestData::Stream(corpus.operations))
         }
-        _ => Err(format!("no model test for {}", test.id)),
+        _ => {
+            // User-declared spec contracts test through the custom corpus
+            // shape; the entry's specification decides which expectations
+            // are meaningful, validated against the registered spec.
+            let corpus: CustomCorpus = parse_json(bytes)?;
+            require(
+                corpus.schema == "amber-custom-test-v1" && !corpus.cases.is_empty(),
+                "invalid custom test corpus",
+            )?;
+            let entry_name = test
+                .entry
+                .as_deref()
+                .ok_or_else(|| format!("custom test {} names no entry", test.name))?;
+            let entry = crate::registry::entry(entry_name)
+                .ok_or_else(|| format!("custom test entry {entry_name} is not registered"))?;
+            let capacity = 64;
+            let has_result = entry.spec.result_expr().is_some();
+            let writes_output = entry.spec.abi != crate::spec::Abi::InputLen;
+            for case in &corpus.cases {
+                require(
+                    case.len <= capacity
+                        && case.input.len() == case.len
+                        && (case.result.is_some() || case.output.is_some()),
+                    format!("{}: invalid custom test case", test.name),
+                )?;
+                require(
+                    case.result.is_none() || has_result,
+                    format!("{}: case expects a result the contract does not declare", test.name),
+                )?;
+                require(
+                    case.output.is_none() || writes_output,
+                    format!("{}: case expects output the contract does not write", test.name),
+                )?;
+                if let Some(output) = &case.output {
+                    require(
+                        output.len() == capacity,
+                        format!("{}: output expectation must cover the capacity", test.name),
+                    )?;
+                }
+            }
+            Ok(TestData::Custom(corpus.cases))
+        }
     }
 }
 
@@ -104,6 +171,50 @@ pub fn run(program: &Program, test: &TestPlan, bytes: &[u8]) -> Answer<usize> {
                 actual == reference,
                 format!("{}: stream model differs from reference", test.name),
             )?;
+            Ok(total)
+        }
+        TestData::Custom(cases) => {
+            let entry_name = test
+                .entry
+                .as_deref()
+                .ok_or_else(|| format!("custom test {} names no entry", test.name))?;
+            let role = crate::common::Role::Custom(crate::common::intern(entry_name));
+            let capacity = 64;
+            let total = cases.len();
+            for case in &cases {
+                let mut source = case.input.clone();
+                source.resize(capacity, 0);
+                let input = Input::Custom {
+                    entry: role,
+                    len: case.len,
+                    source,
+                    previous: Vec::new(),
+                    prior_output: vec![0; capacity],
+                };
+                let run = program
+                    .model_input(&input, FUEL)?
+                    .map_err(|failure| format!("{}: {}", test.name, failure.message))?;
+                if let Some(expected) = case.result {
+                    let actual = run
+                        .get("result")
+                        .and_then(Value::as_u64)
+                        .ok_or_else(|| format!("{}: model produced no register result", test.name))?;
+                    require(
+                        actual == u64::from(expected),
+                        format!("{}: result {actual} differs from expected {expected}", test.name),
+                    )?;
+                }
+                if let Some(expected) = &case.output {
+                    let actual: Vec<u8> = serde_json::from_value(
+                        run.get("output").cloned().unwrap_or(Value::Null),
+                    )
+                    .map_err(|e| e.to_string())?;
+                require(
+                    &actual == expected,
+                    format!("{}: output memory differs from expectation", test.name),
+                )?;
+                }
+            }
             Ok(total)
         }
     }

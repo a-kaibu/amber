@@ -125,6 +125,59 @@ def main():
     assert result["proof"] == "error", f"hidden callee was resolved: {result}"
     print("negative: non-pub cross-package callee refused at resolution")
 
+    # --- User-level test declarations: the corpus executes through the
+    # common test CLI, with the artifact verified by its composition
+    # certificate and every corpus case checked against model execution. ---
+    test_dir = out / "test-artifacts"
+    test_dir.mkdir(exist_ok=True)
+    test_elf = test_dir / "mathlib.elf"
+    cli(tool, "build", str(MANIFEST), "x86-64-linux", str(test_elf), timeout=60)
+    result = run_certgen(
+        gen, "custom", "sumxor", str(MANIFEST),
+        str(evidence), test_dir / "mathlib.elf.certificate.json",
+        test_dir / "mathlib.elf.cert-contract.json",
+    )
+    assert result.returncode == 0, f"certificate generation for tests failed: {result.stderr.strip()}"
+    test_policy = test_dir / "mathlib.contract-set.json"
+    cli(tool, "contract-set", str(MANIFEST), str(test_policy), timeout=60)
+    report = cli(tool, "test", str(MANIFEST), str(test_dir), str(test_policy), timeout=120)
+    assert report["proof"] == "verified" and report["test"] == "passed", f"workspace tests failed: {report}"
+    cases = report["detail"]["targets"]["x86-64-linux"]["cases"]
+    assert cases.get("app::consumer::sumxor_cases") == 5, f"cases: {cases}"
+    print("test command: verified, 5 corpus cases passed through the common CLI")
+
+    # --- Negative: a corpus whose expectation is wrong must fail the test
+    # run with the case identity in the diagnostic. ---
+    neg = out / "neg-ws"
+    neg.mkdir(exist_ok=True)
+    for name in ("core.amber", "words.amber"):
+        (neg / name).write_bytes((WS / name).read_bytes())
+    (neg / "consumer.amber").write_bytes(
+        (WS / "consumer.amber").read_bytes().replace(b"sumxor-corpus.json", b"bad-corpus.json")
+    )
+    bad_corpus = {"schema": "amber-custom-test-v1", "cases": [{"len": 3, "input": [1, 2, 3], "result": 7}]}
+    (neg / "bad-corpus.json").write_text(json.dumps(bad_corpus, indent=2) + chr(10), encoding="utf-8")
+    manifest = json.loads(MANIFEST.read_bytes())
+    (neg / "mathlib.json").write_text(json.dumps(manifest, indent=2) + chr(10), encoding="utf-8")
+    neg_lock = neg / "mathlib.lock.json"
+    cli(tool, "lock", str(neg / "mathlib.json"), timeout=60)
+    assert neg_lock.exists()
+    neg_dir = out / "neg-test-artifacts"
+    neg_dir.mkdir(exist_ok=True)
+    neg_elf = neg_dir / "mathlib.elf"
+    cli(tool, "build", str(neg / "mathlib.json"), "x86-64-linux", str(neg_elf), timeout=60)
+    result = run_certgen(
+        gen, "custom", "sumxor", str(neg / "mathlib.json"),
+        str(evidence), neg_dir / "mathlib.elf.certificate.json",
+        neg_dir / "mathlib.elf.cert-contract.json",
+    )
+    assert result.returncode == 0
+    neg_policy = neg_dir / "mathlib.contract-set.json"
+    cli(tool, "contract-set", str(neg / "mathlib.json"), str(neg_policy), timeout=60)
+    report = cli(tool, "test", str(neg / "mathlib.json"), str(neg_dir), str(neg_policy), code=1, timeout=120)
+    assert "result 6 differs from expected 7" in json.dumps(report), f"wrong expectation not caught: {report}"
+    print("negative: wrong corpus expectation fails the test run with the exact diff")
+
     print("workspace custom acceptance: all checks passed")
 
 
