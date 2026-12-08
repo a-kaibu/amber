@@ -100,12 +100,29 @@ pub fn parse(test: &TestPlan, bytes: &[u8]) -> Answer<TestData> {
                 .ok_or_else(|| format!("custom test {} names no entry", test.name))?;
             let entry = crate::registry::entry(entry_name)
                 .ok_or_else(|| format!("custom test entry {entry_name} is not registered"))?;
-            let capacity = 64;
+            // The arena is CAP bytes for every composite program - the
+            // buffers are exactly that size - but a case is only meaningful
+            // up to the entry's own contract bound: longer cases would
+            // exercise behavior verification never covered.
+            let capacity = crate::common::CAP;
+            let bound = entry.spec.max_len;
+            // The corpus shape carries one input buffer only: entries
+            // reading a previous buffer would test against silent zeros,
+            // passing or failing for reasons the author cannot see.  They
+            // are refused precisely until the corpus shape grows previous
+            // data - testing must never be vacuous.
+            require(
+                entry.spec.abi != crate::spec::Abi::OutputInputPreviousLen,
+                format!(
+                    "{}: entry reads a previous buffer, which the custom corpus shape cannot supply",
+                    test.name
+                ),
+            )?;
             let has_result = entry.spec.result_expr().is_some();
             let writes_output = entry.spec.abi != crate::spec::Abi::InputLen;
             for case in &corpus.cases {
                 require(
-                    case.len <= capacity
+                    case.len <= bound
                         && case.input.len() == case.len
                         && (case.result.is_some() || case.output.is_some()),
                     format!("{}: invalid custom test case", test.name),
