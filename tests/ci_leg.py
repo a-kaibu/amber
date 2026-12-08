@@ -69,6 +69,7 @@ LEGS = {
         harness("copy-disjoint-inductive-linux", "copy_disjoint_inductive.py"),
         harness("copy2-acceptance-linux", "copy2_acceptance.py"),
         harness("certgen-custom-linux", "certgen_custom.py"),
+        harness("sum32-bounded-linux", "sum32_bounded.py"),
     ],
     "rows2-a": [rows2(n) for n in
                 ("paeth-avg", "paeth-paeth", "paeth-up", "paeth-sub")],
