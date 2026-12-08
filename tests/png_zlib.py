@@ -2522,6 +2522,76 @@ def _negative_s5(tool, prover, node, work, artifacts, results):
 
 
 
+# Frozen regression expectation: the mutation suite must produce exactly these
+# case IDs across all shards.  Editing shards or adding mutations requires
+# updating this list deliberately - count-only checks cannot detect a case
+# silently replaced by a duplicate of another.
+EXPECTED_NEGATIVE_CASES = [
+    "N01-type-elf",
+    "N01-type-wasm",
+    "N02-validity-zero-elf",
+    "N02-validity-zero-wasm",
+    "N03-crc-polynomial-elf",
+    "N03-crc-polynomial-wasm",
+    "N04-length-relation-wasm",
+    "N05-zlib-cmf-elf",
+    "N05-zlib-cmf-wasm",
+    "N06-adler-order-elf",
+    "N06-adler-order-wasm",
+    "N07-read-past-len-elf",
+    "N07-read-past-len-wasm",
+    "N08-uninitialized-scratch-elf",
+    "N08-uninitialized-scratch-wasm",
+    "N09-output17-elf",
+    "N09-output17-wasm",
+    "N10-branch-on-validity",
+    "N11-bitvector-substitution",
+    "N12-stale-proof",
+    "N12-wrong-target-proof",
+    "N13-zlib2-type-elf",
+    "N13-zlib2-type-wasm",
+    "N14-zlib2-first-nlen-elf",
+    "N15-zlib2-second-final-wasm",
+    "N16-split-type-elf",
+    "N16-split-type-wasm",
+    "N17-split-zlib-cmf-wasm",
+    "N18-split-missing-locals",
+    "N19-zlib3-type-wasm",
+    "N20-zlib3-cmf-wasm",
+    "N21-zlib4-type-wasm",
+    "N22-zlib4-cmf-wasm",
+    "N23-image-copy-load-wasm",
+    "N24-image-copy-advance-wasm",
+    "N25-filter1-copy-load-wasm",
+    "N26-filter1-copy-advance-wasm",
+    "N27-filter3-type-wasm",
+    "N28-filter3-shift-elf",
+    "N29-filter2-rows2-type-wasm",
+    "N30-filter2-rows2-above-elf",
+    "N31-sub-up-type-wasm",
+    "N32-sub-up-above-elf",
+    "N33-sub-avg-type-wasm",
+    "N34-sub-avg-shift-elf",
+    "N35-up-paeth-type-wasm",
+    "N36-up-paeth-residual-elf",
+    "N37-sub-paeth-type-wasm",
+    "N38-sub-paeth-recurrence-elf",
+    "N39-up-avg-type-wasm",
+    "N40-up-avg-shift-elf",
+    "N41-avg-paeth-type-wasm",
+    "N42-avg-paeth-shift-elf",
+    "N43-sub-sub-type-wasm",
+    "N44-sub-sub-cursor-elf",
+    "N45-avg-avg-type-wasm",
+    "N46-avg-avg-shift-elf",
+    "N47-paeth-paeth-type-wasm",
+    "N48-paeth-paeth-recurrence-elf",
+    "N49-up-sub-type-wasm",
+    "N50-avg-up-shift-elf",
+    "N51-mask-widened-elf"
+]
+
+
 def negatives(tool, prover, node, work, artifacts, segments=None):
     """Run the mutation cases.  segments=None runs everything (legacy
     single-job behavior); otherwise only the listed shard indices run.
@@ -2540,14 +2610,34 @@ def negatives(tool, prover, node, work, artifacts, segments=None):
 def main():
     parser = argparse.ArgumentParser()
     for name in ("tool", "prover", "node", "out"):
-        parser.add_argument(f"--{name}", required=True, type=Path)
+        parser.add_argument(f"--{name}", type=Path)
     parser.add_argument("--positive-only", action="store_true",
                         help="run the positive pipeline only; the artifacts it produces are the handoff to negative shards")
     parser.add_argument("--negative-shards", type=str, default=None,
                         help="comma-separated shard indices (0-5): run only those mutation shards")
     parser.add_argument("--artifacts", type=Path, default=None,
                         help="artifacts directory produced by the positive run, for shard-only execution")
+    parser.add_argument("--check-coverage", type=str, default=None,
+                        help="comma-separated negative-coverage.json files: validate their union reconstructs the frozen mutation suite exactly once")
     args = parser.parse_args()
+    if args.check_coverage is not None:
+        # tool/prover/node/out are unused here but remain required; pass
+        # placeholder paths when only checking coverage.
+        seen = []
+        for part in args.check_coverage.split(","):
+            cov = json.loads(Path(part).read_text(encoding="utf-8"))
+            seen += cov["cases"]
+        expected = set(EXPECTED_NEGATIVE_CASES)
+        duplicates = sorted(k for k in set(seen) if seen.count(k) > 1)
+        missing = sorted(expected - set(seen))
+        extra = sorted(set(seen) - expected)
+        ok = not duplicates and not missing and not extra
+        verdict = {"ok": ok, "total": len(seen), "duplicates": duplicates,
+                   "missing": missing, "extra": extra}
+        print(json.dumps(verdict, indent=1))
+        sys.exit(0 if ok else 1)
+    missing = [name for name in ("tool", "prover", "node", "out") if getattr(args, name) is None]
+    assert not missing, f"missing required arguments for execution: {missing}"
     tool, prover, node, work = (path.resolve() for path in (args.tool, args.prover, args.node, args.out))
     work.mkdir(parents=True, exist_ok=True)
     if args.negative_shards is not None:
@@ -2555,9 +2645,10 @@ def main():
         shards = [int(part) for part in args.negative_shards.split(",")]
         artifacts = args.artifacts.resolve()
         results = negatives(tool, prover, node, work, artifacts, segments=shards)
-        # coverage validation: every shard emits the cases it ran, and the
-        # union across shards must reconstruct the full mutation list.
         coverage = sorted(results.keys())
+        unexpected = sorted(set(coverage) - set(EXPECTED_NEGATIVE_CASES))
+        assert not unexpected, f"shard emitted cases outside the frozen expectation: {unexpected}"
+        assert len(coverage) == len(set(coverage)), "duplicate case IDs inside one shard"
         write(work / "negative-coverage.json", {"shards": shards, "cases": coverage, "count": len(coverage)})
         print(f"png zlib negative shards {shards}: {len(coverage)} cases passed")
         return

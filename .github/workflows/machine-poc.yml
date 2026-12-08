@@ -129,6 +129,7 @@ jobs:
         run: |
           python3 tests/png_zlib.py             --tool target/release/amber-machine             --prover target/release/amber-prover             --node "$(command -v node)" --out target/png-zlib-positive             --positive-only
       - uses: actions/upload-artifact@v4
+        if: always()
         with:
           name: amber-machine-png-zlib-positive
           path: target/png-zlib-positive
@@ -167,6 +168,27 @@ jobs:
         with:
           name: amber-machine-png-zlib-negatives-${{ matrix.shard }}
           path: target/png-zlib-negatives
+
+  png-zlib-coverage:
+    needs: png-zlib-negatives
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    if: always() && needs.png-zlib-negatives.result == 'success'
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: amber-machine-png-zlib-negatives-*
+          path: target/coverage
+      - name: Validate the six shards reconstruct the frozen mutation suite
+        run: |
+          files=$(find target/coverage -name negative-coverage.json | sort | paste -sd, -)
+          echo "coverage files: $files"
+          python3 tests/png_zlib.py --check-coverage "$files"
+      - name: Validate ci_leg timing and log flushing invariants
+        run: python3 tests/ci_leg_test.py
 
   p2-stream-linux:
     needs: build

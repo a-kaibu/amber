@@ -20,6 +20,7 @@ run to completion so one failure never hides the others.
 """
 
 import json
+import os
 import shutil
 import subprocess
 import sys
@@ -107,32 +108,33 @@ LEGS = {
 }
 
 
-def main():
-    if len(sys.argv) != 2 or sys.argv[1] not in LEGS:
-        print(f"usage: ci_leg.py <one of: {', '.join(sorted(LEGS))}>", file=sys.stderr)
-        return 2
-    leg = sys.argv[1]
-    members = LEGS[leg]
+def run_leg(leg, members):
+    """Launch every member in parallel, stream logs, and report per-member
+    exit codes and durations.  Returns the process exit code (0/1)."""
     LOGS.mkdir(parents=True, exist_ok=True)
     RESULTS.mkdir(parents=True, exist_ok=True)
 
-    procs = []
-    threads = []
-    started = []
-
     def stream(idx, pipe, log_file):
-        with open(log_file, "w", encoding="utf-8", errors="replace") as log:
+        # line-buffered: a killed harness must not lose its buffered tail.
+        with open(log_file, "w", encoding="utf-8", errors="replace", buffering=1) as log:
             for line in iter(pipe.readline, ""):
                 log.write(line)
                 sys.stdout.write(f"[{leg}:{idx}] {line}")
                 sys.stdout.flush()
+
+    env = dict(os.environ)
+    env["PYTHONUNBUFFERED"] = "1"
+    procs = []
+    threads = []
+    started = []
+    finished = [None] * len(members)
 
     for idx, argv in enumerate(members):
         log_file = LOGS / f"{leg}-{idx}.log"
         proc = subprocess.Popen(
             argv, stdout=subprocess.PIPE,
             stderr=subprocess.STDOUT, text=True, encoding="utf-8",
-            errors="replace",
+            errors="replace", env=env,
         )
         t = threading.Thread(target=stream, args=(idx, proc.stdout, log_file), daemon=True)
         t.start()
@@ -140,11 +142,24 @@ def main():
         threads.append(t)
         started.append(time.monotonic())
 
+    # one waiter per process: the completion time is recorded when the
+    # process itself exits, not when an earlier sibling finishes waiting.
+    def waiter(idx, proc):
+        proc.wait()
+        finished[idx] = time.monotonic()
+
+    waiters = []
+    for idx, proc in enumerate(procs):
+        w = threading.Thread(target=waiter, args=(idx, proc), daemon=True)
+        w.start()
+        waiters.append(w)
+    for w in waiters:
+        w.join()
+
     summary = []
     failures = []
     for idx, proc in enumerate(procs):
-        proc.wait()
-        duration = time.monotonic() - started[idx]
+        duration = finished[idx] - started[idx]
         entry = {
             "index": idx,
             "argv": members[idx],
@@ -172,6 +187,13 @@ def main():
         return 1
     print(f"leg {leg}: all {len(members)} harnesses passed")
     return 0
+
+
+def main():
+    if len(sys.argv) != 2 or sys.argv[1] not in LEGS:
+        print(f"usage: ci_leg.py <one of: {', '.join(sorted(LEGS))}>", file=sys.stderr)
+        return 2
+    return run_leg(sys.argv[1], LEGS[sys.argv[1]])
 
 
 if __name__ == "__main__":
