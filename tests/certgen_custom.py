@@ -137,6 +137,73 @@ def main():
     audit = cli(tool, "audit-cert", body_file, foreign_contract, foreign_cert)
     assert audit["proof"] == "verified", f"foreign certificate did not audit: {audit}"
 
+    # --- The one-contract path: evidence-only input derives the audit
+    # contract from the source spec.  The produced artifacts must be
+    # byte-identical to the hand-written roundtrip — the user writes the
+    # loop invariant, the system derives everything the spec declares. ---
+    derived_input = out / "byte-sum-evidence-only.json"
+    derived_input.write_text(json.dumps({"evidence": committed_cert["evidence"]}, indent=1))
+    derived_cert = out / "derived-certificate.json"
+    derived_contract = out / "derived-contract.json"
+    result = run_certgen(
+        gen, "custom", "byte_sum", "examples/byte-sum.amber",
+        str(derived_input), str(derived_cert), str(derived_contract),
+    )
+    assert result.returncode == 0, f"spec-derived certgen failed: {result.stderr.strip()}"
+    assert json.loads(derived_cert.read_bytes()) == committed_cert, (
+        "spec-derived certificate differs from the committed artifact"
+    )
+    assert json.loads(derived_contract.read_bytes()) == committed_contract, (
+        "spec-derived contract differs from the committed artifact — "
+        "the spec-to-audit translation must reproduce the hand-written shape"
+    )
+    audit = cli(tool, "audit-cert", body_file, derived_contract, derived_cert)
+    assert audit["proof"] == "verified", f"spec-derived certificate did not audit: {audit}"
+
+    # --- Negative: contract fields are all-or-nothing.  Mixing one
+    # hand-written field into an evidence-only input is a precise error,
+    # never a silent partial derivation. ---
+    mixed = {"evidence": committed_cert["evidence"], "output_base": committed_contract["output_base"]}
+    mixed_file = out / "mixed-input.json"
+    mixed_file.write_text(json.dumps(mixed))
+    result = run_certgen(
+        gen, "custom", "byte_sum", "examples/byte-sum.amber",
+        str(mixed_file), out / "mixed-cert.json", out / "mixed-contract.json",
+    )
+    assert result.returncode != 0, "partially hand-written contract was accepted"
+    assert "all-or-nothing" in result.stderr, f"mixed-mode refusal should be precise: {result.stderr}"
+
+    # --- Copy shape: the contiguous output[k] = trunc8(input(k))
+    # enumeration in copy-disjoint.amber derives memory-prefix facts, so an
+    # evidence-only input reproduces the committed copy contract — the
+    # symbolic-length loop shape is never expressible as per-byte equations. ---
+    copy_cert_committed = json.loads((EXAMPLES / "copy-disjoint-certificate.json").read_bytes())
+    copy_contract_committed = json.loads((EXAMPLES / "copy-disjoint-audit-contract.json").read_bytes())
+    copy_input = out / "copy-evidence-only.json"
+    copy_input.write_text(json.dumps({"evidence": copy_cert_committed["evidence"]}, indent=1))
+    copy_cert = out / "copy-derived-certificate.json"
+    copy_contract = out / "copy-derived-contract.json"
+    result = run_certgen(
+        gen, "custom", "copy_disjoint", "examples/copy-disjoint.amber",
+        str(copy_input), str(copy_cert), str(copy_contract),
+    )
+    assert result.returncode == 0, f"copy spec-derived certgen failed: {result.stderr.strip()}"
+    assert json.loads(copy_cert.read_bytes()) == copy_cert_committed, (
+        "copy spec-derived certificate differs from the committed artifact"
+    )
+    assert json.loads(copy_contract.read_bytes()) == copy_contract_committed, (
+        "copy spec-derived contract differs from the committed artifact — "
+        "the copy enumeration must translate to the same memory-prefix facts"
+    )
+    copy_elf = out / "copy-disjoint.elf"
+    cli(tool, "build", str(EXAMPLES / "copy-disjoint.amber"), "x86-64-linux", str(copy_elf), timeout=60)
+    copy_layout = json.loads(Path(layout_for(out, copy_elf)).read_bytes())
+    cstart, cend = copy_layout["entries"]["copy_disjoint"]
+    copy_body = out / "copy-body.bin"
+    copy_body.write_bytes(copy_elf.read_bytes()[cstart:cend])
+    audit = cli(tool, "audit-cert", copy_body, copy_contract, copy_cert)
+    assert audit["proof"] == "verified", f"copy spec-derived certificate did not audit: {audit}"
+
     print("certgen custom acceptance: all checks passed")
 
 

@@ -54,13 +54,16 @@ fn extract_at(path: &PathBuf, role: Role) -> Result<Vec<u8>, String> {
 #[derive(serde::Deserialize)]
 struct CustomInput {
     evidence: cert::WireLoopEvidence,
-    bindings: Vec<CustomBinding>,
-    regions: Vec<cert::WireRegion>,
+    #[serde(default)]
+    bindings: Option<Vec<CustomBinding>>,
+    #[serde(default)]
+    regions: Option<Vec<cert::WireRegion>>,
     #[serde(default)]
     postcondition: Option<Vec<CustomOutputByte>>,
-    output_base: cert::WireTerm,
     #[serde(default)]
-    memory_postcondition: Vec<cert::WireMemoryFact>,
+    output_base: Option<cert::WireTerm>,
+    #[serde(default)]
+    memory_postcondition: Option<Vec<cert::WireMemoryFact>>,
 }
 
 #[derive(serde::Deserialize)]
@@ -78,18 +81,57 @@ struct CustomOutputByte {
 fn custom_input_to_audit(
     bytes: Vec<u8>,
     input: &CustomInput,
+    entry_name: &str,
 ) -> Result<stage3::EntryAudit, String> {
     let evidence = cert::evidence_from_wire(&input.evidence)
         .map_err(|e| format!("evidence malformed: {e}"))?;
+    let hand_written = input.bindings.is_some()
+        || input.regions.is_some()
+        || input.output_base.is_some()
+        || input.postcondition.is_some()
+        || input.memory_postcondition.is_some();
+    let fully_hand_written = input.bindings.is_some()
+        && input.regions.is_some()
+        && input.output_base.is_some();
+    if hand_written && !fully_hand_written {
+        return Err(
+            "contract fields are all-or-nothing: supply bindings, regions and output_base              together for the hand-written escape hatch, or none of them so the audit              contract is derived from the source spec"
+                .into(),
+        );
+    }
+    if !hand_written {
+        // The one-contract path: the spec in the source the artifact was
+        // just extracted from drives the audit contract mechanically.
+        // users write the loop evidence; the system derives everything
+        // the spec already declares - ABI bindings, regions, per-byte
+        // postconditions or copy-shape memory facts.
+        let registered = amber_machine_poc::registry::entry(entry_name)
+            .ok_or_else(|| format!("entry {entry_name} is not registered - does the source declare its implementation?"))?;
+        let derived = amber_machine_poc::spec_audit::derive(&registered.spec)
+            .map_err(|e| format!("spec does not translate to an audit contract: {e}"))?;
+        return Ok(stage3::EntryAudit {
+            bytes,
+            evidence,
+            bindings: derived.bindings,
+            regions: derived.regions,
+            postcondition: derived.postcondition,
+            output_base: derived.output_base,
+            text: None,
+            entry_span: None,
+            callee_spans: Vec::new(),
+            callee_effects: Vec::new(),
+            memory_postcondition: derived.memory_postcondition,
+        });
+    }
     let mut bindings = Vec::new();
-    for binding in &input.bindings {
+    for binding in input.bindings.as_ref().expect("hand-written checked") {
         bindings.push((
             binding.reg,
             cert::term_from_wire(&binding.term).map_err(|e| format!("binding malformed: {e}"))?,
         ));
     }
     let mut regions = Vec::new();
-    for region in &input.regions {
+    for region in input.regions.as_ref().expect("hand-written checked") {
         let base = cert::term_from_wire(&region.base).map_err(|e| format!("region base: {e}"))?;
         let length =
             cert::term_from_wire(&region.length).map_err(|e| format!("region length: {e}"))?;
@@ -123,7 +165,7 @@ fn custom_input_to_audit(
         None => None,
     };
     let mut memory_postcondition = Vec::new();
-    for fact in &input.memory_postcondition {
+    for fact in input.memory_postcondition.iter().flatten() {
         memory_postcondition.push(amber_machine_poc::proof::MemoryFact {
             dst: cert::term_from_wire(&fact.dst).map_err(|e| format!("prefix dst: {e}"))?,
             src: cert::term_from_wire(&fact.src).map_err(|e| format!("prefix src: {e}"))?,
@@ -136,8 +178,10 @@ fn custom_input_to_audit(
         bindings,
         regions,
         postcondition,
-        output_base: cert::term_from_wire(&input.output_base)
-            .map_err(|e| format!("output_base: {e}"))?,
+        output_base: cert::term_from_wire(
+            input.output_base.as_ref().expect("hand-written checked"),
+        )
+        .map_err(|e| format!("output_base: {e}"))?,
         text: None,
         entry_span: None,
         callee_spans: Vec::new(),
@@ -167,7 +211,7 @@ fn run() -> Result<(), String> {
         let input_text = fs::read_to_string(&input_file).map_err(|e| e.to_string())?;
         let input: CustomInput = serde_json::from_str(&input_text)
             .map_err(|e| format!("input JSON does not parse: {e}"))?;
-        let audit_input = custom_input_to_audit(body.clone(), &input)?;
+        let audit_input = custom_input_to_audit(body.clone(), &input, &entry)?;
         // Validate before certifying: the same audit the independent
         // checker runs.  Generation must never emit a certificate for
         // evidence that does not verify — fail fast with the real verdict.

@@ -19,6 +19,7 @@ mod native_stream;
 pub mod registry;
 pub mod source;
 pub mod spec;
+pub mod spec_audit;
 pub mod stream_proof;
 pub mod up;
 pub mod wasi;

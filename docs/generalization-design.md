@@ -433,7 +433,16 @@ entry declares) while removing the application registry from the verifier.
 
 Only after both pass is PNG migrated, as migration stage 5.
 
-## Spec-to-audit contract translation (designed, implementation pending)
+## Spec-to-audit contract translation (first slice implemented)
+
+Implemented in `src/spec_audit.rs` and wired into `amber-certgen custom`:
+evidence-only input JSONs derive bindings, regions, postconditions and
+copy-shape memory facts from the source spec, reproducing the committed
+byte-sum and copy-disjoint contracts byte-for-byte.  The symbolic-length
+copy range `output[0..len] = input` is the canonical copy declaration;
+fixed enumerations still translate for backward compatibility.  The
+hand-written contract input remains as the all-or-nothing escape hatch.
+The derivation rules below are the implemented behavior.
 
 The usability roadmap item: one contract drives both bounded and inductive
 verification, so users never double-manage a surface `spec` and an audit

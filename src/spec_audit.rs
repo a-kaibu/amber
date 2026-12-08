@@ -1,0 +1,560 @@
+//! Translation from a surface `spec` contract to the inductive audit
+//! contract: ABI bindings, memory regions, per-byte postconditions and
+//! copy-shape memory facts.  This is the mechanized half of the one-contract
+//! discipline — the same declaration the bounded evidence checker lowers to
+//! canonical `Bv` DAGs also drives the stage-3 audit, so users never
+//! double-manage a spec and a hand-written contract JSON.
+//!
+//! The derivation rules follow docs/generalization-design.md exactly:
+//!
+//! - `output-input-len` fixes SysV bindings `rdi=dst, rsi=src, rdx=n`.
+//! - The input region is `[src, src+n+slack)` read-only initialized; the
+//!   output region is `[dst, dst+write_prefix)` write-only uninitialized,
+//!   with a length-independent write prefix in this first slice.
+//! - spec folds iterate an index variable over `[low, high)`; audit folds
+//!   iterate an address variable `j` over `[src+low, src+high)`, so
+//!   `input(i)` inside a step becomes exactly `Load8(mem0, j)`.
+//! - Contiguous `output[k] = trunc8(input(k))` enumerations become
+//!   memory-prefix facts rather than per-byte equations.
+//! - Every unsupported form is a precise error; the hand-written custom
+//!   evidence input remains the escape hatch.
+
+use crate::logic::{Sort, Term};
+use crate::proof::MemoryFact;
+use crate::region::{Permissions, Region};
+use crate::spec::{Abi, Expr, Index, OutputRule, Spec};
+
+/// The audit-contract pieces derivable from a spec: everything except the
+/// loop evidence, which stays user-written in this slice.
+pub struct DerivedContract {
+    pub bindings: Vec<(u8, Term)>,
+    pub regions: Vec<Region>,
+    pub postcondition: Option<Vec<(u64, Term)>>,
+    pub output_base: Term,
+    pub memory_postcondition: Vec<MemoryFact>,
+}
+
+fn n() -> Term {
+    Term::var("n", Sort::Nat)
+}
+
+fn src() -> Term {
+    Term::var("src", Sort::Nat)
+}
+
+fn dst() -> Term {
+    Term::var("dst", Sort::Nat)
+}
+
+/// Natural addition that drops zero literals: the canonical contract shape
+/// writes `src` rather than `src + 0` for a fold whose lower bound is zero.
+fn nat_add(left: Term, right: Term) -> Term {
+    match (&left, &right) {
+        (Term::NatLit(0), _) => right,
+        (_, Term::NatLit(0)) => left,
+        _ => Term::NatAdd(Box::new(left), Box::new(right)),
+    }
+}
+
+/// Translate an affine index expression to a natural term.  Loop variables
+/// are only meaningful inside a fold step, where the fold variable denotes
+/// the iteration address itself; everywhere else they are a precise error.
+/// Division and negative scales are outside the fragment.
+fn index_term(index: &Index, fold_variable: Option<&str>) -> Result<Term, String> {
+    Ok(match index {
+        Index::Const(value) => {
+            if *value < 0 {
+                return Err(format!("negative index {value} is outside the audit fragment"));
+            }
+            Term::NatLit(*value as u64)
+        }
+        Index::Len => n(),
+        Index::Loop(name) => {
+            if Some(name.as_str()) == fold_variable {
+                Term::var("j", Sort::Nat)
+            } else {
+                return Err(format!(
+                    "loop variable {name} outside its fold step is outside the audit fragment"
+                ));
+            }
+        }
+        Index::Add(left, right) => nat_add(
+            index_term(left, fold_variable)?,
+            index_term(right, fold_variable)?,
+        ),
+        Index::Sub(left, right) => Term::NatSub(
+            Box::new(index_term(left, fold_variable)?),
+            Box::new(index_term(right, fold_variable)?),
+        ),
+        Index::Mul(base, scale) => {
+            if *scale <= 0 {
+                return Err(format!(
+                    "index scale {scale} is outside the affine audit fragment"
+                ));
+            }
+            let inner = index_term(base, fold_variable)?;
+            if *scale == 1 {
+                inner
+            } else {
+                Term::NatScale(*scale as u64, Box::new(inner))
+            }
+        }
+        Index::Div(..) => {
+            return Err("divided indices are outside the affine audit fragment".into())
+        }
+    })
+}
+
+/// The address of input byte `index`: inside a fold step the iteration
+/// variable already denotes the absolute address (`j = src + i`), so the
+/// exact-variable occurrence is `j` itself; every other shape is `src`
+/// plus the affine index.
+fn input_address(index: &Index, fold_variable: Option<&str>) -> Result<Term, String> {
+    if let (Index::Loop(name), Some(variable)) = (index, fold_variable) {
+        if name == variable {
+            return Ok(Term::var("j", Sort::Nat));
+        }
+    }
+    Ok(nat_add(src(), index_term(index, fold_variable)?))
+}
+
+/// Width of a fold accumulator in bits, inferred from its initial
+/// expression: the recurrence key is the definition name plus this width.
+fn init_width(init: &Expr) -> Result<u32, String> {
+    Ok(match init {
+        Expr::Const8(_) => 8,
+        Expr::Const32(_)
+        | Expr::Add32(..)
+        | Expr::Sub32(..)
+        | Expr::Xor32(..)
+        | Expr::And32(..)
+        | Expr::Shr32(..)
+        | Expr::Shr32One(_)
+        | Expr::Shl32(..)
+        | Expr::Len32
+        | Expr::Zext32(_)
+        | Expr::Select32(..)
+        | Expr::Absdiff32(..) => 32,
+        other => {
+            return Err(format!(
+                "cannot determine the accumulator width of fold init {other:?}"
+            ))
+        }
+    })
+}
+
+/// Translate a spec expression to an audit term.  `fold_variable` is the
+/// enclosing fold's index variable inside step expressions, and
+/// `recurrence` is the name the enclosing fold carries — both are None at
+/// the top level of an output equation.
+fn expr_term(
+    expr: &Expr,
+    spec: &Spec,
+    fold_variable: Option<&str>,
+    depth: usize,
+) -> Result<Term, String> {
+    if depth > 32 {
+        return Err("definition expansion exceeds the depth bound".into());
+    }
+    let recur = |inner: &Expr| expr_term(inner, spec, fold_variable, depth);
+    Ok(match expr {
+        Expr::Const32(value) => Term::BvLit(Sort::Bv32, *value as u64),
+        Expr::Const8(value) => Term::BvLit(Sort::Bv8, *value as u64),
+        Expr::Len32 => Term::NatToBv(Sort::Bv32, Box::new(n())),
+        Expr::Input(index) => Term::Load8("mem0", Box::new(input_address(index, fold_variable)?)),
+        Expr::Zext32(inner) => Term::Zext(Sort::Bv32, Box::new(recur(inner)?)),
+        Expr::Trunc8(inner) => Term::Trunc(Sort::Bv8, Box::new(recur(inner)?)),
+        Expr::Shr32(inner, count) => Term::BvShr(Box::new(recur(inner)?), *count),
+        Expr::Add32(left, right) => Term::BvAdd(Box::new(recur(left)?), Box::new(recur(right)?)),
+        Expr::Sub32(left, right) => Term::BvSub(Box::new(recur(left)?), Box::new(recur(right)?)),
+        Expr::Xor32(left, right) => Term::BvXor(Box::new(recur(left)?), Box::new(recur(right)?)),
+        Expr::And32(inner, mask) => {
+            Term::BvAnd(Box::new(recur(inner)?), Box::new(Term::BvLit(Sort::Bv32, *mask as u64)))
+        }
+        Expr::Acc => Term::Var("acc", Sort::Bv32),
+        Expr::Ref(name) => {
+            let body = spec
+                .definition(name)
+                .ok_or_else(|| format!("unknown definition reference {name}"))?;
+            // A reference to a fold carries the recurrence key derived from
+            // the definition name and accumulator width; other references
+            // expand transparently.
+            if let Expr::Fold { .. } = body {
+                return fold_term(body, spec, Some(name.as_str()), depth + 1);
+            }
+            expr_term(body, spec, fold_variable, depth + 1)?
+        }
+        Expr::Fold { .. } => {
+            // An anonymous fold has no definition name to key the recurrence
+            // on; structural equality needs the stable key, so require the
+            // definition-reference shape.
+            return Err(
+                "folds must be named through a `def` reference to carry their recurrence key"
+                    .into(),
+            )
+        }
+        Expr::Iter32 => {
+            return Err(
+                "bare iteration-variable values are outside the audit translation fragment"
+                    .into(),
+            )
+        }
+        Expr::Previous(_) => {
+            return Err("previous-output reads are outside the first translation slice".into())
+        }
+        Expr::InitialOutput(_) => {
+            return Err("initial-output reads are outside the first translation slice".into())
+        }
+        Expr::State(_) => {
+            return Err("state fields are outside the first translation slice".into())
+        }
+        Expr::Shr32One(_) => {
+            return Err("one-bit shifts are outside the first translation slice".into())
+        }
+        Expr::Shl32(..) => {
+            return Err("left shifts are outside the first translation slice".into())
+        }
+        Expr::Absdiff32(..) => {
+            return Err("absolute differences are outside the first translation slice".into())
+        }
+        Expr::Ult32(..) | Expr::Ule32(..) | Expr::Select32(..) | Expr::Signbit32(_)
+        | Expr::Nonzero32(_) => {
+            return Err("conditional expressions are outside the first translation slice".into())
+        }
+        Expr::Repeat32(..) => {
+            return Err("repeat loops are outside the first translation slice".into())
+        }
+    })
+}
+
+/// Translate a fold body.  `name` is the defining `def` the recurrence key
+/// is derived from; `iter32` uses of the fold variable itself are rejected
+/// by `expr_term`, while `input(i)` at exactly the iteration variable
+/// becomes `Load8(mem0, j)` under the domain shift.
+fn fold_term(
+    fold: &Expr,
+    spec: &Spec,
+    name: Option<&str>,
+    depth: usize,
+) -> Result<Term, String> {
+    let Expr::Fold {
+        variable,
+        low,
+        high,
+        init,
+        step,
+    } = fold
+    else {
+        unreachable!("fold_term requires a fold expression");
+    };
+    let recurrence = match name {
+        Some(definition) => {
+            let width = init_width(init)?;
+            Box::leak(format!("{definition}{width}").into_boxed_str())
+        }
+        None => {
+            return Err(
+                "folds must be named through a `def` reference to carry their recurrence key"
+                    .into(),
+            )
+        }
+    };
+    let low_term = nat_add(src(), index_term(low, None)?);
+    let high_term = nat_add(src(), index_term(high, None)?);
+    let init_term = expr_term(init, spec, None, depth)?;
+    let step_term = expr_term(step, spec, Some(variable.as_str()), depth)?;
+    Ok(Term::Fold {
+        recurrence,
+        memory: "mem0",
+        low: Box::new(low_term),
+        high: Box::new(high_term),
+        init: Box::new(init_term),
+        step_var: "j",
+        acc_var: "acc",
+        step: Box::new(step_term),
+    })
+}
+
+/// Detect the copy shape: a contiguous enumeration
+/// `output[k] = trunc8(input(k))` covering exactly `0..prefix` and nothing
+/// else.  Copy-shaped contracts carry memory-prefix facts instead of
+/// per-byte equations, because positional byte obligations cannot match
+/// writes inside a symbolic-length loop.
+fn copy_shape(spec: &Spec, prefix: u64) -> Result<bool, String> {
+    let mut copy_rules = 0usize;
+    let mut expr_rules = 0usize;
+    for rule in spec.output_rules() {
+        match rule {
+            OutputRule::Copy(low, high) => {
+                copy_rules += 1;
+                let canonical = matches!(low, Index::Const(0)) && matches!(high, Index::Len);
+                if !canonical {
+                    return Err(
+                        "only output[0..len] = input copy shapes translate to the audit                          contract in this slice"
+                            .into(),
+                    );
+                }
+            }
+            OutputRule::Expr(..) => expr_rules += 1,
+            OutputRule::Zero(..) | OutputRule::Preserve(..) => {}
+        }
+    }
+    if copy_rules > 0 {
+        if copy_rules > 1 {
+            return Err("multiple copy ranges are outside the first audit slice".into());
+        }
+        if expr_rules > 0 {
+            return Err(
+                "copy ranges mixed with output equations are outside the first audit slice"
+                    .into(),
+            );
+        }
+        return Ok(true);
+    }
+    // Backward-compatible enumeration detection: contiguous
+    // output[k] = trunc8(input(k)) covering the whole write prefix.
+    let mut covered = vec![false; prefix as usize];
+    let mut equations = 0usize;
+    for rule in spec.output_rules() {
+        match rule {
+            OutputRule::Expr(Index::Const(at), Expr::Trunc8(inner))
+                if matches!(inner.as_ref(), Expr::Input(Index::Const(input_at)) if input_at == at)
+                    && *at >= 0
+                    && (*at as u64) < prefix =>
+            {
+                covered[*at as usize] = true;
+                equations += 1;
+            }
+            OutputRule::Expr(..) => return Ok(false),
+            OutputRule::Copy(..) => unreachable!("copy rules handled above"),
+            OutputRule::Zero(..) | OutputRule::Preserve(..) => {}
+        }
+    }
+    Ok(equations == prefix as usize && equations > 0 && covered.iter().all(|seen| *seen))
+}
+
+/// The length-independent write prefix: one past the highest byte any
+/// output equation or zero fill writes.  Length-dependent indices are a
+/// precise error in this slice, matching the design's failure discipline.
+fn write_prefix(spec: &Spec) -> Result<u64, String> {
+    let mut prefix = 0u64;
+    for rule in spec.output_rules() {
+        match rule {
+            OutputRule::Expr(index, _) => {
+                fn mentions_len(index: &Index) -> bool {
+                    match index {
+                        Index::Len => true,
+                        Index::Loop(_) => true,
+                        Index::Add(l, r) | Index::Sub(l, r) => {
+                            mentions_len(l) || mentions_len(r)
+                        }
+                        Index::Mul(base, _) | Index::Div(base, _) => mentions_len(base),
+                        Index::Const(_) => false,
+                    }
+                }
+                if mentions_len(index) {
+                    return Err(
+                        "length-dependent output positions are outside the first audit \
+                         translation slice: the write prefix must be length-independent"
+                            .into(),
+                    );
+                }
+                let empty = std::collections::BTreeMap::new();
+                let at = index
+                    .eval(spec.min_len, &empty)
+                    .map_err(|e| format!("output position: {e}"))?;
+                prefix = prefix.max(at as u64 + 1);
+            }
+            OutputRule::Zero(_, high) => prefix = prefix.max(*high as u64),
+            OutputRule::Copy(..) => {}
+            OutputRule::Preserve(..) => {}
+        }
+    }
+    Ok(prefix)
+}
+
+/// Derive the audit-contract pieces from a spec.  This is the mechanical
+/// translation the design documents: one contract drives both the bounded
+/// evidence pipeline and the inductive audit.
+pub fn derive(spec: &Spec) -> Result<DerivedContract, String> {
+    let bindings = match spec.abi {
+        Abi::OutputInputLen => vec![(2u8, n()), (6u8, src()), (7u8, dst())],
+        Abi::OutputInputPreviousLen => {
+            return Err(
+                "output-input-previous-len is outside the first audit translation slice".into(),
+            )
+        }
+    };
+    let input_length = if spec.input_slack == 0 {
+        n()
+    } else {
+        nat_add(n(), Term::NatLit(spec.input_slack as u64))
+    };
+    let prefix = write_prefix(spec)?;
+    let copy = copy_shape(spec, prefix)?;
+    let output_length = if copy { n() } else { Term::NatLit(prefix) };
+    let regions = vec![
+        Region::new("mem0", src(), input_length, Permissions::READ, true)
+            .map_err(|e| format!("input region: {e}"))?,
+        Region::new("mem0", dst(), output_length, Permissions::WRITE, false)
+            .map_err(|e| format!("output region: {e}"))?,
+    ];
+    let (postcondition, memory_postcondition) = if copy {
+        (
+            None,
+            vec![MemoryFact {
+                dst: dst(),
+                src: src(),
+                len: n(),
+            }],
+        )
+    } else {
+        let mut bytes = Vec::new();
+        for rule in spec.output_rules() {
+            match rule {
+                OutputRule::Expr(Index::Const(at), expr) if *at >= 0 => {
+                    bytes.push((*at as u64, expr_term(expr, spec, None, 0)?));
+                }
+                OutputRule::Expr(..) => {
+                    return Err(
+                        "output equations must assign constant positions in the first \
+                         audit translation slice"
+                            .into(),
+                    )
+                }
+                OutputRule::Copy(..) => {
+                    return Err(
+                        "copy ranges did not form the canonical output[0..len] = input shape"
+                            .into(),
+                    )
+                }
+                OutputRule::Zero(..) | OutputRule::Preserve(..) => {}
+            }
+        }
+        bytes.sort_by_key(|(at, _)| *at);
+        (Some(bytes), Vec::new())
+    };
+    Ok(DerivedContract {
+        bindings,
+        regions,
+        postcondition,
+        output_base: dst(),
+        memory_postcondition,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn spec_of(text: &str) -> Spec {
+        crate::spec::parse_spec(text).expect("spec parses")
+    }
+
+    /// The byte-sum spec derives exactly the hand-written contract pieces
+    /// stage3 carries: same ABI bindings, same regions, same per-byte
+    /// postcondition terms with the fold domain shift applied, same output
+    /// base.  This is the one-contract acceptance pin: a user changing the
+    /// spec changes both verification paths without touching contract JSON.
+    #[test]
+    fn byte_sum_derivation_matches_the_committed_contract() {
+        let spec = spec_of(
+            "length 0..=64\n\
+             abi output-input-len\n\
+             def sum = fold(i, 0, len, const32(0), add32(acc, zext32(input(i))))\n\
+             output[0] = trunc8(sum)\n\
+             output[1] = trunc8(shr32(sum, 8))\n\
+             output[2] = trunc8(shr32(sum, 16))\n\
+             output[3] = trunc8(shr32(sum, 24))\n\
+             output[4..64] = preserve\n",
+        );
+        let derived = derive(&spec).expect("byte-sum spec derives");
+        let (_, bindings, regions, postcondition, output_base) = crate::stage3::byte_sum_evidence();
+        assert_eq!(derived.bindings, bindings);
+        assert_eq!(derived.regions, regions);
+        assert_eq!(derived.postcondition, Some(postcondition));
+        assert_eq!(derived.output_base, output_base);
+        assert!(derived.memory_postcondition.is_empty());
+    }
+
+    /// The copy enumeration becomes memory-prefix facts, not 64 per-byte
+    /// equations: positional byte obligations cannot match writes inside a
+    /// symbolic-length loop, so the derivation must detect the contiguous
+    /// copy shape and switch representations.
+    #[test]
+    fn copy_enumeration_derives_memory_prefix_facts() {
+        let mut text = String::from("length 64..=64\nabi output-input-len\n");
+        for k in 0..64 {
+            text.push_str(&format!("output[{k}] = trunc8(input({k}))\n"));
+        }
+        let spec = spec_of(&text);
+        let derived = derive(&spec).expect("copy spec derives");
+        assert_eq!(derived.postcondition, None);
+        assert_eq!(
+            derived.memory_postcondition,
+            crate::stage3::copy_memory_postcondition()
+        );
+        // Regions and bindings match the hand-written copy evidence exactly:
+        // the symbolic-length output extent is what the loop writes.
+        let (_, bindings, regions) = crate::stage3::copy_evidence();
+        assert_eq!(derived.bindings, bindings);
+        assert_eq!(derived.regions, regions);
+    }
+
+    /// Failure discipline: length-dependent output positions are a precise
+    /// error in the first slice, never an approximation.
+    #[test]
+    fn length_dependent_positions_error_precisely() {
+        let spec = spec_of(
+            "length 0..=64\n\
+             abi output-input-len\n\
+             output[0] = trunc8(input(0))\n\
+             output[len] = trunc8(const32(0))\n",
+        );
+        let error = derive(&spec).err().expect("length-dependent prefix rejected");
+        assert!(error.contains("write prefix"), "{error}");
+    }
+
+    /// The range declaration output[0..len] = input is the canonical
+    /// symbolic-length copy: it derives the same memory-prefix facts and
+    /// regions as the enumeration shape, with no per-byte equations.
+    #[test]
+    fn copy_range_derives_memory_prefix_facts() {
+        let spec = spec_of(
+            "length 0..=64\nabi output-input-len\noutput[0..len] = input\n",
+        );
+        let derived = derive(&spec).expect("copy-range spec derives");
+        assert_eq!(derived.postcondition, None);
+        assert_eq!(
+            derived.memory_postcondition,
+            crate::stage3::copy_memory_postcondition()
+        );
+        let (_, bindings, regions) = crate::stage3::copy_evidence();
+        assert_eq!(derived.bindings, bindings);
+        assert_eq!(derived.regions, regions);
+    }
+
+    /// Non-canonical copy ranges are precise errors, never approximations.
+    #[test]
+    fn offset_copy_range_is_a_precise_error() {
+        let spec = spec_of(
+            "length 0..=64\nabi output-input-len\noutput[4..len] = input\n",
+        );
+        let error = derive(&spec).err().expect("offset copy rejected");
+        assert!(error.contains("output[0..len]"), "{error}");
+    }
+
+    /// Bare iteration-variable uses do not translate under the domain
+    /// shift, as the design documents.
+    #[test]
+    fn bare_iter32_is_a_precise_error() {
+        let spec = spec_of(
+            "length 0..=64\n\
+             abi output-input-len\n\
+             def bad = fold(i, 0, len, const32(0), add32(acc, iter32))\n\
+             output[0] = trunc8(bad)\n",
+        );
+        let error = derive(&spec).err().expect("iter32 rejected");
+        assert!(error.contains("iteration-variable"), "{error}");
+    }
+}

@@ -266,10 +266,15 @@ impl Expr {
 }
 
 #[derive(Debug, Clone, Eq, PartialEq)]
-enum OutputRule {
+pub(crate) enum OutputRule {
     /// An expression assigned to the byte selected by the index. The index
     /// may mention `len` but no loop variables.
     Expr(Index, Expr),
+    /// Bytes `low..high` copy the input byte at the same position:
+    /// `output[k] = trunc8(input(k))` for every k in the half-open range.
+    /// The bounds may mention `len` — the symbolic-length copy shape that
+    /// per-byte enumeration cannot express.
+    Copy(Index, Index),
     /// Bytes `low..high` are the constant zero.
     Zero(i64, i64),
     /// Bytes `low..high` must retain their initial physical contents.
@@ -313,6 +318,11 @@ impl Spec {
                         prefix = prefix.max(at + 1);
                     }
                 }
+                OutputRule::Copy(_, high) => {
+                    if let Ok(hi) = high.eval(len, &BTreeMap::new()) {
+                        prefix = prefix.max(hi);
+                    }
+                }
                 OutputRule::Zero(_, high) | OutputRule::Preserve(_, high) => {
                     // Zero writes are approved writes; preservation is not.
                     if matches!(rule, OutputRule::Zero(..)) {
@@ -322,6 +332,14 @@ impl Spec {
             }
         }
         prefix
+    }
+
+    pub(crate) fn output_rules(&self) -> &[OutputRule] {
+        &self.outputs
+    }
+
+    pub(crate) fn definition(&self, name: &str) -> Option<&Expr> {
+        self.definitions.get(name)
     }
 
     pub fn lengths(&self) -> impl Iterator<Item = usize> + '_ {
@@ -340,6 +358,10 @@ impl Spec {
         for rule in &self.outputs {
             let applies = match rule {
                 OutputRule::Expr(index, _) => index.eval(len, &BTreeMap::new())? == at,
+                OutputRule::Copy(low, high) => {
+                    let empty = BTreeMap::new();
+                    (low.eval(len, &empty)?..high.eval(len, &empty)?).contains(&at)
+                }
                 OutputRule::Zero(low, high) | OutputRule::Preserve(low, high) => {
                     (*low..*high).contains(&(at as i64))
                 }
@@ -362,6 +384,7 @@ impl Spec {
                 }
                 Ok(lowered)
             }
+            Some(OutputRule::Copy(_, _)) => Ok(Bv::atom8(Region::Input, at)),
             Some(OutputRule::Zero(_, _)) => Ok(Bv::const8(0)),
             Some(OutputRule::Preserve(_, _)) => Ok(Bv::atom8(Region::Output, at)),
             None => Err(format!(
@@ -1207,23 +1230,36 @@ pub fn parse_spec(text: &str) -> Result<Spec, String> {
                 parser.expect(Token::OpenBracket)?;
                 let first = parser.index()?;
                 if parser.peek() == Some(&Token::DotDot) {
-                    // Half-open byte range fill or preservation.
+                    // Half-open byte range: fill, preservation, or the
+                    // symbolic-length copy shape.  Copy bounds may mention
+                    // len; fill and preservation stay constant-bounded.
                     parser.next()?;
-                    let high = parser.number()?;
+                    let high_index = parser.index()?;
                     parser.expect(Token::CloseBracket)?;
                     parser.expect(Token::Assign)?;
-                    let low = match first {
-                        Index::Const(value) => value,
-                        _ => return Err("range fills require constant bounds".into()),
-                    };
-                    if low < 0 || high <= low || high > CAP as i64 {
-                        return Err(format!("output range must satisfy 0 <= low < high <= {CAP}"));
+                    match parser.ident()?.as_str() {
+                        "input" => {
+                            outputs.push(OutputRule::Copy(first, high_index));
+                        }
+                        fill => {
+                            let low = match first {
+                                Index::Const(value) => value,
+                                _ => return Err("range fills require constant bounds".into()),
+                            };
+                            let high = match high_index {
+                                Index::Const(value) => value,
+                                _ => return Err("range fills require constant bounds".into()),
+                            };
+                            if low < 0 || high <= low || high > CAP as i64 {
+                                return Err(format!("output range must satisfy 0 <= low < high <= {CAP}"));
+                            }
+                            outputs.push(match fill {
+                                "preserve" => OutputRule::Preserve(low, high),
+                                "zero" => OutputRule::Zero(low, high),
+                                other => return Err(format!("unsupported range fill {other}")),
+                            });
+                        }
                     }
-                    outputs.push(match parser.ident()?.as_str() {
-                        "preserve" => OutputRule::Preserve(low, high),
-                        "zero" => OutputRule::Zero(low, high),
-                        other => return Err(format!("unsupported range fill {other}")),
-                    });
                 } else {
                     parser.expect(Token::CloseBracket)?;
                     parser.expect(Token::Assign)?;
@@ -2498,6 +2534,22 @@ abi output-input-len
         assert!(parse_spec("abi output-input-len").is_err());
         assert!(parse_spec("length 0..=64").is_err());
         assert!(parse_spec("length 3..=2 abi output-input-len output[0..1] = zero").is_err());
+        // The symbolic-length copy range lowers to input atoms at concrete
+        // lengths, positionally identical to the enumeration it replaces.
+        let spec = parse_spec("length 0..=64 abi output-input-len output[0..len] = input")
+            .expect("copy range parses");
+        for at in 0..3 {
+            assert_eq!(
+                spec.output(3, at).expect("lowered"),
+                Bv::atom8(Region::Input, at),
+                "position {at}"
+            );
+        }
+        // positions outside the length are unassigned at that length
+        assert!(spec.output(3, 3).is_err());
+        // write prefix tracks the length-dependent bound per concrete length
+        assert_eq!(spec.write_prefix(3), 3);
+        assert_eq!(spec.write_prefix(64), 64);
         assert!(parse_spec(&BYTE_SUM_TEXT.replace("preserve", "freeze")).is_err());
         assert!(parse_spec(&BYTE_SUM_TEXT.replace("zext32", "sext32")).is_err());
     }

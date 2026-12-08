@@ -40,7 +40,7 @@ pub struct BvFact {
 /// A memory fact in an invariant: the copied prefix `[dst, dst+len)` of
 /// current memory equals `[src, src+len)` of the initial memory, with the
 /// length parameterized by the iteration variable.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Eq, PartialEq)]
 pub struct MemoryFact {
     pub dst: Term,
     pub src: Term,
