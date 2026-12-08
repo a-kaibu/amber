@@ -445,6 +445,23 @@ never verify.  Composition remains native-first: wasm implementations
 of custom entries verify independently, but cross-entry calls are
 modeled for the native target.
 
+Later passes caught two further defects classes.  The component shared
+library's SysV hash table was hardcoded for exactly four exports — a
+custom library with any other count chained symbol indices past its own
+symbol table, so a real dynamic linker could never have resolved the
+exports even though byte-reproducing verification passed; the chain now
+links exactly the exported symbols (byte-identical for four), the
+soname derives from the workspace stage, and the acceptance harness
+runs the C client under the real dynamic linker on Linux, the evidence
+byte-level audit cannot supply.  And the custom corpus driver validated
+case lengths against the arena capacity instead of the entry's contract
+bound (tighter contracts would have tested unverified lengths) and
+executed previous-buffer entries against silent zeros; cases now must
+fit the declared bound and previous-dependent entries are refused
+precisely until the corpus shape carries previous data.  The spec
+language enforces max_len <= 64 at parse time, so every contract fits
+the composite memory arena by construction.
+
 The 0.1 roadmap is complete: users define packages of verified entries
 in one contract language, compose them across modules, test them
 through the common CLI, and ship them as verified C libraries.
