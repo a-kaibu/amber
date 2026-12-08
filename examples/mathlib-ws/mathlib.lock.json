@@ -1,7 +1,7 @@
 {
   "schema": "amber-workspace-lock-v1",
   "profile": "amber-mathlib",
-  "manifest": "76d0e48e676f1bcc9f7e00613e567ef80456e0c450289eb46a1b6381e3360ab3",
+  "manifest": "c39becea0e84b222d958bd3d88c8628732c3fe12c735b0b45571cf060ef08378",
   "targets": {
     "x86-64-linux": {
       "model": "amd64-custom-v1",
@@ -12,8 +12,9 @@
   },
   "representation": null,
   "sources": {
+    "consumer.amber": "0614f323763386034129eb166367415a0054c08393eacc55caa5d53da14f2154",
     "core.amber": "c76b469cdc5ca6050ad14364e1bee81b8b17262dcf6fc538ff6f54a2f06b45c8",
-    "extra.amber": "3b205ebf512bf6d111fee8361d1c278f4a0bad4afdb06d726a464a0a25b25711"
+    "words.amber": "3b205ebf512bf6d111fee8361d1c278f4a0bad4afdb06d726a464a0a25b25711"
   },
   "providers": {
     "x86-64-linux": {
@@ -21,6 +22,11 @@
         "provider": "mathlib::core::x86_sum32",
         "contract": "mathlib::core::sum32",
         "id": "sum32.words.v1"
+      },
+      "sumxor": {
+        "provider": "app::consumer::x86_sumxor",
+        "contract": "app::consumer::sumxor",
+        "id": "sumxor.words.v1"
       },
       "xor32": {
         "provider": "mathlib::words::x86_xor32",

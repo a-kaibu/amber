@@ -1,0 +1,21 @@
+module consumer
+
+pub contract sumxor : sumxor.words.v1 = spec {
+  length 0..=64
+  abi input-len
+  def sum = fold(i, 0, len, const32(0), add32(acc, zext32(input(i))))
+  def x = fold(i, 0, len, const32(0), xor32(acc, zext32(input(i))))
+  result u32 = add32(sum, x)
+}
+
+pub implementation x86-64-linux x86_sumxor implements consumer::sumxor {
+  mov r9, rdi @ 4989f9
+  mov r10, rsi @ 4989f2
+  call xor32
+  mov rcx, rax @ 4889c1
+  mov rdi, r9 @ 4c89cf
+  mov rsi, r10 @ 4c89d6
+  call sum32
+  add eax, ecx @ 01c8
+  ret @ c3
+}

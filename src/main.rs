@@ -257,7 +257,8 @@ struct Expect {
     wasi_stdout: Option<String>,
     #[serde(default)]
     startup_status: Option<u64>,
-    test_corpus: String,
+    #[serde(default)]
+    test_corpus: Option<String>,
     targets: BTreeMap<Target, Profile>,
     #[serde(default)]
     component_loaders: BTreeMap<Format, String>,
@@ -628,8 +629,12 @@ fn expect(bytes: &[u8]) -> Answer<Expect> {
                 (None, None) => true,
                 _ => false,
             }
-            && lock.test_corpus.len() == 64
-            && lock.test_corpus.bytes().all(|b| b.is_ascii_hexdigit())
+            && lock
+                .test_corpus
+                .as_ref()
+                .is_none_or(|corpus| {
+                    corpus.len() == 64 && corpus.bytes().all(|b| b.is_ascii_hexdigit())
+                })
             && (!is_wasi || lock.workspace.is_none())
             && declared_targets_valid,
         "expected contract IDs, bounds, package or target set differ from the supported policy",
@@ -1615,7 +1620,7 @@ fn gate(
     let corpus_bytes = read(corpus)?;
     let corpus_digest = digest(&corpus_bytes);
     require(
-        corpus_digest == policy.test_corpus,
+        Some(&corpus_digest) == policy.test_corpus.as_ref(),
         "test corpus differs from the independently approved contract set",
     )?;
     let corpus_json: Value = parse_json(&corpus_bytes)?;
@@ -2135,6 +2140,74 @@ fn model_workspace_tests(
     Ok(Report::success(Status::Verified, "passed", report))
 }
 
+/// Emit the verification contract set for a custom workspace: every entry
+/// the target recipes select, with its contract id, exact specification
+/// text and per-target instruction forms, bound to the workspace seal.
+/// Verification reconstructs obligations from this trusted policy alone —
+/// never from the artifact or the source tree — so the generated file is
+/// the object release review approves.
+fn workspace_contract_set(manifest: &Path, output: &Path) -> Answer<Report> {
+    let loaded = workspace::load(manifest)?;
+    let seal = loaded
+        .seal
+        .as_ref()
+        .ok_or("contract-set requires a local workspace")?;
+    let Stage::Custom(package_name) = loaded.package.stage else {
+        return Err("contract-set generation applies to custom workspaces".into());
+    };
+    let registered = amber_machine_poc::registry::package(package_name)
+        .ok_or("custom workspace did not register its entries")?;
+    let mut entries = serde_json::Map::new();
+    for entry in &registered.entries {
+        entries.insert(
+            entry.name.to_owned(),
+            json!({
+                "contract": entry.contract,
+                "spec": entry.spec_text,
+                "native_forms": entry.native_forms,
+                "wasm_forms": entry.wasm_forms,
+            }),
+        );
+    }
+    let mut targets = serde_json::Map::new();
+    for target in loaded.package.targets() {
+        let target_name = match target {
+            Target::Native => "x86-64-linux",
+            Target::Wasm => "wasm32-core",
+        };
+        let Some((model, abi, loader)) = machine_profiles(loaded.package.stage)
+            .into_iter()
+            .find(|(profile_target, _, _, _)| *profile_target == target)
+            .map(|(_, model, abi, loader)| (model, abi, loader))
+        else {
+            return Err(format!("no machine profile for {target_name}"));
+        };
+        targets.insert(
+            target_name.to_owned(),
+            json!({"machine": model, "abi": abi, "loader": loader}),
+        );
+    }
+    let mut set = serde_json::Map::new();
+    set.insert("schema".into(), json!("amber-machine-contract-set-v1"));
+    set.insert("package".into(), json!(package_name));
+    set.insert("targets".into(), serde_json::Value::Object(targets));
+    set.insert("stage".into(), json!(package_name));
+    set.insert("custom_entries".into(), serde_json::Value::Object(entries));
+    set.insert("workspace".into(), json!(seal));
+    // The test-plan binding travels with the workspace binding even when the
+    // workspace declares no tests: the empty plan digest is the honest
+    // statement that no tests are approved, and the contract-set validator
+    // requires the pair to be present or absent together.
+    let plan = digest(&serde_json::to_vec(&loaded.tests).map_err(|e| e.to_string())?);
+    set.insert("workspace_tests".into(), json!(plan));
+    write_json(output, &serde_json::Value::Object(set))?;
+    Ok(Report::success(
+        Status::Unknown,
+        "not_run",
+        json!({"file": output, "workspace": seal}),
+    ))
+}
+
 fn run(args: &[String]) -> Answer<Report> {
     let path = |s: &str| PathBuf::from(s);
     match args {
@@ -2190,6 +2263,9 @@ fn run(args: &[String]) -> Answer<Report> {
             let seal = workspace::lock(&manifest)?;
             Ok(Report::success(Status::Unknown, "not_run",
                 json!({"workspace": seal, "file": workspace::lock_path(&manifest)})))
+        }
+        [mode, file, output] if mode == "contract-set" => {
+            workspace_contract_set(&path(file), &path(output))
         }
         [mode, file] if mode == "test-plan" => {
             let input = workspace::load(&path(file))?;

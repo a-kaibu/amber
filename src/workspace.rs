@@ -906,7 +906,21 @@ fn resolve(path: &Path, contents: &[u8]) -> Answer<(Loaded, Vec<u8>)> {
             let implementation = &defs.providers[name];
             for instruction in &implementation.body {
                 if let Some(symbol) = instruction.text.strip_prefix("call ") {
-                    let called = Role::parse(symbol)?;
+                    // Custom entries are call targets exactly as the native
+                    // encoder resolves them: scoped to the registered
+                    // package context, so a same-named entry elsewhere can
+                    // never be picked up.  Built-in roles still parse
+                    // directly.
+                    let called = match Role::parse(symbol) {
+                        Ok(role) => role,
+                        Err(error) => {
+                            if crate::registry::entry(symbol).is_some() {
+                                Role::Custom(intern(symbol))
+                            } else {
+                                return Err(error);
+                            }
+                        }
+                    };
                     let (callee, _) = selection.get(&called).ok_or("missing target callee")?;
                     require_visible(
                         &name.module,

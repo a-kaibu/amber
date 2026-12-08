@@ -1,11 +1,16 @@
 {
   "schema": "amber-workspace-v1",
   "profile": "amber-mathlib",
-  "entry": "mathlib::core",
+  "entry": "app::consumer",
   "packages": [
     {
       "name": "mathlib",
-      "sources": ["core.amber", "extra.amber"]
+      "sources": ["core.amber", "words.amber"]
+    },
+    {
+      "name": "app",
+      "sources": ["consumer.amber"],
+      "dependencies": ["mathlib"]
     }
   ],
   "targets": [
@@ -24,6 +29,11 @@
           "role": "xor32",
           "provider": "mathlib::words::x86_xor32",
           "contract": "mathlib::words::xor32"
+        },
+        {
+          "role": "sumxor",
+          "provider": "app::consumer::x86_sumxor",
+          "contract": "app::consumer::sumxor"
         }
       ]
     }

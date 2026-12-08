@@ -12,7 +12,7 @@ use amber_machine_poc::{
     cert,
     common::Role,
     logic::{Sort, Term},
-    native, source, stage3,
+    native, source, stage3, workspace,
 };
 use std::{env, fs, path::PathBuf};
 
@@ -35,11 +35,28 @@ fn extract(root: &PathBuf, example: &str, role: Role) -> Result<Vec<u8>, String>
 /// facing tool: the source path is resolved against the caller's working
 /// directory like every other CLI input, never against the directory the
 /// compiler itself was built in.
-fn extract_at(path: &PathBuf, role: Role) -> Result<Vec<u8>, String> {
-    let source_text =
-        fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
-    let package = source::parse(&source_text)?;
+/// Link exactly the input the user pointed at: a flat custom source parses
+/// directly, while a JSON workspace manifest resolves through the module
+/// system.  Both paths end at the same `native::link` the build command
+/// uses, so the bytes certgen validates evidence against are exactly the
+/// artifact bytes the certificate later binds.
+fn link_input_at(
+    path: &PathBuf,
+) -> Result<(Vec<u8>, Vec<(Role, (usize, usize))>), String> {
+    let contents = fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    let body = std::str::from_utf8(&contents).map_err(|e| e.to_string())?;
+    if body.trim_start().starts_with('{') {
+        let loaded = workspace::load(path)?;
+        let (bytes, spans, _) = native::link(&loaded.package)?;
+        return Ok((bytes, spans.into_iter().collect()));
+    }
+    let package = source::parse(body)?;
     let (bytes, spans, _) = native::link(&package)?;
+    Ok((bytes, spans.into_iter().collect()))
+}
+
+fn extract_at(path: &PathBuf, role: Role) -> Result<Vec<u8>, String> {
+    let (bytes, spans) = link_input_at(path)?;
     let (start, end) = spans
         .iter()
         .find_map(|(r, span)| (*r == role).then_some(*span))
@@ -52,11 +69,7 @@ fn extract_at(path: &PathBuf, role: Role) -> Result<Vec<u8>, String> {
 fn extract_linked_at(
     path: &PathBuf,
 ) -> Result<(Vec<u8>, Vec<(Role, (usize, usize))>), String> {
-    let source_text =
-        fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
-    let package = source::parse(&source_text)?;
-    let (bytes, spans, _) = native::link(&package)?;
-    Ok((bytes, spans.into_iter().collect()))
+    link_input_at(path)
 }
 
 /// The user-supplied audit input for `custom` mode: the evidence a third

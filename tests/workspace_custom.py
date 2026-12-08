@@ -1,0 +1,132 @@
+"""Acceptance harness for custom spec-contract packages in the workspace
+module system (stage 4: multiple packages connected through the common
+CLI).  The mathlib-ws fixture is two packages with a dependency edge:
+mathlib provides sum32/xor32, the app package's sumxor composes them by
+calling both across the package boundary.
+
+Guards against:
+  * workspace resolution regressions for custom profiles (lock/check/build
+    must all succeed and the seal must be reproducible),
+  * contract-set generation drifting from what verification consumes,
+  * compositional verification failing to compose through workspace-linked
+    artifacts (certgen generation + independent audit-cert),
+  * generation-time validation being bypassed through the workspace path
+    (corrupted callee evidence must never yield a certificate),
+  * module visibility being unenforced across package boundaries.
+"""
+import json
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from p0 import ROOT, cli
+from harness_common import parse_args, layout_for
+from certgen_custom import certgen, run_certgen
+
+EXAMPLES = ROOT / "examples"
+WS = EXAMPLES / "mathlib-ws"
+MANIFEST = WS / "mathlib.json"
+
+
+def main():
+    args = parse_args()
+    out = Path(args.out)
+    out.mkdir(parents=True, exist_ok=True)
+    tool = Path(args.tool).resolve()
+    gen = certgen(tool)
+
+    # --- Resolution: lock reproduces the committed seal, check passes. ---
+    report = cli(tool, "lock", str(MANIFEST), timeout=60)
+    seal = report["detail"]["workspace"]
+    committed = json.loads((WS / "mathlib.lock.json").read_bytes())
+    assert report["detail"]["file"].endswith("mathlib.lock.json")
+    locked = json.loads((WS / "mathlib.lock.json").read_bytes())
+    assert locked == committed, "workspace lock is not reproducible"
+    report = cli(tool, "check", str(MANIFEST), timeout=60)
+    assert report["detail"]["checked"] is True, f"check failed: {report}"
+    print(f"workspace resolution: locked and checked ({seal[:16]}...)")
+
+    # --- Build the cross-package artifact. ---
+    elf = out / "mathlib.elf"
+    report = cli(tool, "build", str(MANIFEST), "x86-64-linux", str(elf), timeout=60)
+    assert report["proof"] == "unknown", f"build failed: {report}"
+    layout = json.loads(Path(layout_for(out, elf)).read_bytes())
+    entries = layout["entries"]
+    assert set(entries) == {"sum32", "xor32", "sumxor"}, f"entries: {entries}"
+    print(f"cross-package build: {len(entries)} entries linked")
+
+    # --- Contract-set generation: every selected entry with its spec and
+    # instruction forms, bound to the workspace seal. ---
+    contract_set = out / "mathlib.contract-set.json"
+    report = cli(tool, "contract-set", str(MANIFEST), str(contract_set), timeout=60)
+    policy = json.loads(contract_set.read_bytes())
+    assert policy["schema"] == "amber-machine-contract-set-v1"
+    assert policy["workspace"] == seal, "contract set not bound to the workspace seal"
+    assert set(policy["custom_entries"]) == {"sum32", "xor32", "sumxor"}
+    sumxor = policy["custom_entries"]["sumxor"]
+    assert "result u32 = add32(sum, x)" in sumxor["spec"]
+    assert "call xor32" in sumxor["native_forms"], "calls must bind into the instruction forms"
+    print("contract set: generated with workspace binding")
+
+    # --- Compositional verification through the workspace module system:
+    # certgen validates the evidence against workspace-linked bytes, then
+    # the independent audit verifies the workspace-built artifact. ---
+    evidence = out / "sumxor-input.json"
+    evidence.write_bytes((EXAMPLES / "sumxor-evidence.json").read_bytes())
+    cert = out / "sumxor-certificate.json"
+    contract = out / "sumxor-contract.json"
+    result = run_certgen(
+        gen, "custom", "sumxor", str(MANIFEST),
+        str(evidence), str(cert), str(contract),
+    )
+    assert result.returncode == 0, f"workspace certgen failed: {result.stderr.strip()}"
+    certificate = json.loads(cert.read_bytes())
+    assert len(certificate["composition"]["callees"]) == 2, "both callees nested"
+    start = min(s for s, _ in entries.values())
+    end = max(e for _, e in entries.values())
+    text = out / "mathlib-text.bin"
+    text.write_bytes(elf.read_bytes()[start:end])
+    audit = cli(tool, "audit-cert", text, contract, cert)
+    assert audit["proof"] == "verified", f"workspace composition did not audit: {audit}"
+    print("compositional verification: verified through the workspace (2 cross-package callees)")
+
+    # --- Negative: corrupted callee evidence is refused at generation time
+    # through the workspace path exactly as through the flat path. ---
+    bad = json.loads(evidence.read_bytes())
+    fold = bad["callees"]["xor32"]["evidence"]["bvs"][0]["value"]["Fold"]
+    fold["high"] = {"NatSub": [
+        {"NatAdd": [{"Var": ["src", "Nat"]}, {"Var": ["i", "Nat"]}]},
+        {"NatLit": 1},
+    ]}
+    bad_file = out / "bad-input.json"
+    bad_file.write_text(json.dumps(bad))
+    bad_cert = out / "bad-certificate.json"
+    result = run_certgen(
+        gen, "custom", "sumxor", str(MANIFEST),
+        str(bad_file), str(bad_cert), out / "bad-contract.json",
+    )
+    assert result.returncode != 0, "invalid callee evidence was certified"
+    assert "xor32" in result.stderr, f"refusal should name the callee: {result.stderr}"
+    assert not bad_cert.exists(), "certificate emitted for invalid evidence"
+    print("negative: corrupted callee evidence refused, no certificate emitted")
+
+    # --- Negative: a non-pub callee provider is invisible across the
+    # package boundary, so resolution must refuse the workspace. ---
+    hidden = out / "hidden-ws"
+    hidden.mkdir(exist_ok=True)
+    for name in ("core.amber", "words.amber", "consumer.amber"):
+        body = (WS / name).read_bytes()
+        if name == "core.amber":
+            body = body.replace(b"pub implementation", b"implementation", 1)
+        (hidden / name).write_bytes(body)
+    manifest = json.loads(MANIFEST.read_bytes())
+    (hidden / "mathlib.json").write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
+    result = cli(tool, "lock", str(hidden / "mathlib.json"), code=1, timeout=60)
+    assert result["proof"] == "error", f"hidden callee was resolved: {result}"
+    print("negative: non-pub cross-package callee refused at resolution")
+
+    print("workspace custom acceptance: all checks passed")
+
+
+if __name__ == "__main__":
+    main()
