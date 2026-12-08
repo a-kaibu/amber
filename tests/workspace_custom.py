@@ -196,12 +196,12 @@ def main():
     failure = cli(tool, "verify", str(mutant), str(mutant) + ".layout.json", str(test_policy),
                   str(Path(args.prover).resolve()), test_dir / "mutant.proof.json", code=1, timeout=300)
     assert failure["proof"] in ("refuted", "error", "unsupported"), f"mutant not caught: {json.dumps(failure)[:300]}"
-    print("negative: mutated artifact refuted at bounded verification")
+    print("negative: mutated artifact never verifies (caught at decode or proof)")
 
     # --- C exports: shared and static component libraries carry exactly
     # the declared symbols, verify through the standard pipeline, and the
     # generated header matches the verified contract ABIs. ---
-    shared = out / "libamber_mathlib.so"
+    shared = out / "libamber-mathlib.so"
     archive = out / "libamber_mathlib.a"
     policy = out / "mathlib-lib.contract-set.json"
     cli(tool, "contract-set", str(MANIFEST), str(policy), timeout=60)
@@ -256,8 +256,6 @@ def main():
                 x32 ^= byte
             for value in (s32, x32, (s32 + x32) & 0xFFFFFFFF):
                 expected.extend(value.to_bytes(4, "little"))
-        import shutil
-        shutil.copy(header, out / "amber_mathlib.h")
         client = out / "mathlib-client"
         subprocess.run(
             [cxx, "-std=c++17", "-O2", "-static", "-no-pie",
