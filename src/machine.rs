@@ -1849,6 +1849,11 @@ pub struct DerivedObligations {
 
 struct ResultValue {
     actual: Option<Word>,
+    /// Width-32 exit value of an integer-returning custom entry: the low
+    /// half of rax (native) or the i32 the function returns (wasm), captured
+    /// in the bitvector fragment so bounded verification can compare it
+    /// against the spec result lane by lane.
+    result32: Option<Bv>,
     memory: Memory,
     offset: usize,
     termination: Termination,
@@ -2444,8 +2449,21 @@ fn native_run(
                     } else {
                         None
                     };
+                    let result32 = match root {
+                        Role::Custom(name)
+                            if crate::registry::entry(name)
+                                .is_some_and(|entry| entry.spec.abi == crate::spec::Abi::InputLen) =>
+                        {
+                            // The value is a width-64 register architecturally;
+                            // the contract speaks about its low half, which is
+                            // exactly what bitvector32 truncates to.
+                            Some(regs[a].bitvector32().map_err(unsupported)?)
+                        }
+                        _ => None,
+                    };
                     return Ok(ResultValue {
                         actual,
+                        result32,
                         memory,
                         offset: pc,
                         termination: Termination::Return,
@@ -2474,6 +2492,7 @@ fn native_run(
                 let result = regs[d].constant().map_err(unsupported)? & 255;
                 return Ok(ResultValue {
                     actual: Some(Word::literal(result)),
+                    result32: None,
                     memory,
                     offset: pc,
                     termination: Termination::Return,
@@ -2854,6 +2873,7 @@ fn wasm_run(
                 // assumption that discards or prunes the execution path.
                 return Ok(ResultValue {
                     actual: None,
+                    result32: None,
                     memory,
                     offset: at,
                     termination: Termination::Trap,
@@ -2869,8 +2889,18 @@ fn wasm_run(
                 } else {
                     None
                 };
+                let result32 = match root {
+                    Role::Custom(name)
+                        if crate::registry::entry(name)
+                            .is_some_and(|entry| entry.spec.abi == crate::spec::Abi::InputLen) =>
+                    {
+                        Some(pop(&mut stack)?.bitvector32().map_err(unsupported)?)
+                    }
+                    _ => None,
+                };
                 return Ok(ResultValue {
                     actual,
+                    result32,
                     memory,
                     offset: at,
                     termination: Termination::Return,
@@ -3059,14 +3089,66 @@ impl Program {
                 )
             })?;
             if entry.spec.abi == crate::spec::Abi::InputLen {
-                return Err(Diagnostic::machine(
-                    Status::Unsupported,
-                    "specification",
-                    role,
-                    value.offset,
-                    len,
-                    "bounded verification of integer-returning entries is not yet                      implemented: the inductive audit path verifies them",
-                ));
+                // Integer-returning entries are compared lane by lane, the
+                // same decomposition the spec itself uses when it stores a
+                // width-32 result into memory bytes.  Four byte-level claims
+                // are exactly as strong as one word-level claim, and they
+                // reuse the byte comparison wire shape unchanged.
+                let expected32 = entry
+                    .spec
+                    .result_at(len)
+                    .map_err(|error| {
+                        Diagnostic::machine(
+                            Status::Unsupported,
+                            "specification",
+                            role,
+                            value.offset,
+                            len,
+                            &error,
+                        )
+                    })?
+                    .expect("input-len specs carry a result declaration");
+                let actual32 = value.result32.clone().ok_or_else(|| {
+                    Diagnostic::machine(
+                        Status::Unsupported,
+                        "bitvector-value",
+                        role,
+                        value.offset,
+                        len,
+                        "exit value of an integer-returning entry is not a width-32 bitvector",
+                    )
+                })?;
+                let offset = value.offset;
+                for lane in 0..4u32 {
+                    // Width-32 inputs make the shift/truncation composition
+                    // total; a width mismatch here would mean the capture or
+                    // the spec lowering broke its own width discipline.
+                    let lane_of = |bv: &Bv| -> Run<Bv> {
+                        bv.shr32(8 * lane)
+                            .and_then(|shifted| shifted.trunc8())
+                            .map_err(|error| {
+                                Diagnostic::machine(
+                                    Status::Error,
+                                    "bitvector-lane",
+                                    role,
+                                    offset,
+                                    len,
+                                    error,
+                                )
+                            })
+                    };
+                    result.push(Obligation {
+                        id: format!("{}.length-{len}.bv-result-lane-{lane}", role.name()),
+                        entry: role,
+                        offset: value.offset,
+                        length: Some(len),
+                        claim: Claim::BvByte {
+                            actual: lane_of(&actual32)?,
+                            expected: lane_of(&expected32)?,
+                        },
+                    });
+                }
+                return Ok((value, result));
             }
             for at in 0..CAP {
                 let expected = entry.spec.output(len, at).map_err(|error| {

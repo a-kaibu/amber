@@ -1,0 +1,30 @@
+{
+  "schema": "amber-machine-contract-set-v1",
+  "package": "amber-sum32",
+  "test_corpus": "efc908b5072563e8aec3ac77e839979c40b9d65768a50ab1876541eadbeed4e8",
+  "targets": {
+    "x86-64-linux": {
+      "machine": "amd64-custom-v1",
+      "abi": "sysv-amd64-linux-entry-v1",
+      "loader": "elf64-fixed-rx-v1"
+    }
+  },
+  "stage": "amber-sum32",
+  "custom_entries": {
+    "sum32": {
+      "contract": "sum32.words.v1",
+      "spec": "length 0..=64\nabi input-len\ndef sum = fold(i, 0, len, const32(0), add32(acc, zext32(input(i))))\nresult u32 = sum\n",
+      "native_forms": [
+        "xor eax, eax",
+        "test rsi, rsi",
+        "jz done",
+        "movzx r8d, byte [rdi]",
+        "add eax, r8d",
+        "inc rdi",
+        "dec rsi",
+        "jnz again",
+        "ret"
+      ]
+    }
+  }
+}

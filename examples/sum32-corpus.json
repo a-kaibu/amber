@@ -1,0 +1,33 @@
+{
+ "schema": "amber-machine-test-corpus-v1",
+ "seed": 20240614,
+ "case_count": 20,
+ "custom": {
+  "sum32": {
+   "cases": [
+    {
+     "len": 0,
+     "source": ""
+    },
+    {
+     "len": 1,
+     "source": "ff"
+    },
+    {
+     "len": 2,
+     "source": "0102"
+    },
+    {
+     "len": 63,
+     "source": "010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101010101"
+    },
+    {
+     "len": 64,
+     "source": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"
+    }
+   ],
+   "random_cases": 15,
+   "random_len_max": 64
+  }
+ }
+}
