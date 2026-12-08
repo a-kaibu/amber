@@ -31,6 +31,7 @@ jobs:
           path: |
             target/release/amber-machine
             target/release/amber-prover
+            target/release/amber-certgen
           retention-days: 1
 
   p0-linux:
@@ -49,7 +50,7 @@ jobs:
           name: amber-binaries
           path: target/release
       - name: Restore executable permissions
-        run: chmod +x target/release/amber-machine target/release/amber-prover
+        run: chmod +x target/release/amber-machine target/release/amber-prover target/release/amber-certgen
       - name: Prove and execute the exact ELF and core Wasm
         run: |
           python3 tests/p0.py \
@@ -84,7 +85,7 @@ jobs:
           name: amber-binaries
           path: target/release
       - name: Restore executable permissions
-        run: chmod +x target/release/amber-machine target/release/amber-prover
+        run: chmod +x target/release/amber-machine target/release/amber-prover target/release/amber-certgen
       - name: Verify and execute the user-defined byte-sum package
         run: |
           python3 tests/byte_sum.py             --tool target/release/amber-machine             --prover target/release/amber-prover             --node "$(command -v node)" --out target/byte-sum-linux
@@ -126,7 +127,7 @@ jobs:
           name: amber-binaries
           path: target/release
       - name: Restore executable permissions
-        run: chmod +x target/release/amber-machine target/release/amber-prover
+        run: chmod +x target/release/amber-machine target/release/amber-prover target/release/amber-certgen
       - name: Verify and execute the user-defined stateful header parser
         run: |
           python3 tests/header_parse.py             --tool target/release/amber-machine             --prover target/release/amber-prover             --node "$(command -v node)" --out target/header-parse-linux
@@ -153,7 +154,7 @@ jobs:
           name: amber-binaries
           path: target/release
       - name: Restore executable permissions
-        run: chmod +x target/release/amber-machine target/release/amber-prover
+        run: chmod +x target/release/amber-machine target/release/amber-prover target/release/amber-certgen
       - name: Verify and execute the migrated zlib-stored-stream package
         run: |
           python3 tests/zlib_stored_stream.py             --tool target/release/amber-machine             --prover target/release/amber-prover             --node "$(command -v node)" --out target/zlib-stored-stream-linux
@@ -180,7 +181,7 @@ jobs:
           name: amber-binaries
           path: target/release
       - name: Restore executable permissions
-        run: chmod +x target/release/amber-machine target/release/amber-prover
+        run: chmod +x target/release/amber-machine target/release/amber-prover target/release/amber-certgen
       - name: Verify and execute the migrated paeth-avg-rows2-stream package
         run: |
           python3 tests/paeth_avg_rows2_stream.py             --tool target/release/amber-machine             --prover target/release/amber-prover             --node "$(command -v node)" --out target/paeth-avg-rows2-stream-linux
@@ -207,7 +208,7 @@ jobs:
           name: amber-binaries
           path: target/release
       - name: Restore executable permissions
-        run: chmod +x target/release/amber-machine target/release/amber-prover
+        run: chmod +x target/release/amber-machine target/release/amber-prover target/release/amber-certgen
       - name: Verify and execute the migrated up-paeth-rows2-stream package
         run: |
           python3 tests/up_paeth_rows2_stream.py             --tool target/release/amber-machine             --prover target/release/amber-prover             --node "$(command -v node)" --out target/up-paeth-rows2-stream-linux
@@ -234,7 +235,7 @@ jobs:
           name: amber-binaries
           path: target/release
       - name: Restore executable permissions
-        run: chmod +x target/release/amber-machine target/release/amber-prover
+        run: chmod +x target/release/amber-machine target/release/amber-prover target/release/amber-certgen
       - name: Verify and execute the migrated sub-paeth-rows2-stream package
         run: |
           python3 tests/sub_paeth_rows2_stream.py             --tool target/release/amber-machine             --prover target/release/amber-prover             --node "$(command -v node)" --out target/sub-paeth-rows2-stream-linux
@@ -261,7 +262,7 @@ jobs:
           name: amber-binaries
           path: target/release
       - name: Restore executable permissions
-        run: chmod +x target/release/amber-machine target/release/amber-prover
+        run: chmod +x target/release/amber-machine target/release/amber-prover target/release/amber-certgen
       - name: Verify and execute the migrated avg-paeth-rows2-stream package
         run: |
           python3 tests/avg_paeth_rows2_stream.py             --tool target/release/amber-machine             --prover target/release/amber-prover             --node "$(command -v node)" --out target/avg-paeth-rows2-stream-linux
@@ -288,7 +289,7 @@ jobs:
           name: amber-binaries
           path: target/release
       - name: Restore executable permissions
-        run: chmod +x target/release/amber-machine target/release/amber-prover
+        run: chmod +x target/release/amber-machine target/release/amber-prover target/release/amber-certgen
       - name: Verify and execute the migrated paeth-paeth-rows2-stream package
         run: |
           python3 tests/paeth_paeth_rows2_stream.py             --tool target/release/amber-machine             --prover target/release/amber-prover             --node "$(command -v node)" --out target/paeth-paeth-rows2-stream-linux
@@ -315,7 +316,7 @@ jobs:
           name: amber-binaries
           path: target/release
       - name: Restore executable permissions
-        run: chmod +x target/release/amber-machine target/release/amber-prover
+        run: chmod +x target/release/amber-machine target/release/amber-prover target/release/amber-certgen
       - name: Verify and execute the migrated avg-avg-rows2-stream package
         run: |
           python3 tests/avg_avg_rows2_stream.py             --tool target/release/amber-machine             --prover target/release/amber-prover             --node "$(command -v node)" --out target/avg-avg-rows2-stream-linux
@@ -342,7 +343,7 @@ jobs:
           name: amber-binaries
           path: target/release
       - name: Restore executable permissions
-        run: chmod +x target/release/amber-machine target/release/amber-prover
+        run: chmod +x target/release/amber-machine target/release/amber-prover target/release/amber-certgen
       - name: Verify and execute the migrated sub-avg-rows2-stream package
         run: |
           python3 tests/sub_avg_rows2_stream.py             --tool target/release/amber-machine             --prover target/release/amber-prover             --node "$(command -v node)" --out target/sub-avg-rows2-stream-linux
@@ -369,7 +370,7 @@ jobs:
           name: amber-binaries
           path: target/release
       - name: Restore executable permissions
-        run: chmod +x target/release/amber-machine target/release/amber-prover
+        run: chmod +x target/release/amber-machine target/release/amber-prover target/release/amber-certgen
       - name: Verify and execute the migrated paeth-up-rows2-stream package
         run: |
           python3 tests/paeth_up_rows2_stream.py             --tool target/release/amber-machine             --prover target/release/amber-prover             --node "$(command -v node)" --out target/paeth-up-rows2-stream-linux
@@ -396,7 +397,7 @@ jobs:
           name: amber-binaries
           path: target/release
       - name: Restore executable permissions
-        run: chmod +x target/release/amber-machine target/release/amber-prover
+        run: chmod +x target/release/amber-machine target/release/amber-prover target/release/amber-certgen
       - name: Verify and execute the migrated paeth-sub-rows2-stream package
         run: |
           python3 tests/paeth_sub_rows2_stream.py             --tool target/release/amber-machine             --prover target/release/amber-prover             --node "$(command -v node)" --out target/paeth-sub-rows2-stream-linux
@@ -423,7 +424,7 @@ jobs:
           name: amber-binaries
           path: target/release
       - name: Restore executable permissions
-        run: chmod +x target/release/amber-machine target/release/amber-prover
+        run: chmod +x target/release/amber-machine target/release/amber-prover target/release/amber-certgen
       - name: Verify and execute the migrated avg-sub-rows2-stream package
         run: |
           python3 tests/avg_sub_rows2_stream.py             --tool target/release/amber-machine             --prover target/release/amber-prover             --node "$(command -v node)" --out target/avg-sub-rows2-stream-linux
@@ -450,7 +451,7 @@ jobs:
           name: amber-binaries
           path: target/release
       - name: Restore executable permissions
-        run: chmod +x target/release/amber-machine target/release/amber-prover
+        run: chmod +x target/release/amber-machine target/release/amber-prover target/release/amber-certgen
       - name: Verify and execute the migrated up-avg-rows2-stream package
         run: |
           python3 tests/up_avg_rows2_stream.py             --tool target/release/amber-machine             --prover target/release/amber-prover             --node "$(command -v node)" --out target/up-avg-rows2-stream-linux
@@ -477,7 +478,7 @@ jobs:
           name: amber-binaries
           path: target/release
       - name: Restore executable permissions
-        run: chmod +x target/release/amber-machine target/release/amber-prover
+        run: chmod +x target/release/amber-machine target/release/amber-prover target/release/amber-certgen
       - name: Verify and execute the migrated avg-up-rows2-stream package
         run: |
           python3 tests/avg_up_rows2_stream.py             --tool target/release/amber-machine             --prover target/release/amber-prover             --node "$(command -v node)" --out target/avg-up-rows2-stream-linux
@@ -504,7 +505,7 @@ jobs:
           name: amber-binaries
           path: target/release
       - name: Restore executable permissions
-        run: chmod +x target/release/amber-machine target/release/amber-prover
+        run: chmod +x target/release/amber-machine target/release/amber-prover target/release/amber-certgen
       - name: Verify and execute the migrated up-sub-rows2-stream package
         run: |
           python3 tests/up_sub_rows2_stream.py             --tool target/release/amber-machine             --prover target/release/amber-prover             --node "$(command -v node)" --out target/up-sub-rows2-stream-linux
@@ -531,7 +532,7 @@ jobs:
           name: amber-binaries
           path: target/release
       - name: Restore executable permissions
-        run: chmod +x target/release/amber-machine target/release/amber-prover
+        run: chmod +x target/release/amber-machine target/release/amber-prover target/release/amber-certgen
       - name: Verify and execute the migrated sub-sub-rows2-stream package
         run: |
           python3 tests/sub_sub_rows2_stream.py             --tool target/release/amber-machine             --prover target/release/amber-prover             --node "$(command -v node)" --out target/sub-sub-rows2-stream-linux
@@ -558,7 +559,7 @@ jobs:
           name: amber-binaries
           path: target/release
       - name: Restore executable permissions
-        run: chmod +x target/release/amber-machine target/release/amber-prover
+        run: chmod +x target/release/amber-machine target/release/amber-prover target/release/amber-certgen
       - name: Verify and execute the migrated sub-up-rows2-stream package
         run: |
           python3 tests/sub_up_rows2_stream.py             --tool target/release/amber-machine             --prover target/release/amber-prover             --node "$(command -v node)" --out target/sub-up-rows2-stream-linux
@@ -585,7 +586,7 @@ jobs:
           name: amber-binaries
           path: target/release
       - name: Restore executable permissions
-        run: chmod +x target/release/amber-machine target/release/amber-prover
+        run: chmod +x target/release/amber-machine target/release/amber-prover target/release/amber-certgen
       - name: Verify and execute the migrated filter2-rows2-stream package
         run: |
           python3 tests/filter2_rows2_stream.py             --tool target/release/amber-machine             --prover target/release/amber-prover             --node "$(command -v node)" --out target/filter2-rows2-stream-linux
@@ -612,7 +613,7 @@ jobs:
           name: amber-binaries
           path: target/release
       - name: Restore executable permissions
-        run: chmod +x target/release/amber-machine target/release/amber-prover
+        run: chmod +x target/release/amber-machine target/release/amber-prover target/release/amber-certgen
       - name: Verify and execute the migrated filter0-stream package
         run: |
           python3 tests/filter0_stream.py             --tool target/release/amber-machine             --prover target/release/amber-prover             --node "$(command -v node)" --out target/filter0-stream-linux
@@ -639,7 +640,7 @@ jobs:
           name: amber-binaries
           path: target/release
       - name: Restore executable permissions
-        run: chmod +x target/release/amber-machine target/release/amber-prover
+        run: chmod +x target/release/amber-machine target/release/amber-prover target/release/amber-certgen
       - name: Verify and execute the migrated filter1-stream package
         run: |
           python3 tests/filter1_stream.py             --tool target/release/amber-machine             --prover target/release/amber-prover             --node "$(command -v node)" --out target/filter1-stream-linux
@@ -666,7 +667,7 @@ jobs:
           name: amber-binaries
           path: target/release
       - name: Restore executable permissions
-        run: chmod +x target/release/amber-machine target/release/amber-prover
+        run: chmod +x target/release/amber-machine target/release/amber-prover target/release/amber-certgen
       - name: Verify and execute the migrated filter3-stream package
         run: |
           python3 tests/filter3_stream.py             --tool target/release/amber-machine             --prover target/release/amber-prover             --node "$(command -v node)" --out target/filter3-stream-linux
@@ -693,7 +694,7 @@ jobs:
           name: amber-binaries
           path: target/release
       - name: Restore executable permissions
-        run: chmod +x target/release/amber-machine target/release/amber-prover
+        run: chmod +x target/release/amber-machine target/release/amber-prover target/release/amber-certgen
       - name: Verify and execute the composed two-entry compose-demo package
         run: |
           python3 tests/compose_demo.py             --tool target/release/amber-machine             --prover target/release/amber-prover             --node "$(command -v node)" --out target/compose-demo-linux
@@ -720,7 +721,7 @@ jobs:
           name: amber-binaries
           path: target/release
       - name: Restore executable permissions
-        run: chmod +x target/release/amber-machine target/release/amber-prover
+        run: chmod +x target/release/amber-machine target/release/amber-prover target/release/amber-certgen
       - name: Verify and execute the migrated up-span-stream package
         run: |
           python3 tests/up_span_stream.py             --tool target/release/amber-machine             --prover target/release/amber-prover             --node "$(command -v node)" --out target/up-span-stream-linux
@@ -747,7 +748,7 @@ jobs:
           name: amber-binaries
           path: target/release
       - name: Restore executable permissions
-        run: chmod +x target/release/amber-machine target/release/amber-prover
+        run: chmod +x target/release/amber-machine target/release/amber-prover target/release/amber-certgen
       - name: Verify and execute the migrated avg-span-stream package
         run: |
           python3 tests/avg_span_stream.py             --tool target/release/amber-machine             --prover target/release/amber-prover             --node "$(command -v node)" --out target/avg-span-stream-linux
@@ -774,7 +775,7 @@ jobs:
           name: amber-binaries
           path: target/release
       - name: Restore executable permissions
-        run: chmod +x target/release/amber-machine target/release/amber-prover
+        run: chmod +x target/release/amber-machine target/release/amber-prover target/release/amber-certgen
       - name: Verify and execute the migrated png-idat-stream package
         run: |
           python3 tests/png_idat_stream.py             --tool target/release/amber-machine             --prover target/release/amber-prover             --node "$(command -v node)" --out target/png-idat-stream-linux
@@ -801,7 +802,7 @@ jobs:
           name: amber-binaries
           path: target/release
       - name: Restore executable permissions
-        run: chmod +x target/release/amber-machine target/release/amber-prover
+        run: chmod +x target/release/amber-machine target/release/amber-prover target/release/amber-certgen
       - name: Verify and execute the migrated png-zlib-stream package
         run: |
           python3 tests/png_zlib_stream.py             --tool target/release/amber-machine             --prover target/release/amber-prover             --node "$(command -v node)" --out target/png-zlib-stream-linux
@@ -827,7 +828,7 @@ jobs:
           name: amber-binaries
           path: target/release
       - name: Restore executable permissions
-        run: chmod +x target/release/amber-machine target/release/amber-prover
+        run: chmod +x target/release/amber-machine target/release/amber-prover target/release/amber-certgen
       - name: Verify issuer authentication for proofs and records
         run: |
           python3 tests/attestation.py \
@@ -856,7 +857,7 @@ jobs:
           name: amber-binaries
           path: target/release
       - name: Restore executable permissions
-        run: chmod +x target/release/amber-machine target/release/amber-prover
+        run: chmod +x target/release/amber-machine target/release/amber-prover target/release/amber-certgen
       - name: Prove and exercise the PNG filter row slices
         run: |
           python3 tests/p3_sub.py \
@@ -890,7 +891,7 @@ jobs:
           name: amber-binaries
           path: target/release
       - name: Restore executable permissions
-        run: chmod +x target/release/amber-machine target/release/amber-prover
+        run: chmod +x target/release/amber-machine target/release/amber-prover target/release/amber-certgen
       - name: Prove and exercise the zlib stored-block slice
         run: |
           python3 tests/zlib_stored.py \
@@ -922,7 +923,7 @@ jobs:
           name: amber-binaries
           path: target/release
       - name: Restore executable permissions
-        run: chmod +x target/release/amber-machine target/release/amber-prover
+        run: chmod +x target/release/amber-machine target/release/amber-prover target/release/amber-certgen
       - name: Prove and exercise the PNG IDAT envelope slice
         run: |
           python3 tests/png_idat.py \
@@ -956,7 +957,7 @@ jobs:
           name: amber-binaries
           path: target/release
       - name: Restore executable permissions
-        run: chmod +x target/release/amber-machine target/release/amber-prover
+        run: chmod +x target/release/amber-machine target/release/amber-prover target/release/amber-certgen
       - name: Prove and exercise the PNG zlib stored slice
         run: |
           python3 tests/png_zlib.py \
@@ -990,7 +991,7 @@ jobs:
           name: amber-binaries
           path: target/release
       - name: Restore executable permissions
-        run: chmod +x target/release/amber-machine target/release/amber-prover
+        run: chmod +x target/release/amber-machine target/release/amber-prover target/release/amber-certgen
       - name: Prove and execute the fixed WASI stdout request
         run: |
           python3 tests/wasi_stdout.py \
@@ -1023,7 +1024,7 @@ jobs:
           name: amber-binaries
           path: target/release
       - name: Restore executable permissions
-        run: chmod +x target/release/amber-machine target/release/amber-prover
+        run: chmod +x target/release/amber-machine target/release/amber-prover target/release/amber-certgen
       - name: Prove and exercise the linked Up filter components
         run: |
           python3 tests/p1_parts.py \
@@ -1057,7 +1058,7 @@ jobs:
           name: amber-binaries
           path: target/release
       - name: Restore executable permissions
-        run: chmod +x target/release/amber-machine target/release/amber-prover
+        run: chmod +x target/release/amber-machine target/release/amber-prover target/release/amber-certgen
       - name: Prove and exercise SSE2 and scalar dispatch
         run: |
           python3 tests/p1_parts.py --simd \
@@ -1090,7 +1091,7 @@ jobs:
           name: amber-binaries
           path: target/release
       - name: Restore executable permissions
-        run: chmod +x target/release/amber-machine target/release/amber-prover
+        run: chmod +x target/release/amber-machine target/release/amber-prover target/release/amber-certgen
       - name: Prove, exercise and gate the Linux and Wasm streams
         run: |
           python3 tests/p1_stream.py \
@@ -1126,7 +1127,7 @@ jobs:
           name: amber-binaries
           path: target/release
       - name: Restore executable permissions
-        run: chmod +x target/release/amber-machine target/release/amber-prover
+        run: chmod +x target/release/amber-machine target/release/amber-prover target/release/amber-certgen
       - name: Prove and execute the SSE2 Up stream
         run: |
           python3 tests/p1_stream.py --simd \
@@ -1166,7 +1167,7 @@ jobs:
           name: amber-machine-p2-stream-linux
           path: target/p2-stream
       - name: Restore executable permissions
-        run: chmod +x target/release/amber-machine target/release/amber-prover
+        run: chmod +x target/release/amber-machine target/release/amber-prover target/release/amber-certgen
       - name: Audit the component libraries and run three FFI clients
         run: |
           python3 tests/p2_ffi.py \
@@ -1203,7 +1204,7 @@ jobs:
           name: amber-binaries
           path: target/release
       - name: Restore executable permissions
-        run: chmod +x target/release/amber-machine target/release/amber-prover
+        run: chmod +x target/release/amber-machine target/release/amber-prover target/release/amber-certgen
       - name: Resolve, prove and exercise workspace providers and declared tests
         run: |
           python3 tests/p1_stream.py --simd --workspace \

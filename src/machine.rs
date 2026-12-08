@@ -543,6 +543,10 @@ impl Value {
     fn bitvector32(&self) -> Result<Bv, &'static str> {
         match self {
             Self::BitVector(expression) if expression.width() == 32 => Ok((**expression).clone()),
+            // Thirty-two-bit instructions architecturally consume the low
+            // half of their register: a width-64 bitvector truncates here
+            // exactly like the hardware, never approximated or refused.
+            Self::BitVector(expression) if expression.width() == 64 => expression.trunc32(),
             Self::Word(word) => {
                 let value = word.constant().ok_or(INVALID_VALUE)?;
                 // Thirty-two-bit machine operations architecturally consume

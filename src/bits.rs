@@ -882,7 +882,10 @@ impl Bv {
                     if self.nodes[operand].width() != 64 {
                         return Err("truncation operand is not width 64".into());
                     }
-                    if matches!(self.nodes[operand], BvNode::Const64(_) | BvNode::Zext64(_)) {
+                    if matches!(
+                        self.nodes[operand],
+                        BvNode::Const64(_) | BvNode::Zext64(_) | BvNode::Add64(..) | BvNode::Sub64(..)
+                    ) {
                         return Err("noncanonical width-64 truncation".into());
                     }
                 }
@@ -1231,7 +1234,13 @@ impl Bv {
     }
 
     /// Truncate a width-64 expression to width 32. Constant folding and
-    /// `trunc32(zext64(x))` cancellation are exact width equalities.
+    /// `trunc32(zext64(x))` cancellation are exact width equalities, and
+    /// truncation distributes over addition and subtraction because the
+    /// low half of a modular sum is the modular sum of the low halves —
+    /// the ring homomorphism from Z/2^64 to Z/2^32.  Distribution is what
+    /// collapses 64-bit increment round-trips back into the width-32
+    /// shapes the specification side builds, so structural equality stays
+    /// meaningful across 32-bit-consuming instructions like cmov.
     pub fn trunc32(&self) -> Result<Self, &'static str> {
         if self.width() != 64 {
             return Err("truncation to width 32 requires a width-64 bitvector");
@@ -1243,6 +1252,16 @@ impl Bv {
             // trunc32(zext64(x)) is exactly x — the width-32 operand of the
             // extension, recovered by dropping the extension node.
             return Ok(self.subexpression(operand));
+        }
+        if let BvNode::Add64(left, right) = self.root() {
+            let a = self.subexpression(left).trunc32()?;
+            let b = self.subexpression(right).trunc32()?;
+            return Self::add32(&a, &b);
+        }
+        if let BvNode::Sub64(left, right) = self.root() {
+            let a = self.subexpression(left).trunc32()?;
+            let b = self.subexpression(right).trunc32()?;
+            return Self::sub32(&a, &b);
         }
         Ok(self.appended(BvNode::Trunc32))
     }
@@ -10113,6 +10132,19 @@ mod tests {
         // input[0] = 0: 0xffff_ff00; input[0] is bounded by a byte so no
         // width-64 wrap is reachable here, but the sum must be exact in 64.
         assert_eq!(symbolic.eval(&input, &empty, &empty), Some(0xffff_ff00));
+
+        // The distribution canonicalization: truncating a width-64 sum of
+        // a zero-extended value collapses exactly into width-32 arithmetic.
+        // This is what keeps artifact expressions structurally equal to
+        // specification expressions across 32-bit-consuming instructions
+        // (cmov, compare, narrow arithmetic) — without it, verification
+        // fails not because the values differ but because the shapes do.
+        let roundtrip = Bv::add64(&lifted, &Bv::const64(1)).unwrap().trunc32().unwrap();
+        let direct = Bv::add32(&atom, &Bv::const32(1)).unwrap();
+        assert_eq!(roundtrip, direct);
+        let sub_roundtrip = Bv::sub64(&lifted, &Bv::const64(3)).unwrap().trunc32().unwrap();
+        let sub_direct = Bv::sub32(&atom, &Bv::const32(3)).unwrap();
+        assert_eq!(sub_roundtrip, sub_direct);
 
         // Width-64 nodes roundtrip through the wire format.
         let encoded = serde_json::to_vec(&lifted).unwrap();
