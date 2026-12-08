@@ -1,0 +1,22 @@
+module words
+
+pub contract xor32 : xor32.words.v1 = spec {
+  length 0..=64
+  abi input-len
+  def x = fold(i, 0, len, const32(0), xor32(acc, zext32(input(i))))
+  result u32 = x
+}
+
+pub implementation x86-64-linux x86_xor32 implements words::xor32 {
+  xor eax, eax @ 31c0
+  test rsi, rsi @ 4885f6
+  jz done
+again:
+  movzx r8d, byte [rdi] @ 440fb607
+  xor eax, r8d @ 4431c0
+  inc rdi @ 48ffc7
+  dec rsi @ 48ffce
+  jnz again
+done:
+  ret @ c3
+}

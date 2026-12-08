@@ -1,0 +1,31 @@
+{
+  "schema": "amber-workspace-v1",
+  "profile": "amber-mathlib",
+  "entry": "mathlib::core",
+  "packages": [
+    {
+      "name": "mathlib",
+      "sources": ["core.amber", "extra.amber"]
+    }
+  ],
+  "targets": [
+    {
+      "target": "x86-64-linux",
+      "model": "amd64-custom-v1",
+      "abi": "sysv-amd64-linux-entry-v1",
+      "loader": "elf64-fixed-rx-v1",
+      "entries": [
+        {
+          "role": "sum32",
+          "provider": "mathlib::core::x86_sum32",
+          "contract": "mathlib::core::sum32"
+        },
+        {
+          "role": "xor32",
+          "provider": "mathlib::words::x86_xor32",
+          "contract": "mathlib::words::xor32"
+        }
+      ]
+    }
+  ]
+}

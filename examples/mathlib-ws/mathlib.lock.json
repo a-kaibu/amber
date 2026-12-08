@@ -1,0 +1,34 @@
+{
+  "schema": "amber-workspace-lock-v1",
+  "profile": "amber-mathlib",
+  "manifest": "76d0e48e676f1bcc9f7e00613e567ef80456e0c450289eb46a1b6381e3360ab3",
+  "targets": {
+    "x86-64-linux": {
+      "model": "amd64-custom-v1",
+      "abi": "sysv-amd64-linux-entry-v1",
+      "loader": "elf64-fixed-rx-v1",
+      "features": []
+    }
+  },
+  "representation": null,
+  "sources": {
+    "core.amber": "c76b469cdc5ca6050ad14364e1bee81b8b17262dcf6fc538ff6f54a2f06b45c8",
+    "extra.amber": "3b205ebf512bf6d111fee8361d1c278f4a0bad4afdb06d726a464a0a25b25711"
+  },
+  "providers": {
+    "x86-64-linux": {
+      "sum32": {
+        "provider": "mathlib::core::x86_sum32",
+        "contract": "mathlib::core::sum32",
+        "id": "sum32.words.v1"
+      },
+      "xor32": {
+        "provider": "mathlib::words::x86_xor32",
+        "contract": "mathlib::words::xor32",
+        "id": "xor32.words.v1"
+      }
+    }
+  },
+  "exports": {},
+  "tests": []
+}

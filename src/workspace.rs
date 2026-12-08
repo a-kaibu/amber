@@ -1,4 +1,5 @@
 use crate::{
+    spec::Spec,
     common::*,
     elf_component::EXPORTS,
     source::{self, Line, Package},
@@ -130,6 +131,11 @@ enum Visibility {
 struct Contract {
     visibility: Visibility,
     id: String,
+    /// Inline specification contracts: the exact spec text and its parsed
+    /// form.  Built-in-meaning contracts carry none; spec contracts are
+    /// user data, validated at declaration and carried to registration so
+    /// the machine derives obligations from the specification alone.
+    spec: Option<(String, Spec)>,
 }
 
 #[derive(Debug)]
@@ -269,6 +275,7 @@ impl Definitions {
     fn parse(&mut self, owner: &str, path: &str, body: &str) -> Answer<()> {
         let mut module = None;
         let mut open = None::<Body>;
+        let mut open_spec = None::<(Module, String, String, Visibility, String)>;
         for (index, raw) in body.lines().enumerate() {
             let number = index + 1;
             let text = raw.split('#').next().unwrap_or("").trim();
@@ -276,6 +283,31 @@ impl Definitions {
                 continue;
             }
             let step = (|| -> Answer<()> {
+                if let Some((scope, local, id, visibility, mut spec_text)) = open_spec.take() {
+                    if text == "}" {
+                        let spec = crate::spec::parse_spec(&spec_text)
+                            .map_err(|error| format!("contract {id}: {error}"))?;
+                        let name = Name::in_module(&scope, &local)?;
+                        require(
+                            self.contracts
+                                .insert(
+                                    name.clone(),
+                                    Contract {
+                                        visibility,
+                                        id,
+                                        spec: Some((spec_text, spec)),
+                                    },
+                                )
+                                .is_none(),
+                            format!("duplicate contract {}", name.qualified()),
+                        )?;
+                    } else {
+                        spec_text.push_str(text);
+                        spec_text.push('\n');
+                        open_spec = Some((scope, local, id, visibility, spec_text));
+                    }
+                    return Ok(());
+                }
                 if open.is_some() && text == "}" {
                     match open.take().unwrap() {
                         Body::Implementation(name, provider) => {
@@ -344,6 +376,19 @@ impl Definitions {
                     .as_ref()
                     .ok_or("declare the module before other declarations")?;
                 match tokens.as_slice() {
+                    ["contract", local, ":", id, "=", "spec", "{"] => {
+                        require(
+                            open_spec.is_none(),
+                            "nested spec contract declaration",
+                        )?;
+                        open_spec = Some((
+                            current.clone(),
+                            (*local).into(),
+                            (*id).into(),
+                            visibility,
+                            String::new(),
+                        ));
+                    }
                     ["contract", local, ":", id, "=", definition] => {
                         require(
                             source::contract_definition(id, definition),
@@ -357,6 +402,7 @@ impl Definitions {
                                     Contract {
                                         visibility,
                                         id: (*id).into(),
+                                        spec: None,
                                     },
                                 )
                                 .is_none(),
@@ -440,7 +486,7 @@ impl Definitions {
             step.map_err(|error| format!("{path}:{number}: {error}"))?;
         }
         require(
-            module.is_some() && open.is_none(),
+            module.is_some() && open.is_none() && open_spec.is_none(),
             format!("{path}: missing module or unterminated body"),
         )
     }
@@ -677,7 +723,17 @@ fn resolve(path: &Path, contents: &[u8]) -> Answer<(Loaded, Vec<u8>)> {
         .parent()
         .ok_or("workspace manifest has no directory")?
         .to_path_buf();
-    let stage = Stage::parse(&manifest.profile)?;
+    let stage = match Stage::parse(&manifest.profile) {
+        Ok(stage) => stage,
+        Err(_) => {
+            // Custom workspaces name their own profile: any valid package
+            // identifier that is not a built-in stage becomes the custom
+            // stage identity, exactly as a flat custom package declaration
+            // does in source.rs.  All further structure is package data.
+            require_package_name(&manifest.profile)?;
+            Stage::Custom(intern(&manifest.profile))
+        }
+    };
     require(
         stage != Stage::WasiStdout,
         "amber-wasi-stdout supports only flat .amber inputs; workspace composition is unsupported",
@@ -734,6 +790,97 @@ fn resolve(path: &Path, contents: &[u8]) -> Answer<(Loaded, Vec<u8>)> {
         )?;
         None
     };
+    if let Stage::Custom(package_name) = stage {
+        // Register the workspace's custom entries before any role-keyed
+        // lookup: selection, contract resolution and machine derivation all
+        // read entry structure through the registry exactly as the flat
+        // custom package path does.  Entries are the roles the target
+        // recipes name; each one's contract comes from the provider the
+        // recipe selects, and every target must agree on one contract —
+        // checked during selection below.
+        let mut registered = BTreeMap::new();
+        for recipe in &manifest.targets {
+            for selection in &recipe.entries {
+                let Role::Custom(entry_name) = selection.role else {
+                    return Err(format!(
+                        "custom workspace recipes name custom entries, not built-in role {}",
+                        format!("{:?}", selection.role)
+                    ));
+                };
+                let name = Name::resolve(&entry, &selection.provider)?;
+                let provider = defs
+                    .providers
+                    .get(&name)
+                    .ok_or_else(|| format!("unknown implementation {}", name.qualified()))?;
+                let contract_name = provider
+                    .contract
+                    .as_ref()
+                    .ok_or_else(|| format!("custom entry {} implements no contract", name.qualified()))?;
+                let contract = defs
+                    .contracts
+                    .get(contract_name)
+                    .ok_or_else(|| format!("unknown contract {}", contract_name.qualified()))?;
+                let (text, spec) = contract
+                    .spec
+                    .clone()
+                    .ok_or_else(|| format!("custom entry contract {} is not a specification", contract_name.qualified()))?;
+                match registered.insert(selection.role, (contract.id.clone(), text, spec)) {
+                    None => {}
+                    Some(existing) => return Err(format!(
+                        "custom entry {} selected with conflicting contracts",
+                        entry_name
+                    )),
+                }
+            }
+        }
+        require(
+            !registered.is_empty(),
+            "custom workspace selects no entries",
+        )?;
+        let mut names: Vec<_> = registered.keys().copied().collect();
+        names.sort();
+        let mut entries = Vec::new();
+        for role in names {
+            let Role::Custom(entry_name) = role else { unreachable!() };
+            let (id, text, spec) = registered[&role].clone();
+            let mut native_forms = Vec::new();
+            let mut wasm_forms = Vec::new();
+            for recipe in &manifest.targets {
+                for selection in &recipe.entries {
+                    if selection.role != role {
+                        continue;
+                    }
+                    let name = Name::resolve(&entry, &selection.provider)?;
+                    let provider = &defs.providers[&name];
+                    let mut forms = Vec::new();
+                    for line in &provider.body {
+                        let normalized = crate::native::normalize_native_form(&line.text);
+                        if !forms.contains(&normalized) {
+                            forms.push(normalized);
+                        }
+                    }
+                    match recipe.target {
+                        Target::Native => native_forms = forms,
+                        Target::Wasm => wasm_forms = forms,
+                    }
+                }
+            }
+            entries.push(crate::registry::CustomEntry {
+                name: entry_name,
+                contract: intern(&id),
+                spec,
+                spec_text: text,
+                native_forms,
+                wasm_forms,
+            });
+        }
+        crate::registry::register_package(crate::registry::CustomPackage {
+            name: package_name,
+            entries,
+            targets: manifest.targets.iter().map(|recipe| recipe.target).collect(),
+        })?;
+        crate::registry::set_context(Some(package_name));
+    }
     let selected = select(&manifest, &entry, &defs, &specs, stage)?;
     let tests = tests(&defs, &specs, &root)?;
     let selected_contracts: BTreeSet<_> = selected
