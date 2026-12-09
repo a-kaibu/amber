@@ -110,6 +110,12 @@ impl Concrete {
                     self.zf = value == 0;
                     pc += placed_insn.length;
                 }
+                Insn::Neg32 { reg } => {
+                    let value = (self.regs[*reg as usize] as u32).wrapping_neg();
+                    self.regs[*reg as usize] = u64::from(value);
+                    self.zf = value == 0;
+                    pc += placed_insn.length;
+                }
                 Insn::MovzxLoad8 { dst32, base } => {
                     let address = self.regs[*base as usize];
                     match self.read8(address) {

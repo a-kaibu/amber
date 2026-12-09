@@ -49,6 +49,11 @@ pub enum Insn {
     /// instruction: and r32, 255 isolates exactly the low byte, which is the
     /// lane-byte discipline of the PNG avg/paeth reconstructions.
     And32Imm { reg: u8, imm: u32 },
+    /// neg r32 - two's complement negation, exactly BvSub(0, x) at width 32
+    /// with the 32-bit-write zero-extension.  The CRC bit-step mask shape
+    /// and(neg(x & 1), poly) is the all-ones-or-zero selector this exists
+    /// for.
+    Neg32 { reg: u8 },
     /// mov byte [r64 + disp], r8 — byte store.
     Store8 { base: u8, disp: i8, src8: u8 },
     /// mov r64, r64 — register move, no flags.
@@ -105,6 +110,7 @@ impl fmt::Display for Insn {
             Self::Inc64 { reg } => write!(f, "inc {}", Self::reg64(*reg)),
             Self::Dec64 { reg } => write!(f, "dec {}", Self::reg64(*reg)),
             Self::And32Imm { reg, imm } => write!(f, "and {}, {}", Self::reg32(*reg), imm),
+            Self::Neg32 { reg } => write!(f, "neg {}", Self::reg32(*reg)),
             Self::Shr32 { reg, imm } => write!(f, "shr {}, {}", Self::reg32(*reg), imm),
             Self::Shr64 { reg, imm } => write!(f, "shr {}, {}", Self::reg64(*reg), imm),
             Self::Store8 { base, disp, src8 } => {
@@ -310,6 +316,19 @@ pub fn decode_one(at: usize, bytes: &[u8]) -> Result<(Insn, usize), Unsupported>
             return Ok((Insn::And32Imm { reg, imm }, rex_len + 6));
         }
         return fail("81-group other than and is outside the vocabulary");
+    }
+    // neg r32 - f7 /3 with mod=11.  Only the register-direct form is in
+    // the vocabulary; memory operands and the other f7 group members
+    // (test/not/mul/imul/div/idiv) stay fail-closed.
+    if !w && op == 0xf7 {
+        if rest.len() < 2 {
+            return fail("truncated neg");
+        }
+        if let Some((3, rm)) = modrm_direct(rest[1]) {
+            let reg = rm | if b { 8 } else { 0 };
+            return Ok((Insn::Neg32 { reg }, rex_len + 2));
+        }
+        return fail("f7-group other than neg is outside the vocabulary");
     }
     // shr r32, 1 — d1 /5, the one-bit short form real assemblers prefer
     // for count-1 shifts.  Semantically identical to c1 with imm 1.
@@ -729,6 +748,20 @@ mod tests {
         assert!(decode_all(&[0x88, 0x37, 0xc3]).is_err());
         // With any REX prefix the same reg number is sil — representable.
         assert!(decode_all(&[0x40, 0x88, 0x37, 0xc3]).is_ok());
+    }
+
+    #[test]
+    fn decodes_neg_and_rejects_f7_group_relatives() {
+        // neg eax = f7 d8; neg ecx = f7 d9; neg r8d = 41 f7 d8.
+        let placed = decode_all(&[0xf7, 0xd8, 0xc3]).expect("neg eax decodes");
+        assert!(matches!(placed[0].insn, Insn::Neg32 { reg: 0 }));
+        assert_eq!(placed[0].length, 2);
+        let placed = decode_all(&[0x41, 0xf7, 0xd8, 0xc3]).expect("neg r8d decodes");
+        assert!(matches!(placed[0].insn, Insn::Neg32 { reg: 8 }));
+        assert_eq!(placed[0].length, 3);
+        // not eax (f7 /2) and the memory operand form stay fail-closed.
+        assert!(decode_all(&[0xf7, 0xd0, 0xc3]).is_err());
+        assert!(decode_all(&[0xf7, 0x18, 0xc3]).is_err());
     }
 
     #[test]

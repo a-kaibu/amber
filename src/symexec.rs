@@ -774,6 +774,18 @@ impl State {
                     nat: None,
                 });
             }
+            Insn::Neg32 { reg } => {
+                let value = simplify(&Term::BvSub(
+                    Box::new(Term::BvLit(Sort::Bv32, 0)),
+                    Box::new(low32(&self.regs[*reg as usize])),
+                ));
+                self.write32(*reg, value.clone());
+                self.nats[*reg as usize] = None;
+                self.zf = Some(ZfSource {
+                    bv: Term::Zext(Sort::Bv64, Box::new(value)),
+                    nat: None,
+                });
+            }
             Insn::Shr32 { reg, imm } => {
                 let value = simplify(&Term::BvShr(
                     Box::new(low32(&self.regs[*reg as usize])),
@@ -1352,6 +1364,33 @@ mod tests {
         let forward = simplify(&Term::BvSub(Box::new(a.clone()), Box::new(b.clone())));
         let backward = simplify(&Term::BvSub(Box::new(b), Box::new(a)));
         assert_ne!(forward, backward, "subtraction is not commutative");
+    }
+
+    /// neg r32 is exactly subtraction from zero at width 32: the symbolic
+    /// shape must be BvSub(0, x), bit-identical to the spec translation of
+    /// sub32(const32(0), x) - machine-matching for the CRC mask idiom.
+    #[test]
+    fn neg_produces_subtraction_from_zero() {
+        let mut state = State::entry("mem0");
+        let x = Term::Zext(
+            Sort::Bv64,
+            Box::new(Term::var("x", Sort::Bv32)),
+        );
+        state.write32(0, Term::var("x", Sort::Bv32));
+        let _ = x;
+        let placed = decode_all(&[0xf7, 0xd8]).expect("decode neg eax");
+        state.step(&placed[0].insn, 0, &[]).expect("step");
+        let expected = Term::Zext(
+            Sort::Bv64,
+            Box::new(Term::BvSub(
+                Box::new(Term::BvLit(Sort::Bv32, 0)),
+                Box::new(Term::var("x", Sort::Bv32)),
+            )),
+        );
+        assert_eq!(
+            state.regs[0], expected,
+            "neg is exactly subtraction from zero, zero-extended"
+        );
     }
 
     #[test]
