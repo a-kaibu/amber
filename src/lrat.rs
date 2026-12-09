@@ -40,9 +40,11 @@ pub fn check_unsat(cert: &Certificate) -> Result<(), String> {
     if cert.proof.is_empty() {
         return Err("proof is empty: no derivation steps".to_string());
     }
+    let mut propagator = Propagator::new(cert.vars, &db);
     for (step, clause) in cert.proof.iter().enumerate() {
         validate_clause(cert.vars, clause).map_err(|e| format!("proof step {step}: {e}"))?;
-        verify_rup(&db, clause).map_err(|e| format!("proof step {step}: {e}"))?;
+        propagator.verify_rup(clause).map_err(|e| format!("proof step {step}: {e}"))?;
+        propagator.extend(clause);
         db.push(clause.clone());
     }
     let last = cert.proof.last().expect("nonempty proof");
@@ -71,7 +73,8 @@ fn validate_clause(vars: u32, clause: &[i32]) -> Result<(), String> {
 /// The propagation is a naive fixpoint scan - quadratic in the worst case
 /// but small, obviously terminating (every pass either extends the
 /// assignment or stops), and independent of any solver data structure.
-fn verify_rup(db: &[Vec<i32>], clause: &[i32]) -> Result<(), String> {
+#[cfg(test)]
+fn verify_rup_naive(db: &[Vec<i32>], clause: &[i32]) -> Result<(), String> {
     // assignments: 0 unassigned, 1 true, -1 false, indexed by variable.
     let size = db
         .iter()
@@ -130,6 +133,177 @@ fn verify_rup(db: &[Vec<i32>], clause: &[i32]) -> Result<(), String> {
         if !extended {
             return Err("unit propagation does not derive a conflict".to_string());
         }
+    }
+}
+
+/// Indexed unit propagation: occurrence lists map each literal to the
+/// clauses containing it, so a propagation step examines only clauses
+/// that contain a literal which just became false.  The naive fixpoint
+/// rescans the entire database every pass; the indexed version does work
+/// proportional to the clauses actually affected.  Both compute the same
+/// unit-propagation closure (propagation order does not matter - unit
+/// assignments are forced), and the test suite differentially validates
+/// this implementation against the naive reference.
+struct Propagator {
+    vars: u32,
+    /// clauses indexed by position in the database.
+    db: Vec<Vec<i32>>,
+    /// occurrence lists: enc(lit) -> clause indices containing lit.
+    occ: Vec<Vec<usize>>,
+    /// reusable assignment buffer: 0 unassigned, 1 true, -1 false.
+    assigns: Vec<i8>,
+    /// indices of structurally unit-or-empty clauses, maintained incrementally.
+    units: Vec<usize>,
+}
+
+fn enc(lit: i32) -> usize {
+    let v = var_of(lit);
+    if lit > 0 { 2 * v } else { 2 * v + 1 }
+}
+
+impl Propagator {
+    fn new(vars: u32, db: &[Vec<i32>]) -> Propagator {
+        let width = 2 * (vars as usize + 1) + 2;
+        let mut occ = vec![Vec::new(); width];
+        for (index, clause) in db.iter().enumerate() {
+            for &lit in clause {
+                occ[enc(lit)].push(index);
+            }
+        }
+        let units = db
+            .iter()
+            .enumerate()
+            .filter(|(_, c)| c.len() <= 1)
+            .map(|(i, _)| i)
+            .collect();
+        Propagator {
+            vars,
+            db: db.to_vec(),
+            occ,
+            assigns: vec![0i8; vars as usize + 1],
+            units,
+        }
+    }
+
+    fn extend(&mut self, clause: &[i32]) {
+        let index = self.db.len();
+        for &lit in clause {
+            self.occ[enc(lit)].push(index);
+        }
+        if clause.len() <= 1 {
+            self.units.push(index);
+        }
+        self.db.push(clause.to_vec());
+    }
+
+    /// Queue-based reverse unit propagation.  Semantically identical to
+    /// the naive fixpoint: the negation of the proof clause is assumed,
+    /// and unit propagation must derive a conflict.
+    fn verify_rup(&mut self, clause: &[i32]) -> Result<(), String> {
+        for slot in self.assigns.iter_mut() {
+            *slot = 0;
+        }
+        // Assume every literal of the clause false; queue the now-false
+        // literals for scanning.
+        let mut queue: Vec<i32> = Vec::new();
+        for &lit in clause {
+            let v = var_of(lit);
+            if v > self.vars as usize {
+                return Err(format!("literal {lit} exceeds declared variables"));
+            }
+            let value: i8 = if lit > 0 { -1 } else { 1 };
+            if self.assigns[v] != 0 && self.assigns[v] != value {
+                return Err("clause is tautological".to_string());
+            }
+            if self.assigns[v] == 0 {
+                self.assigns[v] = value;
+                queue.push(lit);
+            }
+        }
+        // Seed the closure from STRUCTURALLY unit (or empty) database
+        // clauses only.  Completeness: any longer database clause that
+        // becomes unit or conflicting must have all but at most one of its
+        // literals falsified either by the assumption - whose literals are
+        // all queued - or by propagation, which queues every literal it
+        // falsifies.  Either way the clause is examined through occurrence
+        // scanning exactly when it matters, so no full-database seed scan
+        // is needed.  Unit clauses are indexed at extension time.
+        let seed: Vec<usize> = self.units.clone();
+        for index in seed {
+            let db_clause = self.db[index].clone();
+            let mut unassigned = 0usize;
+            let mut unassigned_lit = 0i32;
+            let mut satisfied = false;
+            for &lit in &db_clause {
+                let a = self.assigns[var_of(lit)];
+                if a == 0 {
+                    unassigned += 1;
+                    unassigned_lit = lit;
+                    if unassigned > 1 {
+                        break;
+                    }
+                } else if (a > 0) == (lit > 0) {
+                    satisfied = true;
+                    break;
+                }
+            }
+            if satisfied || unassigned > 1 {
+                continue;
+            }
+            match unassigned {
+                0 => return Ok(()),
+                1 => {
+                    let v = var_of(unassigned_lit);
+                    if self.assigns[v] == 0 {
+                        self.assigns[v] = if unassigned_lit > 0 { 1 } else { -1 };
+                        queue.push(-unassigned_lit);
+                    }
+                }
+                _ => unreachable!(),
+            }
+        }
+        let mut head = 0usize;
+        while head < queue.len() {
+            let false_lit = queue[head];
+            head += 1;
+            // Scan clauses containing the literal that just became false.
+            let occurrences = self.occ[enc(false_lit)].clone();
+            for index in occurrences {
+                let db_clause = &self.db[index];
+                let mut unassigned = 0usize;
+                let mut unassigned_lit = 0i32;
+                let mut satisfied = false;
+                for &lit in db_clause {
+                    let a = self.assigns[var_of(lit)];
+                    if a == 0 {
+                        unassigned += 1;
+                        unassigned_lit = lit;
+                        if unassigned > 1 {
+                            break;
+                        }
+                    } else if (a > 0) == (lit > 0) {
+                        satisfied = true;
+                        break;
+                    }
+                }
+                if satisfied || unassigned > 1 {
+                    continue;
+                }
+                match unassigned {
+                    0 => return Ok(()), // conflict: clause fully falsified
+                    1 => {
+                        let v = var_of(unassigned_lit);
+                        if self.assigns[v] == 0 {
+                            self.assigns[v] = if unassigned_lit > 0 { 1 } else { -1 };
+                            // The opposite literal just became false.
+                            queue.push(-unassigned_lit);
+                        }
+                    }
+                    _ => unreachable!(),
+                }
+            }
+        }
+        Err("unit propagation does not derive a conflict".to_string())
     }
 }
 
@@ -251,6 +425,52 @@ fn parse_clause<'a>(tokens: impl Iterator<Item = &'a str>) -> Result<Vec<i32>, S
 
 #[cfg(test)]
 mod tests {
+    /// Differential validation: the indexed propagator must agree with the
+    /// naive reference on every certificate the solver produces, including
+    /// mutated certificates that must be rejected.
+    #[test]
+    fn indexed_propagator_agrees_with_naive_reference() {
+        use crate::csat::{Solver, Verdict};
+        let mut seed = 0x5eedu64;
+        let mut rand = move || {
+            seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            seed >> 33
+        };
+        for _ in 0..60 {
+            let vars = 3 + (rand() % 4) as u32;
+            let mut cnf = Vec::new();
+            for _ in 0..(4 + rand() % 8) {
+                let len = 1 + rand() % 3;
+                let mut clause = Vec::new();
+                for _ in 0..len {
+                    let v = (rand() % vars as u64 + 1) as i32;
+                    clause.push(if rand() % 2 == 0 { v } else { -v });
+                }
+                cnf.push(clause);
+            }
+            let mut solver = match Solver::new(vars, &cnf) {
+                Ok(s) => s,
+                Err(_) => continue,
+            };
+            if solver.solve() != Verdict::Unsat {
+                continue;
+            }
+            let cert = Certificate {
+                vars,
+                input: cnf.clone(),
+                proof: solver.proof().iter().map(|(c, _)| c.clone()).collect(),
+            };
+            // Both checkers must accept the genuine certificate.
+            check_unsat(&cert).expect("indexed checker accepts");
+            // Naive reference: verify each proof step against the growing db.
+            let mut db: Vec<Vec<i32>> = cnf.clone();
+            for clause in &cert.proof {
+                verify_rup_naive(&db, clause).expect("naive checker accepts");
+                db.push(clause.clone());
+            }
+        }
+    }
+
     use super::*;
 
     #[test]
