@@ -707,3 +707,45 @@ end-to-end rowsum certificate is generation-side only: the package
 (spec + assembly implementation in the call-composition layout rowsum's
 proven audit machinery uses), the loop evidence, and the harness - no
 further trusted-base or translation work.
+
+## The shift-division correspondence gap (2026-12-09, diagnosed)
+
+The rowsum certificate generation reaches the evidence reasoning and
+fails initialization for a precisely diagnosed reason - the debug trace
+(AMBER_DEBUG_PROOF) shows the callee evidence fully verifies while the
+caller fails before its first fact:
+
+```
+bound Lt(NatLit(0), NatDiv(4, Var("n", Nat))) => Unknown under []
+```
+
+Two compounding gaps, both rooted in the division the strided shape
+needs:
+
+1. **shr destroys nat tracking** - symexec executes `shr edx, 2` as a
+   bitvector term and the register's natural-number correspondence is
+   lost.  The loop-head arrival hypothesis extraction therefore finds
+   nothing: the caller's hypotheses are empty (`under []`) where the
+   callee's carry the nonzero-test fact.  Without the hypothesis the
+   entry bound `0 < len/4` is simply unprovable.
+
+2. **the correspondence itself is nonlinear** - even with hypothesis
+   extraction, the needed fact is `BvToNat(BvShr(zext32(len), 2)) =
+   NatDiv(4, len)`, true exactly because len fits in 32 bits.  This is a
+   bitvector-nat correspondence theorem, not linear arithmetic.
+
+Every implementation variant routes through the same gap: byte-countdown
+arithmetic is linear but either non-terminating for non-multiple lengths
+(breaking the floor semantics len/4 gives) or re-introduces the
+correspondence at the exit reasoning (4i = len does not yield i = len/4
+in linear arithmetic); masking with and-imm has the same nonlinear
+correspondence.
+
+The design-conformant resolution is a symexec nat-correspondence rule:
+executing `shr r32, imm` on a register whose nat value is PROVABLY below
+2^32 sets the nat to NatDiv(2^imm, value).  Soundness requires the
+in-range premise - for rowsum len <= 64 by the spec length constraint,
+so the premise must come from binding-time range information the length
+declaration already provides.  This is trusted-base work (symexec is in
+the audit path) and lands with the rowsum initialization as its first
+consumer and sensitivity tests for out-of-range rejection.
