@@ -1,0 +1,186 @@
+//! Per-instruction refinement proofs: certify that the bitvector behavior
+//! symexec assumes equals the sail-derived isa_x86 semantics.
+//!
+//! This is step 3 of the Phase-1 migration ordering and the conversion
+//! validation the kohaku design requires: the verifier's transition
+//! functions are not trusted because they are hand-written, but because
+//! each carries an independently checkable proof that it computes the same
+//! bitvector function as the transliterated sail-x86 semantics.
+//!
+//! Method: symbolic-execute one instruction in symexec over the entry
+//! state (registers are fresh `entry_*` bitvector variables), encode the
+//! post-state term through the bridge, encode the isa_x86 semantics over
+//! the same variables, and prove their outputs identical - the
+//! disequality is unsatisfiable, certified by an LRAT-proof the
+//! independent checker validates.
+//!
+//! Scope honesty: symexec deliberately abstracts - it does not track
+//! CF/OF/AF/SF/PF at all, and ZF only as a source value whose zeroness
+//! matters.  The refinement here is exactly on what symexec assumes: the
+//! result register value.  Nothing more is claimed.
+
+use crate::bridge::term_to_bv;
+use crate::bv::{Blaster, Bvx, Ref};
+use crate::csat::{Solver, Verdict};
+use crate::isa_x86;
+use crate::lrat::{check_unsat, Certificate};
+
+/// Prove two same-width expressions identical everywhere: encode their
+/// disequality, solve, and validate the certificate independently.
+/// Returns the certificate on success so callers can archive it.
+pub fn prove_identical(bv: &mut Bvx, a: Ref, b: Ref) -> Result<Certificate, String> {
+    assert_eq!(bv.width(a), bv.width(b));
+    let diff = bv.xor(a, b);
+    let width = bv.width(diff);
+    let mut acc: Option<Ref> = None;
+    for i in 0..width {
+        let bit = bv.extract(diff, i, i);
+        acc = Some(match acc {
+            None => bit,
+            Some(prev) => bv.or(prev, bit),
+        });
+    }
+    let nonzero = acc.ok_or("zero-width comparison")?;
+    let mut blaster = Blaster::new();
+    let bits = blaster.encode(bv, nonzero);
+    blaster.force(bits[0]);
+    let vars = blaster.cnf.vars;
+    let cnf = blaster.cnf.clauses.clone();
+    let mut solver = Solver::new(vars, &cnf)?;
+    if solver.solve() != Verdict::Unsat {
+        return Err("expressions differ: a counterexample input exists".to_string());
+    }
+    let proof: Vec<Vec<i32>> = solver.proof().iter().map(|(c, _)| c.clone()).collect();
+    let cert = Certificate { vars, input: cnf, proof };
+    check_unsat(&cert).map_err(|e| format!("independent checker rejects the proof: {e}"))?;
+    Ok(cert)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::symexec::State;
+    use crate::x86::Insn;
+
+    /// The vertical slice: symexec's Add32 transition computes exactly the
+    /// sail-derived add-in-zero-extended-write32 semantics.
+    #[test]
+    fn add32_result_matches_isa_semantics() {
+        let mut state = State::entry("mem0");
+        state.step(&Insn::Add32 { dst: 0, src: 1 }, 0, &[]).expect("step");
+        let post = state.regs[0].clone();
+
+        let mut bv = Bvx::new();
+        let sym = term_to_bv(&mut bv, &post).expect("post-state translatable");
+
+        // The isa-side composition over the same entry variables:
+        // low 32 bits of each operand added at width 32, zero-extended
+        // through the 32-bit register write.
+        let dst64 = bv.var("entry_rax", 64);
+        let src64 = bv.var("entry_rcx", 64);
+        let a32 = bv.extract(dst64, 31, 0);
+        let b32 = bv.extract(src64, 31, 0);
+        let sum = isa_x86::add(&mut bv, 32, a32, b32);
+        let isa = isa_x86::gpr_write(&mut bv, 32, dst64, sum.result);
+
+        prove_identical(&mut bv, sym, isa).expect("refinement certified");
+    }
+
+    /// Sensitivity: the harness must REJECT divergent behavior - a
+    /// one-bit difference in the least significant position.
+    #[test]
+    fn divergence_is_detected() {
+        let mut bv = Bvx::new();
+        let x = bv.var("x", 32);
+        let flipped = bv.constant(32, 1);
+        let y = bv.xor(x, flipped);
+        assert!(prove_identical(&mut bv, x, y).is_err(), "divergent expressions must not certify");
+        // And the identical case must certify, so the rejection is meaningful.
+        let x2 = bv.var("x", 32);
+        prove_identical(&mut bv, x2, x2).expect("identity certifies");
+    }
+
+    /// 64-bit addition refines directly.
+    #[test]
+    fn add64_result_matches_isa_semantics() {
+        let mut state = State::entry("mem0");
+        state.step(&Insn::Add64 { dst: 0, src: 1 }, 0, &[]).expect("step");
+        let post = state.regs[0].clone();
+        let mut bv = Bvx::new();
+        let sym = term_to_bv(&mut bv, &post).expect("translatable");
+        let dst64 = bv.var("entry_rax", 64);
+        let src64 = bv.var("entry_rcx", 64);
+        let sum = isa_x86::add(&mut bv, 64, dst64, src64);
+        prove_identical(&mut bv, sym, sum.result).expect("refinement certified");
+    }
+
+    /// inc preserves CF and is addition-of-one for the result value.
+    #[test]
+    fn inc64_result_matches_isa_semantics() {
+        let mut state = State::entry("mem0");
+        state.step(&Insn::Inc64 { reg: 0 }, 0, &[]).expect("step");
+        let post = state.regs[0].clone();
+        let mut bv = Bvx::new();
+        let sym = term_to_bv(&mut bv, &post).expect("translatable");
+        let r64 = bv.var("entry_rax", 64);
+        let cf_in = bv.var("cf_in", 1);
+        let out = isa_x86::inc(&mut bv, 64, r64, cf_in);
+        prove_identical(&mut bv, sym, out.result).expect("refinement certified");
+    }
+
+    /// dec is subtraction-of-one for the result value.
+    #[test]
+    fn dec64_result_matches_isa_semantics() {
+        let mut state = State::entry("mem0");
+        state.step(&Insn::Dec64 { reg: 0 }, 0, &[]).expect("step");
+        let post = state.regs[0].clone();
+        let mut bv = Bvx::new();
+        let sym = term_to_bv(&mut bv, &post).expect("translatable");
+        let r64 = bv.var("entry_rax", 64);
+        let cf_in = bv.var("cf_in", 1);
+        let out = isa_x86::dec(&mut bv, 64, r64, cf_in);
+        prove_identical(&mut bv, sym, out.result).expect("refinement certified");
+    }
+
+    /// shr by a constrained immediate refines to the sail shift semantics.
+    #[test]
+    fn shr32_result_matches_isa_semantics() {
+        for imm in [1u8, 7, 31] {
+            let mut state = State::entry("mem0");
+            state.step(&Insn::Shr32 { reg: 0, imm }, 0, &[]).expect("step");
+            let post = state.regs[0].clone();
+            let mut bv = Bvx::new();
+            let sym = term_to_bv(&mut bv, &post).expect("translatable");
+            let r64 = bv.var("entry_rax", 64);
+            let low = bv.extract(r64, 31, 0);
+            let undef = bv.var("undef", 1);
+            let out = isa_x86::shr_imm(&mut bv, 32, low, u32::from(imm), undef, undef);
+            let isa = isa_x86::gpr_write(&mut bv, 32, r64, out.result);
+            prove_identical(&mut bv, sym, isa).expect("refinement certified");
+        }
+    }
+
+    /// xor r32, r32 - the zero idiom - must refine to the same composition.
+    #[test]
+    fn xor32_result_matches_isa_semantics() {
+        let mut state = State::entry("mem0");
+        state.step(&Insn::Xor32 { dst: 0, src: 1 }, 0, &[]).expect("step");
+        let post = state.regs[0].clone();
+
+        let mut bv = Bvx::new();
+        let sym = term_to_bv(&mut bv, &post).expect("post-state translatable");
+
+        let dst64 = bv.var("entry_rax", 64);
+        let src64 = bv.var("entry_rcx", 64);
+        let a32 = bv.extract(dst64, 31, 0);
+        let b32 = bv.extract(src64, 31, 0);
+        let v = bv.xor(a32, b32);
+        let zero = bv.constant(1, 0);
+        let undef = bv.var("undef", 1);
+        let _flags = isa_x86::logic(&mut bv, 32, v, undef);
+        let _ = zero;
+        let isa = isa_x86::gpr_write(&mut bv, 32, dst64, v);
+
+        prove_identical(&mut bv, sym, isa).expect("refinement certified");
+    }
+}
