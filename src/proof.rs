@@ -1924,4 +1924,93 @@ mod tests {
             "the measure must strictly decrease"
         );
     }
+
+    #[test]
+    fn equality_rewriting_joins_exit_arithmetic() {
+        // The exit equality (n - i) - 1 = 0 joins the counter-phrased and
+        // length-phrased forms: rewriting under it must substitute away
+        // exactly one of the atoms, leaving both sides phrased in the
+        // same basis - the congruence then decides arithmetic positions
+        // that were incommensurable before.
+        let hyp = [NatCmp::Eq(
+            Term::NatSub(
+                Rc::new(Term::NatSub(
+                    Rc::new(Term::var("n", Sort::Nat)),
+                    Rc::new(Term::var("i", Sort::Nat)),
+                )),
+                Rc::new(Term::NatLit(1)),
+            ),
+            Term::NatLit(0),
+        )];
+        // The exit comparison shape: the unfolded fold iterates at
+        // (src+n)-1 while the machine chain reads at src+i.  Joined by
+        // the equality in either direction, both phrases land in one
+        // atom basis where the linear arithmetic is congruent.
+        let unfold_pos = Term::NatSub(
+            Rc::new(Term::NatAdd(
+                Rc::new(Term::var("src", Sort::Nat)),
+                Rc::new(Term::var("n", Sort::Nat)),
+            )),
+            Rc::new(Term::NatLit(1)),
+        );
+        let machine_pos = Term::NatAdd(
+            Rc::new(Term::var("src", Sort::Nat)),
+            Rc::new(Term::var("i", Sort::Nat)),
+        );
+        let rw_u = rewrite_with_equalities(&unfold_pos, &hyp);
+        let rw_m = rewrite_with_equalities(&machine_pos, &hyp);
+        assert!(terms_congruent_under(&rw_u, &rw_m, &hyp),
+            "joined positions must congrue: {rw_u} vs {rw_m}");
+        // And at least one of them must have changed - the join is real.
+        assert!(rw_u != unfold_pos || rw_m != machine_pos);
+    }
+
+    #[test]
+    fn equality_rewriting_absent_is_identity() {
+        // No equality hypothesis: the rewrite must not touch anything.
+        let term = Term::NatAdd(
+            Rc::new(Term::var("src", Sort::Nat)),
+            Rc::new(Term::var("n", Sort::Nat)),
+        );
+        let hyp = [NatCmp::Lt(Term::var("i", Sort::Nat), Term::var("n", Sort::Nat))];
+        assert_eq!(rewrite_with_equalities(&term, &hyp), term);
+        // Inequalities are not rewriting rules - an equality-shaped claim
+        // that does not solve must not rewrite either.  2*n = 4 has no
+        // unit-coefficient atom and stays untouched.
+        let nonunit = [NatCmp::Eq(
+            Term::NatScale(2, Rc::new(Term::var("n", Sort::Nat))),
+            Term::NatLit(4),
+        )];
+        assert_eq!(rewrite_with_equalities(&term, &nonunit), term);
+    }
+
+    #[test]
+    fn collapse_trunc_zext_strips_width_wrapper() {
+        // trunc8(zext64(x32)) is exactly trunc8(x32): the register-file
+        // zero-extension never manufactures low bits.
+        let lane = Term::Load8("mem0", Rc::new(Term::NatLit(0)));
+        let x32 = Term::BvAdd(
+            Rc::new(Term::Zext(Sort::Bv32, Rc::new(lane.clone()))),
+            Rc::new(Term::BvLit(Sort::Bv32, 7)),
+        );
+        let wrapped = Term::Trunc(
+            Sort::Bv8,
+            Rc::new(Term::Zext(Sort::Bv64, Rc::new(x32.clone()))),
+        );
+        let collapsed = collapse_trunc_zext(&wrapped);
+        let expected = Term::Trunc(Sort::Bv8, Rc::new(x32));
+        assert_eq!(collapsed, expected);
+    }
+
+    #[test]
+    fn collapse_trunc_zext_leaves_plain_forms() {
+        // A trunc of a non-zext is untouched: the collapse is exact, not
+        // a normalization pass.
+        let x = Term::BvLit(Sort::Bv64, 9);
+        let plain = Term::Trunc(Sort::Bv8, Rc::new(x));
+        assert_eq!(collapse_trunc_zext(&plain), plain);
+        // And a bare zext with no trunc wrapper is untouched.
+        let zext = Term::Zext(Sort::Bv64, Rc::new(Term::BvLit(Sort::Bv32, 3)));
+        assert_eq!(collapse_trunc_zext(&zext), zext);
+    }
 }

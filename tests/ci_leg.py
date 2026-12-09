@@ -70,6 +70,11 @@ LEGS = {
         harness("copy2-acceptance-linux", "copy2_acceptance.py"),
         harness("certgen-custom-linux", "certgen_custom.py"),
         harness("sum32-bounded-linux", "sum32_bounded.py"),
+        harness("crc32-certgen-linux", "crc32_certgen.py"),
+        harness("rowsum-certgen-linux", "rowsum_certgen.py"),
+        harness("up-filter-certgen-linux", "up_filter_certgen.py"),
+        harness("sub-filter-certgen-linux", "sub_filter_certgen.py"),
+        harness("avg-filter-certgen-linux", "avg_filter_certgen.py"),
         harness("workspace-custom-linux", "workspace_custom.py"),
     ],
     "rows2-a": [rows2(n) for n in

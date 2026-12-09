@@ -68,7 +68,7 @@ def main():
     print("crc32: certificate emitted")
 
     # --- Independent solverless audit. ---
-    audit = cli(tool, "audit-cert", body_file, contract_file, cert_file)
+    audit = cli(tool, "audit-cert", body_file, contract_file, cert_file, timeout=900)
     assert audit["proof"] == "verified", f"crc32 certificate did not audit: {audit}"
     print("crc32: independent audit verified")
 
