@@ -1079,6 +1079,66 @@ derives its positional postcondition today - the standalone CRC machine
 needs no new derivation machinery, only the machine, the evidence, and
 the bitwise congruence doing its structural work.
 
+Progress on (a), completed: the standalone CRC32 package now certifies
+and audits VERIFIED solverlessly end-to-end (spec with repeat32-unrolled
+bit steps, 8-round unrolled machine loop, hand-written fold invariant).
+The verification exposed and closed three deep infrastructure gaps,
+each sound in isolation and composable:
+
+1. **Term sharing and memoized simplification.**  The unrolled bitwise
+   chain is a DAG - each round's mask references the round accumulator
+   twice - and the naive tree traversal was exponential in the unroll
+   depth (step 24 of 50 cost seconds; later steps did not finish).  The
+   core term representation now shares subterms by reference-counted
+   pointer, and one simplification pass memoizes on pointer identity:
+   shared subterms simplify exactly once per pass, linear-in-dag instead
+   of exponential-in-depth.  Pointer keys are valid because the pass
+   inputs outlive it; the memo drops with the pass.  Commutative operand
+   ordering keys are memoized structural hashes for the same reason -
+   the per-node subtree stringify was quadratic in the first place.
+   Full-machine symbolic execution of all 50 CRC steps now completes in
+   tens of milliseconds.
+
+2. **Linear-form ordering and hypothesis-equality rewriting.**  The
+   commutative canonicalization orders operands by structural hash, and
+   arithmetic-congruent-but-structurally-different naturals embedded in
+   the bitwise chains (fold bounds, load addresses, the unfolded
+   high-1 substitutions) cascaded into divergent operand orders - the
+   exact same bits arranged differently on the two sides, unmatchable by
+   constructor-wise recursion.  Two mechanisms close this, at different
+   levels: natural subterms hash by their LINEAR FORM (exact for the
+   decidable fragment), so arithmetic congruence representation
+   coincides inside ordering; and the exit comparison rewrites both
+   sides under the path's hypothesis equalities before comparing - the
+   machine accumulator is phrased in the loop counter i, the
+   postcondition fold in the length n, and only the exit equality
+   n = i+1 joins them.  The rewriting is the same lossless linear
+   algebra the decision procedure already used internally, lifted to
+   term level; sound because the equality holds on the path.
+
+3. **Two-phase congruence with raw-form matching.**  Truncation
+   distribution (needed for the width-8 lane arithmetic of sub/avg) is
+   actively harmful to width-matched bitwise chains: the output byte
+   compares trunc8 of a width-32 chain against trunc8 of a width-32
+   fold, and distributing the trunc inward blocks at shift positions
+   (trunc does not commute with logical shift right - bit w-1 differs),
+   leaving differently-collapsed shapes no recursion navigates.  The
+   congruence now tries constructor-matched recursion on the RAW forms
+   before the normalized forms: the trunc-trunc case recurses into the
+   width-32 positions, where machine-matching design makes the chain
+   and the one-step fold expansion bit-identical in shape.  The output
+   comparison additionally refrains from pre-simplifying write values
+   (the congruence normalizes internally when the collapsed forms are
+   the matching ones), and a trunc-of-zext collapse - the low bits of a
+   zero-extension are exactly the low bits of the extended value, an
+   exact bit-level identity - strips the register-file width wrappers
+   without touching anything else.
+
+The negative space is pinned by the harness: the wrong polynomial
+(CRC-32C's 2197175160 in place of the reflected 3988292384) refuses at
+generation - bitwise content is verified, never shape-checked.
+
+
 ## Write-chain map extension: peeled initialization (implemented)
 
 The bpp>1 lane shapes (sub/paeth read output[k-bpp]; the first bpp

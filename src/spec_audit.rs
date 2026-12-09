@@ -19,6 +19,7 @@
 //! - Every unsupported form is a precise error; the hand-written custom
 //!   evidence input remains the escape hatch.
 
+use std::rc::Rc;
 use crate::logic::{Sort, Term};
 use crate::proof::MemoryFact;
 use crate::region::{Permissions, Region};
@@ -67,9 +68,9 @@ fn nat_add(left: Term, right: Term) -> Term {
             let Term::NatAdd(a, b) = right else {
                 unreachable!()
             };
-            Term::NatAdd(Box::new(nat_add(left, *a)), b)
+            Term::NatAdd(Rc::new(nat_add(left, (*a).clone())), b)
         }
-        _ => Term::NatAdd(Box::new(left), Box::new(right)),
+        _ => Term::NatAdd(Rc::new(left), Rc::new(right)),
     }
 }
 
@@ -113,8 +114,8 @@ fn index_term(
             index_term(right, fold_variable, outer_variables)?,
         ),
         Index::Sub(left, right) => Term::NatSub(
-            Box::new(index_term(left, fold_variable, outer_variables)?),
-            Box::new(index_term(right, fold_variable, outer_variables)?),
+            Rc::new(index_term(left, fold_variable, outer_variables)?),
+            Rc::new(index_term(right, fold_variable, outer_variables)?),
         ),
         Index::Mul(base, scale) => {
             if *scale <= 0 {
@@ -126,7 +127,7 @@ fn index_term(
             if *scale == 1 {
                 inner
             } else {
-                Term::NatScale(*scale as u64, Box::new(inner))
+                Term::NatScale(*scale as u64, Rc::new(inner))
             }
         }
         Index::Div(base, scale) => {
@@ -140,7 +141,7 @@ fn index_term(
             // len/4.  The quotient stays an opaque linear atom in
             // normalization - sound, and exact for the multiples-of-scale
             // lengths strided shapes declare.
-            Term::NatDiv(*scale as u64, Box::new(inner))
+            Term::NatDiv(*scale as u64, Rc::new(inner))
         }
     })
 }
@@ -205,18 +206,18 @@ fn expr_term(
     Ok(match expr {
         Expr::Const32(value) => Term::BvLit(Sort::Bv32, *value as u64),
         Expr::Const8(value) => Term::BvLit(Sort::Bv8, *value as u64),
-        Expr::Len32 => Term::NatToBv(Sort::Bv32, Box::new(n())),
+        Expr::Len32 => Term::NatToBv(Sort::Bv32, Rc::new(n())),
         Expr::Input(index) => {
-            Term::Load8("mem0", Box::new(input_address(index, fold_variable, outer_variables)?))
+            Term::Load8("mem0", Rc::new(input_address(index, fold_variable, outer_variables)?))
         }
-        Expr::Zext32(inner) => Term::Zext(Sort::Bv32, Box::new(recur(inner)?)),
-        Expr::Trunc8(inner) => Term::Trunc(Sort::Bv8, Box::new(recur(inner)?)),
-        Expr::Shr32(inner, count) => Term::BvShr(Box::new(recur(inner)?), *count),
-        Expr::Add32(left, right) => Term::BvAdd(Box::new(recur(left)?), Box::new(recur(right)?)),
-        Expr::Sub32(left, right) => Term::BvSub(Box::new(recur(left)?), Box::new(recur(right)?)),
-        Expr::Xor32(left, right) => Term::BvXor(Box::new(recur(left)?), Box::new(recur(right)?)),
+        Expr::Zext32(inner) => Term::Zext(Sort::Bv32, Rc::new(recur(inner)?)),
+        Expr::Trunc8(inner) => Term::Trunc(Sort::Bv8, Rc::new(recur(inner)?)),
+        Expr::Shr32(inner, count) => Term::BvShr(Rc::new(recur(inner)?), *count),
+        Expr::Add32(left, right) => Term::BvAdd(Rc::new(recur(left)?), Rc::new(recur(right)?)),
+        Expr::Sub32(left, right) => Term::BvSub(Rc::new(recur(left)?), Rc::new(recur(right)?)),
+        Expr::Xor32(left, right) => Term::BvXor(Rc::new(recur(left)?), Rc::new(recur(right)?)),
         Expr::And32(inner, mask) => {
-            Term::BvAnd(Box::new(recur(inner)?), Box::new(Term::BvLit(Sort::Bv32, *mask as u64)))
+            Term::BvAnd(Rc::new(recur(inner)?), Rc::new(Term::BvLit(Sort::Bv32, *mask as u64)))
         }
         Expr::Acc => Term::Var("acc", Sort::Bv32),
         Expr::Ref(name) => {
@@ -262,7 +263,7 @@ fn expr_term(
                 }
             }
             let address = index_term(index, fold_variable, outer_variables)?;
-            Term::Load8("mem0", Box::new(nat_add(prev(), address)))
+            Term::Load8("mem0", Rc::new(nat_add(prev(), address)))
         }
         Expr::InitialOutput(_) => {
             return Err("initial-output reads are outside the first translation slice".into())
@@ -273,7 +274,7 @@ fn expr_term(
         Expr::Shr32One(inner) => {
             // The one-bit shift is exactly the constant shift at count 1:
             // same logical-right-shift semantics, same Term form.
-            Term::BvShr(Box::new(recur(inner)?), 1)
+            Term::BvShr(Rc::new(recur(inner)?), 1)
         }
         Expr::Shl32(..) => {
             return Err("left shifts are outside the first translation slice".into())
@@ -475,12 +476,12 @@ fn fold_term(
     Ok(Term::Fold {
         recurrence,
         memory: "mem0",
-        low: Box::new(low_term),
-        high: Box::new(high_term),
-        init: Box::new(init_term),
+        low: Rc::new(low_term),
+        high: Rc::new(high_term),
+        init: Rc::new(init_term),
         step_var,
         acc_var: "acc",
-        step: Box::new(step_term),
+        step: Rc::new(step_term),
     })
 }
 
@@ -829,17 +830,17 @@ mod tests {
         let read = |base: Term| {
             Term::Zext(
                 Sort::Bv32,
-                Box::new(Term::Load8(
+                Rc::new(Term::Load8(
                     "mem0",
-                    Box::new(Term::NatAdd(Box::new(base), Box::new(k.clone()))),
+                    Rc::new(Term::NatAdd(Rc::new(base), Rc::new(k.clone()))),
                 )),
             )
         };
         let expected = Term::Trunc(
             Sort::Bv8,
-            Box::new(Term::BvAdd(
-                Box::new(read(Term::var("src", Sort::Nat))),
-                Box::new(read(Term::var("prev", Sort::Nat))),
+            Rc::new(Term::BvAdd(
+                Rc::new(read(Term::var("src", Sort::Nat))),
+                Rc::new(read(Term::var("prev", Sort::Nat))),
             )),
         );
         assert_eq!(fact.expr, expected, "positional content expression");
@@ -889,25 +890,25 @@ mod tests {
         let load = || {
             Term::Zext(
                 Sort::Bv32,
-                Box::new(Term::Load8("mem0", Box::new(Term::var("j", Sort::Nat)))),
+                Rc::new(Term::Load8("mem0", Rc::new(Term::var("j", Sort::Nat)))),
             )
         };
         let bitstep = |x: Term| {
             Term::BvXor(
-                Box::new(Term::BvShr(Box::new(x.clone()), 1)),
-                Box::new(Term::BvAnd(
-                    Box::new(Term::BvSub(
-                        Box::new(Term::BvLit(Sort::Bv32, 0)),
-                        Box::new(Term::BvAnd(
-                            Box::new(x),
-                            Box::new(Term::BvLit(Sort::Bv32, 1)),
+                Rc::new(Term::BvShr(Rc::new(x.clone()), 1)),
+                Rc::new(Term::BvAnd(
+                    Rc::new(Term::BvSub(
+                        Rc::new(Term::BvLit(Sort::Bv32, 0)),
+                        Rc::new(Term::BvAnd(
+                            Rc::new(x),
+                            Rc::new(Term::BvLit(Sort::Bv32, 1)),
                         )),
                     )),
-                    Box::new(poly()),
+                    Rc::new(poly()),
                 )),
             )
         };
-        let round0 = Term::BvXor(Box::new(acc()), Box::new(load()));
+        let round0 = Term::BvXor(Rc::new(acc()), Rc::new(load()));
         let round1 = bitstep(round0);
         let round2 = bitstep(round1);
         let Expr::Fold { step, .. } = spec.definition("crc").expect("crc def") else {
@@ -920,21 +921,21 @@ mod tests {
             "{:?}",
             Term::Trunc(
                 Sort::Bv8,
-                Box::new(Term::Fold {
+                Rc::new(Term::Fold {
                     recurrence: "crc32".into(),
                     memory: "mem0",
-                    low: Box::new(Term::var("src", Sort::Nat)),
-                    high: Box::new(Term::NatAdd(
-                        Box::new(Term::NatAdd(
-                            Box::new(Term::var("src", Sort::Nat)),
-                            Box::new(Term::var("k", Sort::Nat)),
+                    low: Rc::new(Term::var("src", Sort::Nat)),
+                    high: Rc::new(Term::NatAdd(
+                        Rc::new(Term::NatAdd(
+                            Rc::new(Term::var("src", Sort::Nat)),
+                            Rc::new(Term::var("k", Sort::Nat)),
                         )),
-                        Box::new(Term::NatLit(1)),
+                        Rc::new(Term::NatLit(1)),
                     )),
-                    init: Box::new(Term::BvLit(Sort::Bv32, 0)),
+                    init: Rc::new(Term::BvLit(Sort::Bv32, 0)),
                     step_var: "j",
                     acc_var: "acc",
-                    step: Box::new(round2),
+                    step: Rc::new(round2),
                 }),
             )
         );
@@ -974,29 +975,7 @@ mod tests {
 
     /// Diagnostic: how expensive are the core operations on the unrolled
     /// CRC step shape, and where does the cost concentrate?
-    #[test]
-    fn probe_crc_cost_profile() {
-        let spec = spec_of(
-            "length 0..=64
-             abi output-input-len
-             def crc = fold(j, 0, len, const32(4294967295), repeat32(8, xor32(acc, zext32(input(j))), xor32(shr32one(acc), and32(sub32(const32(0), and32(acc, 1)), 3988292384))))
-             output[0] = trunc8(xor32(crc, const32(4294967295)))
-             output[1..64] = zero",
-        );
-        let derived = derive(&spec).expect("crc spec derives");
-        let positions = derived.postcondition.as_ref().expect("positional");
-        let (_, term) = positions.iter().find(|(at, _)| *at == 0).expect("position 0");
-        let start = std::time::Instant::now();
-        let size = format!("{term:?}").len();
-        println!("PROBE-SIZE debuglen={size} in {:?}", start.elapsed());
-        let start = std::time::Instant::now();
-        let simplified = crate::symexec::simplify(term);
-        println!("PROBE-SIMPLIFY once in {:?}", start.elapsed());
-        let start = std::time::Instant::now();
-        let simplified2 = crate::symexec::simplify(&simplified);
-        println!("PROBE-SIMPLIFY again in {:?} stable={}", start.elapsed(), simplified == simplified2);
-    }
-
+    
     fn avg_filter_derivation_produces_the_shifted_lane_fold() {
         // Single-row grayscale avg: output[k] = input[k] + floor(output[k-1]/2)
         // mod 256.  The lane byte is extracted with and32 before halving -
@@ -1016,14 +995,14 @@ mod tests {
         // The step carries the shifted lane byte exactly: input byte plus
         // the halved and-masked accumulator.
         let expected_step = Term::BvAdd(
-            Box::new(Term::Zext(
+            Rc::new(Term::Zext(
                 Sort::Bv32,
-                Box::new(Term::Load8("mem0", Box::new(Term::var("j", Sort::Nat)))),
+                Rc::new(Term::Load8("mem0", Rc::new(Term::var("j", Sort::Nat)))),
             )),
-            Box::new(Term::BvShr(
-                Box::new(Term::BvAnd(
-                    Box::new(Term::Var("acc", Sort::Bv32)),
-                    Box::new(Term::BvLit(Sort::Bv32, 255)),
+            Rc::new(Term::BvShr(
+                Rc::new(Term::BvAnd(
+                    Rc::new(Term::Var("acc", Sort::Bv32)),
+                    Rc::new(Term::BvLit(Sort::Bv32, 255)),
                 )),
                 1,
             )),
@@ -1177,7 +1156,7 @@ result u32 = rowsum
         assert_eq!(**outer_low, Term::NatLit(0), "outer low is unshifted");
         assert_eq!(
             **outer_high,
-            Term::NatDiv(4, Box::new(Term::var("n", Sort::Nat))),
+            Term::NatDiv(4, Rc::new(Term::var("n", Sort::Nat))),
             "outer high is len/4 rows"
         );
         // The outer step is acc + inner-fold; the inner fold is the memory
@@ -1200,8 +1179,8 @@ result u32 = rowsum
         // Inner range: src + 4*k .. src + (4*k + 4), with k the outer
         // variable as an unshifted natural.
         let expected_low = Term::NatAdd(
-            Box::new(Term::var("src", Sort::Nat)),
-            Box::new(Term::NatScale(4, Box::new(Term::var("k", Sort::Nat)))),
+            Rc::new(Term::var("src", Sort::Nat)),
+            Rc::new(Term::NatScale(4, Rc::new(Term::var("k", Sort::Nat)))),
         );
         assert_eq!(**low, expected_low, "inner low is src + 4k");
         let _ = high;
@@ -1240,14 +1219,14 @@ output[1..64] = preserve
         assert_eq!(*at, 0);
         let expected = Term::Trunc(
             Sort::Bv8,
-            Box::new(Term::BvAdd(
-                Box::new(Term::Zext(
+            Rc::new(Term::BvAdd(
+                Rc::new(Term::Zext(
                     Sort::Bv32,
-                    Box::new(Term::Load8("mem0", Box::new(Term::var("src", Sort::Nat)))),
+                    Rc::new(Term::Load8("mem0", Rc::new(Term::var("src", Sort::Nat)))),
                 )),
-                Box::new(Term::Zext(
+                Rc::new(Term::Zext(
                     Sort::Bv32,
-                    Box::new(Term::Load8("mem0", Box::new(Term::var("prev", Sort::Nat)))),
+                    Rc::new(Term::Load8("mem0", Rc::new(Term::var("prev", Sort::Nat)))),
                 )),
             )),
         );

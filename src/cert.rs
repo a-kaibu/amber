@@ -11,6 +11,7 @@
 //! Wire types mirror the core logic types with owned strings; conversion
 //! interns names so the core `&'static str` representation is unchanged.
 
+use std::rc::Rc;
 use crate::common::digest;
 use crate::logic::{NatCmp, Sort, Term};
 use crate::proof::{BvFact, LoopEvidence, MemoryFact, NatFact};
@@ -178,8 +179,8 @@ pub fn term_from_wire(wire: &WireTerm) -> Result<Term, String> {
     Ok(term)
 }
 
-fn core_box(wire: &WireTerm) -> Result<Box<Term>, String> {
-    Ok(Box::new(term_from_wire(wire)?))
+fn core_box(wire: &WireTerm) -> Result<std::rc::Rc<Term>, String> {
+    Ok(std::rc::Rc::new(term_from_wire(wire)?))
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -967,7 +968,7 @@ mod tests {
         let n = Term::var("n", Sort::Nat);
         let dst = Term::var("dst", Sort::Nat);
         let src = Term::var("src", Sort::Nat);
-        let two_n = Term::NatAdd(Box::new(n.clone()), Box::new(n.clone()));
+        let two_n = Term::NatAdd(Rc::new(n.clone()), Rc::new(n.clone()));
         let regions = vec![
             crate::region::Region::new("mem0", src.clone(), two_n.clone(), Permissions::READ, true)
                 .expect("input region"),
@@ -977,8 +978,8 @@ mod tests {
         let memory_postcondition = vec![
             MemoryFact { dst: dst.clone(), src: src.clone(), len: n.clone() },
             MemoryFact {
-                dst: Term::NatAdd(Box::new(dst.clone()), Box::new(n.clone())),
-                src: Term::NatAdd(Box::new(src.clone()), Box::new(n.clone())),
+                dst: Term::NatAdd(Rc::new(dst.clone()), Rc::new(n.clone())),
+                src: Term::NatAdd(Rc::new(src.clone()), Rc::new(n.clone())),
                 len: n.clone(),
             },
         ];

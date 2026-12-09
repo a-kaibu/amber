@@ -15,7 +15,6 @@ require_target x86-64-linux
 
 implementation x86-64-linux crc32 implements crc32.bytes.v1 {
   mov eax, 4294967295 @ b8ffffffff
-  mov r9d, 4294967295 @ 41b9ffffffff
   test rdx, rdx @ 4885d2
   jz near done
 again:
@@ -73,6 +72,7 @@ again:
   dec rdx @ 48ffca
   jnz near again
 done:
+  mov r9d, 4294967295 @ 41b9ffffffff
   xor eax, r9d @ 4431c8
   mov byte [rdi], al @ 8807
   shr eax, 8 @ c1e808

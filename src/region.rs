@@ -8,6 +8,7 @@
 //! permission violations are rejected at the API boundary — the completion
 //! condition of B1.
 
+use std::rc::Rc;
 use crate::logic::{Decision, LinearForm, NatCmp, Sort, Term};
 
 /// Access permissions of a region.  Read and write are independent; write
@@ -92,7 +93,7 @@ impl Region {
 
     /// End of the region as a natural term.
     pub fn end(&self) -> Term {
-        Term::NatAdd(Box::new(self.base.clone()), Box::new(self.length.clone()))
+        Term::NatAdd(Rc::new(self.base.clone()), Rc::new(self.length.clone()))
     }
 }
 
@@ -135,7 +136,7 @@ pub fn access_within_under(
     if lower != Decision::True {
         return Ok(lower);
     }
-    let access_end = Term::NatAdd(Box::new(access.base.clone()), Box::new(access.length.clone()));
+    let access_end = Term::NatAdd(Rc::new(access.base.clone()), Rc::new(access.length.clone()));
     NatCmp::Le(access_end, region.end()).decide_under(hypotheses)
 }
 
@@ -194,8 +195,8 @@ pub fn split_under(
     )?;
     let upper = Region::new(
         region.memory,
-        Term::NatAdd(Box::new(region.base.clone()), Box::new(offset.clone())),
-        Term::NatSub(Box::new(region.length.clone()), Box::new(offset)),
+        Term::NatAdd(Rc::new(region.base.clone()), Rc::new(offset.clone())),
+        Term::NatSub(Rc::new(region.length.clone()), Rc::new(offset)),
         region.permissions,
         region.initialized,
     )?;
@@ -212,7 +213,7 @@ pub fn recombined_length_is_identity(
 ) -> Result<bool, String> {
     let (lower, upper) = split_under(region, offset, hypotheses)?;
     LinearForm::equal(
-        &Term::NatAdd(Box::new(lower.length.clone()), Box::new(upper.length.clone())),
+        &Term::NatAdd(Rc::new(lower.length.clone()), Rc::new(upper.length.clone())),
         &region.length,
     )
 }
@@ -290,7 +291,7 @@ mod tests {
         let region = sym_region("mem", "src", n.clone(), Permissions::READ);
         let access = Access {
             memory: "mem",
-            base: Term::NatAdd(Box::new(nat_var("src")), Box::new(i.clone())),
+            base: Term::NatAdd(Rc::new(nat_var("src")), Rc::new(i.clone())),
             length: Term::NatLit(1),
             required: Permissions::READ,
             must_be_initialized: true,
@@ -300,10 +301,10 @@ mod tests {
         // without it — soundly Unknown.
         let upper_only = NatCmp::Le(
             Term::NatAdd(
-                Box::new(Term::NatAdd(Box::new(nat_var("src")), Box::new(i.clone()))),
-                Box::new(Term::NatLit(1)),
+                Rc::new(Term::NatAdd(Rc::new(nat_var("src")), Rc::new(i.clone()))),
+                Rc::new(Term::NatLit(1)),
             ),
-            Term::NatAdd(Box::new(nat_var("src")), Box::new(n.clone())),
+            Term::NatAdd(Rc::new(nat_var("src")), Rc::new(n.clone())),
         );
         assert_eq!(upper_only.decide().unwrap(), Decision::Unknown);
         // With the loop invariant i < n as a hypothesis, the same check is
@@ -311,10 +312,10 @@ mod tests {
         // will invoke it.
         let upper = NatCmp::Le(
             Term::NatAdd(
-                Box::new(Term::NatAdd(Box::new(nat_var("src")), Box::new(i.clone()))),
-                Box::new(Term::NatLit(1)),
+                Rc::new(Term::NatAdd(Rc::new(nat_var("src")), Rc::new(i.clone()))),
+                Rc::new(Term::NatLit(1)),
             ),
-            Term::NatAdd(Box::new(nat_var("src")), Box::new(n.clone())),
+            Term::NatAdd(Rc::new(nat_var("src")), Rc::new(n.clone())),
         );
         let hypotheses = [NatCmp::Lt(i.clone(), n.clone())];
         assert_eq!(upper.decide_under(&hypotheses).unwrap(), Decision::True);
@@ -329,7 +330,7 @@ mod tests {
     fn invalid_split_is_rejected() {
         let region = sym_region("mem", "base", nat_var("n"), Permissions::READ_WRITE);
         // Splitting at n + 1 when the length is n must be a hard error.
-        let bad = split(&region, Term::NatAdd(Box::new(nat_var("n")), Box::new(Term::NatLit(1))));
+        let bad = split(&region, Term::NatAdd(Rc::new(nat_var("n")), Rc::new(Term::NatLit(1))));
         assert!(bad.is_err(), "oversized split must be rejected");
         // Splitting at exactly n is legal.
         let good = split(&region, nat_var("n"));

@@ -18,6 +18,7 @@
 //! bitvector fragment and rejected: arithmetic instruction refinement
 //! never needs it.
 
+use std::rc::Rc;
 use crate::bv::{Bvx, Ref};
 use crate::logic::{Sort, Term};
 
@@ -163,7 +164,7 @@ mod tests {
         // addition of the inputs - the homomorphism's concrete content.
         let x = Term::Var("x", Sort::Nat);
         let y = Term::Var("y", Sort::Nat);
-        let wrapped = Term::NatToBv(Sort::Bv32, Box::new(Term::NatAdd(Box::new(x), Box::new(y))));
+        let wrapped = Term::NatToBv(Sort::Bv32, Rc::new(Term::NatAdd(Rc::new(x), Rc::new(y))));
         let mut bv = Bvx::new();
         let r = term_to_bv(&mut bv, &wrapped).expect("translatable");
         let cases = [(0u64, 0u64), (1, 0xFFFF_FFFF), (0xFFFF_FFFF, 0xFFFF_FFFF), (123, 456)];
@@ -183,12 +184,12 @@ mod tests {
         let t = Term::Fold {
             recurrence: "sum32",
             memory: "mem",
-            low: Box::new(Term::NatLit(0)),
-            high: Box::new(Term::NatLit(1)),
-            init: Box::new(Term::NatLit(0)),
+            low: Rc::new(Term::NatLit(0)),
+            high: Rc::new(Term::NatLit(1)),
+            init: Rc::new(Term::NatLit(0)),
             step_var: "i",
             acc_var: "acc",
-            step: Box::new(Term::NatLit(0)),
+            step: Rc::new(Term::NatLit(0)),
         };
         let mut bv = Bvx::new();
         assert!(term_to_bv(&mut bv, &t).is_err());
@@ -196,7 +197,7 @@ mod tests {
 
     #[test]
     fn load8_encodes_as_byte_variable() {
-        let t = Term::Load8("mem0", Box::new(Term::NatLit(0)));
+        let t = Term::Load8("mem0", Rc::new(Term::NatLit(0)));
         let mut bv = Bvx::new();
         let r = term_to_bv(&mut bv, &t).expect("byte loads encode");
         assert_eq!(bv.width(r), 8);

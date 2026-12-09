@@ -16,6 +16,7 @@
 //! Nothing here is algorithm-specific: the sum shape appears only in test
 //! evidence, never in the checker.
 
+use std::rc::Rc;
 use crate::logic::{Decision, NatCmp, Sort, Term};
 use crate::symexec::{simplify, State};
 use crate::x86::{build_cfg, Cfg, Insn, Placed};
@@ -119,48 +120,48 @@ pub fn rewrite_readbacks(term: &Term, nats: &[Option<Term>; 16], regs: &[Term; 1
                     }
                 }
             }
-            Term::BvToNat(Box::new(rewrite_readbacks(inner, nats, regs)))
+            Term::BvToNat(Rc::new(rewrite_readbacks(inner, nats, regs)))
         }
         Term::NatAdd(a, b) => Term::NatAdd(
-            Box::new(rewrite_readbacks(a, nats, regs)),
-            Box::new(rewrite_readbacks(b, nats, regs)),
+            Rc::new(rewrite_readbacks(a, nats, regs)),
+            Rc::new(rewrite_readbacks(b, nats, regs)),
         ),
         Term::NatSub(a, b) => Term::NatSub(
-            Box::new(rewrite_readbacks(a, nats, regs)),
-            Box::new(rewrite_readbacks(b, nats, regs)),
+            Rc::new(rewrite_readbacks(a, nats, regs)),
+            Rc::new(rewrite_readbacks(b, nats, regs)),
         ),
         Term::NatScale(k, inner) => {
-            Term::NatScale(*k, Box::new(rewrite_readbacks(inner, nats, regs)))
+            Term::NatScale(*k, Rc::new(rewrite_readbacks(inner, nats, regs)))
         }
         Term::NatDiv(k, inner) => {
-            Term::NatDiv(*k, Box::new(rewrite_readbacks(inner, nats, regs)))
+            Term::NatDiv(*k, Rc::new(rewrite_readbacks(inner, nats, regs)))
         }
-        Term::Zext(s, inner) => Term::Zext(*s, Box::new(rewrite_readbacks(inner, nats, regs))),
-        Term::Trunc(s, inner) => Term::Trunc(*s, Box::new(rewrite_readbacks(inner, nats, regs))),
+        Term::Zext(s, inner) => Term::Zext(*s, Rc::new(rewrite_readbacks(inner, nats, regs))),
+        Term::Trunc(s, inner) => Term::Trunc(*s, Rc::new(rewrite_readbacks(inner, nats, regs))),
         Term::NatToBv(s, inner) => {
-            Term::NatToBv(*s, Box::new(rewrite_readbacks(inner, nats, regs)))
+            Term::NatToBv(*s, Rc::new(rewrite_readbacks(inner, nats, regs)))
         }
         Term::BvAdd(a, b) => Term::BvAdd(
-            Box::new(rewrite_readbacks(a, nats, regs)),
-            Box::new(rewrite_readbacks(b, nats, regs)),
+            Rc::new(rewrite_readbacks(a, nats, regs)),
+            Rc::new(rewrite_readbacks(b, nats, regs)),
         ),
         Term::BvSub(a, b) => Term::BvSub(
-            Box::new(rewrite_readbacks(a, nats, regs)),
-            Box::new(rewrite_readbacks(b, nats, regs)),
+            Rc::new(rewrite_readbacks(a, nats, regs)),
+            Rc::new(rewrite_readbacks(b, nats, regs)),
         ),
         Term::BvXor(a, b) => Term::BvXor(
-            Box::new(rewrite_readbacks(a, nats, regs)),
-            Box::new(rewrite_readbacks(b, nats, regs)),
+            Rc::new(rewrite_readbacks(a, nats, regs)),
+            Rc::new(rewrite_readbacks(b, nats, regs)),
         ),
         Term::BvAnd(a, b) => Term::BvAnd(
-            Box::new(rewrite_readbacks(a, nats, regs)),
-            Box::new(rewrite_readbacks(b, nats, regs)),
+            Rc::new(rewrite_readbacks(a, nats, regs)),
+            Rc::new(rewrite_readbacks(b, nats, regs)),
         ),
         Term::BvShr(inner, amount) => {
-            Term::BvShr(Box::new(rewrite_readbacks(inner, nats, regs)), *amount)
+            Term::BvShr(Rc::new(rewrite_readbacks(inner, nats, regs)), *amount)
         }
         Term::Load8(memory, index) => {
-            Term::Load8(memory, Box::new(rewrite_readbacks(index, nats, regs)))
+            Term::Load8(memory, Rc::new(rewrite_readbacks(index, nats, regs)))
         }
         other => other.clone(),
     }
@@ -398,7 +399,7 @@ pub fn assume_invariant(entry_memory: &'static str, evidence: &LoopEvidence, ite
         // The register's low32 is the fact value; the full register is its
         // zero-extension (32-bit write rule) — represent directly.
         state.regs[fact.reg as usize] =
-            Term::Zext(Sort::Bv64, Box::new(fact.value.clone()));
+            Term::Zext(Sort::Bv64, Rc::new(fact.value.clone()));
     }
     for fact in &evidence.memory {
         state.prefixes.push(crate::symexec::PrefixCopy {
@@ -459,7 +460,7 @@ pub fn invariant_holds(
         // readback rewriting and simplification.
         let actual = simplify(&Term::Trunc(
             Sort::Bv32,
-            Box::new(state.regs[fact.reg as usize].clone()),
+            Rc::new(state.regs[fact.reg as usize].clone()),
         ));
         let rewritten = rewrite_readbacks(&actual, &state.nats, &state.regs);
         let simplified = simplify(&rewritten);
@@ -572,10 +573,10 @@ fn extension_chain_holds(
     let Some((write, rest)) = writes.split_last() else {
         return Ok(Decision::Unknown);
     };
-    let last_index = Term::NatSub(Box::new(len.clone()), Box::new(Term::NatLit(1)));
+    let last_index = Term::NatSub(Rc::new(len.clone()), Rc::new(Term::NatLit(1)));
     let write_index = Term::NatSub(
-        Box::new(write.address.clone()),
-        Box::new(dst.clone()),
+        Rc::new(write.address.clone()),
+        Rc::new(dst.clone()),
     );
     let index_matches = matches!(
         NatCmp::Eq(write_index, last_index.clone()).decide_under(hypotheses),
@@ -590,7 +591,7 @@ fn extension_chain_holds(
     if !terms_congruent_under(&stored, &expected_simplified, hypotheses) {
         return Ok(Decision::Unknown);
     }
-    let shorter = Term::NatSub(Box::new(len.clone()), Box::new(Term::NatLit(1)));
+    let shorter = Term::NatSub(Rc::new(len.clone()), Rc::new(Term::NatLit(1)));
     extension_chain_holds(rest, dst, &shorter, var, expr, hypotheses)
 }
 
@@ -619,10 +620,10 @@ pub fn map_fact_holds(
     // expr[var := len-1], and the shorter prefix of len-1 is in scope.
     if let Some(write) = state.writes.last() {
         let one = Term::NatLit(1);
-        let last_index = Term::NatSub(Box::new(len.clone()), Box::new(one));
+        let last_index = Term::NatSub(Rc::new(len.clone()), Rc::new(one));
         let write_index = Term::NatSub(
-            Box::new(write.address.clone()),
-            Box::new(dst.clone()),
+            Rc::new(write.address.clone()),
+            Rc::new(dst.clone()),
         );
         let index_matches = matches!(
             NatCmp::Eq(write_index, last_index.clone()).decide_under(hypotheses),
@@ -634,7 +635,7 @@ pub fn map_fact_holds(
             let stored = crate::symexec::simplify(&write.value);
             let expected_simplified = crate::symexec::simplify(&expected_value);
             if terms_congruent_under(&stored, &expected_simplified, hypotheses) {
-                let shorter = Term::NatSub(Box::new(len.clone()), Box::new(Term::NatLit(1)));
+                let shorter = Term::NatSub(Rc::new(len.clone()), Rc::new(Term::NatLit(1)));
                 for prefix in &state.map_prefixes {
                     let same = terms_congruent_under(&prefix.dst, dst, hypotheses)
                         && matches!(
@@ -698,10 +699,10 @@ pub fn memory_fact_holds(
     // mem0[src+len-1], and the shorter prefix of len-1 is in scope.
     if let Some(write) = state.writes.last() {
         let one = Term::NatLit(1);
-        let last_index = Term::NatSub(Box::new(len.clone()), Box::new(one));
+        let last_index = Term::NatSub(Rc::new(len.clone()), Rc::new(one));
         let write_index = Term::NatSub(
-            Box::new(write.address.clone()),
-            Box::new(dst.clone()),
+            Rc::new(write.address.clone()),
+            Rc::new(dst.clone()),
         );
         let index_matches = matches!(
             NatCmp::Eq(write_index, last_index.clone()).decide_under(hypotheses),
@@ -710,11 +711,11 @@ pub fn memory_fact_holds(
         if index_matches {
             let expected_value = Term::Load8(
                 state.memory,
-                Box::new(Term::NatAdd(Box::new(src.clone()), Box::new(last_index.clone()))),
+                Rc::new(Term::NatAdd(Rc::new(src.clone()), Rc::new(last_index.clone()))),
             );
             let stored = crate::symexec::simplify(&write.value);
             if terms_congruent_under(&stored, &expected_value, hypotheses) {
-                let shorter = Term::NatSub(Box::new(len.clone()), Box::new(Term::NatLit(1)));
+                let shorter = Term::NatSub(Rc::new(len.clone()), Rc::new(Term::NatLit(1)));
                 for prefix in &state.prefixes {
                     let same = terms_congruent_under(&prefix.dst, dst, hypotheses)
                         && terms_congruent_under(&prefix.src, src, hypotheses)
@@ -736,8 +737,8 @@ pub fn memory_fact_holds(
     // shape loop-carried copy invariants take: the invariant prefix of i
     // bytes plus the callee's fresh copy of the next chunk.
     for first in &state.prefixes {
-        let first_end = Term::NatAdd(Box::new(first.dst.clone()), Box::new(first.len.clone()));
-        let first_src_end = Term::NatAdd(Box::new(first.src.clone()), Box::new(first.len.clone()));
+        let first_end = Term::NatAdd(Rc::new(first.dst.clone()), Rc::new(first.len.clone()));
+        let first_src_end = Term::NatAdd(Rc::new(first.src.clone()), Rc::new(first.len.clone()));
         for second in &state.prefixes {
             if std::ptr::eq(first, second) {
                 continue;
@@ -754,8 +755,8 @@ pub fn memory_fact_holds(
                 continue;
             }
             let total = simplify(&Term::NatAdd(
-                Box::new(first.len.clone()),
-                Box::new(second.len.clone()),
+                Rc::new(first.len.clone()),
+                Rc::new(second.len.clone()),
             ));
             let same = terms_congruent_under(&first.dst, dst, hypotheses)
                 && terms_congruent_under(&first.src, src, hypotheses)
@@ -801,39 +802,39 @@ pub fn terms_congruent(a: &Term, b: &Term) -> bool {
 pub fn rewrite_empty_folds(term: &Term, hypotheses: &[NatCmp]) -> Term {
     // Bottom-up: rewrite children first, then test this node.
     let rewritten = match term {
-        Term::Zext(s, inner) => Term::Zext(*s, Box::new(rewrite_empty_folds(inner, hypotheses))),
-        Term::Trunc(s, inner) => Term::Trunc(*s, Box::new(rewrite_empty_folds(inner, hypotheses))),
-        Term::NatToBv(s, inner) => Term::NatToBv(*s, Box::new(rewrite_empty_folds(inner, hypotheses))),
-        Term::BvToNat(inner) => Term::BvToNat(Box::new(rewrite_empty_folds(inner, hypotheses))),
+        Term::Zext(s, inner) => Term::Zext(*s, Rc::new(rewrite_empty_folds(inner, hypotheses))),
+        Term::Trunc(s, inner) => Term::Trunc(*s, Rc::new(rewrite_empty_folds(inner, hypotheses))),
+        Term::NatToBv(s, inner) => Term::NatToBv(*s, Rc::new(rewrite_empty_folds(inner, hypotheses))),
+        Term::BvToNat(inner) => Term::BvToNat(Rc::new(rewrite_empty_folds(inner, hypotheses))),
         Term::BvAdd(a, b) => Term::BvAdd(
-            Box::new(rewrite_empty_folds(a, hypotheses)),
-            Box::new(rewrite_empty_folds(b, hypotheses)),
+            Rc::new(rewrite_empty_folds(a, hypotheses)),
+            Rc::new(rewrite_empty_folds(b, hypotheses)),
         ),
         Term::BvSub(a, b) => Term::BvSub(
-            Box::new(rewrite_empty_folds(a, hypotheses)),
-            Box::new(rewrite_empty_folds(b, hypotheses)),
+            Rc::new(rewrite_empty_folds(a, hypotheses)),
+            Rc::new(rewrite_empty_folds(b, hypotheses)),
         ),
         Term::BvXor(a, b) => Term::BvXor(
-            Box::new(rewrite_empty_folds(a, hypotheses)),
-            Box::new(rewrite_empty_folds(b, hypotheses)),
+            Rc::new(rewrite_empty_folds(a, hypotheses)),
+            Rc::new(rewrite_empty_folds(b, hypotheses)),
         ),
         Term::BvAnd(a, b) => Term::BvAnd(
-            Box::new(rewrite_empty_folds(a, hypotheses)),
-            Box::new(rewrite_empty_folds(b, hypotheses)),
+            Rc::new(rewrite_empty_folds(a, hypotheses)),
+            Rc::new(rewrite_empty_folds(b, hypotheses)),
         ),
-        Term::BvShr(inner, k) => Term::BvShr(Box::new(rewrite_empty_folds(inner, hypotheses)), *k),
+        Term::BvShr(inner, k) => Term::BvShr(Rc::new(rewrite_empty_folds(inner, hypotheses)), *k),
         Term::NatAdd(a, b) => Term::NatAdd(
-            Box::new(rewrite_empty_folds(a, hypotheses)),
-            Box::new(rewrite_empty_folds(b, hypotheses)),
+            Rc::new(rewrite_empty_folds(a, hypotheses)),
+            Rc::new(rewrite_empty_folds(b, hypotheses)),
         ),
         Term::NatSub(a, b) => Term::NatSub(
-            Box::new(rewrite_empty_folds(a, hypotheses)),
-            Box::new(rewrite_empty_folds(b, hypotheses)),
+            Rc::new(rewrite_empty_folds(a, hypotheses)),
+            Rc::new(rewrite_empty_folds(b, hypotheses)),
         ),
-        Term::NatScale(k, inner) => Term::NatScale(*k, Box::new(rewrite_empty_folds(inner, hypotheses))),
-        Term::NatDiv(k, inner) => Term::NatDiv(*k, Box::new(rewrite_empty_folds(inner, hypotheses))),
+        Term::NatScale(k, inner) => Term::NatScale(*k, Rc::new(rewrite_empty_folds(inner, hypotheses))),
+        Term::NatDiv(k, inner) => Term::NatDiv(*k, Rc::new(rewrite_empty_folds(inner, hypotheses))),
         Term::Load8(memory, address) => {
-            Term::Load8(memory, Box::new(rewrite_empty_folds(address, hypotheses)))
+            Term::Load8(memory, Rc::new(rewrite_empty_folds(address, hypotheses)))
         }
         Term::Fold {
             recurrence,
@@ -847,9 +848,9 @@ pub fn rewrite_empty_folds(term: &Term, hypotheses: &[NatCmp]) -> Term {
         } => Term::Fold {
             recurrence,
             memory,
-            low: Box::new(rewrite_empty_folds(low, hypotheses)),
-            high: Box::new(rewrite_empty_folds(high, hypotheses)),
-            init: Box::new(rewrite_empty_folds(init, hypotheses)),
+            low: Rc::new(rewrite_empty_folds(low, hypotheses)),
+            high: Rc::new(rewrite_empty_folds(high, hypotheses)),
+            init: Rc::new(rewrite_empty_folds(init, hypotheses)),
             step_var,
             acc_var,
             step: step.clone(),
@@ -871,6 +872,118 @@ pub fn rewrite_empty_folds(term: &Term, hypotheses: &[NatCmp]) -> Term {
     rewritten
 }
 
+/// Hypothesis-equality rewriting at term level: each linear equality
+/// a = b whose difference has a lone unit-coefficient variable solves
+/// exactly for that variable, and the solution substitutes away.  Sound
+/// because the hypothesis holds on the path being checked — the
+/// substituted term is the same value under it, so congruence of the
+/// rewritten pair implies congruence of the originals under the path
+/// hypotheses.  This is what lets the output comparison unify the exit
+/// arithmetic: the machine accumulator fold is phrased in the loop
+/// counter i while the postcondition fold is phrased in the length n,
+/// and only the exit equality n = i+1 joins them — joined here, the
+/// linear-form-ordered canonicalization aligns every commutative parent
+/// above the fold positions structurally.
+pub fn rewrite_with_equalities(term: &Term, hypotheses: &[NatCmp]) -> Term {
+    let mut result = term.clone();
+    for hypothesis in hypotheses {
+        let NatCmp::Eq(a, b) = hypothesis else { continue };
+        let Ok(mut difference) = crate::logic::LinearForm::of(a) else { continue };
+        let Ok(mut neg) = crate::logic::LinearForm::of(b) else { continue };
+        if !neg.scale(-1) || !difference.add(&neg) {
+            continue;
+        }
+        // Lone unit-coefficient plain variable: solve and substitute.
+        for (atom, coefficient) in difference.coefficients.clone() {
+            if coefficient.abs() != 1 {
+                continue;
+            }
+            let Some(varname) = atom.strip_suffix(":Nat") else { continue };
+            if varname.contains(' ') || varname.contains('(')
+                || !varname.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
+                continue;
+            }
+            let mut rest = difference.clone();
+            rest.coefficients.remove(&atom);
+            if !rest.scale(-coefficient) {
+                continue;
+            }
+            // Rebuild the solution term from the linear form: constant
+            // plus coefficient-scaled variable atoms.  Negative constants
+            // or non-variable atoms make the form non-rebuildable here —
+            // skip the rule rather than approximate.
+            if rest.constant < 0 {
+                continue;
+            }
+            let Ok(constant) = u64::try_from(rest.constant) else { continue };
+            let mut rebuilt = Term::NatLit(constant);
+            let mut terms: Vec<(&String, &i128)> = rest.coefficients.iter().collect();
+            terms.sort();
+            let mut reversible = true;
+            for (atom_key, coeff) in terms {
+                let Some(name) = atom_key.strip_suffix(":Nat") else {
+                    reversible = false;
+                    break;
+                };
+                if name.contains(' ') || name.contains('(')
+                    || !name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
+                    reversible = false;
+                    break;
+                }
+                let leaked: &'static str = Box::leak(name.to_string().into_boxed_str());
+                let atom_term = Term::var(leaked, crate::logic::Sort::Nat);
+                for _ in 0..*coeff {
+                    rebuilt = Term::NatAdd(Rc::new(rebuilt), Rc::new(atom_term.clone()));
+                }
+                if *coeff < 0 {
+                    reversible = false;
+                    break;
+                }
+            }
+            if !reversible {
+                continue;
+            }
+            let leaked_var: &'static str = Box::leak(varname.to_string().into_boxed_str());
+            result = result.substitute(leaked_var, crate::logic::Sort::Nat, &rebuilt);
+            break;
+        }
+    }
+    result
+}
+
+/// Collapse trunc-of-zext chains without any other normalization: the
+/// low bits of a zero-extension are exactly the low bits of the extended
+/// value, so trunc_w(zext(x)) is trunc_w(x) whenever the truncation is
+/// no wider than x — exact bit-level identity, no arithmetic content.
+/// The machine register file zero-extends every 32-bit write into the
+/// 64-bit architectural width, so raw recorded values carry zext
+/// wrappers over exactly the width-32 chains the output comparison
+/// aligns; distributing the trunc instead (what full simplification
+/// does) blocks at shift positions and destroys the alignment.
+pub fn collapse_trunc_zext(term: &Term) -> Term {
+    match term {
+        Term::Trunc(sort, inner) => {
+            let inner = collapse_trunc_zext(inner);
+            if let Term::Zext(_, x) = &inner {
+                let truncw = sort.bv_width();
+                let innerw = x.sort().bv_width();
+                if let (Some(tw), Some(xw)) = (truncw, innerw) {
+                    if tw <= xw {
+                        return collapse_trunc_zext(&Term::Trunc(*sort, Rc::new((**x).clone())));
+                    }
+                }
+            }
+            Term::Trunc(*sort, Rc::new(inner))
+        }
+        Term::BvAdd(a, b) => Term::BvAdd(Rc::new(collapse_trunc_zext(a)), Rc::new(collapse_trunc_zext(b))),
+        Term::BvSub(a, b) => Term::BvSub(Rc::new(collapse_trunc_zext(a)), Rc::new(collapse_trunc_zext(b))),
+        Term::BvXor(a, b) => Term::BvXor(Rc::new(collapse_trunc_zext(a)), Rc::new(collapse_trunc_zext(b))),
+        Term::BvAnd(a, b) => Term::BvAnd(Rc::new(collapse_trunc_zext(a)), Rc::new(collapse_trunc_zext(b))),
+        Term::BvShr(x, k) => Term::BvShr(Rc::new(collapse_trunc_zext(x)), *k),
+        other => other.clone(),
+    }
+}
+
 pub fn terms_congruent_under(a: &Term, b: &Term, hypotheses: &[NatCmp]) -> bool {
     // Raw structural equality first: machine-matching shapes produce
     // literally identical terms, and the check is linear in the term size
@@ -879,6 +992,18 @@ pub fn terms_congruent_under(a: &Term, b: &Term, hypotheses: &[NatCmp]) -> bool 
     // every recursion level exits before paying for normalization when the
     // shapes already agree exactly.
     if a == b {
+        return true;
+    }
+    // Raw-phase deep matching: constructor-matched recursion on the
+    // un-normalized forms.  Machine-matching widths align exactly here —
+    // the CRC output byte compares trunc8 of a width-32 chain against
+    // trunc8 of a width-32 fold, and the trunc-trunc case recursing into
+    // the width-32 positions is the ONLY clean alignment: simplification
+    // distributes the trunc inward, where it blocks at shift positions
+    // and leaves the two sides in differently-collapsed shapes that no
+    // recursion navigates.  Every rule in the deep matching is sound on
+    // un-normalized terms exactly as on normalized ones.
+    if congruence_deep(a, b, hypotheses) {
         return true;
     }
     // Normalize both sides: deep empty-fold elimination first — output
@@ -894,7 +1019,7 @@ pub fn terms_congruent_under(a: &Term, b: &Term, hypotheses: &[NatCmp]) -> bool 
     if a == b {
         return true;
     }
-    // The deep matching below proceeds on the SIMPLIFIED forms:
+    // The normalized-phase deep matching proceeds on the SIMPLIFIED forms:
     // simplification is semantics-preserving, so congruence of the
     // simplified terms implies congruence of the originals, and the
     // collapsed shapes are exactly where constructor-matched recursion
@@ -902,8 +1027,15 @@ pub fn terms_congruent_under(a: &Term, b: &Term, hypotheses: &[NatCmp]) -> bool 
     // distribution, never before.  Skipping this would compare the
     // un-collapsed forms structurally and miss every width-collapsed
     // alignment.
-    let a = &a_simplified;
-    let b = &b_simplified;
+    congruence_deep(&a_simplified, &b_simplified, hypotheses)
+}
+
+/// The constructor-matched congruence recursion, sound on any input pair —
+/// normalized or raw.  Factored out of `terms_congruent_under` so the
+/// raw phase and the normalized phase share exactly one implementation;
+/// the recursion back into `terms_congruent_under` at every position keeps
+/// both phases available at every depth.
+fn congruence_deep(a: &Term, b: &Term, hypotheses: &[NatCmp]) -> bool {
     // One-sided fold positions: unfold once and retry.  Termination is
     // structural — the unfolded shape exposes the step constructor, so the
     // recursion descends into strictly smaller positions.
@@ -979,7 +1111,7 @@ pub fn terms_congruent_under(a: &Term, b: &Term, hypotheses: &[NatCmp]) -> bool 
         if let Term::Trunc(sort, inner) = term {
             if matches!(inner.as_ref(), Term::Fold { .. }) && nonempty(inner) {
                 if let Some((_prefix, unfolded)) = crate::logic::unfold_step_once(inner) {
-                    return Some(Term::Trunc(*sort, Box::new(unfolded)));
+                    return Some(Term::Trunc(*sort, Rc::new(unfolded)));
                 }
             }
         }
@@ -1112,20 +1244,20 @@ mod tests {
         // edge shape - output[k] = input(k) before the lane starts).
         let expr = Term::Load8(
             "mem0",
-            Box::new(Term::NatAdd(Box::new(src.clone()), Box::new(k.clone()))),
+            Rc::new(Term::NatAdd(Rc::new(src.clone()), Rc::new(k.clone()))),
         );
         let make_state = |count: usize, corrupt: Option<usize>| {
             let mut state = crate::symexec::State::entry("mem0");
             for position in 0..count {
                 let content = if corrupt == Some(position) {
-                    Term::Load8("mem0", Box::new(Term::NatLit(99)))
+                    Term::Load8("mem0", Rc::new(Term::NatLit(99)))
                 } else {
                     expr.substitute("k", Sort::Nat, &Term::NatLit(position as u64))
                 };
                 state.writes.push(crate::symexec::Write {
                     address: crate::symexec::simplify(&Term::NatAdd(
-                        Box::new(dst.clone()),
-                        Box::new(Term::NatLit(position as u64)),
+                        Rc::new(dst.clone()),
+                        Rc::new(Term::NatLit(position as u64)),
                     )),
                     value: crate::symexec::simplify(&content),
                 });
@@ -1161,12 +1293,12 @@ mod tests {
         let fold = Term::Fold {
             recurrence: "const0",
             memory: "src0",
-            low: Box::new(Term::NatLit(0)),
-            high: Box::new(m()),
-            init: Box::new(Term::BvLit(Sort::Bv32, 1)),
+            low: Rc::new(Term::NatLit(0)),
+            high: Rc::new(m()),
+            init: Rc::new(Term::BvLit(Sort::Bv32, 1)),
             step_var: "i",
             acc_var: "acc",
-            step: Box::new(Term::BvLit(Sort::Bv32, 0)),
+            step: Rc::new(Term::BvLit(Sort::Bv32, 0)),
         };
         let zero = Term::BvLit(Sort::Bv32, 0);
         // No hypotheses: m may be 0, where the fold is its initial value 1,
@@ -1251,16 +1383,16 @@ mod tests {
     fn readback_rewrite_uses_exact_correspondence() {
         let mut state = State::entry("mem0");
         state.nats[6] = Some(Term::NatAdd(
-            Box::new(Term::var("src", Sort::Nat)),
-            Box::new(Term::var("i", Sort::Nat)),
+            Rc::new(Term::var("src", Sort::Nat)),
+            Rc::new(Term::var("i", Sort::Nat)),
         ));
-        let readback = Term::BvToNat(Box::new(state.regs[6].clone()));
+        let readback = Term::BvToNat(Rc::new(state.regs[6].clone()));
         let rewritten = rewrite_readbacks(&readback, &state.nats, &state.regs);
         assert_eq!(
             rewritten,
             Term::NatAdd(
-                Box::new(Term::var("src", Sort::Nat)),
-                Box::new(Term::var("i", Sort::Nat))
+                Rc::new(Term::var("src", Sort::Nat)),
+                Rc::new(Term::var("i", Sort::Nat))
             ),
             "bv2nat of a register with exact nat correspondence must rewrite"
         );
@@ -1280,22 +1412,22 @@ mod tests {
             nats: vec![NatFact {
                 reg: 2,
                 value: Term::NatSub(
-                    Box::new(Term::var("n", Sort::Nat)),
-                    Box::new(Term::var("i", Sort::Nat)),
+                    Rc::new(Term::var("n", Sort::Nat)),
+                    Rc::new(Term::var("i", Sort::Nat)),
                 ),
             }],
             bvs: vec![],
             memory: vec![],
                 maps: vec![],
             measure: Term::NatSub(
-                Box::new(Term::var("n", Sort::Nat)),
-                Box::new(Term::var("i", Sort::Nat)),
+                Rc::new(Term::var("n", Sort::Nat)),
+                Rc::new(Term::var("i", Sort::Nat)),
             ),
             measure_lower: NatCmp::Le(
                 Term::NatLit(0),
                 Term::NatSub(
-                    Box::new(Term::var("n", Sort::Nat)),
-                    Box::new(Term::var("i", Sort::Nat)),
+                    Rc::new(Term::var("n", Sort::Nat)),
+                    Rc::new(Term::var("i", Sort::Nat)),
                 ),
             ),
         };
@@ -1314,16 +1446,16 @@ mod tests {
         let fold = |high: Term| Term::Fold {
             recurrence: "sum32",
             memory: "mem0",
-            low: Box::new(src.clone()),
-            high: Box::new(high),
-            init: Box::new(Term::BvLit(Sort::Bv32, 0)),
+            low: Rc::new(src.clone()),
+            high: Rc::new(high),
+            init: Rc::new(Term::BvLit(Sort::Bv32, 0)),
             step_var: "j",
             acc_var: "acc",
-            step: Box::new(Term::BvAdd(
-                Box::new(Term::Var("acc", Sort::Bv32)),
-                Box::new(Term::Zext(
+            step: Rc::new(Term::BvAdd(
+                Rc::new(Term::Var("acc", Sort::Bv32)),
+                Rc::new(Term::Zext(
                     Sort::Bv32,
-                    Box::new(Term::Load8("mem0", Box::new(Term::var("j", Sort::Nat)))),
+                    Rc::new(Term::Load8("mem0", Rc::new(Term::var("j", Sort::Nat)))),
                 )),
             )),
         };
@@ -1337,11 +1469,11 @@ mod tests {
             nats: vec![
                 NatFact {
                     reg: 2,
-                    value: Term::NatSub(Box::new(n.clone()), Box::new(i.clone())),
+                    value: Term::NatSub(Rc::new(n.clone()), Rc::new(i.clone())),
                 },
                 NatFact {
                     reg: 6,
-                    value: Term::NatAdd(Box::new(src.clone()), Box::new(i.clone())),
+                    value: Term::NatAdd(Rc::new(src.clone()), Rc::new(i.clone())),
                 },
                 // Frame fact: the output pointer is loop-invariant.
                 NatFact {
@@ -1351,16 +1483,16 @@ mod tests {
             ],
             bvs: vec![BvFact {
                 reg: 0,
-                value: fold(Term::NatAdd(Box::new(src.clone()), Box::new(i.clone()))),
+                value: fold(Term::NatAdd(Rc::new(src.clone()), Rc::new(i.clone()))),
             }],
             memory: vec![],
                 maps: vec![],
-            measure: Term::NatSub(Box::new(n), Box::new(i)),
+            measure: Term::NatSub(Rc::new(n), Rc::new(i)),
             measure_lower: NatCmp::Le(
                 Term::NatLit(0),
                 Term::NatSub(
-                    Box::new(Term::var("n", Sort::Nat)),
-                    Box::new(Term::var("i", Sort::Nat)),
+                    Rc::new(Term::var("n", Sort::Nat)),
+                    Rc::new(Term::var("i", Sort::Nat)),
                 ),
             ),
         }
@@ -1381,7 +1513,7 @@ mod tests {
         let mut state = assume_invariant("mem0", &evidence, &i);
         let hypotheses = evidence.hypotheses(&i);
         let arrival = execute_path(&cfg, preservation, &mut state, &hypotheses).expect("execution");
-        let next = Term::NatAdd(Box::new(i.clone()), Box::new(Term::NatLit(1)));
+        let next = Term::NatAdd(Rc::new(i.clone()), Rc::new(Term::NatLit(1)));
         let decision =
             invariant_holds(&state, &evidence, &next, &arrival).expect("decision");
         assert_eq!(
@@ -1425,15 +1557,15 @@ mod tests {
             nats: vec![
                 NatFact {
                     reg: 2,
-                    value: Term::NatSub(Box::new(n.clone()), Box::new(i.clone())),
+                    value: Term::NatSub(Rc::new(n.clone()), Rc::new(i.clone())),
                 },
                 NatFact {
                     reg: 6,
-                    value: Term::NatAdd(Box::new(src.clone()), Box::new(i.clone())),
+                    value: Term::NatAdd(Rc::new(src.clone()), Rc::new(i.clone())),
                 },
                 NatFact {
                     reg: 7,
-                    value: Term::NatAdd(Box::new(dst.clone()), Box::new(i.clone())),
+                    value: Term::NatAdd(Rc::new(dst.clone()), Rc::new(i.clone())),
                 },
             ],
             bvs: vec![],
@@ -1443,12 +1575,12 @@ mod tests {
                 len: i.clone(),
             }],
                 maps: vec![],
-            measure: Term::NatSub(Box::new(n), Box::new(i)),
+            measure: Term::NatSub(Rc::new(n), Rc::new(i)),
             measure_lower: NatCmp::Le(
                 Term::NatLit(0),
                 Term::NatSub(
-                    Box::new(Term::var("n", Sort::Nat)),
-                    Box::new(Term::var("i", Sort::Nat)),
+                    Rc::new(Term::var("n", Sort::Nat)),
+                    Rc::new(Term::var("i", Sort::Nat)),
                 ),
             ),
         }
@@ -1492,7 +1624,7 @@ mod tests {
         let mut body = assume_invariant("mem0", &evidence, &i);
         let hypotheses = evidence.hypotheses(&i);
         let body_arrival = execute_path(&cfg, preservation, &mut body, &hypotheses).expect("body exec");
-        let next = Term::NatAdd(Box::new(i.clone()), Box::new(Term::NatLit(1)));
+        let next = Term::NatAdd(Rc::new(i.clone()), Rc::new(Term::NatLit(1)));
         assert_eq!(
             invariant_holds(&body, &evidence, &next, &body_arrival).unwrap(),
             Decision::True,
@@ -1599,7 +1731,7 @@ mod tests {
         let mut body = assume_invariant("mem0", &evidence, &i);
         let hypotheses = evidence.hypotheses(&i);
         let body_arrival = execute_path(&cfg, preservation, &mut body, &hypotheses).expect("body execution");
-        let next = Term::NatAdd(Box::new(i.clone()), Box::new(Term::NatLit(1)));
+        let next = Term::NatAdd(Rc::new(i.clone()), Rc::new(Term::NatLit(1)));
         assert_eq!(
             invariant_holds(&body, &evidence, &next, &body_arrival).unwrap(),
             Decision::True
@@ -1652,16 +1784,16 @@ mod tests {
         let full_sum = Term::Fold {
             recurrence: "sum32",
             memory: "mem0",
-            low: Box::new(src.clone()),
-            high: Box::new(Term::NatAdd(Box::new(src.clone()), Box::new(n.clone()))),
-            init: Box::new(Term::BvLit(Sort::Bv32, 0)),
+            low: Rc::new(src.clone()),
+            high: Rc::new(Term::NatAdd(Rc::new(src.clone()), Rc::new(n.clone()))),
+            init: Rc::new(Term::BvLit(Sort::Bv32, 0)),
             step_var: "j",
             acc_var: "acc",
-            step: Box::new(Term::BvAdd(
-                Box::new(Term::Var("acc", Sort::Bv32)),
-                Box::new(Term::Zext(
+            step: Rc::new(Term::BvAdd(
+                Rc::new(Term::Var("acc", Sort::Bv32)),
+                Rc::new(Term::Zext(
                     Sort::Bv32,
-                    Box::new(Term::Load8("mem0", Box::new(Term::var("j", Sort::Nat)))),
+                    Rc::new(Term::Load8("mem0", Rc::new(Term::var("j", Sort::Nat)))),
                 )),
             )),
         };
@@ -1670,16 +1802,16 @@ mod tests {
         for k in 0..4u32 {
             let expected = Term::Trunc(
                 Sort::Bv8,
-                Box::new(if k == 0 {
+                Rc::new(if k == 0 {
                     full_sum.clone()
                 } else {
-                    Term::BvShr(Box::new(full_sum.clone()), k * 8)
+                    Term::BvShr(Rc::new(full_sum.clone()), k * 8)
                 }),
             );
             // Find the write at dst+k in the write log.
             let address = Term::NatAdd(
-                Box::new(dst.clone()),
-                Box::new(Term::NatLit(u64::from(k))),
+                Rc::new(dst.clone()),
+                Rc::new(Term::NatLit(u64::from(k))),
             );
             let mut matched = false;
             for write in tail.writes.iter().rev() {
@@ -1741,15 +1873,15 @@ mod tests {
                 NatFact {
                     reg: 2,
                     value: Term::NatSub(
-                        Box::new(Term::var("n", Sort::Nat)),
-                        Box::new(Term::var("i", Sort::Nat)),
+                        Rc::new(Term::var("n", Sort::Nat)),
+                        Rc::new(Term::var("i", Sort::Nat)),
                     ),
                 },
                 NatFact {
                     reg: 6,
                     value: Term::NatAdd(
-                        Box::new(Term::var("src", Sort::Nat)),
-                        Box::new(Term::var("i", Sort::Nat)),
+                        Rc::new(Term::var("src", Sort::Nat)),
+                        Rc::new(Term::var("i", Sort::Nat)),
                     ),
                 },
             ],
@@ -1757,14 +1889,14 @@ mod tests {
             memory: vec![],
                 maps: vec![],
             measure: Term::NatSub(
-                Box::new(Term::var("n", Sort::Nat)),
-                Box::new(Term::var("i", Sort::Nat)),
+                Rc::new(Term::var("n", Sort::Nat)),
+                Rc::new(Term::var("i", Sort::Nat)),
             ),
             measure_lower: NatCmp::Le(
                 Term::NatLit(0),
                 Term::NatSub(
-                    Box::new(Term::var("n", Sort::Nat)),
-                    Box::new(Term::var("i", Sort::Nat)),
+                    Rc::new(Term::var("n", Sort::Nat)),
+                    Rc::new(Term::var("i", Sort::Nat)),
                 ),
             ),
         };
@@ -1773,7 +1905,7 @@ mod tests {
         let hypotheses = evidence.hypotheses(&i);
         let arrival = execute_path(&cfg, preservation, &mut state, &hypotheses).expect("execution");
         // After one iteration the invariant must hold at i+1.
-        let next = Term::NatAdd(Box::new(i.clone()), Box::new(Term::NatLit(1)));
+        let next = Term::NatAdd(Rc::new(i.clone()), Rc::new(Term::NatLit(1)));
         let decision =
             invariant_holds(&state, &evidence, &next, &arrival).expect("decision");
         assert_eq!(

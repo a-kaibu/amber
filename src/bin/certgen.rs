@@ -8,6 +8,7 @@
 //! Usage: amber-certgen ENTRY CERTIFICATE_JSON CONTRACT_JSON
 //!   ENTRY: byte_sum | copy_disjoint | copy2_chunked
 
+use std::rc::Rc;
 use amber_machine_poc::{
     cert,
     common::Role,
@@ -564,7 +565,7 @@ fn run() -> Result<(), String> {
                 .map_err(|e| e.to_string())?,
             ];
             let plus32 = |base: &Term| {
-                Term::NatAdd(Box::new(base.clone()), Box::new(Term::NatLit(32)))
+                Term::NatAdd(Rc::new(base.clone()), Rc::new(Term::NatLit(32)))
             };
             let memory_postcondition = vec![
                 amber_machine_poc::proof::MemoryFact {

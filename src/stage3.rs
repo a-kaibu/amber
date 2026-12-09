@@ -10,6 +10,7 @@
 //! entry-specific data, exactly as a proof certificate would be; the
 //! checking machinery is fully general.
 
+use std::rc::Rc;
 use crate::logic::{Decision, NatCmp, Sort, Term};
 use crate::proof::{
     assume_invariant, enumerate_paths, execute_path, invariant_holds, terms_congruent_under,
@@ -288,7 +289,7 @@ pub fn audit(entry: &EntryAudit) -> AuditReport {
 
     let iter = Term::var(evidence.iter, Sort::Nat);
     let hypotheses = evidence.hypotheses(&iter);
-    let next = Term::NatAdd(Box::new(iter.clone()), Box::new(Term::NatLit(1)));
+    let next = Term::NatAdd(Rc::new(iter.clone()), Rc::new(Term::NatLit(1)));
     let footprint = RegionSet {
         regions: entry.regions.clone(),
     };
@@ -462,8 +463,8 @@ pub fn audit(entry: &EntryAudit) -> AuditReport {
     for region in &entry.regions {
         ambient.push(crate::logic::NatCmp::Le(
             crate::logic::Term::NatAdd(
-                Box::new(region.base.clone()),
-                Box::new(region.length.clone()),
+                Rc::new(region.base.clone()),
+                Rc::new(region.length.clone()),
             ),
             crate::logic::Term::NatLit(u64::MAX),
         ));
@@ -528,8 +529,8 @@ fn check_exit_goals(
     if let Some(expected_bytes) = &entry.postcondition {
         for (offset, expected) in expected_bytes {
             let address = Term::NatAdd(
-                Box::new(entry.output_base.clone()),
-                Box::new(Term::NatLit(*offset)),
+                Rc::new(entry.output_base.clone()),
+                Rc::new(Term::NatLit(*offset)),
             );
             let mut matched = false;
             for write in state.writes.iter().rev() {
@@ -544,8 +545,24 @@ fn check_exit_goals(
                 {
                     Ok(Decision::True) => {
                         matched = true;
-                        let value = crate::symexec::simplify(&write.value);
-                        if !terms_congruent_under(&value, expected, arrival) {
+                        // The write value stays in its recorded shape:
+                        // pre-simplifying would distribute the byte trunc
+                        // into the chain, where it blocks at shift
+                        // positions and destroys the width-matched forms
+                        // the congruence recursion aligns exactly.  The
+                        // congruence normalizes internally whenever the
+                        // collapsed forms are the ones that match.
+                        // Hypothesis-equality rewriting joins the exit
+                        // arithmetic before structural comparison: the
+                        // stored chain is phrased in the loop counter,
+                        // the postcondition in the length, and only the
+                        // exit equality joins them.  Sound — the equality
+                        // holds on this path.
+                        let value = crate::proof::rewrite_with_equalities(&write.value, arrival);
+                        let value = crate::proof::collapse_trunc_zext(&value);
+                        let expected = crate::proof::rewrite_with_equalities(expected, arrival);
+                        let expected = crate::proof::collapse_trunc_zext(&expected);
+                        if !terms_congruent_under(&value, &expected, arrival) {
                             return Some(fail(
                                 Verdict::Unproved,
                                 format!("output byte {offset}: stored {value} does not match {expected}"),
@@ -576,7 +593,7 @@ fn check_exit_goals(
     for (reg, expected) in &entry.register_postcondition {
         let actual = crate::symexec::simplify(&Term::Trunc(
             crate::logic::Sort::Bv32,
-            Box::new(state.regs[*reg as usize].clone()),
+            Rc::new(state.regs[*reg as usize].clone()),
         ));
         let rewritten = crate::proof::rewrite_readbacks(&actual, &state.nats, &state.regs);
         let simplified = crate::symexec::simplify(&rewritten);
@@ -653,16 +670,16 @@ pub fn byte_sum_evidence() -> (LoopEvidence, Vec<(u8, Term)>, Vec<Region>, Vec<(
     let fold = |high: Term| Term::Fold {
         recurrence: "sum32",
         memory: "mem0",
-        low: Box::new(src.clone()),
-        high: Box::new(high),
-        init: Box::new(Term::BvLit(Sort::Bv32, 0)),
+        low: Rc::new(src.clone()),
+        high: Rc::new(high),
+        init: Rc::new(Term::BvLit(Sort::Bv32, 0)),
         step_var: "j",
         acc_var: "acc",
-        step: Box::new(Term::BvAdd(
-            Box::new(Term::Var("acc", Sort::Bv32)),
-            Box::new(Term::Zext(
+        step: Rc::new(Term::BvAdd(
+            Rc::new(Term::Var("acc", Sort::Bv32)),
+            Rc::new(Term::Zext(
                 Sort::Bv32,
-                Box::new(Term::Load8("mem0", Box::new(Term::var("j", Sort::Nat)))),
+                Rc::new(Term::Load8("mem0", Rc::new(Term::var("j", Sort::Nat)))),
             )),
         )),
     };
@@ -676,11 +693,11 @@ pub fn byte_sum_evidence() -> (LoopEvidence, Vec<(u8, Term)>, Vec<Region>, Vec<(
         nats: vec![
             NatFact {
                 reg: 2,
-                value: Term::NatSub(Box::new(n.clone()), Box::new(i.clone())),
+                value: Term::NatSub(Rc::new(n.clone()), Rc::new(i.clone())),
             },
             NatFact {
                 reg: 6,
-                value: Term::NatAdd(Box::new(src.clone()), Box::new(i.clone())),
+                value: Term::NatAdd(Rc::new(src.clone()), Rc::new(i.clone())),
             },
             NatFact {
                 reg: 7,
@@ -689,16 +706,16 @@ pub fn byte_sum_evidence() -> (LoopEvidence, Vec<(u8, Term)>, Vec<Region>, Vec<(
         ],
         bvs: vec![BvFact {
             reg: 0,
-            value: fold(Term::NatAdd(Box::new(src.clone()), Box::new(i.clone()))),
+            value: fold(Term::NatAdd(Rc::new(src.clone()), Rc::new(i.clone()))),
         }],
         memory: vec![],
                 maps: vec![],
-        measure: Term::NatSub(Box::new(n.clone()), Box::new(i.clone())),
+        measure: Term::NatSub(Rc::new(n.clone()), Rc::new(i.clone())),
         measure_lower: NatCmp::Le(
             Term::NatLit(0),
             Term::NatSub(
-                Box::new(Term::var("n", Sort::Nat)),
-                Box::new(Term::var("i", Sort::Nat)),
+                Rc::new(Term::var("n", Sort::Nat)),
+                Rc::new(Term::var("i", Sort::Nat)),
             ),
         ),
     };
@@ -708,17 +725,17 @@ pub fn byte_sum_evidence() -> (LoopEvidence, Vec<(u8, Term)>, Vec<Region>, Vec<(
         Region::new("mem0", dst.clone(), Term::NatLit(4), Permissions::WRITE, false)
             .expect("region"),
     ];
-    let full_sum = fold(Term::NatAdd(Box::new(src.clone()), Box::new(n.clone())));
+    let full_sum = fold(Term::NatAdd(Rc::new(src.clone()), Rc::new(n.clone())));
     let postcondition: Vec<(u64, Term)> = (0..4u64)
         .map(|k| {
             (
                 k,
                 Term::Trunc(
                     Sort::Bv8,
-                    Box::new(if k == 0 {
+                    Rc::new(if k == 0 {
                         full_sum.clone()
                     } else {
-                        Term::BvShr(Box::new(full_sum.clone()), (k as u32) * 8)
+                        Term::BvShr(Rc::new(full_sum.clone()), (k as u32) * 8)
                     }),
                 ),
             )
@@ -753,15 +770,15 @@ pub fn copy_evidence() -> (LoopEvidence, Vec<(u8, Term)>, Vec<Region>) {
         nats: vec![
             NatFact {
                 reg: 2,
-                value: Term::NatSub(Box::new(n.clone()), Box::new(i.clone())),
+                value: Term::NatSub(Rc::new(n.clone()), Rc::new(i.clone())),
             },
             NatFact {
                 reg: 6,
-                value: Term::NatAdd(Box::new(src.clone()), Box::new(i.clone())),
+                value: Term::NatAdd(Rc::new(src.clone()), Rc::new(i.clone())),
             },
             NatFact {
                 reg: 7,
-                value: Term::NatAdd(Box::new(dst.clone()), Box::new(i.clone())),
+                value: Term::NatAdd(Rc::new(dst.clone()), Rc::new(i.clone())),
             },
         ],
         bvs: vec![],
@@ -771,12 +788,12 @@ pub fn copy_evidence() -> (LoopEvidence, Vec<(u8, Term)>, Vec<Region>) {
             len: i.clone(),
         }],
                 maps: vec![],
-        measure: Term::NatSub(Box::new(n.clone()), Box::new(i.clone())),
+        measure: Term::NatSub(Rc::new(n.clone()), Rc::new(i.clone())),
         measure_lower: NatCmp::Le(
             Term::NatLit(0),
             Term::NatSub(
-                Box::new(Term::var("n", Sort::Nat)),
-                Box::new(Term::var("i", Sort::Nat)),
+                Rc::new(Term::var("n", Sort::Nat)),
+                Rc::new(Term::var("i", Sort::Nat)),
             ),
         ),
     };
@@ -948,8 +965,8 @@ fn audit_compositional(
                 .map(|region| {
                     crate::logic::NatCmp::Le(
                         crate::logic::Term::NatAdd(
-                            Box::new(region.base.clone()),
-                            Box::new(region.length.clone()),
+                            Rc::new(region.base.clone()),
+                            Rc::new(region.length.clone()),
                         ),
                         crate::logic::Term::NatLit(u64::MAX),
                     )
@@ -1231,8 +1248,8 @@ mod tests {
             "mem0",
             Term::var("src", Sort::Nat),
             Term::NatAdd(
-                Box::new(Term::var("n", Sort::Nat)),
-                Box::new(Term::var("n", Sort::Nat)),
+                Rc::new(Term::var("n", Sort::Nat)),
+                Rc::new(Term::var("n", Sort::Nat)),
             ),
             Permissions::READ_WRITE,
             true,
@@ -1292,7 +1309,7 @@ mod tests {
         let n = Term::var("n", Sort::Nat);
         let dst = Term::var("dst", Sort::Nat);
         let src = Term::var("src", Sort::Nat);
-        let two_n = Term::NatAdd(Box::new(n.clone()), Box::new(n.clone()));
+        let two_n = Term::NatAdd(Rc::new(n.clone()), Rc::new(n.clone()));
         let regions = vec![
             Region::new("mem0", src.clone(), two_n.clone(), Permissions::READ, true)
                 .expect("input region"),
@@ -1318,8 +1335,8 @@ mod tests {
                     len: n.clone(),
                 },
                 MemoryFact {
-                    dst: Term::NatAdd(Box::new(dst.clone()), Box::new(n.clone())),
-                    src: Term::NatAdd(Box::new(src.clone()), Box::new(n.clone())),
+                    dst: Term::NatAdd(Rc::new(dst.clone()), Rc::new(n.clone())),
+                    src: Term::NatAdd(Rc::new(src.clone()), Rc::new(n.clone())),
                     len: n.clone(),
                 },
             ],
@@ -1481,15 +1498,15 @@ register_postcondition: Vec::new(),
         let read = |base: &Term| {
             Term::Zext(
                 Sort::Bv32,
-                Box::new(Term::Load8(
+                Rc::new(Term::Load8(
                     "mem0",
-                    Box::new(Term::NatAdd(Box::new(base.clone()), Box::new(k.clone()))),
+                    Rc::new(Term::NatAdd(Rc::new(base.clone()), Rc::new(k.clone()))),
                 )),
             )
         };
         Term::Trunc(
             Sort::Bv8,
-            Box::new(Term::BvAdd(Box::new(read(&src)), Box::new(read(&prev)))),
+            Rc::new(Term::BvAdd(Rc::new(read(&src)), Rc::new(read(&prev)))),
         )
     }
 
@@ -1509,19 +1526,19 @@ register_postcondition: Vec::new(),
             nats: vec![
                 NatFact {
                     reg: 1,
-                    value: Term::NatSub(Box::new(n.clone()), Box::new(i.clone())),
+                    value: Term::NatSub(Rc::new(n.clone()), Rc::new(i.clone())),
                 },
                 NatFact {
                     reg: 6,
-                    value: Term::NatAdd(Box::new(src.clone()), Box::new(i.clone())),
+                    value: Term::NatAdd(Rc::new(src.clone()), Rc::new(i.clone())),
                 },
                 NatFact {
                     reg: 2,
-                    value: Term::NatAdd(Box::new(prev.clone()), Box::new(i.clone())),
+                    value: Term::NatAdd(Rc::new(prev.clone()), Rc::new(i.clone())),
                 },
                 NatFact {
                     reg: 7,
-                    value: Term::NatAdd(Box::new(dst.clone()), Box::new(i.clone())),
+                    value: Term::NatAdd(Rc::new(dst.clone()), Rc::new(i.clone())),
                 },
             ],
             bvs: vec![],
@@ -1532,10 +1549,10 @@ register_postcondition: Vec::new(),
                 var: "k",
                 expr: up_expr(),
             }],
-            measure: Term::NatSub(Box::new(n.clone()), Box::new(i.clone())),
+            measure: Term::NatSub(Rc::new(n.clone()), Rc::new(i.clone())),
             measure_lower: NatCmp::Le(
                 Term::NatLit(0),
-                Term::NatSub(Box::new(n.clone()), Box::new(i.clone())),
+                Term::NatSub(Rc::new(n.clone()), Rc::new(i.clone())),
             ),
         };
         let bindings = vec![
@@ -1597,15 +1614,15 @@ register_postcondition: Vec::new(),
         let read = |base: &Term| {
             Term::Zext(
                 Sort::Bv32,
-                Box::new(Term::Load8(
+                Rc::new(Term::Load8(
                     "mem0",
-                    Box::new(Term::NatAdd(Box::new(base.clone()), Box::new(k.clone()))),
+                    Rc::new(Term::NatAdd(Rc::new(base.clone()), Rc::new(k.clone()))),
                 )),
             )
         };
         let wrong = Term::Trunc(
             Sort::Bv8,
-            Box::new(Term::BvSub(Box::new(read(&src)), Box::new(read(&prev)))),
+            Rc::new(Term::BvSub(Rc::new(read(&src)), Rc::new(read(&prev)))),
         );
         for fact in &mut evidence.maps {
             fact.expr = wrong.clone();
@@ -1761,8 +1778,8 @@ register_postcondition: Vec::new(),
         // of what the vestigial measure_lower field claims.
         let (mut evidence, bindings, regions, postcondition, dst) = byte_sum_evidence();
         evidence.measure = Term::NatSub(
-            Box::new(Term::NatLit(0)),
-            Box::new(Term::var("i", Sort::Nat)),
+            Rc::new(Term::NatLit(0)),
+            Rc::new(Term::var("i", Sort::Nat)),
         );
         evidence.measure_lower = NatCmp::Le(Term::NatLit(0), Term::NatLit(0));
         let report = audit(&EntryAudit {
@@ -1833,7 +1850,7 @@ register_postcondition: Vec::new(),
         let (mut evidence, bindings, regions, postcondition, dst) = byte_sum_evidence();
         if let Some(fact) = evidence.bvs.first_mut() {
             if let Term::Fold { init, .. } = &mut fact.value {
-                *init = Box::new(Term::BvLit(Sort::Bv32, 1));
+                *init = Rc::new(Term::BvLit(Sort::Bv32, 1));
             }
         }
         let report = audit(&EntryAudit {
@@ -1902,7 +1919,7 @@ register_postcondition: Vec::new(),
         let n = Term::var("n", Sort::Nat);
         let dst = Term::var("dst", Sort::Nat);
         let src = Term::var("src", Sort::Nat);
-        let two_n = Term::NatAdd(Box::new(n.clone()), Box::new(n.clone()));
+        let two_n = Term::NatAdd(Rc::new(n.clone()), Rc::new(n.clone()));
         let regions = vec![
             Region::new(
                 "mem0",
@@ -1943,8 +1960,8 @@ register_postcondition: Vec::new(),
                     len: n.clone(),
                 },
                 MemoryFact {
-                    dst: Term::NatAdd(Box::new(dst.clone()), Box::new(n.clone())),
-                    src: Term::NatAdd(Box::new(src.clone()), Box::new(n.clone())),
+                    dst: Term::NatAdd(Rc::new(dst.clone()), Rc::new(n.clone())),
+                    src: Term::NatAdd(Rc::new(src.clone()), Rc::new(n.clone())),
                     len: n.clone(),
                 },
             ],
@@ -1968,16 +1985,16 @@ register_postcondition: Vec::new(),
         Term::Fold {
             recurrence: "sum32",
             memory: "mem0",
-            low: Box::new(src.clone()),
-            high: Box::new(high),
-            init: Box::new(Term::BvLit(Sort::Bv32, 0)),
+            low: Rc::new(src.clone()),
+            high: Rc::new(high),
+            init: Rc::new(Term::BvLit(Sort::Bv32, 0)),
             step_var: "j",
             acc_var: "acc",
-            step: Box::new(Term::BvAdd(
-                Box::new(Term::var("acc", Sort::Bv32)),
-                Box::new(Term::Zext(
+            step: Rc::new(Term::BvAdd(
+                Rc::new(Term::var("acc", Sort::Bv32)),
+                Rc::new(Term::Zext(
                     Sort::Bv32,
-                    Box::new(Term::Load8("mem0", Box::new(Term::var("j", Sort::Nat)))),
+                    Rc::new(Term::Load8("mem0", Rc::new(Term::var("j", Sort::Nat)))),
                 )),
             )),
         }
@@ -2018,9 +2035,9 @@ register_postcondition: Vec::new(),
         let (text, caller_span, callee_span) = sum2_text();
         let n = Term::var("n", Sort::Nat);
         let src = Term::var("src", Sort::Nat);
-        let whole = Term::NatAdd(Box::new(src.clone()), Box::new(n.clone()));
+        let whole = Term::NatAdd(Rc::new(src.clone()), Rc::new(n.clone()));
         let fold = sum32_fold(whole);
-        let doubled = Term::BvAdd(Box::new(fold.clone()), Box::new(fold.clone()));
+        let doubled = Term::BvAdd(Rc::new(fold.clone()), Rc::new(fold.clone()));
         EntryAudit {
             bytes: text[caller_span.0..caller_span.1].to_vec(),
             evidence: copy_evidence().0,
@@ -2116,10 +2133,10 @@ register_postcondition: Vec::new(),
         let n = Term::var("n", Sort::Nat);
         let arena = Term::var("arena", Sort::Nat);
         let input = arena.clone();
-        let scratch = Term::NatAdd(Box::new(arena.clone()), Box::new(n.clone()));
+        let scratch = Term::NatAdd(Rc::new(arena.clone()), Rc::new(n.clone()));
         let output = Term::NatAdd(
-            Box::new(arena.clone()),
-            Box::new(Term::NatAdd(Box::new(n.clone()), Box::new(n.clone()))),
+            Rc::new(arena.clone()),
+            Rc::new(Term::NatAdd(Rc::new(n.clone()), Rc::new(n.clone()))),
         );
         let rw = Permissions {
             readable: true,
@@ -2177,16 +2194,16 @@ register_postcondition: Vec::new(),
         Term::Fold {
             recurrence: "sum32",
             memory: "mem0",
-            low: Box::new(low),
-            high: Box::new(high),
-            init: Box::new(Term::BvLit(Sort::Bv32, 0)),
+            low: Rc::new(low),
+            high: Rc::new(high),
+            init: Rc::new(Term::BvLit(Sort::Bv32, 0)),
             step_var: "j",
             acc_var: "acc",
-            step: Box::new(Term::BvAdd(
-                Box::new(Term::var("acc", Sort::Bv32)),
-                Box::new(Term::Zext(
+            step: Rc::new(Term::BvAdd(
+                Rc::new(Term::var("acc", Sort::Bv32)),
+                Rc::new(Term::Zext(
                     Sort::Bv32,
-                    Box::new(Term::Load8("mem0", Box::new(Term::var("j", Sort::Nat)))),
+                    Rc::new(Term::Load8("mem0", Rc::new(Term::var("j", Sort::Nat)))),
                 )),
             )),
         }
@@ -2245,7 +2262,7 @@ register_postcondition: Vec::new(),
         let n = Term::var("n", Sort::Nat);
         let arena = Term::var("arena", Sort::Nat);
         let input = arena.clone();
-        let scratch = Term::NatAdd(Box::new(arena.clone()), Box::new(n.clone()));
+        let scratch = Term::NatAdd(Rc::new(arena.clone()), Rc::new(n.clone()));
         let src = Term::var("src", Sort::Nat);
         let rw = Permissions {
             readable: true,
@@ -2254,7 +2271,7 @@ register_postcondition: Vec::new(),
         // The caller's contract speaks of the original input only: the
         // result is the sum fold over the input range - the composition
         // must relocate the scratch fold to establish it.
-        let input_end = Term::NatAdd(Box::new(input.clone()), Box::new(n.clone()));
+        let input_end = Term::NatAdd(Rc::new(input.clone()), Rc::new(n.clone()));
         EntryAudit {
             bytes: text[caller_span.0..caller_span.1].to_vec(),
             evidence: copy_evidence().0,
@@ -2284,8 +2301,8 @@ register_postcondition: Vec::new(),
                     copy_effect: None,
                     result: Some((0, {
                         let whole = Term::NatAdd(
-                            Box::new(src.clone()),
-                            Box::new(n.clone()),
+                            Rc::new(src.clone()),
+                            Rc::new(n.clone()),
                         );
                         sum32_fold(whole)
                     })),
@@ -2317,8 +2334,8 @@ register_postcondition: Vec::new(),
         let n = Term::var("n", Sort::Nat);
         let arena = Term::var("arena", Sort::Nat);
         let past_end = Term::NatAdd(
-            Box::new(arena.clone()),
-            Box::new(Term::NatAdd(Box::new(n.clone()), Box::new(Term::NatLit(1)))),
+            Rc::new(arena.clone()),
+            Rc::new(Term::NatAdd(Rc::new(n.clone()), Rc::new(Term::NatLit(1)))),
         );
         input.register_postcondition = vec![(0, fold_over(arena, past_end))];
         let report = audit(&input);
@@ -2396,12 +2413,12 @@ register_postcondition: Vec::new(),
         let n = Term::var("n", Sort::Nat);
         let arena = Term::var("arena", Sort::Nat);
         let output = Term::NatAdd(
-            Box::new(arena.clone()),
-            Box::new(Term::NatAdd(Box::new(n.clone()), Box::new(n.clone()))),
+            Rc::new(arena.clone()),
+            Rc::new(Term::NatAdd(Rc::new(n.clone()), Rc::new(n.clone()))),
         );
         input.memory_postcondition = vec![crate::proof::MemoryFact {
             dst: output,
-            src: Term::NatAdd(Box::new(arena), Box::new(Term::NatLit(1))),
+            src: Term::NatAdd(Rc::new(arena), Rc::new(Term::NatLit(1))),
             len: n,
         }];
         let report = audit(&input);
@@ -2465,25 +2482,25 @@ register_postcondition: Vec::new(),
         let src = Term::var("src", Sort::Nat);
         let row = |k: Term| -> Term {
             let base = Term::NatAdd(
-                Box::new(src.clone()),
-                Box::new(Term::NatScale(4, Box::new(k))),
+                Rc::new(src.clone()),
+                Rc::new(Term::NatScale(4, Rc::new(k))),
             );
             Term::Fold {
                 recurrence: "sum32",
                 memory: "mem0",
-                low: Box::new(base.clone()),
-                high: Box::new(Term::NatAdd(
-                    Box::new(base),
-                    Box::new(Term::NatLit(4)),
+                low: Rc::new(base.clone()),
+                high: Rc::new(Term::NatAdd(
+                    Rc::new(base),
+                    Rc::new(Term::NatLit(4)),
                 )),
-                init: Box::new(Term::BvLit(Sort::Bv32, 0)),
+                init: Rc::new(Term::BvLit(Sort::Bv32, 0)),
                 step_var: "j",
                 acc_var: "acc",
-                step: Box::new(Term::BvAdd(
-                    Box::new(Term::var("acc", Sort::Bv32)),
-                    Box::new(Term::Zext(
+                step: Rc::new(Term::BvAdd(
+                    Rc::new(Term::var("acc", Sort::Bv32)),
+                    Rc::new(Term::Zext(
                         Sort::Bv32,
-                        Box::new(Term::Load8("mem0", Box::new(Term::var("j", Sort::Nat)))),
+                        Rc::new(Term::Load8("mem0", Rc::new(Term::var("j", Sort::Nat)))),
                     )),
                 )),
             }
@@ -2491,14 +2508,14 @@ register_postcondition: Vec::new(),
         Term::Fold {
             recurrence: "rowsum32",
             memory: "mem0",
-            low: Box::new(Term::NatLit(0)),
-            high: Box::new(high),
-            init: Box::new(Term::BvLit(Sort::Bv32, 0)),
+            low: Rc::new(Term::NatLit(0)),
+            high: Rc::new(high),
+            init: Rc::new(Term::BvLit(Sort::Bv32, 0)),
             step_var: "k",
             acc_var: "acc",
-            step: Box::new(Term::BvAdd(
-                Box::new(Term::var("acc", Sort::Bv32)),
-                Box::new(row(Term::var("k", Sort::Nat))),
+            step: Rc::new(Term::BvAdd(
+                Rc::new(Term::var("acc", Sort::Bv32)),
+                Rc::new(row(Term::var("k", Sort::Nat))),
             )),
         }
     }
@@ -2518,13 +2535,13 @@ register_postcondition: Vec::new(),
             nats: vec![
                 crate::proof::NatFact {
                     reg: 10,
-                    value: Term::NatSub(Box::new(n.clone()), Box::new(i.clone())),
+                    value: Term::NatSub(Rc::new(n.clone()), Rc::new(i.clone())),
                 },
                 crate::proof::NatFact {
                     reg: 9,
                     value: Term::NatAdd(
-                        Box::new(src.clone()),
-                        Box::new(Term::NatScale(4, Box::new(i.clone()))),
+                        Rc::new(src.clone()),
+                        Rc::new(Term::NatScale(4, Rc::new(i.clone()))),
                     ),
                 },
                 crate::proof::NatFact {
@@ -2538,10 +2555,10 @@ register_postcondition: Vec::new(),
             }],
             memory: Vec::new(),
             maps: vec![],
-            measure: Term::NatSub(Box::new(n.clone()), Box::new(i.clone())),
+            measure: Term::NatSub(Rc::new(n.clone()), Rc::new(i.clone())),
             measure_lower: crate::logic::NatCmp::Le(
                 Term::NatLit(0),
-                Term::NatSub(Box::new(n.clone()), Box::new(i.clone())),
+                Term::NatSub(Rc::new(n.clone()), Rc::new(i.clone())),
             ),
         };
         EntryAudit {
@@ -2552,7 +2569,7 @@ register_postcondition: Vec::new(),
                 Region::new(
                     "mem0",
                     src.clone(),
-                    Term::NatScale(4, Box::new(n.clone())),
+                    Term::NatScale(4, Rc::new(n.clone())),
                     Permissions::READ,
                     true,
                 )
@@ -2569,8 +2586,8 @@ register_postcondition: Vec::new(),
                 copy_effect: None,
                 result: Some((0, {
                     let whole = Term::NatAdd(
-                        Box::new(src.clone()),
-                        Box::new(n.clone()),
+                        Rc::new(src.clone()),
+                        Rc::new(n.clone()),
                     );
                     sum32_fold(whole)
                 })),
@@ -2603,8 +2620,8 @@ register_postcondition: Vec::new(),
         input.evidence.bvs = vec![crate::proof::BvFact {
             reg: 11,
             value: rowsum_fold(Term::NatAdd(
-                Box::new(i.clone()),
-                Box::new(Term::NatLit(1)),
+                Rc::new(i.clone()),
+                Rc::new(Term::NatLit(1)),
             )),
         }];
         let report = audit(&input);
@@ -2649,7 +2666,7 @@ register_postcondition: Vec::new(),
         let mut input = sum2_audit();
         let n = Term::var("n", Sort::Nat);
         let src = Term::var("src", Sort::Nat);
-        let whole = Term::NatAdd(Box::new(src.clone()), Box::new(n.clone()));
+        let whole = Term::NatAdd(Rc::new(src.clone()), Rc::new(n.clone()));
         input.register_postcondition = vec![(0, sum32_fold(whole))];
         let report = audit(&input);
         assert!(
@@ -2719,12 +2736,12 @@ register_postcondition: Vec::new(),
         let dst = Term::var("dst", Sort::Nat);
         let src = Term::var("src", Sort::Nat);
         let two_n_dst = Term::NatAdd(
-            Box::new(dst.clone()),
-            Box::new(Term::NatAdd(Box::new(n.clone()), Box::new(n.clone()))),
+            Rc::new(dst.clone()),
+            Rc::new(Term::NatAdd(Rc::new(n.clone()), Rc::new(n.clone()))),
         );
         let two_n_src = Term::NatAdd(
-            Box::new(src.clone()),
-            Box::new(Term::NatAdd(Box::new(n.clone()), Box::new(n.clone()))),
+            Rc::new(src.clone()),
+            Rc::new(Term::NatAdd(Rc::new(n.clone()), Rc::new(n.clone()))),
         );
         input.memory_postcondition.push(MemoryFact {
             dst: two_n_dst,
