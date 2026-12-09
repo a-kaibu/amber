@@ -351,6 +351,29 @@ pub fn movzx(bv: &mut Bvx, os: u32, old: Ref, byte: Ref) -> Ref {
     gpr_write(bv, os, old, extended)
 }
 
+/// CMOVcc: `dst = cond ? src : dst`, composing the condition evaluation
+/// with a mux.  Flags are never written by cmov.
+///
+/// The semantic content beyond eval_cc is exactly the mux: sail executes
+/// the move conditionally on the evaluated condition bit.  In long mode
+/// 32-bit cmov writes zero the upper half through the register write like
+/// every 32-bit destination.
+pub fn cmov(bv: &mut Bvx, width: u32, cc: u32, flags: &Flags, dst: Ref, src: Ref) -> Ref {
+    assert_eq!(bv.width(dst), width);
+    assert_eq!(bv.width(src), width);
+    let cond = eval_cc(bv, cc, flags);
+    bv.ite(cond, src, dst)
+}
+
+/// Sign-extended immediate operands: the x86 forms with an 8/32-bit
+/// immediate in a 64-bit instruction sign-extend the immediate to the
+/// operand width before the operation.
+pub fn sext_imm(bv: &mut Bvx, imm: Ref, target_width: u32) -> Ref {
+    let from = bv.width(imm);
+    assert!(from < target_width);
+    bv.sext(imm, target_width - from)
+}
+
 #[cfg(test)]
 mod mem_tests {
     use super::*;

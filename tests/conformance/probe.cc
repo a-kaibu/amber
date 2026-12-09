@@ -705,6 +705,378 @@ static Outcome run_wr32(uint64_t old, uint64_t val32) {
     return {result, 0};
 }
 
+// cmovcc: load dst into the register, cmp operands, cmovcc src in.
+// Line format: cmovN <width> <a> <b> - compares a,b with dst/src drawn
+// from fixed patterns derived from the inputs so the mux both ways is
+// exercised: dst = a, src = b means the result is b when the condition
+// holds and a otherwise - a pure function of the comparison.
+template <typename T>
+static Outcome run_cmov(T a, T b, uint32_t cc) {
+    uint64_t result = 0;
+    if (sizeof(T) == 4) {
+        switch (cc) {
+        case 0:
+            __asm__ volatile(
+                "movl %1, %%eax\n\t"
+                "movl %2, %%edx\n\t"
+                "cmpl %2, %%eax\n\t"
+                "cmovol %%edx, %%eax\n\t"
+                "movl %%eax, %0"
+                : "=m"(result)
+                : "r"((uint32_t)a), "r"((uint32_t)b)
+                : "eax", "edx", "cc");
+            break;
+        case 1:
+            __asm__ volatile(
+                "movl %1, %%eax\n\t"
+                "movl %2, %%edx\n\t"
+                "cmpl %2, %%eax\n\t"
+                "cmovnol %%edx, %%eax\n\t"
+                "movl %%eax, %0"
+                : "=m"(result)
+                : "r"((uint32_t)a), "r"((uint32_t)b)
+                : "eax", "edx", "cc");
+            break;
+        case 2:
+            __asm__ volatile(
+                "movl %1, %%eax\n\t"
+                "movl %2, %%edx\n\t"
+                "cmpl %2, %%eax\n\t"
+                "cmovbl %%edx, %%eax\n\t"
+                "movl %%eax, %0"
+                : "=m"(result)
+                : "r"((uint32_t)a), "r"((uint32_t)b)
+                : "eax", "edx", "cc");
+            break;
+        case 3:
+            __asm__ volatile(
+                "movl %1, %%eax\n\t"
+                "movl %2, %%edx\n\t"
+                "cmpl %2, %%eax\n\t"
+                "cmovael %%edx, %%eax\n\t"
+                "movl %%eax, %0"
+                : "=m"(result)
+                : "r"((uint32_t)a), "r"((uint32_t)b)
+                : "eax", "edx", "cc");
+            break;
+        case 4:
+            __asm__ volatile(
+                "movl %1, %%eax\n\t"
+                "movl %2, %%edx\n\t"
+                "cmpl %2, %%eax\n\t"
+                "cmovel %%edx, %%eax\n\t"
+                "movl %%eax, %0"
+                : "=m"(result)
+                : "r"((uint32_t)a), "r"((uint32_t)b)
+                : "eax", "edx", "cc");
+            break;
+        case 5:
+            __asm__ volatile(
+                "movl %1, %%eax\n\t"
+                "movl %2, %%edx\n\t"
+                "cmpl %2, %%eax\n\t"
+                "cmovnel %%edx, %%eax\n\t"
+                "movl %%eax, %0"
+                : "=m"(result)
+                : "r"((uint32_t)a), "r"((uint32_t)b)
+                : "eax", "edx", "cc");
+            break;
+        case 6:
+            __asm__ volatile(
+                "movl %1, %%eax\n\t"
+                "movl %2, %%edx\n\t"
+                "cmpl %2, %%eax\n\t"
+                "cmovbel %%edx, %%eax\n\t"
+                "movl %%eax, %0"
+                : "=m"(result)
+                : "r"((uint32_t)a), "r"((uint32_t)b)
+                : "eax", "edx", "cc");
+            break;
+        case 7:
+            __asm__ volatile(
+                "movl %1, %%eax\n\t"
+                "movl %2, %%edx\n\t"
+                "cmpl %2, %%eax\n\t"
+                "cmoval %%edx, %%eax\n\t"
+                "movl %%eax, %0"
+                : "=m"(result)
+                : "r"((uint32_t)a), "r"((uint32_t)b)
+                : "eax", "edx", "cc");
+            break;
+        case 8:
+            __asm__ volatile(
+                "movl %1, %%eax\n\t"
+                "movl %2, %%edx\n\t"
+                "cmpl %2, %%eax\n\t"
+                "cmovsl %%edx, %%eax\n\t"
+                "movl %%eax, %0"
+                : "=m"(result)
+                : "r"((uint32_t)a), "r"((uint32_t)b)
+                : "eax", "edx", "cc");
+            break;
+        case 9:
+            __asm__ volatile(
+                "movl %1, %%eax\n\t"
+                "movl %2, %%edx\n\t"
+                "cmpl %2, %%eax\n\t"
+                "cmovnsl %%edx, %%eax\n\t"
+                "movl %%eax, %0"
+                : "=m"(result)
+                : "r"((uint32_t)a), "r"((uint32_t)b)
+                : "eax", "edx", "cc");
+            break;
+        case 10:
+            __asm__ volatile(
+                "movl %1, %%eax\n\t"
+                "movl %2, %%edx\n\t"
+                "cmpl %2, %%eax\n\t"
+                "cmovpl %%edx, %%eax\n\t"
+                "movl %%eax, %0"
+                : "=m"(result)
+                : "r"((uint32_t)a), "r"((uint32_t)b)
+                : "eax", "edx", "cc");
+            break;
+        case 11:
+            __asm__ volatile(
+                "movl %1, %%eax\n\t"
+                "movl %2, %%edx\n\t"
+                "cmpl %2, %%eax\n\t"
+                "cmovnpl %%edx, %%eax\n\t"
+                "movl %%eax, %0"
+                : "=m"(result)
+                : "r"((uint32_t)a), "r"((uint32_t)b)
+                : "eax", "edx", "cc");
+            break;
+        case 12:
+            __asm__ volatile(
+                "movl %1, %%eax\n\t"
+                "movl %2, %%edx\n\t"
+                "cmpl %2, %%eax\n\t"
+                "cmovll %%edx, %%eax\n\t"
+                "movl %%eax, %0"
+                : "=m"(result)
+                : "r"((uint32_t)a), "r"((uint32_t)b)
+                : "eax", "edx", "cc");
+            break;
+        case 13:
+            __asm__ volatile(
+                "movl %1, %%eax\n\t"
+                "movl %2, %%edx\n\t"
+                "cmpl %2, %%eax\n\t"
+                "cmovgel %%edx, %%eax\n\t"
+                "movl %%eax, %0"
+                : "=m"(result)
+                : "r"((uint32_t)a), "r"((uint32_t)b)
+                : "eax", "edx", "cc");
+            break;
+        case 14:
+            __asm__ volatile(
+                "movl %1, %%eax\n\t"
+                "movl %2, %%edx\n\t"
+                "cmpl %2, %%eax\n\t"
+                "cmovlel %%edx, %%eax\n\t"
+                "movl %%eax, %0"
+                : "=m"(result)
+                : "r"((uint32_t)a), "r"((uint32_t)b)
+                : "eax", "edx", "cc");
+            break;
+        case 15:
+            __asm__ volatile(
+                "movl %1, %%eax\n\t"
+                "movl %2, %%edx\n\t"
+                "cmpl %2, %%eax\n\t"
+                "cmovgl %%edx, %%eax\n\t"
+                "movl %%eax, %0"
+                : "=m"(result)
+                : "r"((uint32_t)a), "r"((uint32_t)b)
+                : "eax", "edx", "cc");
+            break;
+        default: break;
+        }
+    } else {
+        switch (cc) {
+        case 0:
+            __asm__ volatile(
+                "movq %1, %%rax\n\t"
+                "movq %2, %%rdx\n\t"
+                "cmpq %2, %%rax\n\t"
+                "cmovoq %%rdx, %%rax\n\t"
+                "movq %%rax, %0"
+                : "=m"(result)
+                : "r"((uint64_t)a), "r"((uint64_t)b)
+                : "rax", "rdx", "cc");
+            break;
+        case 1:
+            __asm__ volatile(
+                "movq %1, %%rax\n\t"
+                "movq %2, %%rdx\n\t"
+                "cmpq %2, %%rax\n\t"
+                "cmovnoq %%rdx, %%rax\n\t"
+                "movq %%rax, %0"
+                : "=m"(result)
+                : "r"((uint64_t)a), "r"((uint64_t)b)
+                : "rax", "rdx", "cc");
+            break;
+        case 2:
+            __asm__ volatile(
+                "movq %1, %%rax\n\t"
+                "movq %2, %%rdx\n\t"
+                "cmpq %2, %%rax\n\t"
+                "cmovbq %%rdx, %%rax\n\t"
+                "movq %%rax, %0"
+                : "=m"(result)
+                : "r"((uint64_t)a), "r"((uint64_t)b)
+                : "rax", "rdx", "cc");
+            break;
+        case 3:
+            __asm__ volatile(
+                "movq %1, %%rax\n\t"
+                "movq %2, %%rdx\n\t"
+                "cmpq %2, %%rax\n\t"
+                "cmovaeq %%rdx, %%rax\n\t"
+                "movq %%rax, %0"
+                : "=m"(result)
+                : "r"((uint64_t)a), "r"((uint64_t)b)
+                : "rax", "rdx", "cc");
+            break;
+        case 4:
+            __asm__ volatile(
+                "movq %1, %%rax\n\t"
+                "movq %2, %%rdx\n\t"
+                "cmpq %2, %%rax\n\t"
+                "cmoveq %%rdx, %%rax\n\t"
+                "movq %%rax, %0"
+                : "=m"(result)
+                : "r"((uint64_t)a), "r"((uint64_t)b)
+                : "rax", "rdx", "cc");
+            break;
+        case 5:
+            __asm__ volatile(
+                "movq %1, %%rax\n\t"
+                "movq %2, %%rdx\n\t"
+                "cmpq %2, %%rax\n\t"
+                "cmovneq %%rdx, %%rax\n\t"
+                "movq %%rax, %0"
+                : "=m"(result)
+                : "r"((uint64_t)a), "r"((uint64_t)b)
+                : "rax", "rdx", "cc");
+            break;
+        case 6:
+            __asm__ volatile(
+                "movq %1, %%rax\n\t"
+                "movq %2, %%rdx\n\t"
+                "cmpq %2, %%rax\n\t"
+                "cmovbeq %%rdx, %%rax\n\t"
+                "movq %%rax, %0"
+                : "=m"(result)
+                : "r"((uint64_t)a), "r"((uint64_t)b)
+                : "rax", "rdx", "cc");
+            break;
+        case 7:
+            __asm__ volatile(
+                "movq %1, %%rax\n\t"
+                "movq %2, %%rdx\n\t"
+                "cmpq %2, %%rax\n\t"
+                "cmovaq %%rdx, %%rax\n\t"
+                "movq %%rax, %0"
+                : "=m"(result)
+                : "r"((uint64_t)a), "r"((uint64_t)b)
+                : "rax", "rdx", "cc");
+            break;
+        case 8:
+            __asm__ volatile(
+                "movq %1, %%rax\n\t"
+                "movq %2, %%rdx\n\t"
+                "cmpq %2, %%rax\n\t"
+                "cmovsq %%rdx, %%rax\n\t"
+                "movq %%rax, %0"
+                : "=m"(result)
+                : "r"((uint64_t)a), "r"((uint64_t)b)
+                : "rax", "rdx", "cc");
+            break;
+        case 9:
+            __asm__ volatile(
+                "movq %1, %%rax\n\t"
+                "movq %2, %%rdx\n\t"
+                "cmpq %2, %%rax\n\t"
+                "cmovnsq %%rdx, %%rax\n\t"
+                "movq %%rax, %0"
+                : "=m"(result)
+                : "r"((uint64_t)a), "r"((uint64_t)b)
+                : "rax", "rdx", "cc");
+            break;
+        case 10:
+            __asm__ volatile(
+                "movq %1, %%rax\n\t"
+                "movq %2, %%rdx\n\t"
+                "cmpq %2, %%rax\n\t"
+                "cmovpq %%rdx, %%rax\n\t"
+                "movq %%rax, %0"
+                : "=m"(result)
+                : "r"((uint64_t)a), "r"((uint64_t)b)
+                : "rax", "rdx", "cc");
+            break;
+        case 11:
+            __asm__ volatile(
+                "movq %1, %%rax\n\t"
+                "movq %2, %%rdx\n\t"
+                "cmpq %2, %%rax\n\t"
+                "cmovnpq %%rdx, %%rax\n\t"
+                "movq %%rax, %0"
+                : "=m"(result)
+                : "r"((uint64_t)a), "r"((uint64_t)b)
+                : "rax", "rdx", "cc");
+            break;
+        case 12:
+            __asm__ volatile(
+                "movq %1, %%rax\n\t"
+                "movq %2, %%rdx\n\t"
+                "cmpq %2, %%rax\n\t"
+                "cmovlq %%rdx, %%rax\n\t"
+                "movq %%rax, %0"
+                : "=m"(result)
+                : "r"((uint64_t)a), "r"((uint64_t)b)
+                : "rax", "rdx", "cc");
+            break;
+        case 13:
+            __asm__ volatile(
+                "movq %1, %%rax\n\t"
+                "movq %2, %%rdx\n\t"
+                "cmpq %2, %%rax\n\t"
+                "cmovgeq %%rdx, %%rax\n\t"
+                "movq %%rax, %0"
+                : "=m"(result)
+                : "r"((uint64_t)a), "r"((uint64_t)b)
+                : "rax", "rdx", "cc");
+            break;
+        case 14:
+            __asm__ volatile(
+                "movq %1, %%rax\n\t"
+                "movq %2, %%rdx\n\t"
+                "cmpq %2, %%rax\n\t"
+                "cmovleq %%rdx, %%rax\n\t"
+                "movq %%rax, %0"
+                : "=m"(result)
+                : "r"((uint64_t)a), "r"((uint64_t)b)
+                : "rax", "rdx", "cc");
+            break;
+        case 15:
+            __asm__ volatile(
+                "movq %1, %%rax\n\t"
+                "movq %2, %%rdx\n\t"
+                "cmpq %2, %%rax\n\t"
+                "cmovgq %%rdx, %%rax\n\t"
+                "movq %%rax, %0"
+                : "=m"(result)
+                : "r"((uint64_t)a), "r"((uint64_t)b)
+                : "rax", "rdx", "cc");
+            break;
+        default: break;
+        }
+    }
+    return {result, 0};
+}
+
 static void print_flags(uint64_t flags) {
     std::printf(" %d %d %d %d %d %d",
         (int)((flags >> CF_BIT) & 1),
@@ -740,6 +1112,7 @@ int main() {
             else if (op == "shr") out = run_shr<uint32_t>(a32, (uint32_t)b);
             else if (op.rfind("cc", 0) == 0) out = run_cc<uint32_t>(a32, b32, (uint32_t)std::stoul(op.substr(2)));
             else if (op == "movzx") out = run_movzx(a, 32);
+            else if (op.rfind("cmov", 0) == 0) out = run_cmov<uint32_t>(a32, b32, (uint32_t)std::stoul(op.substr(4)));
             else { std::fprintf(stderr, "unknown op %s\n", op.c_str()); return 1; }
         } else if (width == 64) {
             if (op == "add") out = run_add<uint64_t>(a, b);
@@ -753,6 +1126,7 @@ int main() {
             else if (op == "shr") out = run_shr<uint64_t>(a, (uint32_t)b);
             else if (op.rfind("cc", 0) == 0) out = run_cc<uint64_t>(a, b, (uint32_t)std::stoul(op.substr(2)));
             else if (op == "movzx") out = run_movzx(a, 64);
+            else if (op.rfind("cmov", 0) == 0) out = run_cmov<uint64_t>(a, b, (uint32_t)std::stoul(op.substr(4)));
             else if (op == "store8") out = run_store8x8(a);
             else if (op == "wr8") out = run_wr8(a, b);
             else if (op == "wr32") out = run_wr32(a, b);

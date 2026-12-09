@@ -81,6 +81,15 @@ def vectors() -> list[str]:
             for _ in range(200):
                 a = rng.getrandbits(width)
                 lines.append(f"{op} {width} {a:x} 0")
+        # cmov across all sixteen conditions: the result is b when the
+        # condition holds and a otherwise, validating condition selection
+        # end to end through real cmp/cmov pairs.
+        for idx in range(16):
+            for a in edges:
+                for b in edges:
+                    lines.append(f"cmov{idx} {width} {a:x} {b:x}")
+            for _ in range(60):
+                lines.append(f"cmov{idx} {width} {rng.getrandbits(width):x} {rng.getrandbits(width):x}")
         # Memory access forms: movzx byte extension (high-bit bytes
         # distinguish zero from sign extension), little-endian store
         # byte order, partial register write merging.
@@ -182,7 +191,7 @@ def main() -> int:
         if int(hw_result, 16) & ((1 << width) - 1) != int(sem_result, 16) & ((1 << width) - 1):
             mismatches.append((case, hwl, seml, "result"))
             continue
-        if op.startswith("cc") or op in ("movzx", "store8", "wr8", "wr32"):
+        if op.startswith("cc") or op.startswith("cmov") or op in ("movzx", "store8", "wr8", "wr32"):
             cols = []  # result column carries everything; mov forms do not write flags
         elif op == "shr":
             cols = shr_defined(int(b_s, 16))

@@ -106,6 +106,13 @@ fn main() {
                 let f = zero_flags(&mut bv);
                 (merged, f)
             }
+            other if other.starts_with("cmov") => {
+                let idx: u32 = other[4..].parse().expect("cmov index");
+                let r = isa_x86::sub(&mut bv, width, a, b);
+                let merged = isa_x86::cmov(&mut bv, width, idx, &r.flags, a, b);
+                let f = zero_flags(&mut bv);
+                (merged, f)
+            }
             other if other.starts_with("cc") => {
                 let idx: u32 = other[2..].parse().expect("cc index");
                 let r = isa_x86::sub(&mut bv, width, a, b);
