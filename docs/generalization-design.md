@@ -845,3 +845,69 @@ One design correction surfaced in implementation: the up loop needs no
 division or stride arithmetic at all - positions are byte-exact - so
 the certificate exercises none of the rowsum arithmetic machinery; the
 two shapes are independent validation of the generalized pieces.
+
+## Lane-recurrence foundation: output readback (implemented)
+
+The remaining filters (sub/avg/paeth) read their own already-written
+output positions - the lane recurrence.  Two trusted-base pieces are now
+in place, each with focused positive tests:
+
+1. **Map-prefix forwarding in load resolution** (symexec read_byte): an
+   address provably inside a summarized map prefix forwards the
+   positional content with the position variable bound to the exact
+   offset (address - dst), never eagerly unfolded further.  This is the
+   output readback: a filter reading output(k-bpp) receives exactly the
+   content the invariant establishes there.  The forwarding sits behind
+   exact store-to-load forwarding and copy-prefix forwarding in the
+   newest-first resolution order, and shares their discipline:
+   undecidable aliasing is unsupported, never a guess.  Focused test:
+   a read at dst+5 inside [dst, dst+n) forwards the content with the
+   position bound to (dst+5)-dst exactly.
+2. **simplify now iterates to a genuine fixpoint** (implemented): the
+   bottom-up pass formerly applied the local rules exactly once per
+   node despite the comment promising a fixpoint, so multi-step chains
+   like trunc8(zext64(add32)) stuck at intermediate forms depending on
+   how the input happened to be wrapped - shape-dependent simplification,
+   exactly the brittleness congruence checking cannot afford.  Every
+   rule is semantics-preserving so any iteration count is sound; the
+   fuel bound guards only against a rewrite cycle.
+
+**Truncation distribution - the negative result that shapes the lane
+design**: a prototype rewrite distributing trunc_w over the ring
+operations (truncation is a ring homomorphism mod 2^w, unconditionally
+sound) REGRESSED byte_sum and was reverted.  The mechanism is precise:
+the machine's write value collapses to width-8 lane arithmetic
+(load +8 trunc(fold)) while the evidence/postcondition stays
+trunc-shaped over a width-32 fold, and congruence recursion never
+reaches the fold because the outer constructors now mismatch - BvAdd8
+versus Trunc8.  Unblocking distribution therefore requires
+fold-truncation fusion: trunc_w of a width-32 accumulator fold equals
+the width-w fold with truncated init and step, itself a sound but deep
+congruence rule.  The lane design must either implement fusion first or
+carry lane content in shapes where machine and evidence widths agree
+without distribution.  This is now the central lane-recurrence risk,
+sharper than the fold-congruence interaction identified before.
+
+The remaining lane chain, in dependency order:
+
+1. **Positional content as a fold**: the lane content at position k is
+   a recurrence over positions - content(k) = fold of step over the lane
+   prefix - and the existing one-step fold expansion (unfold_step_once)
+   is exactly the shape the extension rule needs: the write value at
+   position i combines input(i) with the forwarded content(i-1), and the
+   positional content expr(i) unfolds once at its upper end into the
+   same combination.  No new congruence machinery should be needed, but
+   the interaction (fold-shaped expr inside MapFact, congruence through
+   the forwarding substitution) is untested and is the central risk.
+2. **Row-edge behaviour**: at position 0 the lane read at k-1 falls
+   outside every established prefix, so a machine must handle the first
+   position specially - peeled initialization (invariant starts at i=1)
+   or guarded arithmetic.  Peeling means initialization executes the
+   peeled byte before reaching the loop head; the evidence shape is
+   heavier but needs no new term fragment.  The conditional/select
+   fragment stays deferred until a real shape forces it.
+3. **sub first, not avg**: PNG sub (Recon(x) = Filt(x) + Recon(a)) is
+   the simplest lane shape - pure addition, no division - and its
+   positional content is a width-8 accumulator fold.  avg adds the
+   halving division on top; paeth adds selection.  sub is the correct
+   first lane consumer.

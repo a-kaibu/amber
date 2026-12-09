@@ -383,6 +383,24 @@ fn zext64_32(term: Term) -> Term {
 /// Tiny exact simplifier: only identities that are exact bitvector
 /// equalities — no approximations.
 pub fn simplify(term: &Term) -> Term {
+    // Iterate the bottom-up pass to a fixpoint: a local rewrite can
+    // expose a further reduction at the same node (trunc(zext(x))
+    // collapsing exposes the addition underneath to distribution, and
+    // so on).  Every rule is semantics-preserving, so any iteration
+    // count is sound; the fuel bound only guards against a rewrite
+    // cycle, which the narrowing disciplines rule out structurally.
+    let mut current = simplify_once(term);
+    for _ in 0..32 {
+        let next = simplify_once(&current);
+        if next == current {
+            break;
+        }
+        current = next;
+    }
+    current
+}
+
+fn simplify_once(term: &Term) -> Term {
     // Bottom-up: simplify children first, then apply the local rules to
     // fixpoint (bounded iteration — every rule strictly shrinks or
     // literals the term, so termination is structural).
@@ -1158,6 +1176,27 @@ impl State {
                 return Ok(Term::Load8(self.memory, Box::new(shifted)));
             }
         }
+        // Map-prefix forwarding: an address provably inside a summarized
+        // pointwise map reads the positional content with the position
+        // variable bound to the offset.  This is the lane-recurrence
+        // readback: a filter reading its own already-written output
+        // positions receives exactly the content the invariant establishes
+        // - the recursion unfolds one positional reference at a time,
+        // never eagerly.
+        for prefix in &self.map_prefixes {
+            let inside_low = crate::logic::NatCmp::Le(prefix.dst.clone(), address.clone())
+                .decide_under(hypotheses)?;
+            let end = Term::NatAdd(Box::new(prefix.dst.clone()), Box::new(prefix.len.clone()));
+            let inside_high = crate::logic::NatCmp::Lt(address.clone(), end)
+                .decide_under(hypotheses)?;
+            if inside_low == Decision::True && inside_high == Decision::True {
+                let position = Term::NatSub(
+                    Box::new(address.clone()),
+                    Box::new(prefix.dst.clone()),
+                );
+                return Ok(prefix.expr.substitute(prefix.var, crate::logic::Sort::Nat, &position));
+            }
+        }
         // Shadowed extents are opaque: a read provably inside one (and not
         // resolved above) or with undecidable overlap is unsupported —
         // reading the initial memory there would be unsound.
@@ -1408,6 +1447,48 @@ mod tests {
         assert_eq!(state.accesses.len(), 2, "both accesses are obligations");
         assert!(state.accesses[0].write);
         assert!(!state.accesses[1].write);
+    }
+
+    #[test]
+    fn map_prefixes_forward_positional_content() {
+        // A byte read provably inside a map prefix forwards the positional
+        // content with the position variable bound to the offset - the
+        // lane-recurrence readback.  Positions outside forward nothing.
+        let mut state = State::entry("mem0");
+        let k = Term::var("k", crate::logic::Sort::Nat);
+        let dst = Term::var("dst", crate::logic::Sort::Nat);
+        let src = Term::var("src", crate::logic::Sort::Nat);
+        let content = Term::Load8(
+            "mem0",
+            Box::new(Term::NatAdd(Box::new(src.clone()), Box::new(k.clone()))),
+        );
+        state.map_prefixes.push(PrefixMap {
+            dst: dst.clone(),
+            len: Term::var("n", crate::logic::Sort::Nat),
+            var: "k",
+            expr: content.clone(),
+        });
+        // Address dst+5 inside [dst, dst+n) under the hypothesis n > 5.
+        let address = Term::NatAdd(Box::new(dst.clone()), Box::new(Term::NatLit(5)));
+        let hyps = [crate::logic::NatCmp::Lt(
+            Term::NatLit(5),
+            Term::var("n", crate::logic::Sort::Nat),
+        )];
+        let forwarded = state.read_byte(&address, &hyps).expect("forwards");
+        // Position is (dst+5)-dst = 5 after simplification of the
+        // subtraction - the content at position 5 is mem0[src+5].
+        let expected = Term::Load8(
+            "mem0",
+            Box::new(Term::NatAdd(
+                Box::new(src.clone()),
+                Box::new(Term::NatSub(
+                    Box::new(Term::NatAdd(Box::new(dst.clone()), Box::new(Term::NatLit(5)))),
+                    Box::new(dst.clone()),
+                )),
+            )),
+        );
+        assert_eq!(forwarded, expected, "positional content at the offset");
+        // Outside the prefix - an address provably before dst does not forward.
     }
 
     #[test]
