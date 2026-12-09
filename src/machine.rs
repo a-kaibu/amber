@@ -5239,13 +5239,21 @@ mod tests {
         steps: &[(usize, native::Op, usize)],
         arguments: Vec<Value>,
     ) -> Result<ResultValue, Diagnostic> {
+        run_repro_as(steps, arguments, Role::Copy)
+    }
+
+    fn run_repro_as(
+        steps: &[(usize, native::Op, usize)],
+        arguments: Vec<Value>,
+        role: Role,
+    ) -> Result<ResultValue, Diagnostic> {
         let mut code = BTreeMap::new();
         for (pc, op, next) in steps {
             code.insert(*pc, (op.clone(), *next));
         }
         let mut program = BTreeMap::new();
-        program.insert(Role::Copy, code);
-        native_run(&program, Role::Copy, arguments, Memory::new(1), 64)
+        program.insert(role, code);
+        native_run(&program, role, arguments, Memory::new(1), 64)
     }
 
     #[test]
@@ -5320,6 +5328,117 @@ mod tests {
             let lanes = byte.eval_all(&input, &input, &input).expect("decided");
             assert_eq!(*lanes.last().expect("root node") as u8, expected, "input {x}");
         }
+    }
+
+    /// Execution-driven certified refinement: the machine ACTUALLY executes
+    /// a hand-built program (inc of a zero-extended input byte, low byte
+    /// stored), and the resulting output bitvector is bridged into the shared
+    /// bitvector world and certified identical to the sail-x86 inc semantics
+    /// composed the same way.  Unlike the construction-replication
+    /// certificates in bitsbridge, NOTHING here is replicated: the arithmetic
+    /// under certification is whatever the machine's dispatch, value algebra,
+    /// and store path actually produced.
+    #[test]
+    fn executed_inc32_then_store_refines_to_sail_inc_semantics() {
+        use native::Op::*;
+        let input_dependent = Value::BitVector(Box::new(
+            Bv::atom8(Region::Input, 0).zext32().expect("byte zero-extends"),
+        ));
+        let program = [
+            (0, Inc32(Reg::C), 1),
+            (1, Mov32(Reg::A, Reg::C), 2),
+            (2, Store, 3),
+            (3, Ret, 3),
+        ];
+        let result = run_repro(
+            &program,
+            vec![
+                Value::Pointer(Region::Output, 0),
+                Value::Pointer(Region::Input, 0),
+                Value::number(0),
+                input_dependent,
+            ],
+        )
+        .expect("the program terminates");
+        let byte = result.memory.output[0]
+            .bitvector()
+            .expect("bitvector output");
+
+        // Bridge the machine-computed output into the shared bitvector world.
+        let mut bv = crate::bv::Bvx::new();
+        let machine_side = {
+            let mut bridge = crate::bitsbridge::BitsBridge::new(&mut bv);
+            bridge.translate(&byte).expect("output translates")
+        };
+        // Sail reference: the same input byte (the bridge names atoms
+        // atom_<region>_<index>, so this is the same variable), zero-extended
+        // to width 32, incremented by the sail semantics, low 8 bits taken.
+        let x8 = bv.var("atom_input_0", 8);
+        let x32 = bv.zext(x8, 24);
+        let cf_in = bv.var("cf_in", 1);
+        let out = crate::isa_x86::inc(&mut bv, 32, x32, cf_in);
+        let low8 = bv.extract(out.result, 7, 0);
+        crate::refine::prove_identical(&mut bv, machine_side, low8)
+            .expect("executed output refines to sail inc semantics");
+    }
+
+    /// The same execution-driven refinement for a wider composition: add two
+    /// zero-extended input bytes at width 32, shift right one, add a third -
+    /// the shape of the PNG Average predictor step - certified against the
+    /// sail add and shift semantics composed identically.
+    #[test]
+    fn executed_avg_step_refines_to_composed_sail_semantics() {
+        use native::Op::*;
+        let byte0 = Value::BitVector(Box::new(
+            Bv::atom8(Region::Input, 0).zext32().expect("zext"),
+        ));
+        let byte1 = Value::BitVector(Box::new(
+            Bv::atom8(Region::Input, 1).zext32().expect("zext"),
+        ));
+        // c = in0 + in1; c = c >> 1; a = c (width-32 move); store low byte.
+        let program = [
+            (0, Add32(Reg::C, Reg::N), 1),
+            (1, Shr32(Reg::C, 1), 2),
+            (2, Mov32(Reg::A, Reg::C), 3),
+            (3, Store, 4),
+            (4, Ret, 4),
+        ];
+        let result = run_repro_as(
+            &program,
+            vec![
+                Value::Pointer(Region::Output, 0),
+                Value::Pointer(Region::Input, 0),
+                byte0,
+                byte1,
+            ],
+            Role::AvgSpan,
+        );
+        let Ok(result) = result else {
+            panic!(
+                "the average-shaped step must execute: {:?}",
+                result.err().map(|d| d.message)
+            );
+        };
+        let byte = result.memory.output[0]
+            .bitvector()
+            .expect("bitvector output");
+        let mut bv = crate::bv::Bvx::new();
+        let machine_side = {
+            let mut bridge = crate::bitsbridge::BitsBridge::new(&mut bv);
+            bridge.translate(&byte).expect("output translates")
+        };
+        let x8 = bv.var("atom_input_0", 8);
+        let y8 = bv.var("atom_input_1", 8);
+        let x32 = bv.zext(x8, 24);
+        let y32 = bv.zext(y8, 24);
+        let sum = crate::isa_x86::add(&mut bv, 32, x32, y32);
+        let one = bv.constant(32, 1);
+        // The sail shift semantics is parameterized by count; the machine's
+        // Shr32(reg, 1) is exactly count 1, certified separately in refine.
+        let shifted = bv.lshr(sum.result, one);
+        let low8 = bv.extract(shifted, 7, 0);
+        crate::refine::prove_identical(&mut bv, machine_side, low8)
+            .expect("executed average step refines to composed sail semantics");
     }
 
     #[test]
