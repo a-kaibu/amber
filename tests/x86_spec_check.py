@@ -440,6 +440,17 @@ def native_phase_setup():
             form = f"{mnemonic} {REG64[rm]}"
             prefix = [rexbyte(b=True)] if rm >= 8 else []
             add(form, prefix + [base + (rm & 7)], f"{opname}({REGNAME[rm]})")
+    # Byte stores: 88 /r with the source byte in reg and the base in rm -
+    # the spec grounding for MOV 88 applies here exactly as in the flat
+    # decoder.  88 07 is mod=00 [rdi], al; 88 47 xx is mod=01 [rdi+disp8].
+    # The custom vocabulary bounds displacements to 1..=16 deliberately.
+    add("mov byte [rdi], al", [0x88, 0x07], "Store")
+    for disp in (1, 5, 16):
+        add("mov byte [rdi+imm8], al", [0x88, 0x47, disp], f"StoreDisp({disp})")
+    # add al, byte [rdx] - 02 /r: the byte destination is the reg field,
+    # the memory source the rm field, per the spec's reversed direction
+    # for the 02 opcode family.
+    add("add al, byte [rdx]", [0x02, 0x02], "AddByte")
     return sorted(forms), vectors
 
 
@@ -480,6 +491,15 @@ def check_native():
         if hexs in aliases and line.strip() == f"ok len={len(seq)} {aliases[hexs]}":
             continue
         failures.append(f"native {hexs}: decoder says '{line.strip()}', spec expects '{want}'")
+    # Negative boundary: displacement 17 is outside the deliberate 1..=16
+    # store vocabulary even with the generic form declared - the restriction
+    # is intentional narrowing, so rejection is the correct behavior.
+    neg = subprocess.run(
+        [str(PROBE), str(forms_path)], input="n884711\n", capture_output=True, text=True, timeout=60,
+    )
+    checked += 1
+    if "unsupported" not in neg.stdout and "partial" not in neg.stdout:
+        failures.append(f"native 884711: accepted '{neg.stdout.strip()}' but displacement 17 must reject")
     print(f"native custom-family: {len(vectors)} vectors exercised across the register permutation space")
 
 
