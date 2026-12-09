@@ -2770,6 +2770,32 @@ abi output-input-len
         assert_eq!(mapped.write_prefix(4), 4);
     }
 
+    /// The avg positional content halves the previous lane byte: position
+    /// k is input[k] + floor(lane(k-1)/2) mod 256, chained.  Evaluation at
+    /// concrete positions must reproduce exactly that recurrence - the
+    /// and-mask and the one-bit shift are what the machine computes.
+    #[test]
+    fn avg_filter_lane_map_evaluates_per_position() {
+        let mapped = parse_spec(
+            "length 0..=64 abi output-input-len              def lane = fold(j, 0, k + 1, const32(0), add32(zext32(input(j)), shr32one(and32(acc, 255))))              output[0..len] = map(k, trunc8(lane))",
+        )
+        .expect("avg-filter spec parses");
+        for at in 0..4usize {
+            let reference = parse_spec(&format!(
+                "length 0..=64 abi output-input-len                  output[{at}] = trunc8(fold(j, 0, {}, const32(0), add32(zext32(input(j)), shr32one(and32(acc, 255)))))                  output[4..64] = zero",
+                at + 1
+            ))
+            .expect("reference parses");
+            assert_eq!(
+                mapped.output(4, at).expect("map position lowers"),
+                reference.output(4, at).expect("reference position lowers"),
+                "position {at}: positional content is the halving lane through the position"
+            );
+        }
+        assert!(mapped.output(4, 4).is_err());
+        assert_eq!(mapped.write_prefix(4), 4);
+    }
+
     #[test]
     fn index_arithmetic_evaluates() {
         let text = "
