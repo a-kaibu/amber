@@ -54,6 +54,13 @@ pub enum Insn {
     /// and(neg(x & 1), poly) is the all-ones-or-zero selector this exists
     /// for.
     Neg32 { reg: u8 },
+    /// mov r32, r32 - copy the low 32 bits; the 32-bit write rule
+    /// zero-extends into the upper half, exactly as every width-32 write.
+    Mov32 { dst: u8, src: u8 },
+    /// mov r32, imm32 - load a 32-bit immediate, zero-extended.  The nat
+    /// correspondence is exact and unconditional: the value IS the
+    /// immediate, a literal natural.
+    Mov32Imm { reg: u8, imm: u32 },
     /// mov byte [r64 + disp], r8 — byte store.
     Store8 { base: u8, disp: i8, src8: u8 },
     /// mov r64, r64 — register move, no flags.
@@ -111,6 +118,8 @@ impl fmt::Display for Insn {
             Self::Dec64 { reg } => write!(f, "dec {}", Self::reg64(*reg)),
             Self::And32Imm { reg, imm } => write!(f, "and {}, {}", Self::reg32(*reg), imm),
             Self::Neg32 { reg } => write!(f, "neg {}", Self::reg32(*reg)),
+            Self::Mov32 { dst, src } => write!(f, "mov {}, {}", Self::reg32(*dst), Self::reg32(*src)),
+            Self::Mov32Imm { reg, imm } => write!(f, "mov {}, {}", Self::reg32(*reg), imm),
             Self::Shr32 { reg, imm } => write!(f, "shr {}, {}", Self::reg32(*reg), imm),
             Self::Shr64 { reg, imm } => write!(f, "shr {}, {}", Self::reg64(*reg), imm),
             Self::Store8 { base, disp, src8 } => {
@@ -253,6 +262,28 @@ pub fn decode_one(at: usize, bytes: &[u8]) -> Result<(Insn, usize), Unsupported>
         }
         return fail("add with memory operand is outside the vocabulary");
     }
+    // mov r32, r32 - 89 /r register-direct WITHOUT REX.W: the width-32
+    // write zero-extends, which is exactly the representation discipline.
+    if !w && op == 0x89 {
+        if rest.len() < 2 {
+            return fail("truncated mov");
+        }
+        if let Some((reg, rm)) = modrm_direct(rest[1]) {
+            let dst = rm | if b { 8 } else { 0 };
+            let src = reg | if r { 8 } else { 0 };
+            return Ok((Insn::Mov32 { dst, src }, rex_len + 2));
+        }
+        return fail("mov with memory operand is outside the vocabulary");
+    }
+    // mov r32, imm32 - b8+rd io, with REX.B extending the register.
+    if !w && 0xb8 <= op && op <= 0xbf {
+        if rest.len() < 5 {
+            return fail("truncated mov immediate");
+        }
+        let reg = (op - 0xb8) | if b { 8 } else { 0 };
+        let imm = u32::from_le_bytes([rest[1], rest[2], rest[3], rest[4]]);
+        return Ok((Insn::Mov32Imm { reg, imm }, rex_len + 5));
+    }
     // mov r64, r64 — REX.W 89 /r in register-direct mode.
     if w && op == 0x89 {
         if rest.len() < 2 {
@@ -329,6 +360,23 @@ pub fn decode_one(at: usize, bytes: &[u8]) -> Result<(Insn, usize), Unsupported>
             return Ok((Insn::Neg32 { reg }, rex_len + 2));
         }
         return fail("f7-group other than neg is outside the vocabulary");
+    }
+    // and r32, imm8 - 83 /4 ib, the short form real assemblers prefer
+    // when the immediate fits a byte.  The immediate sign-extends to 32
+    // bits exactly per the ISA: the decoded imm is the sign-extended
+    // value, so mask 1 is exactly 1 while byte 0xff would be the
+    // identity mask 0xffffffff - never a byte extraction, which is why
+    // the extraction shape uses the 81 form.
+    if !w && op == 0x83 {
+        if rest.len() < 3 {
+            return fail("truncated and");
+        }
+        if let Some((4, rm)) = modrm_direct(rest[1]) {
+            let reg = rm | if b { 8 } else { 0 };
+            let imm = rest[2] as i8 as i32 as u32;
+            return Ok((Insn::And32Imm { reg, imm }, rex_len + 3));
+        }
+        return fail("83-group other than and is outside the vocabulary");
     }
     // shr r32, 1 — d1 /5, the one-bit short form real assemblers prefer
     // for count-1 shifts.  Semantically identical to c1 with imm 1.

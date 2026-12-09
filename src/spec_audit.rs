@@ -972,6 +972,31 @@ mod tests {
         );
     }
 
+    /// Diagnostic: how expensive are the core operations on the unrolled
+    /// CRC step shape, and where does the cost concentrate?
+    #[test]
+    fn probe_crc_cost_profile() {
+        let spec = spec_of(
+            "length 0..=64
+             abi output-input-len
+             def crc = fold(j, 0, len, const32(4294967295), repeat32(8, xor32(acc, zext32(input(j))), xor32(shr32one(acc), and32(sub32(const32(0), and32(acc, 1)), 3988292384))))
+             output[0] = trunc8(xor32(crc, const32(4294967295)))
+             output[1..64] = zero",
+        );
+        let derived = derive(&spec).expect("crc spec derives");
+        let positions = derived.postcondition.as_ref().expect("positional");
+        let (_, term) = positions.iter().find(|(at, _)| *at == 0).expect("position 0");
+        let start = std::time::Instant::now();
+        let size = format!("{term:?}").len();
+        println!("PROBE-SIZE debuglen={size} in {:?}", start.elapsed());
+        let start = std::time::Instant::now();
+        let simplified = crate::symexec::simplify(term);
+        println!("PROBE-SIMPLIFY once in {:?}", start.elapsed());
+        let start = std::time::Instant::now();
+        let simplified2 = crate::symexec::simplify(&simplified);
+        println!("PROBE-SIMPLIFY again in {:?} stable={}", start.elapsed(), simplified == simplified2);
+    }
+
     fn avg_filter_derivation_produces_the_shifted_lane_fold() {
         // Single-row grayscale avg: output[k] = input[k] + floor(output[k-1]/2)
         // mod 256.  The lane byte is extracted with and32 before halving -

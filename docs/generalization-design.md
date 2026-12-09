@@ -1103,3 +1103,36 @@ corrupted byte anywhere breaks it.
 This is the last verifier mechanism the bpp>1 lane migration needs; the
 remaining work is generation-side: the peeled machine shape, evidence
 whose iteration count starts at bpp, and the row-edge spec surface.
+
+## CRC32 standalone verification: in progress (2026-12-10, exact state)
+
+Pieces landed and building green, NOT yet regression-committed:
+- Mov32 (89 /r non-W) + Mov32Imm (b8+rd) across x86 decode/symexec/concrete;
+  Mov32Imm plants exact NatLit correspondence.
+- and 83 /4 ib short-form decode with exact sign-extension semantics.
+- raw-equality-first in terms_congruent_under: structural equality checked
+  before any rewriting/simplification - sound (equality implies congruence)
+  and essential for wide bitwise chains.
+
+CRC artifacts: examples/crc32.amber assembles and self-verifies (mov eax/
+r9d 0xffffffff init, xor-fold byte loop with 8 unrolled bit rounds using
+mov ecx,eax / and 1 / neg / and poly / shr 1 / xor, rel32 near branches -
+the loop body exceeds rel8 range, final xor + 4 displaced byte stores).
+examples/crc32-evidence.json generated programmatically (934KB, unrolled
+step ~4k nodes).  Derivation confirmed: fixed-position outputs carry the
+crc32 fold with unrolled polynomial step.
+
+COST DIAGNOSIS (probe_crc_cost_profile test in spec_audit.rs): term debug
+length 41601 chars, simplify once 14ms stable after one pass.  certgen
+without the fast path hung >10min.  With raw-equality-first the certgen
+run was in progress at context exhaustion - check target/crc32-certificate.json
+and re-run: `timeout 300 target/release/amber-certgen.exe custom crc32
+examples/crc32.amber examples/crc32-evidence.json target/crc32-certificate.json
+target/crc32-contract.json target/crc32-text.bin`.  Machine-vs-spec shapes
+are designed bit-identical (machine-matching: xor operand order, and-mask
+order, neg=BvSub(0,x) all align), so congruence should hit the fast path;
+if still slow, the per-node rewrite cost in the congruence recursion is
+the next target (recursion pays rewrite_empty_folds+simplify per level,
+O(N^2) for 4k nodes).  The probe test probe_crc_cost_profile is temporary;
+the crc spec in it uses fold(j,...) - variable naming must be consistent
+(input(j) inside fold(j), not input(i)).

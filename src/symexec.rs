@@ -774,6 +774,21 @@ impl State {
                     nat: None,
                 });
             }
+            Insn::Mov32 { dst, src } => {
+                let value = low32(&self.regs[*src as usize]);
+                self.write32(*dst, value);
+                // The exact natural correspondence carries over unchanged,
+                // as for the width-64 copy.
+                self.nats[*dst as usize] = self.nats[*src as usize].clone();
+                // mov writes no flags.
+            }
+            Insn::Mov32Imm { reg, imm } => {
+                self.write32(*reg, Term::BvLit(Sort::Bv32, u64::from(*imm)));
+                // The value IS the immediate: an exact literal natural,
+                // unconditionally below 2^32.
+                self.nats[*reg as usize] = Some(Term::NatLit(u64::from(*imm)));
+                // mov writes no flags.
+            }
             Insn::Neg32 { reg } => {
                 let value = simplify(&Term::BvSub(
                     Box::new(Term::BvLit(Sort::Bv32, 0)),

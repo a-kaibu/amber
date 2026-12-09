@@ -872,6 +872,15 @@ pub fn rewrite_empty_folds(term: &Term, hypotheses: &[NatCmp]) -> Term {
 }
 
 pub fn terms_congruent_under(a: &Term, b: &Term, hypotheses: &[NatCmp]) -> bool {
+    // Raw structural equality first: machine-matching shapes produce
+    // literally identical terms, and the check is linear in the term size
+    // with no rewriting or simplification cost at all.  This ordering is
+    // what keeps wide bitwise chains (the unrolled CRC rounds) affordable:
+    // every recursion level exits before paying for normalization when the
+    // shapes already agree exactly.
+    if a == b {
+        return true;
+    }
     // Normalize both sides: deep empty-fold elimination first — output
     // checks on bypass paths compare a literal zero with a fold whose
     // range the path hypotheses make empty, at any depth inside a trunc.

@@ -1,0 +1,85 @@
+package amber-crc32
+
+contract crc32.bytes.v1 = spec {
+  length 0..=64
+  abi output-input-len
+  def crc = fold(i, 0, len, const32(4294967295), repeat32(8, xor32(acc, zext32(input(i))), xor32(shr32one(acc), and32(sub32(const32(0), and32(acc, 1)), 3988292384))))
+  output[0] = trunc8(xor32(crc, const32(4294967295)))
+  output[1] = trunc8(shr32(xor32(crc, const32(4294967295)), 8))
+  output[2] = trunc8(shr32(xor32(crc, const32(4294967295)), 16))
+  output[3] = trunc8(shr32(xor32(crc, const32(4294967295)), 24))
+  output[4..64] = preserve
+}
+
+require_target x86-64-linux
+
+implementation x86-64-linux crc32 implements crc32.bytes.v1 {
+  mov eax, 4294967295 @ b8ffffffff
+  mov r9d, 4294967295 @ 41b9ffffffff
+  test rdx, rdx @ 4885d2
+  jz near done
+again:
+  movzx r8d, byte [rsi] @ 440fb606
+  xor eax, r8d @ 4431c0
+  mov ecx, eax @ 89c1
+  and ecx, 1 @ 83e101
+  neg ecx @ f7d9
+  and ecx, 3988292384 @ 81e12083b8ed
+  shr eax, 1 @ d1e8
+  xor eax, ecx @ 31c8
+  mov ecx, eax @ 89c1
+  and ecx, 1 @ 83e101
+  neg ecx @ f7d9
+  and ecx, 3988292384 @ 81e12083b8ed
+  shr eax, 1 @ d1e8
+  xor eax, ecx @ 31c8
+  mov ecx, eax @ 89c1
+  and ecx, 1 @ 83e101
+  neg ecx @ f7d9
+  and ecx, 3988292384 @ 81e12083b8ed
+  shr eax, 1 @ d1e8
+  xor eax, ecx @ 31c8
+  mov ecx, eax @ 89c1
+  and ecx, 1 @ 83e101
+  neg ecx @ f7d9
+  and ecx, 3988292384 @ 81e12083b8ed
+  shr eax, 1 @ d1e8
+  xor eax, ecx @ 31c8
+  mov ecx, eax @ 89c1
+  and ecx, 1 @ 83e101
+  neg ecx @ f7d9
+  and ecx, 3988292384 @ 81e12083b8ed
+  shr eax, 1 @ d1e8
+  xor eax, ecx @ 31c8
+  mov ecx, eax @ 89c1
+  and ecx, 1 @ 83e101
+  neg ecx @ f7d9
+  and ecx, 3988292384 @ 81e12083b8ed
+  shr eax, 1 @ d1e8
+  xor eax, ecx @ 31c8
+  mov ecx, eax @ 89c1
+  and ecx, 1 @ 83e101
+  neg ecx @ f7d9
+  and ecx, 3988292384 @ 81e12083b8ed
+  shr eax, 1 @ d1e8
+  xor eax, ecx @ 31c8
+  mov ecx, eax @ 89c1
+  and ecx, 1 @ 83e101
+  neg ecx @ f7d9
+  and ecx, 3988292384 @ 81e12083b8ed
+  shr eax, 1 @ d1e8
+  xor eax, ecx @ 31c8
+  inc rsi @ 48ffc6
+  dec rdx @ 48ffca
+  jnz near again
+done:
+  xor eax, r9d @ 4431c8
+  mov byte [rdi], al @ 8807
+  shr eax, 8 @ c1e808
+  mov byte [rdi+1], al @ 884701
+  shr eax, 8 @ c1e808
+  mov byte [rdi+2], al @ 884702
+  shr eax, 8 @ c1e808
+  mov byte [rdi+3], al @ 884703
+  ret @ c3
+}
