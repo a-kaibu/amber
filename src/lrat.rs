@@ -267,13 +267,17 @@ impl Propagator {
             let false_lit = queue[head];
             head += 1;
             // Scan clauses containing the literal that just became false.
-            let occurrences = self.occ[enc(false_lit)].clone();
-            for index in occurrences {
-                let db_clause = &self.db[index];
+            // The occurrence list is immutable during propagation, so this
+            // is an index walk rather than a per-scan copy.
+            let occurrence_count = self.occ[enc(false_lit)].len();
+            for at in 0..occurrence_count {
+                let index = self.occ[enc(false_lit)][at];
                 let mut unassigned = 0usize;
                 let mut unassigned_lit = 0i32;
                 let mut satisfied = false;
-                for &lit in db_clause {
+                let clause_len = self.db[index].len();
+                for pos in 0..clause_len {
+                    let lit = self.db[index][pos];
                     let a = self.assigns[var_of(lit)];
                     if a == 0 {
                         unassigned += 1;

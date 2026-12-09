@@ -346,6 +346,14 @@ impl Solver {
             }
             self.enqueue(lit, index + 1);
         }
+        // Geometric restart schedule.  CDCL without restarts is
+        // heavy-tailed: a bad early decision ordering can dominate the
+        // entire run, while restarting reorders decisions under the
+        // activity the conflicts themselves taught.  Learned clauses
+        // persist across restarts, so no inference is lost - the proof
+        // log is unaffected because restarts only unassign, never forget.
+        let mut conflicts = 0usize;
+        let mut restart_limit = 64usize;
         loop {
             match self.propagate() {
                 Some(conflict) => {
@@ -354,6 +362,13 @@ impl Solver {
                         // validation of it replays level-zero propagation.
                         self.proof.push((Vec::new(), Vec::new()));
                         return Verdict::Unsat;
+                    }
+                    conflicts += 1;
+                    if conflicts >= restart_limit {
+                        self.backtrack(0);
+                        conflicts = 0;
+                        restart_limit = restart_limit + restart_limit / 2;
+                        continue;
                     }
                     let (learned, level) = self.analyze(conflict);
                     let index = self.add_learned(&learned);
