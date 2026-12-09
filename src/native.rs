@@ -1098,6 +1098,35 @@ fn encode_custom_family(text: &str, role: Role) -> Option<Vec<u8>> {
         bytes.push(modrm);
         return Some(bytes);
     }
+    if mnemonic == "shr" {
+        // shr r32, imm8 - the c1 /5 group the audit decoder recognizes
+        // generically.  Strided shapes need the division this computes
+        // (rowsum's len/4 row count is two bits); the one-bit d1 form is
+        // deliberately not duplicated here because the audit vocabulary
+        // only carries the imm8 encoding.
+        let (reg, modrm) = match operands.split_once(',') {
+            Some((reg, imm)) => {
+                let modrm = match reg {
+                    "eax" => 0xe8u8,
+                    "ecx" => 0xe9,
+                    "edx" => 0xea,
+                    "ebx" => 0xeb,
+                    _ => return None,
+                };
+                let shift: u8 = match imm.trim().parse() {
+                    Ok(value) => value,
+                    Err(_) => return None,
+                };
+                if !(1..32).contains(&shift) {
+                    return None;
+                }
+                (reg, (modrm, shift))
+            }
+            None => return None,
+        };
+        let _ = reg;
+        return Some(vec![0xc1, modrm.0, modrm.1]);
+    }
     if mnemonic == "push" || mnemonic == "pop" {
         let index = reg_encoding(reg_from_text(operands)?)?;
         let mut bytes = Vec::new();
@@ -1461,6 +1490,19 @@ fn decode_custom_family(bytes: &[u8], role: Role) -> Option<(Op, usize)> {
             let (to, from) = (reg_from_encoding(reg)?, reg_from_encoding(rm)?);
             if declare(format!("{mnemonic} {}, {}", reg_text(to), reg_text(from))) {
                 return Some((Op::Cmov32(condition, to, from), size));
+            }
+        }
+    }
+    // shr r32, imm8: c1 /5 with the register in the rm field - the
+    // division form strided shapes assemble (rowsum's len/4 row count).
+    if bytes.first() == Some(&0xc1) && bytes.len() >= 3 {
+        let modrm = bytes[1];
+        if modrm & 0xc0 == 0xc0 && (modrm >> 3) & 7 == 5 {
+            if let Some(at) = reg_from_encoding(modrm & 7) {
+                let shift = bytes[2];
+                if declare(format!("shr {}, {}", reg_text(at), shift)) {
+                    return Some((Op::Shr32(at, shift), 3));
+                }
             }
         }
     }
