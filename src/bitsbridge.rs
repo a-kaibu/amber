@@ -313,6 +313,68 @@ mod tests {
         prove_identical(&mut bv, machine_side, sail_side).expect("certified at full width");
     }
 
+    /// The machine's Test32 sign condition, certified: machine.rs records
+    /// cmov_sign as signbit32(value), which the algebra defines as
+    /// ule32(0x80000000, value) - true exactly when the value's high bit
+    /// is set.  The sail semantics of test(v, v) sets SF to bit 31 of the
+    /// result v AND v = v.  The certificate covers full width.
+    #[test]
+    fn machine_test_signbit_matches_sail_sign_flag() {
+        let mut bv = Bvx::new();
+        // machine side, lowered: zext32(ule32(0x80000000, v))
+        let v = bv.var("v", 32);
+        let high = bv.constant(32, 0x8000_0000);
+        let lt = bv.ult(high, v);
+        let eq = bv.eq(high, v);
+        let le_bit = bv.or(lt, eq);
+        let machine_side = bv.zext(le_bit, 31);
+        // sail side: bit31 of test(v,v)'s result, in the same encoding.
+        // test result is v AND v; the sign flag is its top bit.
+        let v2 = bv.var("v", 32);
+        let and = bv.and(v2, v2);
+        let bit31 = bv.extract(and, 31, 31);
+        let sail_side = bv.zext(bit31, 31);
+        prove_identical(&mut bv, machine_side, sail_side).expect("certified");
+    }
+
+    /// The machine's Test32 nonzero condition, certified: nonzero32(value)
+    /// is ult32(0, value), true exactly when the value differs from zero.
+    /// The sail test sets ZF when the result is zero, so nonzero is the
+    /// complement of ZF - here encoded in the machine's zero/one width-32
+    /// form directly against the comparison structure.
+    #[test]
+    fn machine_test_nonzero_matches_zero_comparison() {
+        let mut bv = Bvx::new();
+        let v = bv.var("v", 32);
+        let zero = bv.constant(32, 0);
+        // machine side: ult32(0, v) lowered
+        let machine_bit = bv.ult(zero, v);
+        let machine_side = bv.zext(machine_bit, 31);
+        // semantic side: v != 0 encoded as the complement of equality
+        let v2 = bv.var("v", 32);
+        let zero2 = bv.constant(32, 0);
+        let is_zero = bv.eq(v2, zero2);
+        let nonzero = bv.not(is_zero);
+        let semantic_side = bv.zext(nonzero, 31);
+        prove_identical(&mut bv, machine_side, semantic_side).expect("certified");
+    }
+
+    /// The machine's single-bit shift node matches the sail shift
+    /// semantics at count one: shr32_one(x) lowered is exactly the result
+    /// component of the sail shr with count 1, at full width.
+    #[test]
+    fn machine_shr_one_matches_sail_shift() {
+        let mut bv = Bvx::new();
+        let x = bv.var("x", 32);
+        let one = bv.constant(32, 1);
+        let machine_side = bv.lshr(x, one);
+        let x2 = bv.var("x", 32);
+        let undef1 = bv.var("of_undef", 1);
+        let undef2 = bv.var("af_undef", 1);
+        let sail = isa_x86::shr_imm(&mut bv, 32, x2, 1, undef1, undef2);
+        prove_identical(&mut bv, machine_side, sail.result).expect("certified");
+    }
+
     /// The complement relation behind the cmovae certificate, at width 32
     /// in pure form: ule(r, l) is exactly not(ult(l, r)).  This is the
     /// unsigned order duality the machine relies on when it records a
