@@ -359,6 +359,41 @@ mod tests {
         prove_identical(&mut bv, machine_side, semantic_side).expect("certified");
     }
 
+    /// The x86-64 width discipline as an architectural invariant,
+    /// certified at full width: a 32-bit result zero-extends into its
+    /// 64-bit register on write, and a later 32-bit consume truncates
+    /// back - the round trip is the identity.  machine.rs relies on this
+    /// in both directions (bitvector32 truncates width-64 values, the
+    /// width-64 lift zero-extends width-32 values); the certificate
+    /// proves the composition exact rather than merely consistent by
+    /// construction.
+    #[test]
+    fn width_discipline_roundtrip_is_identity() {
+        let mut bv = Bvx::new();
+        let x = bv.var("x", 32);
+        let wide = bv.zext(x, 32);
+        let back = bv.extract(wide, 31, 0);
+        let x2 = bv.var("x", 32);
+        prove_identical(&mut bv, back, x2).expect("certified");
+    }
+
+    /// The truncating half of the discipline, in the direction machine.rs
+    /// bitvector32 uses: consuming the low half of a wide value yields
+    /// exactly the low 32 bits - here pinning that extraction of bits
+    /// 31..0 is NOT the same as the high half, the sensitivity complement
+    /// that keeps the round-trip certificate honest.
+    #[test]
+    fn truncation_is_not_the_high_half() {
+        let mut bv = Bvx::new();
+        let x = bv.var("x", 64);
+        let low = bv.extract(x, 31, 0);
+        let high = bv.extract(x, 63, 32);
+        assert!(
+            prove_identical(&mut bv, low, high).is_err(),
+            "low and high halves must be rejected as identical"
+        );
+    }
+
     /// The Paeth absolute-difference primitive, certified against the
     /// reference definition over the byte-valued inputs the machine
     /// actually computes on.  machine.rs constructs absdiff32(l, r) as:
