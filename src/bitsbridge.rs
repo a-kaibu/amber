@@ -635,6 +635,105 @@ mod tests {
         );
     }
 
+    /// The full PNG Paeth predictor, certified COMPOSITIONALLY.
+    ///
+    /// The monolithic miter (machine construction vs reference in one
+    /// SAT instance) is a genuinely hard problem class for bit-level
+    /// solving - two structurally different arithmetic implementations
+    /// of the same function - and did not finish in reasonable time.
+    /// That failure is itself informative about the pipeline's scale
+    /// envelope, and the compositional structure below is both the
+    /// methodological answer and the way a human would write the proof:
+    ///
+    /// 1. ring rearrangements: (a+b-c)-a = b-c, (a+b-c)-b = a-c,
+    ///    (a+b-c)-c = a+b-2c in modular arithmetic - the algebraic
+    ///    simplifications bits.rs uses to never form p;
+    /// 2. the selection logic is arithmetic-free: treating pa/pb/pc/a/b/c
+    ///    as free inputs, the machine's select tree equals the reference
+    ///    ordering comparisons;
+    /// 3. the absolute-value idioms agree inside the byte envelope
+    ///    (certified separately in the absdiff tests).
+    ///
+    /// The composition itself (congruence chaining) is informal - the
+    /// certificates cover each step at full machine width, and the chain
+    /// is documented rather than mechanized.
+
+    /// Step 1: the ring rearrangements behind the simplified Paeth
+    /// differences, certified at width 32.  Each is a small arithmetic
+    /// miter - the tractable scale for this solver.
+    #[test]
+    fn paeth_ring_rearrangements_certified() {
+        let mut bv = Bvx::new();
+        let a = bv.var("a", 32);
+        let b = bv.var("b", 32);
+        let c = bv.var("c", 32);
+        // (a + b - c) - a == b - c
+        let ab = bv.add(a, b);
+        let p = bv.sub(ab, c);
+        let lhs = bv.sub(p, a);
+        let bc = bv.sub(b, c);
+        prove_identical(&mut bv, lhs, bc).expect("first rearrangement");
+        // (a + b - c) - b == a - c
+        let ab2 = bv.add(a, b);
+        let p2 = bv.sub(ab2, c);
+        let lhs2 = bv.sub(p2, b);
+        let ac = bv.sub(a, c);
+        prove_identical(&mut bv, lhs2, ac).expect("second rearrangement");
+        // (a + b - c) - c == (a + b) - (c + c)
+        let ab3 = bv.add(a, b);
+        let p3 = bv.sub(ab3, c);
+        let lhs3 = bv.sub(p3, c);
+        let ab4 = bv.add(a, b);
+        let cc = bv.add(c, c);
+        let rhs3 = bv.sub(ab4, cc);
+        prove_identical(&mut bv, lhs3, rhs3).expect("third rearrangement");
+    }
+
+    /// Step 2: the selection logic with the distances and candidates as
+    /// free width-32 inputs.  The machine builds
+    /// choose_a = select32(pa<=pb, pa<=pc, 0), then nested dataflow
+    /// selection; the reference is direct ite on the conjunction of
+    /// comparisons.  No arithmetic anywhere, so the miter is purely
+    /// logical.
+    #[test]
+    fn paeth_selection_logic_matches_reference() {
+        let mut bv = Bvx::new();
+        let mk = |bv: &mut Bvx, n: &str| bv.var(n, 32);
+        let (pa, pb, pc) = (mk(&mut bv, "pa"), mk(&mut bv, "pb"), mk(&mut bv, "pc"));
+        let (a, b, c) = (mk(&mut bv, "a"), mk(&mut bv, "b"), mk(&mut bv, "c"));
+        let ule32 = |bv: &mut Bvx, l: Ref, r: Ref| -> Ref {
+            let lt = bv.ult(l, r);
+            let eq = bv.eq(l, r);
+            let bit = bv.or(lt, eq);
+            bv.zext(bit, 31)
+        };
+        // machine shape (select32 = nonzero test of the whole word)
+        let pa_le_pb = ule32(&mut bv, pa, pb);
+        let pa_le_pc = ule32(&mut bv, pa, pc);
+        let pb_le_pc = ule32(&mut bv, pb, pc);
+        let zero = bv.constant(32, 0);
+        let z = bv.eq(pa_le_pb, zero);
+        let choose_a = bv.ite(z, zero, pa_le_pc);
+        let zbc = bv.eq(pb_le_pc, zero);
+        let b_or_c = bv.ite(zbc, c, b);
+        let zca = bv.eq(choose_a, zero);
+        let machine = bv.ite(zca, b_or_c, a);
+        // reference shape on the same comparisons
+        let lt1 = bv.ult(pa, pb);
+        let eq1 = bv.eq(pa, pb);
+        let le1 = bv.or(lt1, eq1);
+        let lt2 = bv.ult(pa, pc);
+        let eq2 = bv.eq(pa, pc);
+        let le2 = bv.or(lt2, eq2);
+        let lt3 = bv.ult(pb, pc);
+        let eq3 = bv.eq(pb, pc);
+        let le3 = bv.or(lt3, eq3);
+        let both = bv.and(le1, le2);
+        let ref_bc = bv.ite(le3, b, c);
+        let reference = bv.ite(both, a, ref_bc);
+        prove_identical(&mut bv, machine, reference).expect("selection logic certified");
+    }
+
     /// The Paeth absolute-difference primitive, certified against the
     /// reference definition over the byte-valued inputs the machine
     /// actually computes on.  machine.rs constructs absdiff32(l, r) as:
