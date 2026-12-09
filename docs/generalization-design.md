@@ -749,3 +749,58 @@ so the premise must come from binding-time range information the length
 declaration already provides.  This is trusted-base work (symexec is in
 the audit path) and lands with the rowsum initialization as its first
 consumer and sensitivity tests for out-of-range rejection.
+
+## Rowsum end-to-end: COMPLETE (2026-12-10)
+
+The rowsum nested-fold certificate now generates, audits independently,
+and ships with a regression harness (tests/rowsum_certgen.py, five
+checks: emission, independent solverless audit, corrupted-measure
+refusal, off-by-one-invariant refusal, corrupted-certificate refusal).
+The resolution took a different - and strictly stronger - shape than
+the diagnosed plan:
+
+1. **Unconditional shift-division correspondence via 64-bit shifts.**
+   The 32-bit path needed a range premise (len < 2^32) because the
+   truncating shift loses high bits.  A full-width `shr r64, imm` needs
+   no premise at all: the tracked natural is the exact value of the
+   64-bit register by construction, always below 2^64 by typing, so
+   logical shift right by imm is exactly floor division by 2^imm.
+   Propagation fires only when the source register already carries an
+   exact nat correspondence - it never invents one.  The rowsum artifact
+   uses `shr rdx, 2` for its len/4 row count; decode/execute support
+   spans x86, symexec, concrete, machine, and the custom vocabulary.
+
+2. **Division axioms in linear decision.**  Every quotient atom
+   floor(x/k) injects its defining inequality k*floor(x/k) <= x as a
+   hypothesis - exactly what gives the opaque atom meaning, sound
+   because the atom really is floor division.  Strided access
+   obligations (4i+4 <= n from i < n/4) decide through it.  An
+   important negative result informed the shape: naive injection
+   regressed trivial bounds because the elimination machinery rewrote
+   the length variable away - the axioms only become productive
+   together with (3).
+
+3. **Generalized slack elimination.**  The invertible rewriting
+   x := low+slack(+1) now fires for division atoms as well as variables,
+   using structural subterm replacement (composite atoms cannot use the
+   variable substitution channel).  Soundness is the same invertibility
+   argument - nothing about the variable case was special.
+
+4. **Generalized equality elimination.**  Exit arithmetic of a strided
+   loop is an equality over division atoms (len/4 - (i+1) = 0).  The
+   elimination now solves for any unit-coefficient atom - variable or
+   quotient - keyed through an atom table so exact original terms
+   rebuild and rewrite structurally.  With len/4 := i+1 rewriting the
+   postcondition fold, the one-step expansion congruence matches the
+   machine-composed accumulator shape exactly.
+
+5. **Left-nested canonical addition.**  Machine cursor arithmetic is
+   inherently left-nested ((src+4i)+4); the spec translation now
+   reassociates x+(a+b) into (x+a)+b so structural congruence compares
+   identical shapes instead of linear-equal-but-different ones.
+
+The audit chain this completes: initialization (1+2), row memory access
+inside the strided region (2+3), per-row callee composition, loop-exit
+result congruence over a nested fold (4+5) - all solverless, all in the
+small trusted base, all regression-pinned.  Every arithmetic extension
+is sound-by-invertibility or sound-by-definition; none is a heuristic.

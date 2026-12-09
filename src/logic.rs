@@ -650,6 +650,13 @@ fn collect_divs(term: &Term, out: &mut Vec<Term>) {
     }
 }
 
+/// What an equality rewriting eliminates: a plain natural variable, or
+/// a composite atom (a division quotient) rewritten structurally.
+enum EqTarget {
+    Var(String),
+    Atom(Term),
+}
+
 impl NatCmp {
     /// Solver-less decision in the linear fragment.  Equality is exact.
     /// Inequalities additionally exploit the non-negativity of every
@@ -705,10 +712,39 @@ impl NatCmp {
         augmented.extend_from_slice(hypotheses);
         let hypotheses: &[NatCmp] = &augmented;
         // Equalities first: a hypothesis a = b whose linear difference has
-        // a lone natural variable with unit coefficient is an exact
-        // rewriting rule — solve for the variable and substitute.  This is
-        // lossless linear algebra, not a heuristic.
-        let equalities: Vec<(String, Term)> = hypotheses
+        // a lone natural atom with unit coefficient is an exact rewriting
+        // rule — solve for the atom and substitute.  This is lossless
+        // linear algebra, not a heuristic.  Division quotients (the exit
+        // arithmetic of a strided loop) solve exactly like variables; the
+        // atom table keys the original terms so they can be rebuilt and
+        // rewritten structurally.
+        let mut atom_terms: Vec<(String, Term)> = Vec::new();
+        {
+            let mut seed: Vec<&Term> = Vec::new();
+            let (lo, hi) = match self {
+                NatCmp::Le(a, b) | NatCmp::Lt(a, b) | NatCmp::Eq(a, b) => (a, b),
+            };
+            seed.push(lo);
+            seed.push(hi);
+            for hypothesis in hypotheses {
+                let (a, b) = match hypothesis {
+                    NatCmp::Le(a, b) | NatCmp::Lt(a, b) | NatCmp::Eq(a, b) => (a, b),
+                };
+                seed.push(a);
+                seed.push(b);
+            }
+            for term in seed {
+                let mut divs = Vec::new();
+                collect_divs(term, &mut divs);
+                for div in divs {
+                    let key = format!("{div:?}");
+                    if !atom_terms.iter().any(|(k, _)| *k == key) {
+                        atom_terms.push((key, div));
+                    }
+                }
+            }
+        }
+        let equalities: Vec<(EqTarget, Term)> = hypotheses
             .iter()
             .filter_map(|hypothesis| {
                 if let NatCmp::Eq(a, b) = hypothesis {
@@ -717,13 +753,25 @@ impl NatCmp {
                     if !neg.scale(-1) || !difference.add(&neg) {
                         return None;
                     }
-                    // Find a variable atom with coefficient +/-1.
+                    // Find an atom with coefficient +/-1: a plain
+                    // variable, or a division quotient in the atom table.
                     for (atom, coefficient) in &difference.coefficients {
                         if coefficient.abs() == 1 {
-                            if let Some(name) = atom.strip_suffix(":Nat") {
+                            let variable_name = atom.strip_suffix(":Nat").and_then(|name| {
                                 if atom.starts_with(|c: char| c.is_ascii_alphabetic())
                                     && !atom.contains(' ')
                                     && !atom.contains('(')
+                                {
+                                    Some(name.to_string())
+                                } else {
+                                    None
+                                }
+                            });
+                            let atom_term_target = atom_terms
+                                .iter()
+                                .find(|(key, _)| key == atom)
+                                .map(|(_, term)| term.clone());
+                            if variable_name.is_some() || atom_term_target.is_some() {
                                 {
                                     // Solve: atom = (rest - constant) / coeff
                                     // with the atom itself removed.  Only
@@ -760,7 +808,9 @@ impl NatCmp {
                                         // rendered canonical — the only
                                         // reliably reconstructible atom is
                                         // a plain variable.
-                                        if let Some(varname) = atom_key.strip_suffix(":Nat") {
+                                        let recovered: Option<Term> = if let Some(varname) =
+                                            atom_key.strip_suffix(":Nat")
+                                        {
                                             if !varname.contains(' ')
                                                 && !varname.contains('(')
                                                 && varname.chars().all(|c| {
@@ -769,28 +819,43 @@ impl NatCmp {
                                             {
                                                 let leaked: &'static str =
                                                     Box::leak(varname.to_string().into_boxed_str());
-                                                let atom_term = Term::var(leaked, Sort::Nat);
-                                                for _ in 0..coeff.abs() {
-                                                    rebuilt = if *coeff > 0 {
-                                                        Term::NatAdd(
-                                                            Box::new(rebuilt),
-                                                            Box::new(atom_term.clone()),
-                                                        )
-                                                    } else {
-                                                        Term::NatSub(
-                                                            Box::new(rebuilt),
-                                                            Box::new(atom_term.clone()),
-                                                        )
-                                                    };
-                                                }
-                                                continue;
+                                                Some(Term::var(leaked, Sort::Nat))
+                                            } else {
+                                                None
                                             }
+                                        } else {
+                                            atom_terms
+                                                .iter()
+                                                .find(|(key, _)| key == atom_key)
+                                                .map(|(_, term)| term.clone())
+                                        };
+                                        let Some(atom_term) = recovered else {
+                                            reversible = false;
+                                            break;
+                                        };
+                                        for _ in 0..coeff.abs() {
+                                            rebuilt = if *coeff > 0 {
+                                                Term::NatAdd(
+                                                    Box::new(rebuilt),
+                                                    Box::new(atom_term.clone()),
+                                                )
+                                            } else {
+                                                Term::NatSub(
+                                                    Box::new(rebuilt),
+                                                    Box::new(atom_term.clone()),
+                                                )
+                                            };
                                         }
-                                        reversible = false;
-                                        break;
                                     }
                                     if reversible {
-                                        return Some((name.to_string(), rebuilt));
+                                        let target = if let Some(name) = variable_name {
+                                            EqTarget::Var(name)
+                                        } else {
+                                            EqTarget::Atom(
+                                                atom_term_target.expect("target presence"),
+                                            )
+                                        };
+                                        return Some((target, rebuilt));
                                     }
                                     continue;
                                 }
@@ -805,12 +870,19 @@ impl NatCmp {
             .collect();
         let rewrite_once = |term: &Term| -> Term {
             let mut rewritten = term.clone();
-            for (name, replacement) in &equalities {
+            for (target, replacement) in &equalities {
                 // The equality x = e rewrites x := e — but the equality is
-                // symmetric, and the solver returns the isolated variable
-                // with its value, so the substitution direction is exact.
-                let leaked: &'static str = Box::leak(name.to_string().into_boxed_str());
-                rewritten = rewritten.substitute(leaked, Sort::Nat, replacement);
+                // symmetric, and the solver returns the isolated atom with
+                // its value, so the substitution direction is exact.
+                match target {
+                    EqTarget::Var(name) => {
+                        let leaked: &'static str = Box::leak(name.clone().into_boxed_str());
+                        rewritten = rewritten.substitute(leaked, Sort::Nat, replacement);
+                    }
+                    EqTarget::Atom(atom) => {
+                        rewritten = replace_term(&rewritten, atom, replacement);
+                    }
+                }
             }
             for (index, hypothesis) in hypotheses.iter().enumerate() {
                 let (low, high, strict) = match hypothesis {

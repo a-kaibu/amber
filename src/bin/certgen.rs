@@ -374,6 +374,13 @@ fn run() -> Result<(), String> {
 ")).map_err(|e| e.to_string())?;
             fs::write(&contract_output, format!("{contract}
 ")).map_err(|e| e.to_string())?;
+            // Optional sixth argument: write the exact linked compositional
+            // text the certificate binds.  Call entries are position
+            // dependent (call displacements), so only these bytes — not an
+            // ELF extraction — can feed the independent audit-cert check.
+            if let Some(body_output) = args.next() {
+                fs::write(&body_output, &text).map_err(|e| e.to_string())?;
+            }
             println!("wrote {output} and {contract_output} (compositional evidence validated by audit)");
             return Ok(());
         }
