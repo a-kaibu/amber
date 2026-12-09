@@ -762,6 +762,18 @@ impl State {
                     nat: self.nats[*reg as usize].clone(),
                 });
             }
+            Insn::And32Imm { reg, imm } => {
+                let value = simplify(&Term::BvAnd(
+                    Box::new(low32(&self.regs[*reg as usize])),
+                    Box::new(Term::BvLit(Sort::Bv32, u64::from(*imm))),
+                ));
+                self.write32(*reg, value.clone());
+                self.nats[*reg as usize] = None;
+                self.zf = Some(ZfSource {
+                    bv: Term::Zext(Sort::Bv64, Box::new(value)),
+                    nat: None,
+                });
+            }
             Insn::Shr32 { reg, imm } => {
                 let value = simplify(&Term::BvShr(
                     Box::new(low32(&self.regs[*reg as usize])),

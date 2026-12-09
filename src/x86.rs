@@ -44,6 +44,11 @@ pub enum Insn {
     /// typing, so no range obligation is ever needed.  This is the shift
     /// strided division shapes should use.
     Shr64 { reg: u8, imm: u8 },
+    /// and r32, imm8 - bitwise and with a zero-extended byte immediate,
+    /// writes ZF/SF/PF from the result and clears CF/OF.  The byte-extraction
+    /// instruction: and r32, 255 isolates exactly the low byte, which is the
+    /// lane-byte discipline of the PNG avg/paeth reconstructions.
+    And32Imm { reg: u8, imm: u32 },
     /// mov byte [r64 + disp], r8 — byte store.
     Store8 { base: u8, disp: i8, src8: u8 },
     /// mov r64, r64 — register move, no flags.
@@ -99,6 +104,7 @@ impl fmt::Display for Insn {
             Self::Add32 { dst, src } => write!(f, "add {}, {}", Self::reg32(*dst), Self::reg32(*src)),
             Self::Inc64 { reg } => write!(f, "inc {}", Self::reg64(*reg)),
             Self::Dec64 { reg } => write!(f, "dec {}", Self::reg64(*reg)),
+            Self::And32Imm { reg, imm } => write!(f, "and {}, {}", Self::reg32(*reg), imm),
             Self::Shr32 { reg, imm } => write!(f, "shr {}, {}", Self::reg32(*reg), imm),
             Self::Shr64 { reg, imm } => write!(f, "shr {}, {}", Self::reg64(*reg), imm),
             Self::Store8 { base, disp, src8 } => {
@@ -291,6 +297,32 @@ pub fn decode_one(at: usize, bytes: &[u8]) -> Result<(Insn, usize), Unsupported>
         }
         return fail("movzx addressing form is outside the vocabulary");
     }
+    // and r32, imm32 - 81 /4 id (no REX.W).  The byte-extraction mask 255
+    // requires this form: the 83 imm8 form sign-extends, so 0xff would be
+    // the identity mask, never the byte extraction.
+    if !w && op == 0x81 {
+        if rest.len() < 6 {
+            return fail("truncated and");
+        }
+        if let Some((4, rm)) = modrm_direct(rest[1]) {
+            let reg = rm | if b { 8 } else { 0 };
+            let imm = u32::from_le_bytes([rest[2], rest[3], rest[4], rest[5]]);
+            return Ok((Insn::And32Imm { reg, imm }, rex_len + 6));
+        }
+        return fail("81-group other than and is outside the vocabulary");
+    }
+    // shr r32, 1 — d1 /5, the one-bit short form real assemblers prefer
+    // for count-1 shifts.  Semantically identical to c1 with imm 1.
+    if !w && op == 0xd1 {
+        if rest.len() < 2 {
+            return fail("truncated shr");
+        }
+        if let Some((5, rm)) = modrm_direct(rest[1]) {
+            let reg = rm | if b { 8 } else { 0 };
+            return Ok((Insn::Shr32 { reg, imm: 1 }, rex_len + 2));
+        }
+        return fail("d1-group other than shr is outside the vocabulary");
+    }
     // shr r32, imm8 — c1 /5 (no REX.W)
     if !w && op == 0xc1 {
         if rest.len() < 3 {
@@ -305,6 +337,17 @@ pub fn decode_one(at: usize, bytes: &[u8]) -> Result<(Insn, usize), Unsupported>
             return Ok((Insn::Shr32 { reg, imm }, rex_len + 3));
         }
         return fail("c1-group other than shr is outside the vocabulary");
+    }
+    // shr r64, 1 - d1 /5 with REX.W: the one-bit short form, full width.
+    if w && op == 0xd1 {
+        if rest.len() < 2 {
+            return fail("truncated shr");
+        }
+        if let Some((5, rm)) = modrm_direct(rest[1]) {
+            let reg = rm | if b { 8 } else { 0 };
+            return Ok((Insn::Shr64 { reg, imm: 1 }, rex_len + 2));
+        }
+        return fail("d1-group other than shr is outside the vocabulary");
     }
     // shr r64, imm8 - c1 /5 with REX.W: same group, full width.
     if w && op == 0xc1 {

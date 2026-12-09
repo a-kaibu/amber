@@ -270,8 +270,10 @@ fn expr_term(
         Expr::State(_) => {
             return Err("state fields are outside the first translation slice".into())
         }
-        Expr::Shr32One(_) => {
-            return Err("one-bit shifts are outside the first translation slice".into())
+        Expr::Shr32One(inner) => {
+            // The one-bit shift is exactly the constant shift at count 1:
+            // same logical-right-shift semantics, same Term form.
+            Term::BvShr(Box::new(recur(inner)?), 1)
         }
         Expr::Shl32(..) => {
             return Err("left shifts are outside the first translation slice".into())
@@ -821,6 +823,48 @@ mod tests {
     /// equations: positional byte obligations cannot match writes inside a
     /// symbolic-length loop, so the derivation must detect the contiguous
     /// copy shape and switch representations.
+    #[test]
+    fn avg_filter_derivation_produces_the_shifted_lane_fold() {
+        // Single-row grayscale avg: output[k] = input[k] + floor(output[k-1]/2)
+        // mod 256.  The lane byte is extracted with and32 before halving -
+        // the machine-matching form: the machine's `and eax, 255` isolates
+        // exactly the same byte, so machine and evidence share structure
+        // rather than needing a mask/zext-trunc conversion.
+        let spec = spec_of(
+            "length 0..=64
+             abi output-input-len
+             def lane = fold(j, 0, k + 1, const32(0), add32(zext32(input(j)), shr32one(and32(acc, 255))))
+             output[0..len] = map(k, trunc8(lane))",
+        );
+        let derived = derive(&spec).expect("avg-filter spec derives");
+        assert_eq!(derived.map_postcondition.len(), 1);
+        let fact = &derived.map_postcondition[0];
+        assert_eq!(fact.var, "k");
+        // The step carries the shifted lane byte exactly: input byte plus
+        // the halved and-masked accumulator.
+        let expected_step = Term::BvAdd(
+            Box::new(Term::Zext(
+                Sort::Bv32,
+                Box::new(Term::Load8("mem0", Box::new(Term::var("j", Sort::Nat)))),
+            )),
+            Box::new(Term::BvShr(
+                Box::new(Term::BvAnd(
+                    Box::new(Term::Var("acc", Sort::Bv32)),
+                    Box::new(Term::BvLit(Sort::Bv32, 255)),
+                )),
+                1,
+            )),
+        );
+        let Term::Trunc(_, inner) = &fact.expr else {
+            panic!("positional content must be trunc8 of the lane fold: {:?}", fact.expr)
+        };
+        let Term::Fold { step, recurrence, .. } = inner.as_ref() else {
+            panic!("content must be a fold: {inner:?}")
+        };
+        assert_eq!(*recurrence, "lane32");
+        assert_eq!(step.as_ref(), &expected_step, "halved-lane step shape");
+    }
+
     #[test]
     fn copy_enumeration_derives_memory_prefix_facts() {
         let mut text = String::from("length 64..=64\nabi output-input-len\n");

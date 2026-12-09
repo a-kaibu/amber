@@ -939,3 +939,67 @@ The remaining lane chain, in dependency order:
    positional content is a width-8 accumulator fold.  avg adds the
    halving division on top; paeth adds selection.  sub is the correct
    first lane consumer.
+
+## avg filter: machine design analysis (2026-12-10)
+
+The avg derivation chain is now open: shr32one translates to BvShr(_, 1)
+(the constant-shift form it always was), and the derivation test pins
+the shifted lane fold shape.  The spec uses the machine-matching byte
+extraction: the lane step is add32(zext32(input(j)),
+shr32one(and32(acc, 255))) - and32 isolates exactly the byte the
+machine's `and eax, 255` isolates, so machine and evidence share
+structure rather than needing a mask/zext-trunc conversion rewrite.
+Why and32 rather than zext32(trunc8): they are mathematically identical,
+but structural congruence is what the checker compares.
+
+The machine design went through these constraints, empirically probed:
+
+1. The width-32 lane sum input + floor(byte/2) reaches at most 382, so
+   the recurrence fundamentally needs byte extraction before halving -
+   keeping the lane untruncated is WRONG for PNG semantics (floor of
+   the true byte, not of the width-32 intermediate).
+2. movzx r32, r8 (register-direct byte extraction) is outside the
+   assembler vocabulary; mov byte [rdi], cl likewise (only al stores).
+3. and r32, imm8 is therefore the extraction instruction - but it has
+   NO decoder/symexec/native support yet.  This is the next bounded
+   instruction-vocabulary extension: decoder arm (83 /4 and possibly
+   the 25 accumulator form), symexec step producing BvAnd (which
+   simplification already understands), native op, assembler form.
+4. shr eax, 1 assembles to the d1 short form - the decoder now accepts
+   d1 /5 as Shr32/Shr64 with imm 1 (semantically identical to c1
+   imm 1), which real assemblers prefer for count-1 shifts.
+
+The machine shape, exactly as analyzed:
+
+  xor eax, eax; test rdx, rdx; jz done
+  again: and eax, 255; shr eax, 1; movzx r8d, byte [rsi];
+         add eax, r8d; mov byte [rdi], al; inc rsi; inc rdi; dec rdx;
+         jnz again
+  done: ret
+
+**avg is migrated end-to-end (2026-12-10)**: the certificate validated
+and emitted on the first certgen attempt, and audit-cert independently
+verifies solver-less.  The machine-matching design paid off exactly as
+predicted: no width-collapse was needed anywhere in the extension
+congruence - the width-32 fold step compares structurally through the
+BvShr/BvAnd positions, and the accumulator fold aligns with the content
+fold prefix through the same lane-arithmetic chain sub exercised.  The
+harness tests/avg_filter_certgen.py pins the five checks, with the
+unshifted-lane mutation as the content sensitivity witness: evidence
+claiming the sub recurrence never certifies the halving machine.
+
+Instruction-vocabulary additions, all with exact semantics:
+
+1. Insn::And32Imm (81 /4 id): decoder, symexec step producing BvAnd,
+   concrete execution.  The 83 imm8 form was deliberately not decoded
+   for the byte-extraction use - it sign-extends, so 0xff would be the
+   identity mask; the assembler emits the 81 imm32 form for mask 255.
+2. shr d1 /5 one-bit short-form decode for both widths (semantically
+   the c1 form with count 1 - real assemblers prefer the short form,
+   and the artifact carries it).
+
+The PNG filter migration status: up (positional), sub (lane recurrence
+bpp=1), avg (lane recurrence with halving) all verify end-to-end.
+paeth remains - absolute-difference selection arithmetic, needing the
+conditional/select fragment or a selection-shaped formulation; the
+rows2 multi-row shapes and bpp>1 lanes are the other open axes.

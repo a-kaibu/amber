@@ -1,0 +1,28 @@
+package amber-avg
+
+contract avg.bytes.v1 = spec {
+  length 0..=64
+  abi output-input-len
+  def lane = fold(j, 0, k + 1, const32(0), add32(zext32(input(j)), shr32one(and32(acc, 255))))
+  output[0..len] = map(k, trunc8(lane))
+}
+
+require_target x86-64-linux
+
+implementation x86-64-linux avg implements avg.bytes.v1 {
+  xor eax, eax @ 31c0
+  test rdx, rdx @ 4885d2
+  jz done @ 741c
+again:
+  and eax, 255 @ 81e0ff000000
+  shr eax, 1 @ d1e8
+  movzx r8d, byte [rsi] @ 440fb606
+  add eax, r8d @ 4401c0
+  mov byte [rdi], al @ 8807
+  inc rsi @ 48ffc6
+  inc rdi @ 48ffc7
+  dec rdx @ 48ffca
+  jnz again @ 75e4
+done:
+  ret @ c3
+}
