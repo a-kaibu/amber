@@ -2785,6 +2785,49 @@ fn machine_checked_stream_rank_inventory(inventory: &StreamRankInventory) -> boo
     inventory.spans == [1] || inventory.spans == [1, 16]
 }
 
+/// The dependency list of a proof step, shared by the main production
+/// path and the certificate fast path so both push structurally identical
+/// steps.  Only transition obligations carry dependencies.
+fn step_dependencies(
+    obligation: &Obligation,
+    index: usize,
+    obligations: &[Obligation],
+    rank_inventory: &Option<StreamRankInventory>,
+) -> Vec<String> {
+    if matches!(
+        obligation.claim,
+        Claim::Transition {
+            lemma: crate::stream_proof::Lemma::StepRank,
+            ..
+        }
+    ) {
+        rank_inventory
+            .as_ref()
+            .expect("rank inventory is constructed whenever a rank obligation exists")
+            .dependencies
+            .clone()
+    } else if index > 0
+        && matches!(
+            obligation.claim,
+            Claim::Transition {
+                lemma: crate::stream_proof::Lemma::StepBackedge,
+                ..
+            }
+        )
+    {
+        let prior = &obligations[index - 1];
+        if prior.id == format!("{}.callee", obligation.id)
+            && matches!(prior.claim, Claim::Callee { .. })
+        {
+            vec![prior.id.clone()]
+        } else {
+            Vec::new()
+        }
+    } else {
+        Vec::new()
+    }
+}
+
 pub fn produce(obligations: &[Obligation]) -> Answer<Decision> {
     produce_with_stream_hints(obligations, &Default::default())
 }
@@ -2998,6 +3041,34 @@ pub fn produce_with_stream_hints(
             }
             Claim::BvByte { actual, expected } => {
                 if actual != expected {
+                    // Structural equality is sound but incomplete: before
+                    // concluding inequality, decide the equality exactly
+                    // with the certificate path.  A certificate both proves
+                    // the obligation and carries solverless audit evidence -
+                    // equalities this pipeline previously could not accept.
+                    match crate::bitsbridge::generate_certificate(actual, expected) {
+                        Ok(certificate) => {
+                            steps.push(Step {
+                                obligation: obligation.id.clone(),
+                                entry: obligation.entry,
+                                offset: obligation.offset,
+                                length: obligation.length,
+                                depends_on: step_dependencies(
+                                    obligation,
+                                    index,
+                                    obligations,
+                                    &rank_inventory,
+                                ),
+                                rule: Rule::CertifiedBvByte {
+                                    width: 8,
+                                    certificate,
+                                },
+                            });
+                            continue;
+                        }
+                        Err(crate::bitsbridge::GenerateFailure::Unequal) => {}
+                        Err(crate::bitsbridge::GenerateFailure::Encoding(_)) => {}
+                    }
                     let len = obligation.length.ok_or("buffer length missing")?;
                     if !(obligation.entry.is_png_nonlinear()
                         || obligation.entry == Role::Png2Span
@@ -3110,38 +3181,7 @@ pub fn produce_with_stream_hints(
                 }
             }
         };
-        let depends_on = if matches!(
-            obligation.claim,
-            Claim::Transition {
-                lemma: crate::stream_proof::Lemma::StepRank,
-                ..
-            }
-        ) {
-            rank_inventory
-                .as_ref()
-                .expect("rank inventory is constructed whenever a rank obligation exists")
-                .dependencies
-                .clone()
-        } else if index > 0
-            && matches!(
-                obligation.claim,
-                Claim::Transition {
-                    lemma: crate::stream_proof::Lemma::StepBackedge,
-                    ..
-                }
-            )
-        {
-            let prior = &obligations[index - 1];
-            if prior.id == format!("{}.callee", obligation.id)
-                && matches!(prior.claim, Claim::Callee { .. })
-            {
-                vec![prior.id.clone()]
-            } else {
-                Vec::new()
-            }
-        } else {
-            Vec::new()
-        };
+        let depends_on = step_dependencies(obligation, index, obligations, &rank_inventory);
         steps.push(Step {
             obligation: obligation.id.clone(),
             entry: obligation.entry,
@@ -4843,6 +4883,43 @@ mod tests {
         );
     }
 
+    /// The producer upgrade, end to end: an obligation whose sides are
+    /// semantically equal but structurally distinct could previously only
+    /// be skipped after a futile counterexample search.  produce() now
+    /// decides the equality exactly, emits certificate-backed evidence,
+    /// and the solverless audit accepts it.
+    #[test]
+    fn produce_certifies_semantic_equality_structural_equality_misses() {
+        let x = Bv::atom8(Region::Input, 0).zext32().unwrap();
+        let y = Bv::atom8(Region::Input, 1).zext32().unwrap();
+        let z = Bv::atom8(Region::Input, 2).zext32().unwrap();
+        let xy_z = Bv::add32(&Bv::add32(&x, &y).unwrap(), &z).unwrap();
+        let x_yz = Bv::add32(&x, &Bv::add32(&y, &z).unwrap()).unwrap();
+        let actual = xy_z.trunc8().unwrap();
+        let expected = x_yz.trunc8().unwrap();
+        let obligations = vec![bv_obligation("assoc.case", actual, expected)];
+        let Decision::Evidence {
+            bitvectors, steps, ..
+        } = produce(&obligations).expect("certified evidence")
+        else {
+            panic!("certificate path produces evidence");
+        };
+        assert!(
+            matches!(steps[0].rule, Rule::CertifiedBvByte { width: 8, .. }),
+            "the rule is certificate-backed"
+        );
+        check(&empty_program(), &obligations, &bitvectors, &steps).unwrap();
+
+        // Genuinely unequal obligations still refute through the
+        // counterexample path, never through a certificate.
+        let different = Bv::atom8(Region::Input, 3).zext32().unwrap().trunc8().unwrap();
+        let wrong = vec![bv_obligation("assoc.wrong", x_yz.trunc8().unwrap(), different)];
+        match produce(&wrong) {
+            Ok(Decision::Counterexample { .. }) | Err(_) => {}
+            Ok(_) => panic!("inequality must not produce evidence"),
+        }
+    }
+
     /// The certificate-backed equality rule, end to end through audit:
     /// truncated addition reassociations are structurally different DAGs
     /// - no SameBvByte witness can exist for them - yet they are the same
@@ -6058,10 +6135,21 @@ mod tests {
         );
 
         let obligations = vec![bv_obligation("avg.length-2.byte-1", left.clone(), right)];
-        // The deterministic counterexample search is only a refutation aid.
-        // It neither proves nor disproves semantic equality, so this fail-closed
-        // incomplete case is a generator error rather than evidence.
-        assert!(produce(&obligations).is_err());
+        // Historical note: before the semantic oracle existed, this case was
+        // fail-closed - the counterexample search neither proved nor disproved
+        // semantic equality, so generation errored out.  The certificate path
+        // now decides the equality exactly and emits solverless-auditable
+        // evidence, upgrading the admitted fragment from incomplete to
+        // complete for width-8 equalities within the node cap.
+        let Decision::Evidence { steps, .. } =
+            produce(&obligations).expect("the oracle decides the equality")
+        else {
+            panic!("certificate-backed evidence");
+        };
+        assert!(
+            matches!(steps[0].rule, Rule::CertifiedBvByte { width: 8, .. }),
+            "reassociation is certified, not structurally witnessed"
+        );
 
         // A forged step for the left DAG cannot claim the structurally
         // different right-hand expected DAG, even though no counterexample exists.

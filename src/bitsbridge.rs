@@ -210,16 +210,47 @@ fn disequality_cnf(left: &Bv, right: &Bv) -> Result<(u32, Vec<Vec<i32>>), String
 /// or prover-side activity.  Fails when the expressions are genuinely
 /// unequal (a validated counterexample exists), because no certificate
 /// of equality can exist then.
-pub fn generate_certificate(left: &Bv, right: &Bv) -> Result<String, String> {
+/// Why certificate generation failed: the expressions are genuinely
+/// unequal (a validated counterexample exists) versus an encoding or
+/// size problem.  Producers need the distinction: inequality is a
+/// verdict worth acting on, while encoding failure only means the
+/// certificate path is unavailable and other evidence must serve.
+#[derive(Debug)]
+pub enum GenerateFailure {
+    Unequal,
+    Encoding(String),
+}
+
+impl std::fmt::Display for GenerateFailure {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Unequal => write!(f, "expressions are not equal: no certificate can exist"),
+            Self::Encoding(e) => write!(f, "{e}"),
+        }
+    }
+}
+
+/// Certificates are only generated for bounded expressions: the bitblast
+/// grows with the DAG, and proof time is not the place for unbounded
+/// search.  Width-8 equality claims in the artifact families are small;
+/// anything larger falls back to other evidence rules.
+pub const CERTIFICATE_NODE_CAP: usize = 512;
+
+pub fn generate_certificate(left: &Bv, right: &Bv) -> Result<String, GenerateFailure> {
     use crate::csat::{Solver, Verdict};
     use crate::lrat::Certificate;
-    let (vars, clauses) = disequality_cnf(left, right)?;
-    let mut solver = Solver::new(vars, &clauses)?;
+    if left.node_count() > CERTIFICATE_NODE_CAP || right.node_count() > CERTIFICATE_NODE_CAP {
+        return Err(GenerateFailure::Encoding(format!(
+            "expression exceeds the certificate node cap of {CERTIFICATE_NODE_CAP}"
+        )));
+    }
+    let (vars, clauses) = disequality_cnf(left, right).map_err(GenerateFailure::Encoding)?;
+    let mut solver = Solver::new(vars, &clauses).map_err(GenerateFailure::Encoding)?;
     match solver.solve() {
         Verdict::Sat => {
             crate::lrat::check_model(vars, &clauses, &solver.model())
-                .map_err(|e| format!("counterexample model invalid: {e}"))?;
-            Err("expressions are not equal: no certificate can exist".into())
+                .map_err(GenerateFailure::Encoding)?;
+            Err(GenerateFailure::Unequal)
         }
         Verdict::Unsat => {
             let cert = Certificate {
