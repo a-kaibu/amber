@@ -157,7 +157,7 @@ fn custom_input_to_audit(
             callee_spans: Vec::new(),
             callee_effects: Vec::new(),
             memory_postcondition: derived.memory_postcondition,
-            map_postcondition: Vec::new(),
+            map_postcondition: derived.map_postcondition,
             register_postcondition: derived.register_postcondition,
         });
     }
@@ -408,6 +408,11 @@ fn run() -> Result<(), String> {
 ")).map_err(|e| e.to_string())?;
         fs::write(&contract_output, format!("{contract}
 ")).map_err(|e| e.to_string())?;
+        // Optional sixth argument: the exact entry body the certificate
+        // binds, for the independent audit-cert check.
+        if let Some(body_output) = args.next() {
+            fs::write(&body_output, &body).map_err(|e| e.to_string())?;
+        }
         println!("wrote {output} and {contract_output} (evidence validated by audit)");
         return Ok(());
     }

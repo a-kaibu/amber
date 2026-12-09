@@ -804,3 +804,44 @@ inside the strided region (2+3), per-row callee composition, loop-exit
 result congruence over a nested fold (4+5) - all solverless, all in the
 small trusted base, all regression-pinned.  Every arithmetic extension
 is sound-by-invertibility or sound-by-definition; none is a heuristic.
+
+## Up-filter migration: COMPLETE (2026-12-10)
+
+The first PNG filter semantics migrated into the spec language end to
+end - exactly in the dependency order this document laid out:
+
+1. output-input-previous-len ABI bindings and previous-region reads had
+   landed earlier; this slice added the remaining three pieces.
+2. **Ranged-map spec surface**: output[0..len] = map(k, expr) binds the
+   position variable exactly like a fold binds its iteration variable -
+   textual substitution before lowering, so bounded evaluation validates
+   semantics per concrete position.  The per-position guarded equations
+   of the PNG spec drafts compile into this form, never the other way
+   round; the select32/ult32 conditional fragment stays deferred.
+3. **Length-dependent write prefixes**: the map shape's output region
+   length is n, derived exactly like the copy shape.
+4. **Generalized memory facts**: MapFact carries positional content -
+   byte dst+k equals expr with the position variable bound.  The
+   design's restriction discipline is STRUCTURAL: MapFact is a parallel
+   type rather than a MemoryFact variant, so copy-only machinery
+   (provenance chaining, adjoining composition, fold relocation) never
+   encounters a map - restriction by type, not by runtime check.  The
+   verification rules mirror copy exactly: identical-summary with
+   positional congruence, extension by the newest write carrying
+   expr[var := len-1], vacuity at provably-zero length.
+
+The end-to-end chain, all solverless in the audit:
+examples/up.amber (spec + x86-64 implementation, encoding self-verified)
++ examples/up-evidence.json (hand-written loop invariant with the map
+fact) -> certgen validates and emits -> audit-cert independently
+verifies: "all obligation classes discharged solver-less".  The
+regression harness tests/up_filter_certgen.py pins five checks:
+emission, independent audit, corrupted-measure refusal, wrong-positional-
+content refusal (the subtraction map never verifies for the additive
+loop - content is verified, not shape-checked), corrupted-certificate
+refusal.
+
+One design correction surfaced in implementation: the up loop needs no
+division or stride arithmetic at all - positions are byte-exact - so
+the certificate exercises none of the rowsum arithmetic machinery; the
+two shapes are independent validation of the generalized pieces.

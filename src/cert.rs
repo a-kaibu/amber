@@ -278,6 +278,10 @@ pub struct AuditContract {
     /// Copy-range output requirements, when the contract is range-shaped.
     #[serde(default)]
     pub output_prefixes: Vec<WireMemoryFact>,
+    /// Pointwise map output requirements - the up-filter shape.  Absent
+    /// from every copy-shaped contract; byte-stable when empty.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub output_maps: Vec<WireMapFact>,
     /// Register-result requirements `(register, value term)`: at every
     /// reachable exit the low 32 bits of the register must hold the term.
     /// This is the integer-returning shape — no output memory is involved.
@@ -514,6 +518,16 @@ pub fn produce_contract(
                 len: term_to_wire(&fact.len),
             })
             .collect(),
+        output_maps: audit_input
+            .map_postcondition
+            .iter()
+            .map(|fact| WireMapFact {
+                dst: term_to_wire(&fact.dst),
+                len: term_to_wire(&fact.len),
+                var: fact.var.to_string(),
+                expr: term_to_wire(&fact.expr),
+            })
+            .collect(),
         register_results: audit_input
             .register_postcondition
             .iter()
@@ -657,6 +671,23 @@ fn audit_certificate_at(
             }
         }
     }
+    let mut map_postcondition = Vec::new();
+    for fact in &goal.output_maps {
+        let converted = (|| {
+            Ok::<crate::proof::MapFact, String>(crate::proof::MapFact {
+                dst: term_from_wire(&fact.dst)?,
+                len: term_from_wire(&fact.len)?,
+                var: intern(&fact.var),
+                expr: term_from_wire(&fact.expr)?,
+            })
+        })();
+        match converted {
+            Ok(fact) => map_postcondition.push(fact),
+            Err(reason) => {
+                return invalid(format!("contract output map malformed: {reason}"))
+            }
+        }
+    }
     let mut register_postcondition = Vec::new();
     for (reg, value) in &goal.register_results {
         match term_from_wire(value) {
@@ -750,7 +781,7 @@ fn audit_certificate_at(
         callee_spans,
         callee_effects,
         memory_postcondition,
-        map_postcondition: Vec::new(),
+        map_postcondition,
         register_postcondition,
     })
 }

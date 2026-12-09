@@ -32,6 +32,7 @@ pub struct DerivedContract {
     pub postcondition: Option<Vec<(u64, Term)>>,
     pub output_base: Term,
     pub memory_postcondition: Vec<MemoryFact>,
+    pub map_postcondition: Vec<crate::proof::MapFact>,
     pub register_postcondition: Vec<(u8, Term)>,
 }
 
@@ -247,15 +248,20 @@ fn expr_term(
         }
         Expr::Previous(index) => {
             // previous(k) reads the prior-row region at byte position k:
-            // Load8(mem0, prev + k).  Unlike input reads there is no
-            // shifted previous-address fold variable - the single `j` is
-            // the INPUT address src+i - so loop-variable positions are a
-            // precise rejection until the ranged-map shape settles that
-            // representation; constant and len positions translate.
-            let address = index_term(index, None, &[]).map_err(|_| {
-                "previous-region reads at fold-variable positions await the                  ranged-map translation shape"
-                    .to_string()
-            })?;
+            // Load8(mem0, prev + k).  There is no shifted previous-address
+            // fold variable - the single `j` is the INPUT address src+i -
+            // so a memory-indexing fold variable at this position is a
+            // precise rejection.  Ranged-map position variables ARE in
+            // scope here: they are plain byte positions, and the map fact
+            // carries exactly this read shape.
+            if let (Index::Loop(name), Some(variable)) = (index, fold_variable) {
+                if name == variable {
+                    return Err(
+                        "previous-region reads at memory-indexing fold positions have no                          shifted address variable - use the ranged-map shape".into(),
+                    );
+                }
+            }
+            let address = index_term(index, fold_variable, outer_variables)?;
             Term::Load8("mem0", Box::new(nat_add(prev(), address)))
         }
         Expr::InitialOutput(_) => {
@@ -437,6 +443,47 @@ fn fold_term(
 /// Detect the copy shape: a contiguous enumeration
 /// `output[k] = trunc8(input(k))` covering exactly `0..prefix` and nothing
 /// else.  Copy-shaped contracts carry memory-prefix facts instead of
+/// The canonical ranged-map shape: exactly one map rule output[0..len] =
+/// map(k, expr) - the up-filter form.  Constant-bounded zero fills may
+/// coexist (they sit outside the length-dependent map range); everything
+/// else is a precise rejection in this slice.
+fn map_shape(spec: &Spec) -> Result<Option<(String, Expr)>, String> {
+    // The mixing discipline applies only when a map rule is present at
+    // all - copy and per-byte shapes are the other rule kinds' own
+    // validation business.
+    let mut found: Option<(String, Expr)> = None;
+    for rule in spec.output_rules() {
+        if let OutputRule::Map(low, high, variable, expr) = rule {
+            let canonical = matches!(low, Index::Const(0)) && matches!(high, Index::Len);
+            if !canonical {
+                return Err(
+                    "only output[0..len] = map(k, ...) shapes translate to the audit                      contract in this slice".into(),
+                );
+            }
+            if found.is_some() {
+                return Err("at most one ranged-map rule translates in this slice".into());
+            }
+            found = Some((variable.clone(), expr.clone()));
+        }
+    }
+    if found.is_some() {
+        for rule in spec.output_rules() {
+            match rule {
+                OutputRule::Copy(..) => {
+                    return Err("copy and map rules do not mix in this slice".into())
+                }
+                OutputRule::Expr(..) => {
+                    return Err(
+                        "per-byte equations and map rules do not mix in this slice".into(),
+                    )
+                }
+                OutputRule::Map(..) | OutputRule::Zero(..) | OutputRule::Preserve(..) => {}
+            }
+        }
+    }
+    Ok(found)
+}
+
 /// per-byte equations, because positional byte obligations cannot match
 /// writes inside a symbolic-length loop.
 fn copy_shape(spec: &Spec, prefix: u64) -> Result<bool, String> {
@@ -457,10 +504,10 @@ fn copy_shape(spec: &Spec, prefix: u64) -> Result<bool, String> {
             OutputRule::Expr(..) => expr_rules += 1,
             OutputRule::Zero(..) | OutputRule::Preserve(..) => {}
             OutputRule::Map(..) => {
-                return Err(
-                    "ranged-map output rules await the map-fact memory generalization - no audit translation in this slice"
-                        .into(),
-                )
+                // Map rules are the map_shape detection's business and are
+                // mutually exclusive with copy shapes; their presence here
+                // means the contract is not copy-shaped.
+                return Ok(false)
             }
         }
     }
@@ -560,8 +607,13 @@ pub fn derive(spec: &Spec) -> Result<DerivedContract, String> {
         nat_add(n(), Term::NatLit(spec.input_slack as u64))
     };
     let prefix = write_prefix(spec)?;
+    let map = map_shape(spec)?;
     let copy = copy_shape(spec, prefix)?;
-    let output_length = if copy { n() } else { Term::NatLit(prefix) };
+    let output_length = if copy || map.is_some() {
+        n()
+    } else {
+        Term::NatLit(prefix)
+    };
     let mut regions = vec![
         Region::new("mem0", src(), input_length, Permissions::READ, true)
             .map_err(|e| format!("input region: {e}"))?,
@@ -602,6 +654,28 @@ pub fn derive(spec: &Spec) -> Result<DerivedContract, String> {
         // Integer-returning entries carry their whole contract in the
         // register postcondition; there is no output memory at all.
         (None, Vec::new())
+    } else if let Some((variable, map_expr)) = &map {
+        // The ranged-map contract: positional content over the whole
+        // length-dependent output prefix.  The position variable is a
+        // plain byte position - input(k) translates to src+k, previous(k)
+        // to prev+k - never the shifted memory-indexing j.
+        let leaked: &'static str = Box::leak(variable.clone().into_boxed_str());
+        let term = expr_term(map_expr, spec, None, &[variable.clone()], 0)?;
+        let fact = crate::proof::MapFact {
+            dst: dst(),
+            len: n(),
+            var: leaked,
+            expr: term,
+        };
+        return Ok(DerivedContract {
+            bindings,
+            regions,
+            postcondition: None,
+            output_base: dst(),
+            memory_postcondition: Vec::new(),
+            map_postcondition: vec![fact],
+            register_postcondition,
+        });
     } else if copy {
         (
             None,
@@ -646,6 +720,7 @@ pub fn derive(spec: &Spec) -> Result<DerivedContract, String> {
     Ok(DerivedContract {
         bindings,
         regions,
+        map_postcondition: Vec::new(),
         postcondition,
         output_base: if integer_result { Term::NatLit(0) } else { dst() },
         memory_postcondition,
@@ -685,6 +760,61 @@ mod tests {
         assert_eq!(derived.postcondition, Some(postcondition));
         assert_eq!(derived.output_base, output_base);
         assert!(derived.memory_postcondition.is_empty());
+    }
+
+    /// The up-filter ranged-map spec derives the pointwise map fact the
+    /// hand-written stage3 test carries: dst base, length n, position
+    /// variable k, and the exact additive content expression - input(k)
+    /// translating to src+k and previous(k) to prev+k, never the shifted
+    /// memory-indexing j.
+    #[test]
+    fn up_filter_derivation_produces_the_map_fact() {
+        let spec = spec_of(
+            "length 0..=64
+             abi output-input-previous-len
+             output[0..len] = map(k, trunc8(add32(zext32(input(k)), zext32(previous(k)))))",
+        );
+        let derived = derive(&spec).expect("up-filter spec derives");
+        assert_eq!(derived.map_postcondition.len(), 1);
+        let fact = &derived.map_postcondition[0];
+        assert_eq!(fact.dst, Term::var("dst", Sort::Nat));
+        assert_eq!(fact.len, Term::var("n", Sort::Nat));
+        assert_eq!(fact.var, "k");
+        // The exact content expression: trunc8(zext32(mem0[src+k]) + zext32(mem0[prev+k])).
+        let k = Term::var("k", Sort::Nat);
+        let read = |base: Term| {
+            Term::Zext(
+                Sort::Bv32,
+                Box::new(Term::Load8(
+                    "mem0",
+                    Box::new(Term::NatAdd(Box::new(base), Box::new(k.clone()))),
+                )),
+            )
+        };
+        let expected = Term::Trunc(
+            Sort::Bv8,
+            Box::new(Term::BvAdd(
+                Box::new(read(Term::var("src", Sort::Nat))),
+                Box::new(read(Term::var("prev", Sort::Nat))),
+            )),
+        );
+        assert_eq!(fact.expr, expected, "positional content expression");
+        assert!(derived.memory_postcondition.is_empty());
+        assert!(derived.postcondition.is_none());
+        // The output region is length-dependent exactly like the copy shape.
+        let output = derived
+            .regions
+            .iter()
+            .find(|region| region.permissions.writable)
+            .expect("output region");
+        assert_eq!(output.length, Term::var("n", Sort::Nat));
+        // The previous region is derived read-only initialized.
+        assert!(derived
+            .regions
+            .iter()
+            .any(|region| region.base == Term::var("prev", Sort::Nat)
+                && region.permissions.readable
+                && !region.permissions.writable));
     }
 
     /// The copy enumeration becomes memory-prefix facts, not 64 per-byte
