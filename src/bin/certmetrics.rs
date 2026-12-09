@@ -189,6 +189,52 @@ fn main() {
         }
     }
 
+    // The compositional-certificate families: the ring rearrangement behind
+    // the Paeth algebraic simplifications, and the zlib Adler accumulator
+    // boundedness the checksum exactness stands on.  These are the proof
+    // shapes the compositional methodology actually spends time in, so
+    // their trend is the solver/scaling health metric.
+    for (name, width, build) in [
+        (
+            "paeth-ring-rearrange",
+            32u32,
+            Box::new(|bv: &mut BvxArena| {
+                let a = bv.var("ra", 32);
+                let b = bv.var("rb", 32);
+                let c = bv.var("rc", 32);
+                let ab = bv.add(a, b);
+                let p = bv.sub(ab, c);
+                let lhs = bv.sub(p, a);
+                let bc = bv.sub(b, c);
+                (lhs, bc)
+            }) as Box<dyn FnOnce(&mut BvxArena) -> (amber_machine_poc::bv::Ref, amber_machine_poc::bv::Ref)>,
+        ),
+        (
+            "zlib-adler-abound",
+            1u32,
+            Box::new(|bv: &mut BvxArena| {
+                let mut a = bv.constant(32, 1);
+                let mut b = bv.constant(32, 0);
+                for index in 0..16usize {
+                    let atom = bv.var(&format!("zbyte_{index}"), 8);
+                    let byte = bv.zext(atom, 24);
+                    a = bv.add(a, byte);
+                    b = bv.add(b, a);
+                }
+                let bound = bv.constant(32, 4096);
+                let within = bv.ult(a, bound);
+                let one = bv.constant(1, 1);
+                (within, one)
+            }) as Box<dyn FnOnce(&mut BvxArena) -> (amber_machine_poc::bv::Ref, amber_machine_poc::bv::Ref)>,
+        ),
+    ] {
+        let m = measure(name, width, build);
+        match m {
+            Ok(m) => measurements.push(m),
+            Err(e) => failures.push(e),
+        }
+    }
+
     println!("lemma width vars clauses proof_steps gen_ms check_ms cert_bytes");
     let mut total_gen = 0u128;
     let mut total_check = 0u128;
