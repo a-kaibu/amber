@@ -12,7 +12,11 @@
 
 use amber_machine_poc::bv::{Blaster, Bvx, Ref};
 use amber_machine_poc::csat::{Solver, Verdict};
+use amber_machine_poc::bits::Bv;
+use amber_machine_poc::bitsbridge::BitsBridge;
+use amber_machine_poc::bv::Bvx as BvxArena;
 use amber_machine_poc::isa_x86;
+use amber_machine_poc::machine::Region;
 use amber_machine_poc::lrat::{check_unsat, Certificate};
 use std::time::Instant;
 
@@ -121,6 +125,64 @@ fn main() {
             let ult = bv.ult(a, b);
             (r.flags.cf, ult)
         });
+        match m {
+            Ok(m) => measurements.push(m),
+            Err(e) => failures.push(e),
+        }
+    }
+
+    // Machine-construction certificates: the bitsbridge-verified chains,
+    // measured the same way.  These double as the certified-construction
+    // coverage registry the design's metrics require - each row is a
+    // machine.rs construction whose sail correspondence is certified.
+    for (name, width, build) in [
+        (
+            "machine-cmovae-carry",
+            32u32,
+            Box::new(|bv: &mut BvxArena| {
+                let machine_side = {
+                    let mut bridge = BitsBridge::new(bv);
+                    let left = Bv::atom8(Region::Input, 0).zext32().expect("zext");
+                    let right = Bv::atom8(Region::Input, 1).zext32().expect("zext");
+                    let m = Bv::ule32(&right, &left).expect("ule32");
+                    bridge.translate(&m).expect("translate")
+                };
+                let l8 = bv.var("atom_input_0", 8);
+                let r8 = bv.var("atom_input_1", 8);
+                let l = bv.zext(l8, 24);
+                let r = bv.zext(r8, 24);
+                let sub = isa_x86::sub(bv, 32, l, r);
+                let no_cf = bv.not(sub.flags.cf);
+                let sail_side = bv.zext(no_cf, 31);
+                (machine_side, sail_side)
+            }) as Box<dyn FnOnce(&mut BvxArena) -> (amber_machine_poc::bv::Ref, amber_machine_poc::bv::Ref)>,
+        ),
+        (
+            "machine-absdiff-paeth",
+            32u32,
+            Box::new(|bv: &mut BvxArena| {
+                let machine_side = {
+                    let mut bridge = BitsBridge::new(bv);
+                    let l = Bv::atom8(Region::Input, 0).zext32().expect("zext");
+                    let r = Bv::atom8(Region::Input, 1).zext32().expect("zext");
+                    let m = Bv::absdiff32(&l, &r).expect("absdiff");
+                    bridge.translate(&m).expect("translate")
+                };
+                let l8 = bv.var("atom_input_0", 8);
+                let r8 = bv.var("atom_input_1", 8);
+                let l = bv.zext(l8, 24);
+                let r = bv.zext(r8, 24);
+                let lt = bv.ult(r, l);
+                let eq = bv.eq(r, l);
+                let le = bv.or(lt, eq);
+                let fwd = bv.sub(l, r);
+                let bwd = bv.sub(r, l);
+                let reference = bv.ite(le, fwd, bwd);
+                (machine_side, reference)
+            }) as Box<dyn FnOnce(&mut BvxArena) -> (amber_machine_poc::bv::Ref, amber_machine_poc::bv::Ref)>,
+        ),
+    ] {
+        let m = measure(name, width, build);
         match m {
             Ok(m) => measurements.push(m),
             Err(e) => failures.push(e),
