@@ -5441,6 +5441,76 @@ mod tests {
             .expect("executed average step refines to composed sail semantics");
     }
 
+    /// The flagship execution-driven correspondence: the machine executes
+    /// cmp plus cmovae through its own internal construction (ule32 of the
+    /// operands in machine order, then a dataflow select), and the stored
+    /// output is certified against the sail-x86 carry-flag reading of the
+    /// same comparison.  This is the chain every cmovae in the artifact
+    /// vocabulary actually executes, certified end to end with no
+    /// replication: cmp's condition construction, cmov's select, and the
+    /// store path all come from the machine's own dispatch.
+    #[test]
+    fn executed_cmp_cmovae_refines_to_sail_carry_semantics() {
+        use native::Op::*;
+        let byte0 = Value::BitVector(Box::new(
+            Bv::atom8(Region::Input, 0).zext32().expect("zext"),
+        ));
+        let byte1 = Value::BitVector(Box::new(
+            Bv::atom8(Region::Input, 1).zext32().expect("zext"),
+        ));
+        // a = 0; b = 1; cmp n, c; cmovae a, b; store al.  Arguments land
+        // in D,S,N,C order, so N is byte0 and C is byte1: cmp n, c
+        // subtracts byte1 from byte0, the borrow sets CF exactly when
+        // byte0 <u byte1, and cmovae copies when CF is clear - the output
+        // is 1 when byte0 >=u byte1 and 0 otherwise.
+        let program = [
+            (0, Imm(Reg::A, 0), 1),
+            (1, Imm(Reg::B, 1), 2),
+            (2, Cmp32(Reg::N, Reg::C), 3),
+            (3, Cmov32(native::CmovCondition::AboveEqual, Reg::A, Reg::B), 4),
+            (4, Store, 5),
+            (5, Ret, 5),
+        ];
+        let result = run_repro(
+            &program,
+            vec![
+                Value::Pointer(Region::Output, 0),
+                Value::Pointer(Region::Input, 0),
+                byte0,
+                byte1,
+            ],
+        );
+        let Ok(result) = result else {
+            panic!(
+                "cmp/cmovae must execute: {:?}",
+                result.err().map(|d| d.message)
+            );
+        };
+        let byte = result.memory.output[0]
+            .bitvector()
+            .expect("bitvector output");
+        let mut bv = crate::bv::Bvx::new();
+        let machine_side = {
+            let mut bridge = crate::bitsbridge::BitsBridge::new(&mut bv);
+            bridge.translate(&byte).expect("output translates")
+        };
+        // Sail reference: subtract the bytes at width 32, read the carry
+        // flag, select 1 when carry is clear.  The sail sub semantics is
+        // exactly what the hardware cmp computes.
+        let x8 = bv.var("atom_input_0", 8);
+        let y8 = bv.var("atom_input_1", 8);
+        let x32 = bv.zext(x8, 24);
+        let y32 = bv.zext(y8, 24);
+        let sub = crate::isa_x86::sub(&mut bv, 32, x32, y32);
+        let one32 = bv.constant(32, 1);
+        let zero32 = bv.constant(32, 0);
+        let cf_clear = bv.not(sub.flags.cf);
+        let selected = bv.ite(cf_clear, one32, zero32);
+        let low8 = bv.extract(selected, 7, 0);
+        crate::refine::prove_identical(&mut bv, machine_side, low8)
+            .expect("executed cmp/cmovae refines to sail carry semantics");
+    }
+
     #[test]
     fn nonlinear_bitwise_and_is_rejected_but_constant_masks_are_linear() {
         let x = Value::Byte(Byte::from_region(Region::Input, 0));
