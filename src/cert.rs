@@ -16,7 +16,7 @@ use crate::common::digest;
 use crate::logic::{NatCmp, Sort, Term};
 use crate::proof::{BvFact, LoopEvidence, MemoryFact, NatFact};
 use crate::region::{Permissions, Region};
-use crate::stage3::{AuditReport, EntryAudit};
+use crate::stage3::{AuditReport, EntryAudit, LengthDomain};
 use crate::proof::Verdict;
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
@@ -257,6 +257,17 @@ pub struct WireRegion {
     pub initialized: bool,
 }
 
+/// The symbolic length domain a version-2 contract quantifies over.  The
+/// length term is part of the wire form so the assumption speaks about the
+/// contract's own variable rather than a hard-coded name.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct WireLengthDomain {
+    pub min_len: u64,
+    pub max_len: u64,
+    pub len_step: u64,
+    pub length: WireTerm,
+}
+
 /// The audit contract: the authoritative, independently-authored statement
 /// of what the entry must guarantee — the verification goal.  The checker
 /// parses THIS to construct obligations; the certificate only supplies
@@ -268,6 +279,11 @@ pub struct AuditContract {
     pub entry: String,
     /// ABI bindings: entry register to the natural parameter it carries.
     pub abi: Vec<(u8, WireTerm)>,
+    /// Symbolic length domain, present exactly in version-2 contracts whose
+    /// proof depends on the declared length assumptions.  Absent means the
+    /// stronger universal-natural contract.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub length_domain: Option<WireLengthDomain>,
     /// The memory footprint the entry may access.
     pub regions: Vec<WireRegion>,
     /// Output base parameter term.
@@ -294,6 +310,11 @@ pub struct AuditContract {
 }
 
 pub const CONTRACT_VERSION: u32 = 1;
+/// Version 2 adds the optional symbolic length domain.  Domain-carrying
+/// contracts must use it so older checkers reject the contract rather than
+/// silently dropping the assumptions; domain-free contracts stay version 1
+/// byte-identically.
+pub const CONTRACT_VERSION_WITH_LENGTH_DOMAIN: u32 = 2;
 
 /// Compositional binding: the caller's position within the presented
 /// whole text, plus one nested certificate bundle per callee.  The
@@ -484,14 +505,28 @@ pub fn produce_contract(
     audit_input: &EntryAudit,
     memory_prefixes: &[crate::proof::MemoryFact],
 ) -> Result<String, String> {
+    let length_domain = audit_input.length_domain.as_ref().map(|domain| {
+        WireLengthDomain {
+            min_len: domain.min_len,
+            max_len: domain.max_len,
+            len_step: domain.len_step,
+            length: term_to_wire(&domain.length),
+        }
+    });
+    let contract_version = if length_domain.is_some() {
+        CONTRACT_VERSION_WITH_LENGTH_DOMAIN
+    } else {
+        CONTRACT_VERSION
+    };
     let contract = AuditContract {
-        contract_version: CONTRACT_VERSION,
+        contract_version,
         entry: entry.to_string(),
         abi: audit_input
             .bindings
             .iter()
             .map(|(reg, value)| (*reg, term_to_wire(value)))
             .collect(),
+        length_domain,
         regions: audit_input
             .regions
             .iter()
@@ -601,9 +636,14 @@ fn audit_certificate_at(
         Ok(goal) => goal,
         Err(e) => return invalid(format!("contract does not parse as an audit contract: {e}")),
     };
-    if goal.contract_version != CONTRACT_VERSION {
+    let expected_version = if goal.length_domain.is_some() {
+        CONTRACT_VERSION_WITH_LENGTH_DOMAIN
+    } else {
+        CONTRACT_VERSION
+    };
+    if goal.contract_version != expected_version {
         return invalid(format!(
-            "contract version {} is not {CONTRACT_VERSION}",
+            "contract version {} is not {expected_version} for its length-domain shape",
             goal.contract_version
         ));
     }
@@ -613,6 +653,26 @@ fn audit_certificate_at(
             certificate.entry, goal.entry
         ));
     }
+    let length_domain = match &goal.length_domain {
+        Some(domain) => {
+            if domain.max_len < domain.min_len || domain.len_step == 0 {
+                return invalid("contract length domain is empty");
+            }
+            match term_from_wire(&domain.length) {
+                Ok(length) if length.sort() == Sort::Nat => Some(LengthDomain {
+                    min_len: domain.min_len,
+                    max_len: domain.max_len,
+                    len_step: domain.len_step,
+                    length,
+                }),
+                Ok(_) => return invalid("contract length domain length is not natural"),
+                Err(reason) => {
+                    return invalid(format!("contract length domain malformed: {reason}"))
+                }
+            }
+        }
+        None => None,
+    };
     let mut bindings = Vec::new();
     for (reg, value) in &goal.abi {
         match term_from_wire(value) {
@@ -773,6 +833,7 @@ fn audit_certificate_at(
     crate::stage3::audit(&EntryAudit {
         bytes: body,
         evidence,
+        length_domain,
         bindings,
         regions,
         postcondition,
@@ -877,6 +938,7 @@ mod tests {
         let audit_input = EntryAudit {
             bytes: artifact.clone(),
             evidence,
+            length_domain: None,
             bindings,
             regions,
             postcondition: Some(postcondition),
@@ -942,6 +1004,7 @@ mod tests {
         let audit_input = EntryAudit {
             bytes: body.clone(),
             evidence,
+            length_domain: None,
             bindings,
             regions,
             postcondition: None,
@@ -986,6 +1049,7 @@ mod tests {
         let audit_input = EntryAudit {
             bytes: text[caller_span.0..caller_span.1].to_vec(),
             evidence: copy_evidence().0,
+            length_domain: None,
             bindings: vec![(7, dst.clone()), (6, src.clone()), (2, n.clone())],
             regions,
             postcondition: None,
@@ -1082,6 +1146,7 @@ mod tests {
         let weak_input = EntryAudit {
             bytes: body.clone(),
             evidence,
+            length_domain: None,
             bindings,
             regions,
             postcondition: None,

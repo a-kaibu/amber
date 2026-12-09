@@ -28,6 +28,7 @@ use crate::spec::{Abi, Expr, Index, OutputRule, Spec};
 /// The audit-contract pieces derivable from a spec: everything except the
 /// loop evidence, which stays user-written in this slice.
 pub struct DerivedContract {
+    pub length_domain: Option<crate::stage3::LengthDomain>,
     pub bindings: Vec<(u8, Term)>,
     pub regions: Vec<Region>,
     pub postcondition: Option<Vec<(u64, Term)>>,
@@ -696,6 +697,22 @@ pub fn derive(spec: &Spec) -> Result<DerivedContract, String> {
     } else {
         Vec::new()
     };
+    // Length assumptions are optional by design: when the machine proves
+    // the stronger universal-natural statement the contract stays version 1
+    // and says so.  A nonzero minimum or stepped domain is different - the
+    // proof may depend on those positions existing or aligning, so the
+    // contract must carry the exact domain rather than silently strengthen
+    // the spec into an unverifiable universal claim.
+    let length_domain = if spec.min_len > 0 || spec.len_step > 1 {
+        Some(crate::stage3::LengthDomain {
+            min_len: spec.min_len as u64,
+            max_len: spec.max_len as u64,
+            len_step: spec.len_step as u64,
+            length: n(),
+        })
+    } else {
+        None
+    };
     let (postcondition, memory_postcondition) = if integer_result {
         // Integer-returning entries carry their whole contract in the
         // register postcondition; there is no output memory at all.
@@ -714,6 +731,7 @@ pub fn derive(spec: &Spec) -> Result<DerivedContract, String> {
             expr: term,
         };
         return Ok(DerivedContract {
+            length_domain,
             bindings,
             regions,
             postcondition: None,
@@ -764,6 +782,7 @@ pub fn derive(spec: &Spec) -> Result<DerivedContract, String> {
         (Some(bytes), Vec::new())
     };
     Ok(DerivedContract {
+        length_domain,
         bindings,
         regions,
         map_postcondition: Vec::new(),
@@ -1339,5 +1358,22 @@ output[1..64] = preserve
         assert!(step_debug.contains("NatScale(4, Var(\"m\""), "the forward stride survives, got {step_debug}");
         let high_debug = format!("{high:?}");
         assert!(!high_debug.contains("src"), "count domain unshifted, got {high_debug}");
+    }
+
+    #[test]
+    fn nontrivial_length_domain_enters_derived_contract() {
+        let spec = crate::spec::parse_spec(
+            "length 4..=64
+             abi output-input-len
+             def lane = fold(m, 0, k / 4 + 1, const32(0), add32(acc, zext32(input(k - (k / 4) * 4 + m * 4))))
+             output[0..len] = map(k, trunc8(lane))",
+        )
+        .expect("spec parses");
+        let derived = derive(&spec).expect("strided lane derives");
+        let domain = derived.length_domain.expect("peeled lane domain is contract data");
+        assert_eq!(domain.min_len, 4);
+        assert_eq!(domain.max_len, 64);
+        assert_eq!(domain.len_step, 1);
+        assert_eq!(domain.length, Term::var("n", Sort::Nat));
     }
 }

@@ -20,6 +20,61 @@ use crate::region::{Access, Permissions, Region, RegionSet};
 use crate::symexec::State;
 use crate::x86::{build_cfg, decode_all};
 
+/// The symbolic length domain a contract quantifies over.  Bounded spec
+/// domains are usually strengthened away - a machine correct for every
+/// natural needs no restriction - but peeled strided shapes need the edge
+/// positions to exist, so the contract may state the domain explicitly and
+/// the audit uses it as an ambient assumption rather than a proof obligation.
+#[derive(Debug, Clone)]
+pub struct LengthDomain {
+    pub min_len: u64,
+    pub max_len: u64,
+    pub len_step: u64,
+    /// The length parameter term in the contract's own variables.
+    pub length: Term,
+}
+
+impl LengthDomain {
+    /// Exact arithmetic characterization of the declared domain in the
+    /// linear-with-division fragment: min <= len <= max, and for stepped
+    /// domains len = min + step*floor((len-min)/step).  The equality is
+    /// exact for naturals; no modular logic or solver is involved.
+    pub fn hypotheses(&self) -> Vec<NatCmp> {
+        let mut out = Vec::new();
+        if self.min_len > 0 {
+            out.push(NatCmp::Le(
+                Term::NatLit(self.min_len),
+                self.length.clone(),
+            ));
+        }
+        out.push(NatCmp::Le(
+            self.length.clone(),
+            Term::NatLit(self.max_len),
+        ));
+        if self.len_step > 1 {
+            let offset = if self.min_len == 0 {
+                self.length.clone()
+            } else {
+                Term::NatSub(
+                    Rc::new(self.length.clone()),
+                    Rc::new(Term::NatLit(self.min_len)),
+                )
+            };
+            let steps = Term::NatScale(
+                self.len_step,
+                Rc::new(Term::NatDiv(self.len_step, Rc::new(offset))),
+            );
+            let reconstructed = if self.min_len == 0 {
+                steps
+            } else {
+                Term::NatAdd(Rc::new(Term::NatLit(self.min_len)), Rc::new(steps))
+            };
+            out.push(NatCmp::Eq(self.length.clone(), reconstructed));
+        }
+        out
+    }
+}
+
 /// The evidence bundle for one entry: everything the audit needs, nothing
 /// it doesn't.
 pub struct EntryAudit {
@@ -29,6 +84,9 @@ pub struct EntryAudit {
     /// rebuilt CFG (the constructor uses `head: usize::MAX` as a marker
     /// to resolve the single loop automatically).
     pub evidence: LoopEvidence,
+    /// Symbolic length domain the contract quantifies over.  None means
+    /// the audit proves the stronger universal-natural statement.
+    pub length_domain: Option<LengthDomain>,
     /// ABI bindings: entry register index to natural parameter term.
     pub bindings: Vec<(u8, Term)>,
     /// Contract footprint: regions the entry may access.  Disjointness of
@@ -288,7 +346,13 @@ pub fn audit(entry: &EntryAudit) -> AuditReport {
         .collect();
 
     let iter = Term::var(evidence.iter, Sort::Nat);
-    let hypotheses = evidence.hypotheses(&iter);
+    let base_hypotheses = entry
+        .length_domain
+        .as_ref()
+        .map(|domain| domain.hypotheses())
+        .unwrap_or_default();
+    let mut hypotheses = base_hypotheses.clone();
+    hypotheses.extend(evidence.hypotheses(&iter));
     let next = Term::NatAdd(Rc::new(iter.clone()), Rc::new(Term::NatLit(1)));
     let footprint = RegionSet {
         regions: entry.regions.clone(),
@@ -317,7 +381,7 @@ pub fn audit(entry: &EntryAudit) -> AuditReport {
     // invariant at zero, under the arrival hypotheses of THAT path.
     for (_, init_path) in &init_paths {
         let mut state = fresh_entry_state(entry);
-        let arrival = match execute_path(&cfg, init_path, &mut state, &[]) {
+        let arrival = match execute_path(&cfg, init_path, &mut state, &base_hypotheses) {
             Ok(h) => h,
             Err(reason) => {
                 return fail(Verdict::Unsupported, format!("initialization execution: {reason}"))
@@ -407,7 +471,7 @@ pub fn audit(entry: &EntryAudit) -> AuditReport {
     }
     for (_, bypass) in &bypass_paths {
         let mut state = fresh_entry_state(entry);
-        let arrival = match execute_path(&cfg, bypass, &mut state, &[]) {
+        let arrival = match execute_path(&cfg, bypass, &mut state, &base_hypotheses) {
             Ok(h) => h,
             Err(reason) => {
                 return fail(Verdict::Unsupported, format!("bypass execution: {reason}"))
@@ -905,6 +969,11 @@ fn audit_compositional(
     if paths.is_empty() {
         return fail(Verdict::Unsupported, "no executable paths in a loop-free entry");
     }
+    let base_hypotheses = entry
+        .length_domain
+        .as_ref()
+        .map(|domain| domain.hypotheses())
+        .unwrap_or_default();
     let mut postcondition_checked = false;
     for (kind, path) in &paths {
         let mut state = State::entry("mem0");
@@ -913,7 +982,7 @@ fn audit_compositional(
         for (reg, value) in &entry.bindings {
             state.nats[*reg as usize] = Some(value.clone());
         }
-        let arrival = match execute_path(cfg, path, &mut state, &[]) {
+        let arrival = match execute_path(cfg, path, &mut state, &base_hypotheses) {
             Ok(accumulated) => accumulated,
             Err(reason) => {
                 return fail(Verdict::Unsupported, format!("path execution: {reason}"));
@@ -1084,6 +1153,7 @@ mod tests {
         let report = audit(&EntryAudit {
             bytes: byte_sum_without_stores(),
             evidence,
+            length_domain: None,
             bindings,
             regions,
             postcondition: Some(postcondition),
@@ -1115,6 +1185,7 @@ mod tests {
         let report = audit(&EntryAudit {
             bytes: byte_sum_fragment(),
             evidence,
+            length_domain: None,
             bindings,
             regions,
             postcondition: Some(postcondition),
@@ -1151,6 +1222,7 @@ mod tests {
         let report = audit(&EntryAudit {
             bytes: byte_sum_fragment(),
             evidence,
+            length_domain: None,
             bindings,
             regions,
             postcondition: Some(postcondition),
@@ -1184,6 +1256,7 @@ mod tests {
         let report = audit(&EntryAudit {
             bytes: inverted,
             evidence,
+            length_domain: None,
             bindings,
             regions,
             postcondition: None,
@@ -1213,6 +1286,7 @@ mod tests {
         let report = audit(&EntryAudit {
             bytes: vec![0xc3],
             evidence,
+            length_domain: None,
             bindings,
             regions,
             postcondition: Some(vec![(0, Term::NatLit(7))]),
@@ -1320,6 +1394,7 @@ mod tests {
         let entry = EntryAudit {
             bytes: text[caller_span.0..caller_span.1].to_vec(),
             evidence: copy_evidence().0,
+            length_domain: None,
             bindings: vec![(7, dst.clone()), (6, src.clone()), (2, n.clone())],
             regions,
             postcondition: None,
@@ -1367,6 +1442,7 @@ mod tests {
         let report = audit(&EntryAudit {
             bytes: extended,
             evidence,
+            length_domain: None,
             bindings,
             regions,
             postcondition: None,
@@ -1396,6 +1472,7 @@ mod tests {
         let report = audit(&EntryAudit {
             bytes: byte_sum_fragment(),
             evidence,
+            length_domain: None,
             bindings,
             regions,
             postcondition: None,
@@ -1422,6 +1499,7 @@ mod tests {
         let report = audit(&EntryAudit {
             bytes: byte_sum_fragment(),
             evidence,
+            length_domain: None,
             bindings,
             regions,
             postcondition: Some(postcondition),
@@ -1448,6 +1526,7 @@ register_postcondition: Vec::new(),
         let report = audit(&EntryAudit {
             bytes: copy_fragment(),
             evidence,
+            length_domain: None,
             bindings,
             regions,
             postcondition: None,
@@ -1577,6 +1656,7 @@ register_postcondition: Vec::new(),
         let report = audit(&EntryAudit {
             bytes: up_fragment(),
             evidence,
+            length_domain: None,
             bindings,
             regions,
             postcondition: None,
@@ -1632,6 +1712,7 @@ register_postcondition: Vec::new(),
         let report = audit(&EntryAudit {
             bytes: up_fragment(),
             evidence,
+            length_domain: None,
             bindings,
             regions,
             postcondition: None,
@@ -1664,6 +1745,7 @@ register_postcondition: Vec::new(),
         let report = audit(&EntryAudit {
             bytes: byte_sum_fragment(),
             evidence,
+            length_domain: None,
             bindings,
             regions,
             postcondition: Some(postcondition),
@@ -1713,6 +1795,7 @@ register_postcondition: Vec::new(),
         let report = audit(&EntryAudit {
             bytes: body,
             evidence,
+            length_domain: None,
             bindings,
             regions,
             postcondition: Some(postcondition),
@@ -1742,6 +1825,7 @@ register_postcondition: Vec::new(),
         let report = audit(&EntryAudit {
             bytes: byte_sum_fragment(),
             evidence,
+            length_domain: None,
             bindings,
             regions,
             postcondition: Some(postcondition),
@@ -1785,6 +1869,7 @@ register_postcondition: Vec::new(),
         let report = audit(&EntryAudit {
             bytes: byte_sum_fragment(),
             evidence,
+            length_domain: None,
             bindings,
             regions,
             postcondition: Some(postcondition),
@@ -1822,6 +1907,7 @@ register_postcondition: Vec::new(),
         let report = audit(&EntryAudit {
             bytes: byte_sum_fragment(),
             evidence,
+            length_domain: None,
             bindings,
             regions,
             postcondition: Some(postcondition),
@@ -1856,6 +1942,7 @@ register_postcondition: Vec::new(),
         let report = audit(&EntryAudit {
             bytes: byte_sum_fragment(),
             evidence,
+            length_domain: None,
             bindings,
             regions,
             postcondition: Some(postcondition),
@@ -1935,6 +2022,7 @@ register_postcondition: Vec::new(),
         let audit = EntryAudit {
             bytes: text[caller_span.0..caller_span.1].to_vec(),
             evidence: copy_evidence().0,
+            length_domain: None,
             bindings: vec![
                 (7, dst.clone()),
                 (6, src.clone()),
@@ -2041,6 +2129,7 @@ register_postcondition: Vec::new(),
         EntryAudit {
             bytes: text[caller_span.0..caller_span.1].to_vec(),
             evidence: copy_evidence().0,
+            length_domain: None,
             bindings: vec![(6, n.clone()), (7, src.clone())],
             regions: vec![
                 Region::new("mem0", src.clone(), n.clone(), Permissions::READ, true)
@@ -2145,6 +2234,7 @@ register_postcondition: Vec::new(),
         EntryAudit {
             bytes: text[caller_span.0..caller_span.1].to_vec(),
             evidence: copy_evidence().0,
+            length_domain: None,
             bindings: vec![(7, arena.clone()), (6, n.clone())],
             regions: vec![
                 Region::new("mem0", input.clone(), n.clone(), Permissions::READ, true)
@@ -2275,6 +2365,7 @@ register_postcondition: Vec::new(),
         EntryAudit {
             bytes: text[caller_span.0..caller_span.1].to_vec(),
             evidence: copy_evidence().0,
+            length_domain: None,
             bindings: vec![(7, arena.clone()), (6, n.clone())],
             regions: vec![
                 Region::new("mem0", input.clone(), n.clone(), Permissions::READ, true)
@@ -2564,6 +2655,7 @@ register_postcondition: Vec::new(),
         EntryAudit {
             bytes: text[caller_span.0..caller_span.1].to_vec(),
             evidence,
+            length_domain: None,
             bindings: vec![(7, src.clone()), (6, n.clone())],
             regions: vec![
                 Region::new(
@@ -2811,6 +2903,7 @@ register_postcondition: Vec::new(),
         let report = audit(&EntryAudit {
             bytes: wrong_body,
             evidence,
+            length_domain: None,
             bindings,
             regions,
             postcondition: None,
@@ -2840,6 +2933,7 @@ register_postcondition: Vec::new(),
         let report = audit(&EntryAudit {
             bytes: copy_fragment(),
             evidence,
+            length_domain: None,
             bindings,
             regions,
             postcondition: None,
@@ -2861,6 +2955,7 @@ register_postcondition: Vec::new(),
         let report2 = audit(&EntryAudit {
             bytes: copy_fragment(),
             evidence: evidence2,
+            length_domain: None,
             bindings: bindings2,
             regions: regions2,
             postcondition: None,
@@ -2909,6 +3004,7 @@ register_postcondition: Vec::new(),
         let report = audit(&EntryAudit {
             bytes: body,
             evidence,
+            length_domain: None,
             bindings,
             regions,
             postcondition: None,
@@ -2940,6 +3036,7 @@ register_postcondition: Vec::new(),
         let report = audit(&EntryAudit {
             bytes,
             evidence,
+            length_domain: None,
             bindings,
             regions,
             postcondition: Some(postcondition),
@@ -2968,6 +3065,7 @@ register_postcondition: Vec::new(),
         let report = audit(&EntryAudit {
             bytes: vec![0xcc], // int3 — outside the vocabulary
             evidence,
+            length_domain: None,
             bindings,
             regions,
             postcondition: None,
@@ -2981,5 +3079,36 @@ map_postcondition: Vec::new(),
 register_postcondition: Vec::new(),
         });
         assert_eq!(report.verdict, Verdict::Unsupported);
+    }
+
+    #[test]
+    fn length_domain_hypotheses_discharge_peeled_stride_guards() {
+        // The bpp>1 peeled shape is universal in the stride but needs the
+        // edge positions to exist: len >= 4.  That single domain hypothesis
+        // is exactly what makes the floor-shifted lane subtraction
+        // meaningful, without any divisibility assumption.
+        let domain = LengthDomain {
+            min_len: 4,
+            max_len: 64,
+            len_step: 1,
+            length: Term::var("k", Sort::Nat),
+        };
+        let hypotheses = domain.hypotheses();
+        let k = || Term::var("k", Sort::Nat);
+        let shifted = crate::symexec::simplify(&Term::NatAdd(
+            Rc::new(Term::NatDiv(
+                4,
+                Rc::new(Term::NatSub(Rc::new(k()), Rc::new(Term::NatLit(4)))),
+            )),
+            Rc::new(Term::NatLit(1)),
+        ));
+        let quotient = Term::NatDiv(4, Rc::new(k()));
+        assert_eq!(
+            crate::logic::NatCmp::Eq(shifted, quotient)
+                .decide_under(&hypotheses)
+                .expect("decision"),
+            Decision::True,
+            "len >= 4 discharges the strided-lane floor-shift guard"
+        );
     }
 }

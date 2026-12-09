@@ -149,6 +149,7 @@ fn custom_input_to_audit(
         return Ok(stage3::EntryAudit {
             bytes,
             evidence,
+            length_domain: derived.length_domain,
             bindings: derived.bindings,
             regions: derived.regions,
             postcondition: derived.postcondition,
@@ -214,6 +215,7 @@ fn custom_input_to_audit(
     Ok(stage3::EntryAudit {
         bytes,
         evidence,
+        length_domain: None,
         bindings,
         regions,
         postcondition,
@@ -431,6 +433,7 @@ fn run() -> Result<(), String> {
             let audit_input = stage3::EntryAudit {
                 bytes: body.clone(),
                 evidence: stage3::byte_sum_evidence().0,
+                length_domain: None,
                 bindings: stage3::byte_sum_evidence().1,
                 regions: stage3::byte_sum_evidence().2,
                 postcondition: Some(stage3::byte_sum_evidence().3),
@@ -463,6 +466,7 @@ fn run() -> Result<(), String> {
             let audit_input = stage3::EntryAudit {
                 bytes: body.clone(),
                 evidence,
+                length_domain: None,
                 bindings,
                 regions,
                 postcondition: None,
@@ -515,6 +519,7 @@ fn run() -> Result<(), String> {
             let callee_input = stage3::EntryAudit {
                 bytes: callee_body.clone(),
                 evidence: callee_evidence,
+                length_domain: None,
                 bindings: callee_bindings,
                 regions: callee_regions,
                 postcondition: None,
@@ -582,6 +587,7 @@ fn run() -> Result<(), String> {
             let audit_input = stage3::EntryAudit {
                 bytes: text[caller_span.0..caller_span.1].to_vec(),
                 evidence: stage3::copy_evidence().0,
+                length_domain: None,
                 bindings: vec![(7, dst.clone()), (6, src.clone())],
                 regions,
                 postcondition: None,

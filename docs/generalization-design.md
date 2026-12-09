@@ -1138,6 +1138,28 @@ they are True.  Focused tests pin both the positive and negative
 subtraction-guard discipline; byte_sum, certgen_custom, sub and crc32
 acceptance harnesses all remain green.
 
+Length-domain contracts, same day: the peeled machine shape exposed a
+contract fidelity gap that had been invisible because every certified
+machine so far is correct for every natural length.  A bpp>1 lane is not:
+the straight-line edge peel writes positions 0..bpp-1, so the symbolic
+proof needs len >= bpp (or a more expressive empty-or-large disjunction).
+The audit contract therefore now carries an optional explicit
+`length_domain` (contract version 2): min/max bounds plus stepped domains
+characterized exactly in the linear-with-division fragment as
+len = min + step*floor((len-min)/step).  Domain-free contracts remain
+byte-identical version 1; domain-carrying contracts must use version 2 so
+an older checker rejects them rather than silently dropping assumptions.
+The stage-3 audit threads the domain as ambient hypotheses through
+initialization, preservation, exits, bypasses, memory safety, arithmetic
+obligations and loop-free compositional paths - they are caller-domain
+facts, not evidence obligations.  Spec derivation emits the domain exactly
+when the symbolic proof may depend on it (nonzero minimum or nontrivial
+step); a length-0-based unit-step machine that proves the stronger
+universal statement keeps the stronger contract.  The bpp>1 peel needs no
+divisibility at all: positions k >= bpp satisfy the edge recurrence for
+every length, so len >= bpp suffices.  Focused tests pin both the derived
+domain and the discharge of the strided floor-shift guard from len >= 4.
+
 Progress on (a), same day: repeat32 now translates by substitution
 unrolling (concrete parse-bounded counts expand into nested rounds at
 term level, with the eval shadowing discipline: acc inside the repeat
