@@ -20,6 +20,10 @@ path = "src/bin/certgen.rs"
 name = "x86probe"
 path = "src/bin/x86probe.rs"
 
+[[bin]]
+name = "isa_probe"
+path = "src/bin/isa_probe.rs"
+
 [features]
 metrics = []
 

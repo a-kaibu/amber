@@ -67,6 +67,38 @@ bounded verifications):
 
 On this Windows host, Linux execution is expected to be reported as `not_run`. Do not treat that as a test failure; full Linux execution requires CI or a Linux x86-64 host.
 
+## Verification foundation (kohaku Phase 1)
+
+The Sail-derived instruction semantics and the certificate pipeline have
+their own validation gates:
+
+```sh
+# Hardware conformance: Sail-derived bitvector semantics vs real x86-64
+# execution (build isa_probe first; needs the Strawberry g++ on Windows,
+# plain g++ on Linux):
+"$PY" tests/isa_conformance.py --cxx 'C:/Strawberry/c/bin/g++.exe' --isa-probe target/release/isa_probe.exe --out target/isa-conformance
+
+# Certified semantic lemmas + solver/checker unit tests (in the lib suite):
+cargo test --release --locked --lib
+```
+
+Key facts about the new modules:
+
+- `src/bv.rs` — shared bitvector expressions, concrete evaluation, and the
+  Tseitin bit-blaster.  Encoding correctness is validated semantically
+  through the certificate pipeline; do not trust a blast that has not
+  been exercised by a theorem test.
+- `src/csat.rs` — CDCL solver, generation-time tooling only, never part
+  of the trusted base.  Its random-instance tests validate verdicts
+  against brute force and certificates against the independent checker.
+- `src/lrat.rs` — independent clausal-proof checker (RUP validation over
+  the full preceding clause database).  Audit-side; keep it small and
+  free of solver machinery.
+- `src/isa_x86.rs` — transliteration of sail-x86 (MIT) ALU semantics with
+  exact line citations.  Undefined flags are fresh input variables.
+- Design document: `docs/architecture.md` — read it before changing the
+  verification architecture.
+
 ## x86 decoder cross-check against the Intel executable specification
 
 `tests/x86_spec_check.py` validates both artifact decoders (the flat

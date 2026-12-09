@@ -86,6 +86,25 @@ jobs:
       - name: Cross-check both x86 decoders against the specification
         run: python3 tests/x86_spec_check.py
 
+  isa-conformance:
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Install the pinned Rust toolchain
+        run: rustup toolchain install 1.100.0 --profile minimal
+      - name: Cache the Rust toolchain build artifacts
+        uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: release-1.100.0
+      - name: Build the semantics probe
+        run: cargo +1.100.0 build --release --locked --bin isa_probe
+      - name: Validate the Sail-derived semantics against hardware execution
+        run: python3 tests/isa_conformance.py --cxx g++ --isa-probe target/release/isa_probe --out target/isa-conformance
+
   suites:
     needs: build
     runs-on: ubuntu-latest
