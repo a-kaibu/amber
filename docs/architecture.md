@@ -88,10 +88,34 @@ Built and validated:
 Not yet done:
 
 - `src/symexec.rs` / `src/machine.rs` do not yet consume `isa_x86` — they
-  carry their own transition functions.  Rewiring verification to the
-  shared semantics, with the correspondence certified per instruction, is
-  the remaining Phase-1 work;
-- memory, branch, and stack instruction semantics are not yet in the
-  extracted fragment;
+  carry their own transition functions.  The migration is NOT a
+  replacement: symexec is an abstract interpretation that tracks
+  natural-number correspondences, ZF sources, and aliasing alongside the
+  bitvector behavior, while isa_x86 is the authoritative concrete
+  semantics.  The correct integration is a refinement argument per
+  instruction: the bitvector behavior symexec assumes must equal the
+  isa_x86 semantics, certified by an independently checked LRAT proof
+  (both sides encoded as bitvector expressions, their outputs
+  XOR-compared, disequality unsatisfiable).  Memory-access, cmov, and
+  partial-register semantics are already extracted; the branch and stack
+  forms remain;
+- branch/stack (push/pop/rip-relative) semantics are not yet extracted —
+  thin arithmetic content, but required for whole-artifact correspondence;
 - certificate checking is naively quadratic; generation and checking time
   are not yet measured separately in CI as the design requires.
+
+### Migration ordering (Phase-1 completion path)
+
+1. Extract branch/stack semantics; hardware-validate.
+2. Build the Term-to-bv bridge: encode the bitvector fragment of
+   `src/logic.rs` terms as bv expressions, so a symexec post-state is a
+   vector of bv expressions over input variables.
+3. Per instruction in the artifact vocabulary: symbolic-execute one step
+   in symexec over symbolic inputs, encode the assumed output behavior,
+   XOR-compare against the isa_x86 semantics, emit and independently
+   check the LRAT certificate.  This is the conversion validation the
+   design requires, and it makes the audit trail for every verified
+   artifact ultimately rest on sail-x86.
+4. Rewire: once every instruction in use carries a certified refinement,
+   the artifact-verification pipeline is "on the new foundation" — the
+   completion condition.
