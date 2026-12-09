@@ -85,24 +85,49 @@ Built and validated:
 - the Sail-derived semantics for the ALU vocabulary, hardware-validated;
 - certificate-backed semantic lemmas at widths 32/64.
 
-Not yet done:
+Done since (migration steps 1-3 complete):
 
-- `src/symexec.rs` / `src/machine.rs` do not yet consume `isa_x86` — they
-  carry their own transition functions.  The migration is NOT a
-  replacement: symexec is an abstract interpretation that tracks
-  natural-number correspondences, ZF sources, and aliasing alongside the
-  bitvector behavior, while isa_x86 is the authoritative concrete
-  semantics.  The correct integration is a refinement argument per
-  instruction: the bitvector behavior symexec assumes must equal the
-  isa_x86 semantics, certified by an independently checked LRAT proof
-  (both sides encoded as bitvector expressions, their outputs
-  XOR-compared, disequality unsatisfiable).  Memory-access, cmov, and
-  partial-register semantics are already extracted; the branch and stack
-  forms remain;
-- branch/stack (push/pop/rip-relative) semantics are not yet extracted —
-  thin arithmetic content, but required for whole-artifact correspondence;
-- certificate checking is naively quadratic; generation and checking time
-  are not yet measured separately in CI as the design requires.
+- branch/stack semantics extracted and hardware-validated: push decrements
+  rsp before storing, pop loads before incrementing, rip-relative targets
+  sign-extend the displacement (22015 conformance cases in total);
+- the Term-to-bv bridge (`src/bridge.rs`) encodes the bitvector fragment
+  of `src/logic.rs` terms as bv expressions, using the ring homomorphism
+  modulo 2^w to distribute wrapped nat arithmetic over addition,
+  subtraction, and scaling; unsupported content (recursive/fold terms)
+  is rejected rather than approximated;
+- per-instruction refinement certificates (`src/refine.rs`): every
+  instruction in the artifact vocabulary that writes a register or memory
+  value carries an independently certified refinement of its symexec
+  post-state against the isa_x86 semantics - Add32/64, Xor32, Inc64,
+  Dec64, Shr32 (counts 1/7/31), Mov64, Mov64Imm32 (sign-extension across
+  boundary immediates), Test64's zf correspondence (the branch-condition
+  chain), MovzxLoad8 (memory access), Store8's write value.  A
+  sensitivity test proves the harness rejects a one-bit divergence, so
+  the certificates cannot pass vacuously;
+- generation and independent checking time are now measured separately in
+  CI (`cert-metrics` job, archived per run).  The first measurement
+  exposed that the naive RUP checker (linear scan per proof step) is
+  slower than generation at these sizes - optimizing the checker is
+  required before the generate/check split pays off at scale.
+
+Not yet done (step 4, the completion condition proper):
+
+- the refinement coverage above is for `src/symexec.rs`.  The artifact
+  verification pipeline primarily executes through `src/machine.rs`,
+  whose transition system (including the cmov condition tracking) is a
+  separate, larger surface that does not yet carry certified refinements.
+  Control-flow instructions (jz/jnz/jmp/call/ret) transfer control rather
+  than values: their condition dependence is certified through the Test64
+  zf correspondence, and their target arithmetic is validated by the
+  decode spec cross-check, but a formal refinement of control-transfer
+  semantics is not expressed in the current bitvector-only fragment;
+- memory STATE refinement (what a byte array becomes after a store, as
+  opposed to the value written) is array-valued and outside the current
+  pure-bitvector encoding - it requires either an array-logic fragment or
+  a store/load forwarding composition argument;
+- the completion demonstration: once machine.rs carries certified
+  refinements for the artifact inventory, re-verify the addition/copy/PNG
+  artifacts end to end and declare the pipeline on the new foundation.
 
 ### Migration ordering (Phase-1 completion path)
 
