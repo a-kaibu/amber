@@ -47,6 +47,10 @@ fn dst() -> Term {
     Term::var("dst", Sort::Nat)
 }
 
+fn prev() -> Term {
+    Term::var("prev", Sort::Nat)
+}
+
 /// Natural addition that drops zero literals: the canonical contract shape
 /// writes `src` rather than `src + 0` for a fold whose lower bound is zero.
 fn nat_add(left: Term, right: Term) -> Term {
@@ -230,8 +234,18 @@ fn expr_term(
                     .into(),
             )
         }
-        Expr::Previous(_) => {
-            return Err("previous-output reads are outside the first translation slice".into())
+        Expr::Previous(index) => {
+            // previous(k) reads the prior-row region at byte position k:
+            // Load8(mem0, prev + k).  Unlike input reads there is no
+            // shifted previous-address fold variable - the single `j` is
+            // the INPUT address src+i - so loop-variable positions are a
+            // precise rejection until the ranged-map shape settles that
+            // representation; constant and len positions translate.
+            let address = index_term(index, None, &[]).map_err(|_| {
+                "previous-region reads at fold-variable positions await the                  ranged-map translation shape"
+                    .to_string()
+            })?;
+            Term::Load8("mem0", Box::new(nat_add(prev(), address)))
         }
         Expr::InitialOutput(_) => {
             return Err("initial-output reads are outside the first translation slice".into())
@@ -516,10 +530,10 @@ pub fn derive(spec: &Spec) -> Result<DerivedContract, String> {
         Abi::OutputInputLen => vec![(2u8, n()), (6u8, src()), (7u8, dst())],
         // input-len: rdi carries the input base, rsi the length.
         Abi::InputLen => vec![(6u8, n()), (7u8, src())],
+        // output-input-previous-len: rdi output, rsi input, rdx previous,
+        // rcx len - the register order machine.rs argument passing uses.
         Abi::OutputInputPreviousLen => {
-            return Err(
-                "output-input-previous-len is outside the first audit translation slice".into(),
-            )
+            vec![(1u8, n()), (2u8, prev()), (6u8, src()), (7u8, dst())]
         }
     };
     let input_length = if spec.input_slack == 0 {
@@ -534,6 +548,12 @@ pub fn derive(spec: &Spec) -> Result<DerivedContract, String> {
         Region::new("mem0", src(), input_length, Permissions::READ, true)
             .map_err(|e| format!("input region: {e}"))?,
     ];
+    if spec.abi == Abi::OutputInputPreviousLen {
+        regions.push(
+            Region::new("mem0", prev(), n(), Permissions::READ, true)
+                .map_err(|e| format!("previous region: {e}"))?,
+        );
+    }
     if !integer_result {
         regions.push(
             Region::new("mem0", dst(), output_length, Permissions::WRITE, false)
@@ -814,6 +834,53 @@ result u32 = rowsum
         );
         assert_eq!(**low, expected_low, "inner low is src + 4k");
         let _ = high;
+    }
+
+    /// The output-input-previous-len ABI derives its bindings (rcx=len,
+    /// rdx=previous, rsi=input, rdi=output - the machine.rs argument
+    /// order), declares the previous region read-only at length n, and
+    /// translates constant-position previous reads as prev-based loads.
+    /// This is the up-filter migration's mechanical prerequisite slice.
+    #[test]
+    fn previous_len_abi_derives_bindings_region_and_reads() {
+        let spec = spec_of(
+            "length 0..=64
+abi output-input-previous-len
+output[0] = trunc8(add32(zext32(input(0)), zext32(previous(0))))
+output[1..64] = preserve
+",
+        );
+        let derived = derive(&spec).expect("previous-len spec derives");
+        // bindings: rcx=n, rdx=prev, rsi=src, rdi=dst
+        assert_eq!(derived.bindings.len(), 4);
+        assert!(derived.bindings.contains(&(1u8, Term::var("n", Sort::Nat))));
+        assert!(derived.bindings.contains(&(2u8, Term::var("prev", Sort::Nat))));
+        assert!(derived.bindings.contains(&(6u8, Term::var("src", Sort::Nat))));
+        assert!(derived.bindings.contains(&(7u8, Term::var("dst", Sort::Nat))));
+        // regions: input, previous (read-only, length n), output
+        assert_eq!(derived.regions.len(), 3, "input+previous+output regions");
+        let previous_region = &derived.regions[1];
+        assert_eq!(previous_region.base, Term::var("prev", Sort::Nat));
+        assert_eq!(previous_region.length, Term::var("n", Sort::Nat));
+        // postcondition byte 0: trunc8(add32(zext32(input(0)), zext32(previous(0))))
+        let bytes = derived.postcondition.expect("byte postconditions");
+        assert_eq!(bytes.len(), 1);
+        let (at, term) = &bytes[0];
+        assert_eq!(*at, 0);
+        let expected = Term::Trunc(
+            Sort::Bv8,
+            Box::new(Term::BvAdd(
+                Box::new(Term::Zext(
+                    Sort::Bv32,
+                    Box::new(Term::Load8("mem0", Box::new(Term::var("src", Sort::Nat)))),
+                )),
+                Box::new(Term::Zext(
+                    Sort::Bv32,
+                    Box::new(Term::Load8("mem0", Box::new(Term::var("prev", Sort::Nat)))),
+                )),
+            )),
+        );
+        assert_eq!(*term, expected, "byte 0 is input(0)+previous(0) truncated");
     }
 
     #[test]
