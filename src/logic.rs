@@ -554,6 +554,9 @@ impl LinearForm {
 
     /// Decides equality of two natural terms in the linear fragment:
     /// normalize the difference and check it is identically zero.
+    /// This raw normalization treats subtraction linearly; callers needing
+    /// a semantic answer must go through `NatCmp::decide_under`, which
+    /// discharges every subtraction non-negativity guard first.
     pub fn equal(a: &Term, b: &Term) -> Result<bool, String> {
         let mut difference = Self::of(a)?;
         let mut neg = Self::of(b)?;
@@ -632,6 +635,54 @@ fn replace_term(term: &Term, target: &Term, replacement: &Term) -> Term {
     }
 }
 
+/// Collect every natural subtraction in a term as (minuend, subtrahend)
+/// pairs.  Natural subtraction is partial in this logic: it denotes the
+/// mathematical difference only where the subtrahend does not exceed the
+/// minuend.  Every arithmetic decision relying on linear normalization is
+/// therefore conditional on those guards; collecting them here lets the
+/// decision boundary discharge them explicitly instead of assuming them.
+fn collect_nat_subtractions(term: &Term, out: &mut Vec<(Term, Term)>) {
+    match term {
+        Term::NatSub(a, b) => {
+            let pair = ((**a).clone(), (**b).clone());
+            if !out.contains(&pair) {
+                out.push(pair);
+            }
+            collect_nat_subtractions(a, out);
+            collect_nat_subtractions(b, out);
+        }
+        Term::NatAdd(a, b)
+        | Term::BvAdd(a, b)
+        | Term::BvSub(a, b)
+        | Term::BvXor(a, b)
+        | Term::BvAnd(a, b) => {
+            collect_nat_subtractions(a, out);
+            collect_nat_subtractions(b, out);
+        }
+        Term::NatScale(_, inner)
+        | Term::NatDiv(_, inner)
+        | Term::Zext(_, inner)
+        | Term::Trunc(_, inner)
+        | Term::NatToBv(_, inner)
+        | Term::BvToNat(inner)
+        | Term::BvShr(inner, _) => collect_nat_subtractions(inner, out),
+        Term::Load8(_, index) => collect_nat_subtractions(index, out),
+        Term::Fold {
+            low,
+            high,
+            init,
+            step,
+            ..
+        } => {
+            collect_nat_subtractions(low, out);
+            collect_nat_subtractions(high, out);
+            collect_nat_subtractions(init, out);
+            collect_nat_subtractions(step, out);
+        }
+        Term::NatLit(_) | Term::BvLit(..) | Term::Var(..) => {}
+    }
+}
+
 /// Collect every NatDiv term occurring anywhere in a term.  The division
 /// axioms are instantiated per distinct quotient - the atom key is
 /// structural, so identical quotients share one.
@@ -680,9 +731,38 @@ impl NatCmp {
     /// but incomplete.  This is a deliberate fragment — never a wrong
     /// answer, only `Unknown` when the shape is not covered.
     pub fn decide_under(&self, hypotheses: &[NatCmp]) -> Result<Decision, String> {
+        // Natural subtraction is partial: x-y denotes the mathematical
+        // difference only when y <= x.  Linear normalization treats the
+        // subtraction as integer subtraction, so before ANY answer of the
+        // comparison is meaningful every subtraction occurring in it must
+        // carry that guard.  The guard comparison mentions only the
+        // operands, never the outer subtraction node itself; recursion is
+        // therefore structural and terminates, and nested subtractions are
+        // guarded in turn.  An undischarged guard is Unknown, never a
+        // guess in either direction.
+        let (lo, hi) = match self {
+            NatCmp::Le(a, b) | NatCmp::Lt(a, b) | NatCmp::Eq(a, b) => (a, b),
+        };
+        let mut subtractions = Vec::new();
+        collect_nat_subtractions(lo, &mut subtractions);
+        collect_nat_subtractions(hi, &mut subtractions);
+        for (minuend, subtrahend) in subtractions {
+            let guard = NatCmp::Le(subtrahend, minuend);
+            if guard.decide_under(hypotheses)? != Decision::True {
+                return Ok(Decision::Unknown);
+            }
+        }
+        self.decide_under_linear(hypotheses)
+    }
+
+    /// The linear decision procedure proper, exact once every natural
+    /// subtraction in the compared terms is known meaningful.  Callers go
+    /// through `decide_under`, which discharges those guards first.
+    fn decide_under_linear(&self, hypotheses: &[NatCmp]) -> Result<Decision, String> {
         // Division axioms: every quotient atom floor(x/k) satisfies the
-        // defining inequality k*floor(x/k) <= x.  Injecting it as a
-        // hypothesis is what gives the opaque division atom its meaning -
+        // defining bounds k*floor(x/k) <= x < k*(floor(x/k)+1).  Injecting
+        // them as hypotheses is what gives the opaque division atom its
+        // meaning -
         // sound because the atom really is floor division.  Strided
         // access obligations need exactly this: 4*i+4 <= n follows from
         // i < n/4 once n rewrites to 4*(n/4) + slack.
@@ -707,6 +787,21 @@ impl NatCmp {
                 augmented.push(NatCmp::Le(
                     Term::NatScale(*k, Rc::new(div.clone())),
                     (**x).clone(),
+                ));
+                // The other half of the floor-division characterization:
+                // x < k*(floor(x/k)+1).  Both bounds are exact together;
+                // the upper bound is what makes quotient positivity
+                // decidable (k >= s implies floor(k/s) >= 1) and is needed
+                // for the strided-lane subtraction guards.
+                augmented.push(NatCmp::Lt(
+                    (**x).clone(),
+                    Term::NatScale(
+                        *k,
+                        Rc::new(Term::NatAdd(
+                            Rc::new(div.clone()),
+                            Rc::new(Term::NatLit(1)),
+                        )),
+                    ),
                 ));
             }
         }
@@ -1515,6 +1610,47 @@ mod tests {
     }
 
     #[test]
+    fn subtraction_equality_requires_nonnegative_discharge() {
+        let x = nat_var("x");
+        let lhs = Term::NatAdd(
+            Rc::new(Term::NatSub(Rc::new(x.clone()), Rc::new(Term::NatLit(1)))),
+            Rc::new(Term::NatLit(1)),
+        );
+        let eq = NatCmp::Eq(lhs, x.clone());
+        assert_eq!(
+            eq.decide().expect("decision"),
+            Decision::Unknown,
+            "x-1+1 is x only where x-1 is meaningful"
+        );
+        let guarded = [NatCmp::Le(Term::NatLit(1), x)];
+        assert_eq!(
+            eq.decide_under(&guarded).expect("decision"),
+            Decision::True,
+            "the same equality is exact once the subtraction guard is proven"
+        );
+    }
+
+    #[test]
+    fn subtraction_falsehood_also_requires_nonnegative_discharge() {
+        let x = nat_var("x");
+        let eq = NatCmp::Eq(
+            x.clone(),
+            Term::NatSub(Rc::new(x.clone()), Rc::new(Term::NatLit(1))),
+        );
+        assert_eq!(
+            eq.decide().expect("decision"),
+            Decision::Unknown,
+            "even refutation is only meaningful once x-1 is defined"
+        );
+        let guarded = [NatCmp::Le(Term::NatLit(1), x)];
+        assert_eq!(
+            eq.decide_under(&guarded).expect("decision"),
+            Decision::False,
+            "x is never x-1 once the subtraction is meaningful"
+        );
+    }
+
+    #[test]
     fn division_shift_identities_decide() {
         use crate::logic::{NatCmp, Term, Sort};
         use std::rc::Rc;
@@ -1529,7 +1665,7 @@ mod tests {
         let lhs = crate::symexec::simplify(&lhs);
         let rhs = crate::symexec::simplify(&rhs);
         let eq = NatCmp::Eq(lhs.clone(), rhs.clone());
-        assert_eq!(eq.decide().expect("decided"), crate::logic::Decision::True, "the lane join identity decides after floor-shift");
+        assert_eq!(eq.decide().expect("decided"), crate::logic::Decision::Unknown, "the lane join identity requires the readback positivity guard");
         // Under the positivity hypothesis k >= 4 (the positions where the
         // readback exists): k - 4 does not truncate.
         let hypo = NatCmp::Le(four(), k());
@@ -1546,7 +1682,7 @@ mod tests {
         let edge_l = crate::symexec::simplify(&edge_l);
         let edge_r = crate::symexec::simplify(&edge_r);
         let eeq = NatCmp::Eq(edge_l, edge_r);
-        assert_eq!(eeq.decide().expect("decided"), crate::logic::Decision::True, "the edge equality decides after floor-shift");
+        assert_eq!(eeq.decide().expect("decided"), crate::logic::Decision::Unknown, "the edge equality requires the readback positivity guard");
         assert_eq!(eeq.decide_under(&[NatCmp::Le(Term::NatLit(4), k())]).expect("decided"), crate::logic::Decision::True);
     }
 }

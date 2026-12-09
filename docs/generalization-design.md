@@ -1107,15 +1107,36 @@ both sides truncate to zero; the subtraction must be a positive
 multiple of the stride) and now fires in simplify - which required
 extending the bottom-up pass to descend into Nat arithmetic nodes at
 all, a pre-existing gap.  Both join identities - (k-4)/4 + 1 = k/4
-and edge(k-4) = edge(k) - decide True after the rewrite, pinned by
-focused tests.  PROBE ITEM for the next session: the linear
-fragment's equality reasoning treats NatSub linearly, exact only
-where subtractions do not truncate - the documented discipline says
-obligations must discharge non-negativity; audit how congruence-side
-equality decisions enforce or rely on that discharge before the lane
-verification relies on these identities at positions k < bpp where
-truncation bites (the readback shape never evaluates there, but the
-decision procedure answers globally).
+and edge(k-4) = edge(k) - now decide exactly under the readback
+positivity hypothesis k >= 4, pinned by focused tests.  The discharge
+audit they forced closed a real soundness gap in the arithmetic
+decision boundary: linear normalization treats natural subtraction as
+integer subtraction, but before the fix the unguarded equality
+(x-1)+1 = x decided True with no hypothesis even though the
+subtraction is meaningless at x = 0.  `NatCmp::decide_under` now
+collects every natural subtraction in the compared terms and requires
+the guard subtrahend <= minuend to decide True first; guards recurse
+structurally into nested subtractions, and an undischarged guard is
+Unknown in BOTH directions (neither equality nor refutation is
+meaningful otherwise).  The raw `LinearForm::equal` remains exactly
+that - a raw normalization - with its contract documented.  This is
+systematic rather than ad hoc: every machine/invariant use of a
+natural term reaches the arithmetic boundary for equality,
+membership, access-legality, measure or fold-range reasoning, so its
+subtractions are guarded at the point of use; invariant hypotheses
+themselves are re-proven at arrivals, never merely assumed.
+
+The lane guards need one further exact division fact: k >= 4 implies
+floor(k/4) >= 1.  The decision procedure previously injected only the
+lower quotient axiom k*floor(x/k) <= x; floor division is the
+conjunction of that with the strict upper bound
+x < k*(floor(x/k)+1).  Both bounds are now injected for every
+quotient atom.  The consequence is the right decision shape for the
+lane identities: with no positivity hypothesis they are Unknown (the
+subtraction k/4 - 1 is not meaningful at small k), and under k >= 4
+they are True.  Focused tests pin both the positive and negative
+subtraction-guard discipline; byte_sum, certgen_custom, sub and crc32
+acceptance harnesses all remain green.
 
 Progress on (a), same day: repeat32 now translates by substitution
 unrolling (concrete parse-bounded counts expand into nested rounds at
