@@ -52,6 +52,12 @@ pub fn prove_identical(bv: &mut Bvx, a: Ref, b: Ref) -> Result<Certificate, Stri
     }
     let proof: Vec<Vec<i32>> = solver.proof().iter().map(|(c, _)| c.clone()).collect();
     let cert = Certificate { vars, input: cnf, proof };
+    // Generation-side trimming: search-era clauses the final derivation
+    // never uses are dropped, so every consumer of this certificate -
+    // test suites, audit evidence, CI measurement - checks a smaller
+    // proof.  The trimmed proof is what gets independently checked here,
+    // exactly as an audit would.
+    let cert = crate::lrat::trim_certificate(&cert)?;
     check_unsat(&cert).map_err(|e| format!("independent checker rejects the proof: {e}"))?;
     Ok(cert)
 }

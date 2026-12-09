@@ -200,6 +200,19 @@ impl Propagator {
     /// the naive fixpoint: the negation of the proof clause is assumed,
     /// and unit propagation must derive a conflict.
     fn verify_rup(&mut self, clause: &[i32]) -> Result<(), String> {
+        self.verify_rup_impl(clause, None)
+    }
+
+    /// The propagation core.  When `used` is given, every database clause
+    /// index that contributes to the cascade - by becoming unit and
+    /// extending the assignment, or by closing the conflict - is appended;
+    /// generation-side trimming consumes this usage information.  The
+    /// checking path passes None and is byte-for-byte the same logic.
+    fn verify_rup_impl(
+        &mut self,
+        clause: &[i32],
+        mut used: Option<&mut Vec<usize>>,
+    ) -> Result<(), String> {
         for slot in self.assigns.iter_mut() {
             *slot = 0;
         }
@@ -251,10 +264,18 @@ impl Propagator {
                 continue;
             }
             match unassigned {
-                0 => return Ok(()),
+                0 => {
+                    if let Some(u) = used.as_deref_mut() {
+                        u.push(index);
+                    }
+                    return Ok(());
+                }
                 1 => {
                     let v = var_of(unassigned_lit);
                     if self.assigns[v] == 0 {
+                        if let Some(u) = used.as_deref_mut() {
+                            u.push(index);
+                        }
                         self.assigns[v] = if unassigned_lit > 0 { 1 } else { -1 };
                         queue.push(-unassigned_lit);
                     }
@@ -294,10 +315,19 @@ impl Propagator {
                     continue;
                 }
                 match unassigned {
-                    0 => return Ok(()), // conflict: clause fully falsified
+                    0 => {
+                        // conflict: clause fully falsified
+                        if let Some(u) = used.as_deref_mut() {
+                            u.push(index);
+                        }
+                        return Ok(());
+                    }
                     1 => {
                         let v = var_of(unassigned_lit);
                         if self.assigns[v] == 0 {
+                            if let Some(u) = used.as_deref_mut() {
+                                u.push(index);
+                            }
                             self.assigns[v] = if unassigned_lit > 0 { 1 } else { -1 };
                             // The opposite literal just became false.
                             queue.push(-unassigned_lit);
@@ -335,6 +365,67 @@ pub fn check_model(vars: u32, input: &[Vec<i32>], model: &[bool]) -> Result<(), 
         }
     }
     Ok(())
+}
+
+// ---------------------------------------------------------------------------
+// Generation-side proof trimming.  NOT part of the audit-trusted base:
+// the trimmed output is only ever consumed through `check_unsat`, so a
+// trimming defect cannot produce a false positive - worst case it produces
+// a certificate the checker rejects.  The motivation is measured: proofs
+// carry clauses learned during search that the final derivation never
+// uses, and certificate size plus checking time both scale with steps.
+// ---------------------------------------------------------------------------
+
+/// Trim a certificate to the backward dependency cone of its final empty
+/// clause.  Each proof step is re-verified with usage tracking; the
+/// clauses a cascade actually uses are that step's antecedents, and only
+/// steps reachable backward from the empty clause survive.  Input clauses
+/// are always kept whole (they are the formula being refuted).
+pub fn trim_certificate(cert: &Certificate) -> Result<Certificate, String> {
+    let input_len = cert.input.len();
+    // Re-verify the proof exactly as checking does, recording antecedents.
+    let mut db: Vec<Vec<i32>> = cert.input.clone();
+    let mut propagator = Propagator::new(cert.vars, &db);
+    let mut antecedents: Vec<Vec<usize>> = Vec::with_capacity(cert.proof.len());
+    for (step, clause) in cert.proof.iter().enumerate() {
+        validate_clause(cert.vars, clause).map_err(|e| format!("proof step {step}: {e}"))?;
+        let mut used = Vec::new();
+        propagator
+            .verify_rup_impl(clause, Some(&mut used))
+            .map_err(|e| format!("proof step {step}: {e}"))?;
+        propagator.extend(clause);
+        db.push(clause.clone());
+        antecedents.push(used);
+    }
+    if cert.proof.last().is_none_or(|last| !last.is_empty()) {
+        return Err("proof does not end with the empty clause".to_string());
+    }
+    // Backward cone from the final step.
+    let mut needed = vec![false; cert.proof.len()];
+    let mut worklist = vec![cert.proof.len() - 1];
+    while let Some(step) = worklist.pop() {
+        if needed[step] {
+            continue;
+        }
+        needed[step] = true;
+        for &index in &antecedents[step] {
+            if index >= input_len {
+                worklist.push(index - input_len);
+            }
+        }
+    }
+    let proof: Vec<Vec<i32>> = cert
+        .proof
+        .iter()
+        .enumerate()
+        .filter(|(step, _)| needed[*step])
+        .map(|(_, clause)| clause.clone())
+        .collect();
+    Ok(Certificate {
+        vars: cert.vars,
+        input: cert.input.clone(),
+        proof,
+    })
 }
 
 // ---------------------------------------------------------------------------

@@ -17,7 +17,7 @@ use amber_machine_poc::bitsbridge::BitsBridge;
 use amber_machine_poc::bv::Bvx as BvxArena;
 use amber_machine_poc::isa_x86;
 use amber_machine_poc::machine::Region;
-use amber_machine_poc::lrat::{check_unsat, Certificate};
+use amber_machine_poc::lrat::{check_unsat, trim_certificate, Certificate};
 use std::time::Instant;
 
 struct Measurement {
@@ -29,6 +29,9 @@ struct Measurement {
     gen_ms: u128,
     check_ms: u128,
     cert_bytes: usize,
+    trim_steps: usize,
+    trim_check_ms: u128,
+    trim_cert_bytes: usize,
 }
 
 /// Measure one disequality-unsatisfiable lemma end to end.
@@ -67,6 +70,15 @@ fn measure(name: &str, width: u32, build: impl FnOnce(&mut Bvx) -> (Ref, Ref)) -
     let reloaded = Certificate::parse(&serialized).map_err(|e| format!("parse: {e}"))?;
     check_unsat(&reloaded).map_err(|e| format!("check: {e}"))?;
     let check_ms = check_start.elapsed().as_millis();
+    // Generation-side trimming: backward-cone reduction, then the trimmed
+    // certificate is validated through the same independent checker.
+    let trimmed = trim_certificate(&reloaded).map_err(|e| format!("trim: {e}"))?;
+    let trim_serialized = trimmed.serialize();
+    let trim_cert_bytes = trim_serialized.len();
+    let trim_check_start = Instant::now();
+    let trim_reloaded = Certificate::parse(&trim_serialized).map_err(|e| format!("trim parse: {e}"))?;
+    check_unsat(&trim_reloaded).map_err(|e| format!("trim check: {e}"))?;
+    let trim_check_ms = trim_check_start.elapsed().as_millis();
     Ok(Measurement {
         name: name.to_string(),
         width,
@@ -76,6 +88,9 @@ fn measure(name: &str, width: u32, build: impl FnOnce(&mut Bvx) -> (Ref, Ref)) -
         gen_ms,
         check_ms,
         cert_bytes,
+        trim_steps: trim_reloaded.proof.len(),
+        trim_check_ms,
+        trim_cert_bytes,
     })
 }
 
@@ -235,13 +250,14 @@ fn main() {
         }
     }
 
-    println!("lemma width vars clauses proof_steps gen_ms check_ms cert_bytes");
+    println!("lemma width vars clauses proof_steps gen_ms check_ms cert_bytes trim_steps trim_check_ms trim_cert_bytes");
     let mut total_gen = 0u128;
     let mut total_check = 0u128;
     for m in &measurements {
         println!(
-            "{} {} {} {} {} {} {} {}",
-            m.name, m.width, m.vars, m.clauses, m.steps, m.gen_ms, m.check_ms, m.cert_bytes
+            "{} {} {} {} {} {} {} {} {} {} {}",
+            m.name, m.width, m.vars, m.clauses, m.steps, m.gen_ms, m.check_ms, m.cert_bytes,
+            m.trim_steps, m.trim_check_ms, m.trim_cert_bytes
         );
         total_gen += m.gen_ms;
         total_check += m.check_ms;

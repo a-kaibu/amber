@@ -258,6 +258,13 @@ pub fn generate_certificate(left: &Bv, right: &Bv) -> Result<String, GenerateFai
                 input: clauses,
                 proof: solver.proof().iter().map(|(c, _)| c.clone()).collect(),
             };
+            // Generation-side trimming: the backward dependency cone of the
+            // empty clause is the whole proof anything needs to check, so
+            // search-era clauses outside it never enter evidence payloads.
+            // Trimming cannot weaken evidence: audit validates the trimmed
+            // certificate through the independent checker exactly as before.
+            let cert = crate::lrat::trim_certificate(&cert)
+                .map_err(GenerateFailure::Encoding)?;
             Ok(cert.serialize())
         }
     }
