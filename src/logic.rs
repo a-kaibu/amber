@@ -567,6 +567,114 @@ impl LinearForm {
     }
 }
 
+/// Collect the natural-sorted opaque atoms of a linearizable term, keyed
+/// exactly as `LinearForm` keys them.  NatDiv is deliberately opaque here,
+/// matching the decision fragment; arithmetic nodes are decomposed.
+fn collect_linear_atoms(term: &Term, atoms: &mut BTreeMap<String, Term>) {
+    match term {
+        Term::NatAdd(a, b) | Term::NatSub(a, b) => {
+            collect_linear_atoms(a, atoms);
+            collect_linear_atoms(b, atoms);
+        }
+        Term::NatScale(_, inner) => collect_linear_atoms(inner, atoms),
+        Term::NatLit(_) => {}
+        other if other.sort() == Sort::Nat => {
+            atoms.insert(LinearForm::atom_key(other), other.clone());
+        }
+        _ => {}
+    }
+}
+
+/// Rebuild a canonical natural term from a linear form.  Positive and
+/// negative contributions are grouped into one subtraction, which is the
+/// canonical shape the guarded equality check below either validates or
+/// rejects.  None means a coefficient or constant is outside the exactly
+/// representable natural range.
+fn rebuild_linear_form(form: &LinearForm, atoms: &BTreeMap<String, Term>) -> Option<Term> {
+    let scaled = |atom: &Term, coefficient: i128| -> Option<Term> {
+        if coefficient == 1 {
+            Some(atom.clone())
+        } else {
+            let magnitude = u64::try_from(coefficient).ok()?;
+            Some(Term::NatScale(magnitude, Rc::new(atom.clone())))
+        }
+    };
+    let mut positive_terms = Vec::new();
+    let mut negative_terms = Vec::new();
+    let mut positive_constant = 0u64;
+    let mut negative_constant = 0u64;
+    if form.constant >= 0 {
+        positive_constant = u64::try_from(form.constant).ok()?;
+    } else {
+        negative_constant = u64::try_from(form.constant.checked_neg()?).ok()?;
+    }
+    for (atom_key, coefficient) in &form.coefficients {
+        let atom = atoms.get(atom_key)?.clone();
+        if *coefficient > 0 {
+            positive_terms.push(scaled(&atom, *coefficient)?);
+        } else if *coefficient < 0 {
+            negative_terms.push(scaled(&atom, coefficient.checked_neg()?)?);
+        }
+    }
+    let sum = |constant: u64, terms: Vec<Term>| -> Option<Term> {
+        if terms.is_empty() && constant == 0 {
+            return None;
+        }
+        let mut result = if constant == 0 {
+            None
+        } else {
+            Some(Term::NatLit(constant))
+        };
+        for term in terms {
+            result = Some(match result {
+                Some(prefix) => Term::NatAdd(Rc::new(prefix), Rc::new(term)),
+                None => term,
+            });
+        }
+        result
+    };
+    let positive = sum(positive_constant, positive_terms);
+    let negative = sum(negative_constant, negative_terms);
+    match (positive, negative) {
+        (Some(positive), Some(negative)) => {
+            Some(Term::NatSub(Rc::new(positive), Rc::new(negative)))
+        }
+        (Some(positive), None) => Some(positive),
+        (None, Some(negative)) => Some(Term::NatSub(
+            Rc::new(Term::NatLit(0)),
+            Rc::new(negative),
+        )),
+        (None, None) => Some(Term::NatLit(0)),
+    }
+}
+
+/// Hypothesis-directed normalization of a natural position.  Linear
+/// cancellation is computed in the exact linear fragment, but the rebuilt
+/// candidate is adopted only after the full semantic equality — including
+/// every truncating-subtraction guard — decides True under the hypotheses
+/// in scope.  Failure returns the original term unchanged: normalization is
+/// a sound computational convenience, never a new inference rule.
+pub fn normalize_nat_under(term: &Term, hypotheses: &[NatCmp]) -> Term {
+    if term.sort() != Sort::Nat {
+        return term.clone();
+    }
+    let Ok(form) = LinearForm::of(term) else {
+        return term.clone();
+    };
+    let mut atoms = BTreeMap::new();
+    collect_linear_atoms(term, &mut atoms);
+    let Some(candidate) = rebuild_linear_form(&form, &atoms) else {
+        return term.clone();
+    };
+    if candidate == *term {
+        return term.clone();
+    }
+    match NatCmp::Eq(term.clone(), candidate.clone()).decide_under(hypotheses) {
+        Ok(Decision::True) => candidate,
+        _ => term.clone(),
+    }
+}
+
 /// A comparison over naturals, the shape of bounds, measure decrease and
 /// index-legality obligations.
 #[derive(Debug, Clone, Eq, PartialEq)]
@@ -577,6 +685,32 @@ pub enum NatCmp {
     Lt(Term, Term),
     /// Equality of naturals.
     Eq(Term, Term),
+}
+
+/// Substitution specialized to linear natural elimination: opaque atoms
+/// stay atomic.  `LinearForm` deliberately treats every non-linear natural
+/// term — above all NatDiv — as an atom, so rewriting a variable inside
+/// that atom would both violate the abstraction and make the atom
+/// self-referential (`i := 4*(i/4)+slack` rewriting the `i` inside the
+/// quotient).  Arithmetic nodes are still decomposed; the variable itself
+/// is replaced.  This is the elimination semantics the comments in
+/// `decide_under` already assume.
+fn substitute_nat_linear(term: &Term, name: &'static str, replacement: &Term) -> Term {
+    match term {
+        Term::Var(var, Sort::Nat) if *var == name => replacement.clone(),
+        Term::NatAdd(a, b) => Term::NatAdd(
+            Rc::new(substitute_nat_linear(a, name, replacement)),
+            Rc::new(substitute_nat_linear(b, name, replacement)),
+        ),
+        Term::NatSub(a, b) => Term::NatSub(
+            Rc::new(substitute_nat_linear(a, name, replacement)),
+            Rc::new(substitute_nat_linear(b, name, replacement)),
+        ),
+        Term::NatScale(k, inner) => {
+            Term::NatScale(*k, Rc::new(substitute_nat_linear(inner, name, replacement)))
+        }
+        _ => term.clone(),
+    }
 }
 
 /// Structural subterm replacement: every occurrence of `target` inside
@@ -973,7 +1107,7 @@ impl NatCmp {
                 match target {
                     EqTarget::Var(name) => {
                         let leaked: &'static str = Box::leak(name.clone().into_boxed_str());
-                        rewritten = rewritten.substitute(leaked, Sort::Nat, replacement);
+                        rewritten = substitute_nat_linear(&rewritten, leaked, replacement);
                     }
                     EqTarget::Atom(atom) => {
                         rewritten = replace_term(&rewritten, atom, replacement);
@@ -1005,7 +1139,7 @@ impl NatCmp {
                 }
                 match high {
                     Term::Var(name, Sort::Nat) => {
-                        rewritten = rewritten.substitute(name, Sort::Nat, &slack_replacement);
+                        rewritten = substitute_nat_linear(&rewritten, name, &slack_replacement);
                     }
                     Term::NatDiv(..) => {
                         rewritten = replace_term(&rewritten, high, &slack_replacement);
@@ -1684,5 +1818,77 @@ mod tests {
         let eeq = NatCmp::Eq(edge_l, edge_r);
         assert_eq!(eeq.decide().expect("decided"), crate::logic::Decision::Unknown, "the edge equality requires the readback positivity guard");
         assert_eq!(eeq.decide_under(&[NatCmp::Le(Term::NatLit(4), k())]).expect("decided"), crate::logic::Decision::True);
+    }
+
+    #[test]
+    fn normalize_nat_under_cancels_base_address_noise() {
+        use crate::logic::{NatCmp, Term, Sort};
+        use std::rc::Rc;
+        let i = || Term::var("i", Sort::Nat);
+        let dst = || Term::var("dst", Sort::Nat);
+        let minus4 = Term::NatSub(Rc::new(i()), Rc::new(Term::NatLit(4)));
+        let raw = Term::NatSub(
+            Rc::new(Term::NatAdd(Rc::new(dst()), Rc::new(minus4.clone()))),
+            Rc::new(dst()),
+        );
+        let guard = NatCmp::Le(Term::NatLit(4), i());
+        assert_eq!(
+            crate::logic::normalize_nat_under(&raw, &[guard]),
+            minus4,
+            "guarded linear cancellation computes the logical byte position"
+        );
+        // Without the inner subtraction guard the semantic equality is not
+        // established, so normalization must conservatively keep the raw term.
+        assert_eq!(
+            crate::logic::normalize_nat_under(&raw, &[]),
+            raw,
+            "unguarded cancellation is not adopted"
+        );
+    }
+
+    #[test]
+    fn division_add_shift_identities_decide() {
+        use crate::logic::{NatCmp, Term, Sort};
+        use std::rc::Rc;
+        let i = || Term::var("i", Sort::Nat);
+        let qshifted = crate::symexec::simplify(&Term::NatDiv(
+            4,
+            Rc::new(Term::NatAdd(Rc::new(i()), Rc::new(Term::NatLit(4)))),
+        ));
+        let expected = Term::NatAdd(
+            Rc::new(Term::NatDiv(4, Rc::new(i()))),
+            Rc::new(Term::NatLit(1)),
+        );
+        assert_eq!(
+            qshifted,
+            crate::symexec::simplify(&expected),
+            "floor((i+4)/4) rewrites to floor(i/4)+1"
+        );
+        // Non-multiples must stay opaque: floor((i+3)/4) is not a constant
+        // shift of floor(i/4).
+        let nonmultiple = Term::NatDiv(
+            4,
+            Rc::new(Term::NatAdd(Rc::new(i()), Rc::new(Term::NatLit(3)))),
+        );
+        assert_eq!(crate::symexec::simplify(&nonmultiple), nonmultiple);
+        // The edge identity for the peeled readback: edge(i+4) = edge(i),
+        // with no additional hypothesis beyond the division axioms.
+        let edge = |position: Term| {
+            Term::NatSub(
+                Rc::new(position.clone()),
+                Rc::new(Term::NatScale(
+                    4,
+                    Rc::new(Term::NatDiv(4, Rc::new(position))),
+                )),
+            )
+        };
+        let plus4 = Term::NatAdd(Rc::new(i()), Rc::new(Term::NatLit(4)));
+        let lhs = crate::symexec::simplify(&edge(plus4));
+        let rhs = crate::symexec::simplify(&edge(i()));
+        assert_eq!(
+            NatCmp::Eq(lhs, rhs).decide().expect("decision"),
+            crate::logic::Decision::True,
+            "edge(i+4) = edge(i) decides from the addition floor-shift"
+        );
     }
 }

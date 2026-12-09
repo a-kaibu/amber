@@ -1179,7 +1179,14 @@ fn congruence_deep(a: &Term, b: &Term, hypotheses: &[NatCmp]) -> bool {
                 && terms_congruent_under(l1, l2, hypotheses)
                 && terms_congruent_under(h1, h2, hypotheses)
                 && terms_congruent_under(i1, i2, hypotheses)
-                && st1 == st2
+                // The step is compared up to congruence, not raw syntax:
+                // lane(i) and lane(i-bpp) read the same edge positions once
+                // their division arithmetic is joined, even though the
+                // substituted position terms differ syntactically.  The
+                // binder names were just required to match, so comparing
+                // the step bodies as open terms is exactly the lexical
+                // meaning of the two recurrences.
+                && terms_congruent_under(st1, st2, hypotheses)
         }
         _ => false,
     }

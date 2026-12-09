@@ -630,27 +630,43 @@ fn simplify_local(term: &Term) -> Term {
             // the strided-lane join identity: (k-bpp)/bpp becomes
             // k/bpp - 1, exposing the shared quotient atom the lane
             // congruence needs.
-            if let Term::NatSub(x, d) = inner.as_ref() {
-                let multiple = match d.as_ref() {
+            let multiple_of_stride = |term: &Term| -> Option<u64> {
+                match term {
                     Term::NatLit(m) if *m > 0 && m % stride == 0 => Some(m / stride),
                     Term::NatScale(scale, c) if scale == stride => {
                         if let Term::NatLit(c) = c.as_ref() {
-                            if *c > 0 {
-                                Some(*c)
-                            } else {
-                                None
-                            }
+                            if *c > 0 { Some(*c) } else { None }
                         } else {
                             None
                         }
                     }
                     _ => None,
-                };
-                if let Some(c) = multiple {
+                }
+            };
+            if let Term::NatSub(x, d) = inner.as_ref() {
+                if let Some(c) = multiple_of_stride(d) {
                     return Term::NatSub(
                         Rc::new(Term::NatDiv(*stride, x.clone())),
                         Rc::new(Term::NatLit(c)),
                     );
+                }
+            }
+            // floor((x + stride*c)/stride) = floor(x/stride) + c.  Unlike
+            // the subtraction form this needs no guard at all: natural
+            // addition is total and exact.  Peeled lane loops count
+            // iterations from zero while their byte position is i+bpp, so
+            // this direction is the one their unfolding join uses.
+            if let Term::NatAdd(a, b) = inner.as_ref() {
+                let shifted = [(a, b), (b, a)].iter().find_map(|(x, d)| {
+                    multiple_of_stride(d).map(|c| {
+                        Term::NatAdd(
+                            Rc::new(Term::NatDiv(*stride, (*x).clone())),
+                            Rc::new(Term::NatLit(c)),
+                        )
+                    })
+                });
+                if let Some(shifted) = shifted {
+                    return shifted;
                 }
             }
             term.clone()
@@ -1445,10 +1461,17 @@ impl State {
             let inside_high = crate::logic::NatCmp::Lt(address.clone(), end)
                 .decide_under(hypotheses)?;
             if inside_low == Decision::True && inside_high == Decision::True {
-                let position = Term::NatSub(
+                let raw_position = Term::NatSub(
                     Rc::new(address.clone()),
                     Rc::new(prefix.dst.clone()),
                 );
+                // Canonicalize before capture-avoiding substitution: the
+                // raw address arithmetic often is `(dst + (i-bpp)) - dst`.
+                // Substituting that noise through every quotient and load
+                // index of a lane fold makes structural congruence needlessly
+                // fail; the guarded linear normalization computes the same
+                // position once, at the boundary.
+                let position = crate::logic::normalize_nat_under(&raw_position, hypotheses);
                 return Ok(prefix.expr.substitute(prefix.var, crate::logic::Sort::Nat, &position));
             }
         }
@@ -1835,17 +1858,11 @@ mod tests {
             Term::var("n", crate::logic::Sort::Nat),
         )];
         let forwarded = state.read_byte(&address, &hyps).expect("forwards");
-        // Position is (dst+5)-dst = 5 after simplification of the
-        // subtraction - the content at position 5 is mem0[src+5].
+        // Position is (dst+5)-dst = 5 after hypothesis-directed
+        // cancellation - the content at position 5 is mem0[src+5].
         let expected = Term::Load8(
             "mem0",
-            Rc::new(Term::NatAdd(
-                Rc::new(src.clone()),
-                Rc::new(Term::NatSub(
-                    Rc::new(Term::NatAdd(Rc::new(dst.clone()), Rc::new(Term::NatLit(5)))),
-                    Rc::new(dst.clone()),
-                )),
-            )),
+            Rc::new(Term::NatAdd(Rc::new(src.clone()), Rc::new(Term::NatLit(5)))),
         );
         assert_eq!(forwarded, expected, "positional content at the offset");
         // Outside the prefix - an address provably before dst does not forward.
@@ -1925,6 +1942,55 @@ mod tests {
             "byte readback truncation must join the wide lane addition
 stored: {stored:?}
 wide: {wide:?}"
+        );
+    }
+
+    #[test]
+    fn strided_readback_joins_edge_forward_lane() {
+        // The core bpp>1 positional join: reading output[i-4] through the
+        // map prefix and adding input(i) must be exactly the positional
+        // content at i.  This exercises map-prefix forwarding, hypothesis-
+        // directed position normalization, one-step lane unfolding,
+        // floor-shift division arithmetic, and byte truncation in one shape.
+        let spec = crate::spec::parse_spec(
+            "length 4..=64
+             abi output-input-len
+             def lane = fold(m, 0, k / 4 + 1, const32(0), add32(acc, zext32(input(k - (k / 4) * 4 + m * 4))))
+             output[0..len] = map(k, trunc8(lane))",
+        )
+        .expect("strided spec parses");
+        let derived = crate::spec_audit::derive(&spec).expect("strided spec derives");
+        let fact = derived.map_postcondition.first().expect("map fact");
+        let i = Term::var("i", crate::logic::Sort::Nat);
+        let dst = Term::var("dst", crate::logic::Sort::Nat);
+        let src = Term::var("src", crate::logic::Sort::Nat);
+        let minus4 = Term::NatSub(Rc::new(i.clone()), Rc::new(Term::NatLit(4)));
+        let hyps = [crate::logic::NatCmp::Le(Term::NatLit(4), i.clone())];
+
+        let mut state = State::entry("mem0");
+        state.map_prefixes.push(PrefixMap {
+            dst: dst.clone(),
+            len: i.clone(),
+            var: fact.var,
+            expr: fact.expr.clone(),
+        });
+        let read_address = Term::NatAdd(Rc::new(dst.clone()), Rc::new(minus4));
+        let readback = state.read_byte(&read_address, &hyps).expect("map readback forwards");
+        let input = Term::Load8(
+            "mem0",
+            Rc::new(Term::NatAdd(Rc::new(src), Rc::new(i.clone()))),
+        );
+        let sum = Term::BvAdd(
+            Rc::new(Term::Zext(crate::logic::Sort::Bv32, Rc::new(input.clone()))),
+            Rc::new(Term::Zext(crate::logic::Sort::Bv32, Rc::new(readback))),
+        );
+        let stored = Term::Trunc(crate::logic::Sort::Bv8, Rc::new(sum));
+        let expected = fact.expr.substitute(fact.var, crate::logic::Sort::Nat, &i);
+        assert!(
+            crate::proof::terms_congruent_under(&stored, &expected, &hyps),
+            "readback sum must join the edge-forward lane
+stored: {stored:?}
+expected: {expected:?}"
         );
     }
 }
