@@ -5567,6 +5567,79 @@ mod tests {
             .expect("executed load/inc/store refines to sail through memory");
     }
 
+    /// The Paeth absolute-difference core, execution-driven: the machine
+    /// runs the actual artifact idiom - subtract, test for sign, negate a
+    /// copy, cmovs - and the stored output is certified against an
+    /// INDEPENDENT reference form of absolute difference (the unsigned
+    /// min/max subtraction, which shares no structure with the sign-bit
+    /// idiom).  The certificate covers the machine's sub/test/neg/cmov
+    /// chain as it actually executes, and the idiom-level mathematics is
+    /// the same content the compositional bitsbridge certificates carry,
+    /// now validated through the machine's own dispatch.
+    #[test]
+    fn executed_absdiff_idiom_refines_to_independent_reference() {
+        use native::Op::*;
+        let byte0 = Value::BitVector(Box::new(
+            Bv::atom8(Region::Input, 0).zext32().expect("zext"),
+        ));
+        let byte1 = Value::BitVector(Box::new(
+            Bv::atom8(Region::Input, 1).zext32().expect("zext"),
+        ));
+        // n = x - y; b = n; neg b; test n; cmovs n, b; store low byte.
+        // N holds byte0 and C byte1 (arguments land in D,S,N,C order).
+        // The test must come after the negation: NEG writes the sign flag
+        // on hardware, so the machine correctly invalidates the cmov
+        // condition there, and the artifact order re-tests the difference
+        // immediately before the cmov.
+        let program = [
+            (0, Sub32(Reg::N, Reg::C), 1),
+            (1, Mov32(Reg::B, Reg::N), 2),
+            (2, Neg32(Reg::B), 3),
+            (3, Test32(Reg::N), 4),
+            (4, Cmov32(native::CmovCondition::Sign, Reg::N, Reg::B), 5),
+            (5, Mov32(Reg::A, Reg::N), 6),
+            (6, Store, 7),
+            (7, Ret, 7),
+        ];
+        let result = run_repro_as(
+            &program,
+            vec![
+                Value::Pointer(Region::Output, 0),
+                Value::Pointer(Region::Input, 0),
+                byte0,
+                byte1,
+            ],
+            Role::PaethSpan,
+        );
+        let Ok(result) = result else {
+            panic!(
+                "absdiff idiom must execute: {:?}",
+                result.err().map(|d| d.message)
+            );
+        };
+        let byte = result.memory.output[0]
+            .bitvector()
+            .expect("bitvector output");
+        let mut bv = crate::bv::Bvx::new();
+        let machine_side = {
+            let mut bridge = crate::bitsbridge::BitsBridge::new(&mut bv);
+            bridge.translate(&byte).expect("output translates")
+        };
+        // Independent reference: |x - y| = if x <u y then y - x else x - y,
+        // sharing no structure with the sign-bit idiom under test.
+        let x8 = bv.var("atom_input_0", 8);
+        let y8 = bv.var("atom_input_1", 8);
+        let x32 = bv.zext(x8, 24);
+        let y32 = bv.zext(y8, 24);
+        let x_lt_y = bv.ult(x32, y32);
+        let xy = crate::isa_x86::sub(&mut bv, 32, x32, y32);
+        let yx = crate::isa_x86::sub(&mut bv, 32, y32, x32);
+        let absdiff = bv.ite(x_lt_y, yx.result, xy.result);
+        let low8 = bv.extract(absdiff, 7, 0);
+        crate::refine::prove_identical(&mut bv, machine_side, low8)
+            .expect("executed absdiff idiom refines to the independent reference");
+    }
+
     #[test]
     fn nonlinear_bitwise_and_is_rejected_but_constant_masks_are_linear() {
         let x = Value::Byte(Byte::from_region(Region::Input, 0));

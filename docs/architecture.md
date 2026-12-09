@@ -187,6 +187,47 @@ comparison, generation refusing unequal expressions with independently
 validated counterexample models, and the historical one-way case
 (reassociated truncated addition) now certified end to end.
 
+### Execution-driven certified refinement
+
+The replication gap is closed for the executed fragment.  Earlier
+certificates replicated machine constructions by source inspection; the
+execution-driven tests in `machine.rs` instead run hand-built programs
+through `native_run` itself - dispatch, value algebra, memory subsystem,
+and store path exactly as production verification drives them - extract
+the stored output bitvectors, bridge them into the shared bitvector
+world, and certify them identical to the sail-x86 semantics composed
+the same way.  Nothing is replicated: the arithmetic under certification
+is whatever the machine actually produced.
+
+Covered chains, each with independently checked LRAT certificates at
+full machine width:
+
+- inc of a zero-extended input byte, stored low byte vs sail inc;
+- the PNG Average-shaped step (add two zero-extended bytes, shift right
+  one, truncate) vs composed sail add/shift;
+- the cmp/cmovae chain vs the sail carry-flag reading of the same
+  subtraction - the construction every cmovae in the artifact vocabulary
+  executes;
+- the zero-extending byte load through the actual memory subsystem,
+  covering the load path and zero extension as wired;
+- the Paeth absolute-difference idiom (sub/mov/neg/test/cmovs in the
+  realistic artifact order - NEG writes the sign flag on hardware, so
+  the machine correctly invalidates the cmov condition and the artifact
+  re-tests before the cmov) against an INDEPENDENT reference form of
+  absolute difference sharing no structure with the sign-bit idiom.
+
+The pipeline demonstrated its own sensitivity during development: an
+operand-order mistake in the first cmp/cmovae test produced a genuine
+counterexample rather than a vacuous pass.
+
+What remains outside execution-driven coverage: branches resolve
+statically in these straight-line programs, so control transfer itself
+is not yet certified this way; multi-instruction recurrent compositions
+(the full Paeth predictor, the zlib fold) are certifiable in principle
+but their output miters hit the same scaling limits as the monolithic
+certificates, so they remain compositionally certified plus
+differentially validated.
+
 ### Certification methodology (patterns established this phase)
 
 Two methodological patterns emerged from pushing certificates at real
