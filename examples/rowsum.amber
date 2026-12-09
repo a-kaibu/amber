@@ -1,0 +1,55 @@
+package amber-rowsum
+
+contract rowsum_row.words.v1 = spec {
+  length 0..=64
+  abi input-len
+  def sum = fold(i, 0, len, const32(0), add32(acc, zext32(input(i))))
+  result u32 = sum
+}
+
+contract rowsum.words.v1 = spec {
+  length 0..=64
+  abi input-len
+  def sum = fold(j, k*4, k*4+4, const32(0), add32(acc, zext32(input(j))))
+  def rowsum = fold(k, 0, len/4, const32(0), add32(acc, sum))
+  result u32 = rowsum
+}
+
+require_target x86-64-linux
+
+implementation x86-64-linux rowsum_row implements rowsum_row.words.v1 {
+  xor eax, eax @ 31c0
+  test rsi, rsi @ 4885f6
+  jz done
+again:
+  movzx r8d, byte [rdi] @ 440fb607
+  add eax, r8d @ 4401c0
+  inc rdi @ 48ffc7
+  dec rsi @ 48ffce
+  jnz again
+done:
+  ret @ c3
+}
+
+implementation x86-64-linux rowsum implements rowsum.words.v1 {
+  mov r9, rdi @ 4989f9
+  mov r10, rsi @ 4989f2
+  mov rdx, r10 @ 4c89d2
+  shr edx, 1 @ d1ea
+  shr edx, 1 @ d1ea
+  xor r11d, r11d @ 4531db
+  mov rcx, 4 @ 48c7c104000000
+  test rdx, rdx @ 4885d2
+  jz done
+again:
+  mov rdi, r9 @ 4c89cf
+  mov rsi, rcx @ 4889ce
+  call rowsum_row
+  add r11d, eax @ 4101c3
+  add r9, rcx @ 4901c9
+  dec rdx @ 48ffca
+  jnz again
+done:
+  mov rax, r11 @ 4c89d8
+  ret @ c3
+}
