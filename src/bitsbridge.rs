@@ -359,6 +359,82 @@ mod tests {
         prove_identical(&mut bv, machine_side, semantic_side).expect("certified");
     }
 
+    /// The Paeth absolute-difference primitive, certified against the
+    /// reference definition over the byte-valued inputs the machine
+    /// actually computes on.  machine.rs constructs absdiff32(l, r) as:
+    /// forward = l - r, backward = 0 - forward, then selects backward
+    /// when forward's sign bit is set.  That construction is NOT correct
+    /// for arbitrary 32-bit inputs (the wrapping sign disagrees with the
+    /// true difference outside the signed range) - the machine relies on
+    /// the Paeth use site feeding byte-valued operands.  The certificate
+    /// therefore uses zero-extended byte atoms, exactly the machine's
+    /// operating envelope, and proves the construction equal to the
+    /// reference absolute difference: the unsigned larger minus the
+    /// smaller.  This is the arithmetic heart of PNG Paeth
+    /// reconstruction.
+    #[test]
+    fn machine_absdiff_matches_reference_over_byte_inputs() {
+        let mut bv = Bvx::new();
+        let machine_side = {
+            let mut bridge = BitsBridge::new(&mut bv);
+            let l = Bv::atom8(Region::Input, 0).zext32().expect("zext");
+            let r = Bv::atom8(Region::Input, 1).zext32().expect("zext");
+            let machine = Bv::absdiff32(&l, &r).expect("absdiff32");
+            bridge.translate(&machine).expect("translate")
+        };
+        // reference: ite(r <=u l, l - r, r - l) over the same atoms.
+        let l8 = bv.var("atom_input_0", 8);
+        let r8 = bv.var("atom_input_1", 8);
+        let l = bv.zext(l8, 24);
+        let r = bv.zext(r8, 24);
+        let lt = bv.ult(r, l);
+        let eq = bv.eq(r, l);
+        let le = bv.or(lt, eq);
+        let forward = bv.sub(l, r);
+        let backward = bv.sub(r, l);
+        let reference = bv.ite(le, forward, backward);
+        prove_identical(&mut bv, machine_side, reference).expect("certified");
+    }
+
+    /// The sensitivity complement of the absdiff certificate: the
+    /// construction must NOT certify as the reference over full-width
+    /// inputs, because outside the byte envelope the wrapping sign
+    /// disagreeing with the true difference is exactly the unsoundness
+    /// the machine's range discipline excludes.  A vacuous harness would
+    /// accept this too - rejection is the evidence it cannot.
+    #[test]
+    fn machine_absdiff_diverges_over_fullwidth_inputs() {
+        let mut bv = Bvx::new();
+        let l = bv.var("l", 32);
+        let r = bv.var("r", 32);
+        // machine construction over full-width inputs
+        let fwd = bv.sub(l, r);
+        let zero = bv.constant(32, 0);
+        let bwd = bv.sub(zero, fwd);
+        let high = bv.constant(32, 0x8000_0000);
+        let lt = bv.ult(high, fwd);
+        let eq = bv.eq(high, fwd);
+        let le_bit = bv.or(lt, eq);
+        // the machine's signbit is a width-32 zero/one value, and
+        // select32 tests the whole word against zero
+        let le_word = bv.zext(le_bit, 31);
+        let is_zero_c = bv.eq(le_word, zero);
+        let machine_side = bv.ite(is_zero_c, fwd, bwd);
+        // reference over the same inputs
+        let l2 = bv.var("l", 32);
+        let r2 = bv.var("r", 32);
+        let lt2 = bv.ult(r2, l2);
+        let eq2 = bv.eq(r2, l2);
+        let le2 = bv.or(lt2, eq2);
+        let f2 = bv.sub(l2, r2);
+        let b2 = bv.sub(r2, l2);
+        let reference = bv.ite(le2, f2, b2);
+        assert!(
+            prove_identical(&mut bv, machine_side, reference).is_err(),
+            "full-width absdiff must be rejected - byte envelope is load-bearing"
+        );
+    }
+
     /// The machine's single-bit shift node matches the sail shift
     /// semantics at count one: shr32_one(x) lowered is exactly the result
     /// component of the sail shr with count 1, at full width.
