@@ -2,6 +2,7 @@ pub mod cert;
 pub mod concrete;
 pub mod attestation;
 pub mod bits;
+pub mod bitsbridge;
 pub mod bridge;
 pub mod bv;
 pub mod csat;

@@ -410,7 +410,7 @@ pub const BV_MAX_NODES: usize = 2304;
 /// equality of these expressions is exactly structural equality after the
 /// limited, semantics-preserving canonicalizations implemented below.
 #[derive(Debug, Clone, Copy, Eq, PartialEq, Hash)]
-enum BvNode {
+pub(crate) enum BvNode {
     Const8(u8),
     Const32(u32),
     Atom8(Atom),
@@ -916,6 +916,14 @@ impl Bv {
 
     pub fn width(&self) -> u8 {
         self.root().width()
+    }
+
+    /// Read-only access to the node list in topological order, for the
+    /// semantic bridge into the certified bitvector foundation.  Nodes are
+    /// immutable outside this module, so exposing the slice cannot violate
+    /// the canonical-form invariant.
+    pub(crate) fn nodes(&self) -> &[BvNode] {
+        &self.nodes
     }
 
     pub fn node_count(&self) -> usize {
