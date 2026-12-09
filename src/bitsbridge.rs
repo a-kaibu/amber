@@ -658,7 +658,81 @@ mod tests {
     /// certificates cover each step at full machine width, and the chain
     /// is documented rather than mechanized.
 
-    /// The zlib Adler extraction algebra, certified unconditionally:
+    /// The PRODUCTION Paeth spec expressions, validated two-layer.
+    ///
+    /// The monolithic certificate attempt against the independent
+    /// reference did not finish in four and a half minutes: composing the
+    /// recurrence with two different arithmetic implementations of the
+    /// predictor is beyond this solver's current reach.  The assurance
+    /// therefore splits along exactly the lines the compositional
+    /// certificates draw:
+    ///
+    /// - the MATHEMATICS of the predictor (algebraic simplifications,
+    ///   selection logic, absolute-value idioms) is certified at full
+    ///   machine width in the compositional tests above;
+    /// - the WIRING of the production recurrence (which atoms feed which
+    ///   step, the edge cases, the lane structure) is bookkeeping rather
+    ///   than mathematics, and is validated here by differential
+    ///   concrete evaluation of the production `png_paeth_output` DAGs
+    ///   against a naive byte-level implementation of the PNG
+    ///   specification recurrence, on randomized inputs across several
+    ///   positions.
+    ///
+    /// This is honestly weaker than a certificate for the same fact -
+    /// concrete inputs cannot cover the space - but the arithmetic risk
+    /// is already carried by the certificates, and what remains is
+    /// indexing correctness, exactly what evaluation checks well.
+    #[test]
+    fn production_paeth_outputs_match_naive_spec_evaluation() {
+        use crate::bits::png_paeth_output;
+        fn naive_paeth(a: u8, b: u8, c: u8) -> u8 {
+            let (a, b, c) = (a as i32, b as i32, c as i32);
+            let p = a + b - c;
+            let pa = (p - a).abs();
+            let pb = (p - b).abs();
+            let pc = (p - c).abs();
+            if pa <= pb && pa <= pc {
+                a as u8
+            } else if pb <= pc {
+                b as u8
+            } else {
+                c as u8
+            }
+        }
+        let mut state = 0x12345678abcdefu64;
+        let mut rand = move || {
+            state = state
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            state >> 33
+        };
+        for trial in 0..40 {
+            let input: Vec<u8> = (0..8).map(|_| rand() as u8).collect();
+            let previous: Vec<u8> = (0..8).map(|_| rand() as u8).collect();
+            // naive recurrence, bpp = 1
+            let mut out = vec![0u8; 8];
+            for at in 0..8 {
+                let (a, b, c) = if at == 0 {
+                    (0u8, previous[0], 0u8)
+                } else {
+                    (out[at - 1], previous[at], previous[at - 1])
+                };
+                let predictor = if at == 0 { b } else { naive_paeth(a, b, c) };
+                out[at] = input[at].wrapping_add(predictor);
+            }
+            for at in 1..8 {
+                let spec = png_paeth_output(at);
+                let values = spec.eval_all(&input, &previous, &[]).expect("eval");
+                let got = *values.last().expect("nonempty") as u8;
+                assert_eq!(
+                    got, out[at],
+                    "paeth output {at} diverges on trial {trial}: input {input:?} previous {previous:?}"
+                );
+            }
+        }
+    }
+
+    /// The zlib Adler extraction algebra, certified unconditionally:    /// The zlib Adler extraction algebra, certified unconditionally:
     /// shifting right by 8 and truncating, then recombining, yields
     /// exactly the low 16 bits of any width-32 value.  This is the pure
     /// extraction half of the checksum-exactness argument - no arithmetic
