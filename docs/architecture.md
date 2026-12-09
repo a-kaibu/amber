@@ -160,6 +160,29 @@ Not yet done (step 4, the completion condition proper):
   refinements for the artifact inventory, re-verify the addition/copy/PNG
   artifacts end to end and declare the pipeline on the new foundation.
 
+### Certified-instruction inventory (native.rs Op enum)
+
+The artifact verification pipeline decodes to `native.rs` ops.  Coverage
+as of the current state, honestly mapped:
+
+| op family | certification status |
+| --- | --- |
+| Mov, Imm, Mov32 | symexec refinement certified; width-discipline round trip certified |
+| Add, Sub, Add32, Add64, Sub32, Inc*, Dec* | symexec refinement certified at machine width |
+| Test, Test32, Cmp32, Cmov32 | zf/sign/nonzero/carry chains certified against sail flags |
+| Xor32 | symexec refinement certified |
+| Neg32, Not32, And32Imm | correct by construction in the algebra; no explicit certificate |
+| Shr32 | symexec refinement certified; machine single-bit node certified against sail shr |
+| Load/Store family | load value refinement certified (MovzxLoad8); Store8 write value certified; memory STATE is array-valued and outside the fragment |
+| Push, Pop | sail-extracted ordering hardware-validated; no per-op machine refinement |
+| Jump/NearJump/Call/Ret | condition dependence certified (zf chain); targets decode-validated; no formal control-transfer refinement |
+| VectorCompare/VectorLoad/VectorStore/VectorAdd/VectorAdvance | UNCERTIFIED - lane-wise SIMD semantics not yet extracted from sail-x86 |
+| Stream, Syscall, Nop | outside bitvector semantics (runtime/IO) |
+
+The largest uncertified semantic surfaces, in priority order: SIMD/vector
+operations (the png-zlib artifact families use them), control-transfer
+refinement, and runtime construction-use correspondence.
+
 ### Migration ordering (Phase-1 completion path)
 
 1. Extract branch/stack semantics; hardware-validate.
