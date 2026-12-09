@@ -5242,6 +5242,34 @@ mod tests {
         run_repro_as(steps, arguments, Role::Copy)
     }
 
+    /// A custom-entry fixture role for execution-driven certification
+    /// tests: custom entries execute every decoded instruction through the
+    /// exact bitvector models with no role-level scoping, which makes the
+    /// fixture the honest vehicle for certifying instruction semantics as
+    /// the machine actually executes them.  Registration is idempotent
+    /// across tests because structurally identical re-registration is
+    /// accepted.
+    fn exec_fixture_role() -> Role {
+        let spec_text = "length 1..=1
+abi output-input-len
+output[0] = trunc8(const32(0))
+";
+        let package = crate::registry::CustomPackage {
+            name: "amber-exec-fixture",
+            entries: vec![crate::registry::CustomEntry {
+                name: "exec_fixture",
+                contract: "exec.fixture.v1",
+                spec: crate::spec::parse_spec(spec_text).expect("fixture spec parses"),
+                spec_text: spec_text.to_string(),
+                native_forms: Vec::new(),
+                wasm_forms: Vec::new(),
+            }],
+            targets: vec![crate::common::Target::Native],
+        };
+        crate::registry::register_package(package).expect("fixture registers");
+        Role::Custom("exec_fixture")
+    }
+
     fn run_repro_as(
         steps: &[(usize, native::Op, usize)],
         arguments: Vec<Value>,
@@ -5638,6 +5666,171 @@ mod tests {
         let low8 = bv.extract(absdiff, 7, 0);
         crate::refine::prove_identical(&mut bv, machine_side, low8)
             .expect("executed absdiff idiom refines to the independent reference");
+    }
+
+    /// Batch execution-driven coverage of the remaining artifact arithmetic
+    /// vocabulary: dec, xor, and-imm, not.  Each program executes through
+    /// native_run and the stored byte is certified against the sail-level
+    /// semantics.  Pure logical instructions use the bitvector primitives
+    /// directly as their reference - bitwise xor/and/not ARE the sail
+    /// semantics for the result value - while dec goes through isa_x86.
+    #[test]
+    fn executed_dec_xor_and_not_refine_to_sail_semantics() {
+        use native::Op::*;
+        let byte0 = || {
+            Value::BitVector(Box::new(
+                Bv::atom8(Region::Input, 0).zext32().expect("zext"),
+            ))
+        };
+        let byte1 = || {
+            Value::BitVector(Box::new(
+                Bv::atom8(Region::Input, 1).zext32().expect("zext"),
+            ))
+        };
+        let args = || {
+            vec![
+                Value::Pointer(Region::Output, 0),
+                Value::Pointer(Region::Input, 0),
+                byte0(),
+                byte1(),
+            ]
+        };
+        let extract = |result: &ResultValue| {
+            result.memory.output[0]
+                .bitvector()
+                .expect("bitvector output")
+                .clone()
+        };
+        // dec: same shape as the inc certificate.
+        let dec_program = [
+            (0, Dec32(Reg::N), 1),
+            (1, Mov32(Reg::A, Reg::N), 2),
+            (2, Store, 3),
+            (3, Ret, 3),
+        ];
+        let result = run_repro(&dec_program, args()).expect("dec executes");
+        let mut bv = crate::bv::Bvx::new();
+        let machine_side = {
+            let mut bridge = crate::bitsbridge::BitsBridge::new(&mut bv);
+            bridge.translate(&extract(&result)).expect("translates")
+        };
+        let x8 = bv.var("atom_input_0", 8);
+        let x32 = bv.zext(x8, 24);
+        let cf_in = bv.var("cf_in", 1);
+        let out = crate::isa_x86::dec(&mut bv, 32, x32, cf_in);
+        let low8 = bv.extract(out.result, 7, 0);
+        crate::refine::prove_identical(&mut bv, machine_side, low8)
+            .expect("executed dec refines to sail dec");
+
+        // xor of two input bytes.
+        let xor_program = [
+            (0, Xor32(Reg::N, Reg::C), 1),
+            (1, Mov32(Reg::A, Reg::N), 2),
+            (2, Store, 3),
+            (3, Ret, 3),
+        ];
+        let result = run_repro_as(&xor_program, args(), exec_fixture_role()).expect("xor executes");
+        let mut bv = crate::bv::Bvx::new();
+        let machine_side = {
+            let mut bridge = crate::bitsbridge::BitsBridge::new(&mut bv);
+            bridge.translate(&extract(&result)).expect("translates")
+        };
+        let x8 = bv.var("atom_input_0", 8);
+        let x32 = bv.zext(x8, 24);
+        let y8 = bv.var("atom_input_1", 8);
+        let y32 = bv.zext(y8, 24);
+        let xored = bv.xor(x32, y32);
+        let low8 = bv.extract(xored, 7, 0);
+        crate::refine::prove_identical(&mut bv, machine_side, low8)
+            .expect("executed xor refines to bitwise xor");
+
+        // and with the immediate mask 0x0f.
+        let and_program = [
+            (0, And32Imm(Reg::N, 0x0f), 1),
+            (1, Mov32(Reg::A, Reg::N), 2),
+            (2, Store, 3),
+            (3, Ret, 3),
+        ];
+        let result = run_repro_as(&and_program, args(), exec_fixture_role()).expect("and executes");
+        let mut bv = crate::bv::Bvx::new();
+        let machine_side = {
+            let mut bridge = crate::bitsbridge::BitsBridge::new(&mut bv);
+            bridge.translate(&extract(&result)).expect("translates")
+        };
+        let x8 = bv.var("atom_input_0", 8);
+        let x32 = bv.zext(x8, 24);
+        let mask = bv.constant(32, 0x0f);
+        let masked = bv.and(x32, mask);
+        let low8 = bv.extract(masked, 7, 0);
+        crate::refine::prove_identical(&mut bv, machine_side, low8)
+            .expect("executed and-imm refines to bitwise and");
+
+        // not of an input byte.
+        let not_program = [
+            (0, Not32(Reg::N), 1),
+            (1, Mov32(Reg::A, Reg::N), 2),
+            (2, Store, 3),
+            (3, Ret, 3),
+        ];
+        let result = run_repro_as(&not_program, args(), exec_fixture_role()).expect("not executes");
+        let mut bv = crate::bv::Bvx::new();
+        let machine_side = {
+            let mut bridge = crate::bitsbridge::BitsBridge::new(&mut bv);
+            bridge.translate(&extract(&result)).expect("translates")
+        };
+        let x8 = bv.var("atom_input_0", 8);
+        let x32 = bv.zext(x8, 24);
+        let negated = bv.not(x32);
+        let low8 = bv.extract(negated, 7, 0);
+        crate::refine::prove_identical(&mut bv, machine_side, low8)
+            .expect("executed not refines to bitwise not");
+    }
+
+    /// The test/cmovnz chain execution-driven: output is 1 when the input
+    /// byte is nonzero and 0 when it is zero - the machine's own
+    /// nonzero32 construction feeding the dataflow select, certified
+    /// against the sail-level zero comparison.
+    #[test]
+    fn executed_test_cmovnz_refines_to_sail_zero_semantics() {
+        use native::Op::*;
+        let byte0 = Value::BitVector(Box::new(
+            Bv::atom8(Region::Input, 0).zext32().expect("zext"),
+        ));
+        // a = 0; b = 1; test n; cmovnz a, b; store al.
+        let program = [
+            (0, Imm(Reg::A, 0), 1),
+            (1, Imm(Reg::B, 1), 2),
+            (2, Test32(Reg::N), 3),
+            (3, Cmov32(native::CmovCondition::Nonzero, Reg::A, Reg::B), 4),
+            (4, Store, 5),
+            (5, Ret, 5),
+        ];
+        let result = run_repro(
+            &program,
+            vec![
+                Value::Pointer(Region::Output, 0),
+                Value::Pointer(Region::Input, 0),
+                byte0,
+            ],
+        )
+        .expect("test/cmovnz executes");
+        let byte = result.memory.output[0]
+            .bitvector()
+            .expect("bitvector output");
+        let mut bv = crate::bv::Bvx::new();
+        let machine_side = {
+            let mut bridge = crate::bitsbridge::BitsBridge::new(&mut bv);
+            bridge.translate(&byte).expect("translates")
+        };
+        let x8 = bv.var("atom_input_0", 8);
+        let x32 = bv.zext(x8, 24);
+        let zero32 = bv.constant(32, 0);
+        let one32 = bv.constant(32, 1);
+        let is_zero = bv.eq(x32, zero32);
+        let selected = bv.ite(is_zero, zero32, one32);
+        let low8 = bv.extract(selected, 7, 0);
+        crate::refine::prove_identical(&mut bv, machine_side, low8)
+            .expect("executed test/cmovnz refines to sail zero semantics");
     }
 
     #[test]
