@@ -160,6 +160,23 @@ mod tests {
         }
     }
 
+    /// movzx r32, byte [r64]: the loaded byte zero-extends through the
+    /// 32-bit register write.  Scope: the load-value semantics only - the
+    /// address computation is validated through the access-obligation
+    /// chain, and the bridge encodes the memory byte as an input.
+    #[test]
+    fn movzxload8_result_matches_isa_semantics() {
+        let mut state = State::entry("mem0");
+        state.step(&Insn::MovzxLoad8 { dst32: 0, base: 1 }, 0, &[]).expect("step");
+        let post = state.regs[0].clone();
+        let mut bv = Bvx::new();
+        let sym = term_to_bv(&mut bv, &post).expect("translatable");
+        let byte = bv.var("byte_mem0", 8);
+        let old = bv.var("entry_rax", 64);
+        let isa = isa_x86::movzx(&mut bv, 32, old, byte);
+        prove_identical(&mut bv, sym, isa).expect("refinement certified");
+    }
+
     /// mov r64, r64 transfers exactly the source value.
     #[test]
     fn mov64_result_matches_isa_semantics() {

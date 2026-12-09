@@ -80,8 +80,20 @@ pub fn term_to_bv(bv: &mut Bvx, term: &Term) -> Result<Ref, String> {
         Term::NatLit(_) | Term::NatAdd(..) | Term::NatSub(..) | Term::NatScale(..) | Term::BvToNat(_) => {
             Err("nat-sorted term outside NatToBv wrapper".to_string())
         }
-        Term::Load8(..) | Term::Fold { .. } => {
-            Err("memory and recurrence content is outside the bitvector fragment".to_string())
+        // A byte load encodes as a fresh input variable per memory object.
+        // SCOPE: sound within single-access refinement - a post-state in
+        // which each memory object is read at most once.  Multiple reads of
+        // one object at structurally different indexes would wrongly
+        // unify; reads at structurally identical indexes correctly unify.
+        // The refinement harness documents this scope at the call site;
+        // address computation correctness is a separate concern validated
+        // through the access-obligation chain, not here.
+        Term::Load8(memory, _index) => {
+            let name = format!("byte_{memory}");
+            Ok(bv.var(Box::leak(name.into_boxed_str()), 8))
+        }
+        Term::Fold { .. } => {
+            Err("recurrence content is outside the bitvector fragment".to_string())
         }
     }
 }
@@ -167,9 +179,26 @@ mod tests {
     }
 
     #[test]
-    fn memory_content_is_rejected() {
-        let t = Term::Load8("mem", Box::new(Term::NatLit(0)));
+    fn recurrence_content_is_rejected() {
+        let t = Term::Fold {
+            recurrence: "sum32",
+            memory: "mem",
+            low: Box::new(Term::NatLit(0)),
+            high: Box::new(Term::NatLit(1)),
+            init: Box::new(Term::NatLit(0)),
+            step_var: "i",
+            acc_var: "acc",
+            step: Box::new(Term::NatLit(0)),
+        };
         let mut bv = Bvx::new();
         assert!(term_to_bv(&mut bv, &t).is_err());
+    }
+
+    #[test]
+    fn load8_encodes_as_byte_variable() {
+        let t = Term::Load8("mem0", Box::new(Term::NatLit(0)));
+        let mut bv = Bvx::new();
+        let r = term_to_bv(&mut bv, &t).expect("byte loads encode");
+        assert_eq!(bv.width(r), 8);
     }
 }
