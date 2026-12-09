@@ -546,6 +546,54 @@ pub fn invariant_holds(
 /// content expression.  Both rules are exact; there is no adjoining
 /// composition for maps in this slice because positional content has no
 /// source-contiguity structure to align.
+/// Walk a write chain backwards: the newest write carries the positional
+/// content at len-1, the next at len-2, and so on down to the vacuous base.
+/// This is the peeled-initialization shape: straight-line code ahead of a
+/// lane loop writes the edge positions one at a time, with no summary in
+/// scope to extend from.  Termination is structural on the write list -
+/// every recursion consumes exactly one write - and every step requires an
+/// EXACT positional equality and content congruence, never a guess.  Any
+/// write that does not continue the chain exactly ends it in Unknown:
+/// conservative, never wrong.
+fn extension_chain_holds(
+    writes: &[crate::symexec::Write],
+    dst: &Term,
+    len: &Term,
+    var: &'static str,
+    expr: &Term,
+    hypotheses: &[NatCmp],
+) -> Result<Decision, String> {
+    if matches!(
+        NatCmp::Eq(len.clone(), Term::NatLit(0)).decide_under(hypotheses),
+        Ok(Decision::True)
+    ) {
+        return Ok(Decision::True);
+    }
+    let Some((write, rest)) = writes.split_last() else {
+        return Ok(Decision::Unknown);
+    };
+    let last_index = Term::NatSub(Box::new(len.clone()), Box::new(Term::NatLit(1)));
+    let write_index = Term::NatSub(
+        Box::new(write.address.clone()),
+        Box::new(dst.clone()),
+    );
+    let index_matches = matches!(
+        NatCmp::Eq(write_index, last_index.clone()).decide_under(hypotheses),
+        Ok(Decision::True)
+    );
+    if !index_matches {
+        return Ok(Decision::Unknown);
+    }
+    let expected_value = expr.substitute(var, Sort::Nat, &last_index);
+    let stored = crate::symexec::simplify(&write.value);
+    let expected_simplified = crate::symexec::simplify(&expected_value);
+    if !terms_congruent_under(&stored, &expected_simplified, hypotheses) {
+        return Ok(Decision::Unknown);
+    }
+    let shorter = Term::NatSub(Box::new(len.clone()), Box::new(Term::NatLit(1)));
+    extension_chain_holds(rest, dst, &shorter, var, expr, hypotheses)
+}
+
 pub fn map_fact_holds(
     state: &State,
     dst: &Term,
@@ -602,6 +650,13 @@ pub fn map_fact_holds(
                 }
             }
         }
+    }
+    // Rule 2b: the write chain - straight-line initialization writes the
+    // edge positions one at a time with nothing in scope yet.  Structural
+    // on the write list, exact at every step.
+    match extension_chain_holds(&state.writes, dst, len, var, expr, hypotheses)? {
+        Decision::True => return Ok(Decision::True),
+        _ => {}
     }
     // Rule 3: the empty map holds vacuously when len is provably zero -
     // the initialization shape, exactly as for copy prefixes.
@@ -1034,6 +1089,57 @@ pub enum Verdict {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Straight-line initialization writes establish a short map prefix
+    /// through the write chain: three positional stores in order prove the
+    /// length-3 fact with nothing in scope, and a wrong content byte or a
+    /// gap in the chain never proves anything.
+    #[test]
+    fn map_fact_write_chain_establishes_peeled_prefixes() {
+        let dst = Term::var("dst", Sort::Nat);
+        let src = Term::var("src", Sort::Nat);
+        let k = Term::var("k", Sort::Nat);
+        // Positional content: the input byte at the position (the peeled
+        // edge shape - output[k] = input(k) before the lane starts).
+        let expr = Term::Load8(
+            "mem0",
+            Box::new(Term::NatAdd(Box::new(src.clone()), Box::new(k.clone()))),
+        );
+        let make_state = |count: usize, corrupt: Option<usize>| {
+            let mut state = crate::symexec::State::entry("mem0");
+            for position in 0..count {
+                let content = if corrupt == Some(position) {
+                    Term::Load8("mem0", Box::new(Term::NatLit(99)))
+                } else {
+                    expr.substitute("k", Sort::Nat, &Term::NatLit(position as u64))
+                };
+                state.writes.push(crate::symexec::Write {
+                    address: crate::symexec::simplify(&Term::NatAdd(
+                        Box::new(dst.clone()),
+                        Box::new(Term::NatLit(position as u64)),
+                    )),
+                    value: crate::symexec::simplify(&content),
+                });
+            }
+            state
+        };
+        // Positive: three writes in order establish the length-3 prefix.
+        let state = make_state(3, None);
+        let decision = map_fact_holds(&state, &dst, &Term::NatLit(3), "k", &expr, &[])
+            .expect("chain decision");
+        assert_eq!(decision, Decision::True, "three chained writes prove length 3");
+        // Shorter facts chain through a prefix of the writes too.
+        let decision2 = map_fact_holds(&state, &dst, &Term::NatLit(2), "k", &expr, &[])
+            .expect("chain decision");
+        // len 2 would need the newest write at position 1, but the newest
+        // is at position 2 - the chain does not skip writes, conservatively.
+        assert_ne!(decision2, Decision::True, "chain never skips the newest write");
+        // Negative: one corrupted byte anywhere breaks the chain exactly.
+        let corrupted = make_state(3, Some(1));
+        let decision3 = map_fact_holds(&corrupted, &dst, &Term::NatLit(3), "k", &expr, &[])
+            .expect("chain decision");
+        assert_ne!(decision3, Decision::True, "wrong positional content never chains");
+    }
 
     /// The reviewer's empty-fold shape: F(m) = fold(0..m, init 1, step 0)
     /// is 1 at m == 0 and 0 otherwise.  Unfolding it unconditionally

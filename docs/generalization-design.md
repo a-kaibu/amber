@@ -1003,3 +1003,28 @@ bpp=1), avg (lane recurrence with halving) all verify end-to-end.
 paeth remains - absolute-difference selection arithmetic, needing the
 conditional/select fragment or a selection-shaped formulation; the
 rows2 multi-row shapes and bpp>1 lanes are the other open axes.
+
+## Write-chain map extension: peeled initialization (implemented)
+
+The bpp>1 lane shapes (sub/paeth read output[k-bpp]; the first bpp
+positions have no prior lane byte, PNG semantics treat them as zero) need
+peeled initialization: straight-line code ahead of the lane loop writes
+the edge positions one at a time, THEN the loop carries the lanes.  The
+map extension rule needed a third base: the planted-prefix scan assumes
+a summary already in scope (the loop case), but at initialization nothing
+is in scope yet.
+
+The write-chain rule walks the writes backwards from the newest: each
+must carry exactly the positional content at exactly the next position
+down, terminating at the vacuous length-zero base.  Termination is
+structural on the write list - every recursion consumes one write - so
+the rule never loops on symbolic lengths.  Every step requires an EXACT
+positional equality and content congruence; a gap, a corruption, or an
+intervening unrelated write ends the chain in Unknown, never in a wrong
+True.  The focused test pins the three shapes: three chained writes prove
+length 3 from scratch, the chain never skips the newest write, and one
+corrupted byte anywhere breaks it.
+
+This is the last verifier mechanism the bpp>1 lane migration needs; the
+remaining work is generation-side: the peeled machine shape, evidence
+whose iteration count starts at bpp, and the row-edge spec surface.
