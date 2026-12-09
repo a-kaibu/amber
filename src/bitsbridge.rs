@@ -732,6 +732,72 @@ mod tests {
         }
     }
 
+    /// The bpp=4 lane-structured recurrences, differentially validated:
+    /// four independent color lanes interleave across the byte stream,
+    /// with the left edge at bytes 0..4 and recurrence to i-4 afterwards.
+    /// The lane indexing is exactly the kind of wiring evaluation checks
+    /// well and certificates would find expensive.
+    #[test]
+    fn production_bpp4_outputs_match_naive_spec_evaluation() {
+        use crate::bits::{png_average4_output, png_paeth4_output};
+        fn naive_paeth(a: u8, b: u8, c: u8) -> u8 {
+            let (a, b, c) = (a as i32, b as i32, c as i32);
+            let p = a + b - c;
+            let pa = (p - a).abs();
+            let pb = (p - b).abs();
+            let pc = (p - c).abs();
+            if pa <= pb && pa <= pc {
+                a as u8
+            } else if pb <= pc {
+                b as u8
+            } else {
+                c as u8
+            }
+        }
+        let mut state = 0xfeedface123456u64;
+        let mut rand = move || {
+            state = state
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            state >> 33
+        };
+        for trial in 0..25 {
+            let input: Vec<u8> = (0..16).map(|_| rand() as u8).collect();
+            let previous: Vec<u8> = (0..16).map(|_| rand() as u8).collect();
+            // naive bpp=4 recurrence: lane = at % 4, left edge at < 4
+            let mut paeth_out = vec![0u8; 16];
+            let mut avg_out = vec![0u8; 16];
+            for at in 0..16 {
+                let (a, c) = if at < 4 {
+                    (0u8, 0u8)
+                } else {
+                    (paeth_out[at - 4], previous[at - 4])
+                };
+                let b = previous[at];
+                let predictor = if at < 4 { b } else { naive_paeth(a, b, c) };
+                paeth_out[at] = input[at].wrapping_add(predictor);
+                // average: floor((left + previous)/2), left edge zero
+                let left = if at < 4 { 0u8 } else { avg_out[at - 4] };
+                let half = ((left as u16 + previous[at] as u16) / 2) as u8;
+                avg_out[at] = input[at].wrapping_add(half);
+            }
+            for at in 0..16 {
+                let paeth = png_paeth4_output(at);
+                let values = paeth.eval_all(&input, &previous, &[]).expect("eval");
+                assert_eq!(
+                    *values.last().expect("nonempty") as u8, paeth_out[at],
+                    "paeth4 byte {at} trial {trial}"
+                );
+                let avg = png_average4_output(at);
+                let values = avg.eval_all(&input, &previous, &[]).expect("eval");
+                assert_eq!(
+                    *values.last().expect("nonempty") as u8, avg_out[at],
+                    "average4 byte {at} trial {trial}"
+                );
+            }
+        }
+    }
+
     /// The zlib Adler extraction algebra, certified unconditionally:    /// The zlib Adler extraction algebra, certified unconditionally:
     /// shifting right by 8 and truncating, then recombining, yields
     /// exactly the low 16 bits of any width-32 value.  This is the pure
