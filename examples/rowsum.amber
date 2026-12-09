@@ -35,7 +35,7 @@ implementation x86-64-linux rowsum implements rowsum.words.v1 {
   mov r9, rdi @ 4989f9
   mov r10, rsi @ 4989f2
   mov rdx, r10 @ 4c89d2
-  shr edx, 2 @ c1ea02
+  shr rdx, 2 @ 48c1ea02
   xor r11d, r11d @ 4531db
   mov rcx, 4 @ 48c7c104000000
   test rdx, rdx @ 4885d2

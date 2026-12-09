@@ -575,6 +575,81 @@ pub enum NatCmp {
     Eq(Term, Term),
 }
 
+/// Structural subterm replacement: every occurrence of `target` inside
+/// `term` becomes `replacement`.  Variable substitution cannot do this -
+/// the division atoms slack elimination rewrites are composite terms, not
+/// variables.
+fn replace_term(term: &Term, target: &Term, replacement: &Term) -> Term {
+    if term == target {
+        return replacement.clone();
+    }
+    let unary = |inner: &Term, f: &dyn Fn(Box<Term>) -> Term| {
+        f(Box::new(replace_term(inner, target, replacement)))
+    };
+    match term {
+        Term::NatLit(_) | Term::BvLit(..) | Term::Var(..) => term.clone(),
+        Term::NatAdd(a, b) => Term::NatAdd(
+            Box::new(replace_term(a, target, replacement)),
+            Box::new(replace_term(b, target, replacement)),
+        ),
+        Term::NatSub(a, b) => Term::NatSub(
+            Box::new(replace_term(a, target, replacement)),
+            Box::new(replace_term(b, target, replacement)),
+        ),
+        Term::NatScale(k, inner) => unary(inner, &|t| Term::NatScale(*k, t)),
+        Term::NatDiv(k, inner) => unary(inner, &|t| Term::NatDiv(*k, t)),
+        Term::Zext(s, inner) => unary(inner, &|t| Term::Zext(*s, t)),
+        Term::Trunc(s, inner) => unary(inner, &|t| Term::Trunc(*s, t)),
+        Term::NatToBv(s, inner) => unary(inner, &|t| Term::NatToBv(*s, t)),
+        Term::BvAdd(a, b) => Term::BvAdd(
+            Box::new(replace_term(a, target, replacement)),
+            Box::new(replace_term(b, target, replacement)),
+        ),
+        Term::BvSub(a, b) => Term::BvSub(
+            Box::new(replace_term(a, target, replacement)),
+            Box::new(replace_term(b, target, replacement)),
+        ),
+        Term::BvXor(a, b) => Term::BvXor(
+            Box::new(replace_term(a, target, replacement)),
+            Box::new(replace_term(b, target, replacement)),
+        ),
+        Term::BvAnd(a, b) => Term::BvAnd(
+            Box::new(replace_term(a, target, replacement)),
+            Box::new(replace_term(b, target, replacement)),
+        ),
+        Term::BvToNat(inner) => unary(inner, &|t| Term::BvToNat(t)),
+        Term::BvShr(inner, amount) => {
+            let inner = replace_term(inner, target, replacement);
+            Term::BvShr(Box::new(inner), *amount)
+        }
+        // Load and fold interiors are address/index arithmetic the
+        // division reasoning never rewrites inside; treating them as
+        // opaque is sound because replacement only ever fires on exact
+        // structural matches, and those matches cannot occur under a
+        // binder the rewrite would capture.
+        _ => term.clone(),
+    }
+}
+
+/// Collect every NatDiv term occurring anywhere in a term.  The division
+/// axioms are instantiated per distinct quotient - the atom key is
+/// structural, so identical quotients share one.
+fn collect_divs(term: &Term, out: &mut Vec<Term>) {
+    if let Term::NatDiv(_, _) = term {
+        if !out.contains(term) {
+            out.push(term.clone());
+        }
+    }
+    match term {
+        Term::NatAdd(a, b) | Term::NatSub(a, b) => {
+            collect_divs(a, out);
+            collect_divs(b, out);
+        }
+        Term::NatScale(_, inner) | Term::NatDiv(_, inner) => collect_divs(inner, out),
+        _ => {}
+    }
+}
+
 impl NatCmp {
     /// Solver-less decision in the linear fragment.  Equality is exact.
     /// Inequalities additionally exploit the non-negativity of every
@@ -597,6 +672,38 @@ impl NatCmp {
     /// but incomplete.  This is a deliberate fragment — never a wrong
     /// answer, only `Unknown` when the shape is not covered.
     pub fn decide_under(&self, hypotheses: &[NatCmp]) -> Result<Decision, String> {
+        // Division axioms: every quotient atom floor(x/k) satisfies the
+        // defining inequality k*floor(x/k) <= x.  Injecting it as a
+        // hypothesis is what gives the opaque division atom its meaning -
+        // sound because the atom really is floor division.  Strided
+        // access obligations need exactly this: 4*i+4 <= n follows from
+        // i < n/4 once n rewrites to 4*(n/4) + slack.
+        let mut augmented: Vec<NatCmp> = Vec::new();
+        let mut divs: Vec<Term> = Vec::new();
+        {
+            let (lo, hi) = match self {
+                NatCmp::Le(a, b) | NatCmp::Lt(a, b) | NatCmp::Eq(a, b) => (a, b),
+            };
+            collect_divs(lo, &mut divs);
+            collect_divs(hi, &mut divs);
+        }
+        for hypothesis in hypotheses {
+            let (a, b) = match hypothesis {
+                NatCmp::Le(a, b) | NatCmp::Lt(a, b) | NatCmp::Eq(a, b) => (a, b),
+            };
+            collect_divs(a, &mut divs);
+            collect_divs(b, &mut divs);
+        }
+        for div in &divs {
+            if let Term::NatDiv(k, x) = div {
+                augmented.push(NatCmp::Le(
+                    Term::NatScale(*k, Box::new(div.clone())),
+                    (**x).clone(),
+                ));
+            }
+        }
+        augmented.extend_from_slice(hypotheses);
+        let hypotheses: &[NatCmp] = &augmented;
         // Equalities first: a hypothesis a = b whose linear difference has
         // a lone natural variable with unit coefficient is an exact
         // rewriting rule — solve for the variable and substitute.  This is
@@ -711,18 +818,31 @@ impl NatCmp {
                     NatCmp::Le(a, b) => (a, b, false),
                     NatCmp::Eq(..) => continue,
                 };
-                if let Term::Var(name, Sort::Nat) = high {
-                    let slack: &'static str =
-                        Box::leak(format!("slack{index}").into_boxed_str());
-                    let mut replacement =
-                        Term::NatAdd(Box::new((*low).clone()), Box::new(Term::var(slack, Sort::Nat)));
-                    if strict {
-                        replacement = Term::NatAdd(
-                            Box::new(replacement),
-                            Box::new(Term::NatLit(1)),
-                        );
+                // Slack introduction fires on any lone natural ATOM in
+                // the larger side - a variable, or a division quotient.
+                // The rewriting x := low + slack (+1) is invertible for
+                // whatever the atom denotes, so elimination stays sound
+                // and lossless; composite atoms simply cannot use the
+                // variable substitution channel and go through structural
+                // replacement instead.
+                let slack: &'static str =
+                    Box::leak(format!("slack{index}").into_boxed_str());
+                let mut slack_replacement =
+                    Term::NatAdd(Box::new((*low).clone()), Box::new(Term::var(slack, Sort::Nat)));
+                if strict {
+                    slack_replacement = Term::NatAdd(
+                        Box::new(slack_replacement),
+                        Box::new(Term::NatLit(1)),
+                    );
+                }
+                match high {
+                    Term::Var(name, Sort::Nat) => {
+                        rewritten = rewritten.substitute(name, Sort::Nat, &slack_replacement);
                     }
-                    rewritten = rewritten.substitute(name, Sort::Nat, &replacement);
+                    Term::NatDiv(..) => {
+                        rewritten = replace_term(&rewritten, high, &slack_replacement);
+                    }
+                    _ => {}
                 }
             }
             rewritten

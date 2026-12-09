@@ -97,6 +97,7 @@ pub enum Op {
     And32Imm(Reg, u32),
     Neg32(Reg),
     Shr32(Reg, u8),
+    Shr64(Reg, u8),
     Xor32(Reg, Reg),
     Not32(Reg),
     Push(Reg),
@@ -145,6 +146,7 @@ impl Op {
             | Op::And32Imm(to, _)
             | Op::Neg32(to)
             | Op::Shr32(to, _)
+            | Op::Shr64(to, _)
             | Op::Xor32(to, _)
             | Op::Not32(to)
             | Op::Pop(to)
@@ -1106,26 +1108,36 @@ fn encode_custom_family(text: &str, role: Role) -> Option<Vec<u8>> {
         // only carries the imm8 encoding.
         let (reg, modrm) = match operands.split_once(',') {
             Some((reg, imm)) => {
-                let modrm = match reg {
-                    "eax" => 0xe8u8,
-                    "ecx" => 0xe9,
-                    "edx" => 0xea,
-                    "ebx" => 0xeb,
+                let (modrm, wide) = match reg {
+                    "eax" => (0xe8u8, false),
+                    "ecx" => (0xe9, false),
+                    "edx" => (0xea, false),
+                    "ebx" => (0xeb, false),
+                    "rax" => (0xe8, true),
+                    "rcx" => (0xe9, true),
+                    "rdx" => (0xea, true),
+                    "rbx" => (0xeb, true),
                     _ => return None,
                 };
                 let shift: u8 = match imm.trim().parse() {
                     Ok(value) => value,
                     Err(_) => return None,
                 };
-                if !(1..32).contains(&shift) {
+                let limit = if wide { 64 } else { 32 };
+                if shift == 0 || shift >= limit {
                     return None;
                 }
-                (reg, (modrm, shift))
+                (reg, (modrm, shift, wide))
             }
             None => return None,
         };
         let _ = reg;
-        return Some(vec![0xc1, modrm.0, modrm.1]);
+        let (modrm, shift, wide) = modrm;
+        return Some(if wide {
+            vec![0x48, 0xc1, modrm, shift]
+        } else {
+            vec![0xc1, modrm, shift]
+        });
     }
     if mnemonic == "push" || mnemonic == "pop" {
         let index = reg_encoding(reg_from_text(operands)?)?;
@@ -1502,6 +1514,19 @@ fn decode_custom_family(bytes: &[u8], role: Role) -> Option<(Op, usize)> {
                 let shift = bytes[2];
                 if declare(format!("shr {}, {}", reg_text(at), shift)) {
                     return Some((Op::Shr32(at, shift), 3));
+                }
+            }
+        }
+    }
+    // shr r64, imm8: REX.W c1 /5 - the full-width form whose natural
+    // correspondence needs no range premise.
+    if bytes.first() == Some(&0x48) && bytes.len() >= 4 && bytes[1] == 0xc1 {
+        let modrm = bytes[2];
+        if modrm & 0xc0 == 0xc0 && (modrm >> 3) & 7 == 5 {
+            if let Some(at) = reg_from_encoding(modrm & 7) {
+                let shift = bytes[3];
+                if declare(format!("shr {}, {}", reg_text64(at), shift)) {
+                    return Some((Op::Shr64(at, shift), 4));
                 }
             }
         }

@@ -57,6 +57,17 @@ fn nat_add(left: Term, right: Term) -> Term {
     match (&left, &right) {
         (Term::NatLit(0), _) => right,
         (_, Term::NatLit(0)) => left,
+        // Left-nested canonical form: machine address arithmetic is
+        // inherently left-nested (the cursor advance (src+4i)+4), so the
+        // translation reassociates x+(a+b) into (x+a)+b - linear-equal
+        // either way, and the shared shape keeps structural congruence
+        // exact where the proof engine compares fold interiors.
+        (_, Term::NatAdd(..)) => {
+            let Term::NatAdd(a, b) = right else {
+                unreachable!()
+            };
+            Term::NatAdd(Box::new(nat_add(left, *a)), b)
+        }
         _ => Term::NatAdd(Box::new(left), Box::new(right)),
     }
 }

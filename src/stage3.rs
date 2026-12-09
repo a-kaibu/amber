@@ -179,7 +179,9 @@ pub fn audit(entry: &EntryAudit) -> AuditReport {
             crate::x86::Insn::MovzxLoad8 { dst32, .. } => Some(*dst32),
             crate::x86::Insn::Add32 { dst, .. } => Some(*dst),
             crate::x86::Insn::Inc64 { reg } | crate::x86::Insn::Dec64 { reg } => Some(*reg),
-            crate::x86::Insn::Shr32 { reg, .. } => Some(*reg),
+            crate::x86::Insn::Shr32 { reg, .. } | crate::x86::Insn::Shr64 { reg, .. } => {
+                Some(*reg)
+            }
             crate::x86::Insn::Mov64Imm32 { reg, .. } => Some(*reg),
             crate::x86::Insn::Mov64 { dst, .. } => Some(*dst),
             crate::x86::Insn::Add64 { dst, .. } => Some(*dst),
@@ -210,7 +212,7 @@ pub fn audit(entry: &EntryAudit) -> AuditReport {
                 *dst == 4 || *src == 4
             }
             crate::x86::Insn::Inc64 { reg } | crate::x86::Insn::Dec64 { reg } => *reg == 4,
-            crate::x86::Insn::Shr32 { reg, .. } => *reg == 4,
+            crate::x86::Insn::Shr32 { reg, .. } | crate::x86::Insn::Shr64 { reg, .. } => *reg == 4,
             crate::x86::Insn::Mov64 { dst, src } => *dst == 4 || *src == 4,
             crate::x86::Insn::Store8 { base, src8, .. } => *base == 4 || *src8 == 4,
             _ => false,

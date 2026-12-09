@@ -139,6 +139,12 @@ impl Concrete {
                     self.zf = value == 0;
                     pc += placed_insn.length;
                 }
+                Insn::Shr64 { reg, imm } => {
+                    let value = self.regs[*reg as usize] >> imm;
+                    self.regs[*reg as usize] = value;
+                    self.zf = value == 0;
+                    pc += placed_insn.length;
+                }
                 Insn::Store8 { base, disp, src8 } => {
                     let address = (self.regs[*base as usize] as i64 + i64::from(*disp)) as u64;
                     let value = self.regs[*src8 as usize] as u8;

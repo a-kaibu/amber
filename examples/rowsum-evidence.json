@@ -154,13 +154,13 @@
           "high": {
            "NatAdd": [
             {
-             "Var": [
-              "src",
-              "Nat"
-             ]
-            },
-            {
              "NatAdd": [
+              {
+               "Var": [
+                "src",
+                "Nat"
+               ]
+              },
               {
                "NatScale": [
                 4,
@@ -171,11 +171,11 @@
                  ]
                 }
                ]
-              },
-              {
-               "NatLit": 4
               }
              ]
+            },
+            {
+             "NatLit": 4
             }
            ]
           },

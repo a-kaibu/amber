@@ -1938,6 +1938,7 @@ fn native_run(
                 | And32Imm(..)
                 | Neg32(_)
                 | Shr32(..)
+                | Shr64(..)
                 | Xor32(..)
                 | Not32(_)
         ) {
@@ -2166,6 +2167,20 @@ fn native_run(
                         .bitwise_shift_right(&Value::number(shift.into()))
                         .map_err(unsupported)?
                 };
+                call_result[index] = false;
+                zero = None;
+            }
+            Shr64(reg, shift) => {
+                // The full-width shift strided division uses: exact
+                // bitvector semantics in the custom fragment, the same
+                // discipline as the 32-bit form.
+                if !matches!(role, Role::Custom(_)) {
+                    return Err(unsupported("full-width shift outside custom spans"));
+                }
+                let index = reg as usize;
+                regs[index] = regs[index]
+                    .bitvector_shift_right(&Value::number(shift.into()))
+                    .map_err(unsupported)?;
                 call_result[index] = false;
                 zero = None;
             }

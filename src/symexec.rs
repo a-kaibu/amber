@@ -272,7 +272,7 @@ pub fn clobber_of(placed: &[crate::x86::Placed]) -> Vec<u8> {
             Insn::MovzxLoad8 { dst32, .. } => Some(*dst32),
             Insn::Add32 { dst, .. } | Insn::Add64 { dst, .. } => Some(*dst),
             Insn::Inc64 { reg } | Insn::Dec64 { reg } => Some(*reg),
-            Insn::Shr32 { reg, .. } => Some(*reg),
+            Insn::Shr32 { reg, .. } | Insn::Shr64 { reg, .. } => Some(*reg),
             Insn::Mov64Imm32 { reg, .. } => Some(*reg),
             Insn::Mov64 { dst, .. } => Some(*dst),
             _ => None,
@@ -708,6 +708,29 @@ impl State {
                 self.zf = Some(ZfSource {
                     bv: Term::Zext(Sort::Bv64, Box::new(value)),
                     nat: None,
+                });
+            }
+            Insn::Shr64 { reg, imm } => {
+                let value = simplify(&Term::BvShr(
+                    Box::new(self.regs[*reg as usize].clone()),
+                    u32::from(*imm),
+                ));
+                self.write64(*reg, value.clone());
+                // The full-width shift carries an UNCONDITIONAL natural
+                // correspondence: the tracked nat is the exact value of the
+                // 64-bit register, always below 2^64 by typing, so floor
+                // division by 2^imm is exact with no range obligation -
+                // unlike the 32-bit shift, which truncates first and would
+                // need the value to fit.
+                if let Some(nat) = self.nats[*reg as usize].clone() {
+                    self.nats[*reg as usize] = Some(Term::NatDiv(
+                        1u64 << u32::from(*imm),
+                        Box::new(nat),
+                    ));
+                }
+                self.zf = Some(ZfSource {
+                    bv: value,
+                    nat: self.nats[*reg as usize].clone(),
                 });
             }
             Insn::Store8 { base, disp, src8 } => {

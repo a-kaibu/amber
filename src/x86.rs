@@ -38,6 +38,12 @@ pub enum Insn {
     /// the result; OF is defined for the count-1 case only.  Counts are
     /// literals here so the semantics is exact.
     Shr32 { reg: u8, imm: u8 },
+    /// shr r64, imm8 - the full-width logical right shift.  The natural
+    /// correspondence floor(value/2^imm) is unconditional here: the nat
+    /// is the exact value of the 64-bit register, always below 2^64 by
+    /// typing, so no range obligation is ever needed.  This is the shift
+    /// strided division shapes should use.
+    Shr64 { reg: u8, imm: u8 },
     /// mov byte [r64 + disp], r8 — byte store.
     Store8 { base: u8, disp: i8, src8: u8 },
     /// mov r64, r64 — register move, no flags.
@@ -94,6 +100,7 @@ impl fmt::Display for Insn {
             Self::Inc64 { reg } => write!(f, "inc {}", Self::reg64(*reg)),
             Self::Dec64 { reg } => write!(f, "dec {}", Self::reg64(*reg)),
             Self::Shr32 { reg, imm } => write!(f, "shr {}, {}", Self::reg32(*reg), imm),
+            Self::Shr64 { reg, imm } => write!(f, "shr {}, {}", Self::reg64(*reg), imm),
             Self::Store8 { base, disp, src8 } => {
                 let reg8 = ["al", "cl", "dl", "bl", "spl", "bpl", "sil", "dil", "r8b", "r9b",
                     "r10b", "r11b", "r12b", "r13b", "r14b", "r15b"][*src8 as usize];
@@ -296,6 +303,21 @@ pub fn decode_one(at: usize, bytes: &[u8]) -> Result<(Insn, usize), Unsupported>
                 return fail("shr count outside 1..32");
             }
             return Ok((Insn::Shr32 { reg, imm }, rex_len + 3));
+        }
+        return fail("c1-group other than shr is outside the vocabulary");
+    }
+    // shr r64, imm8 - c1 /5 with REX.W: same group, full width.
+    if w && op == 0xc1 {
+        if rest.len() < 3 {
+            return fail("truncated shr");
+        }
+        if let Some((5, rm)) = modrm_direct(rest[1]) {
+            let reg = rm | if b { 8 } else { 0 };
+            let imm = rest[2];
+            if imm == 0 || imm >= 64 {
+                return fail("shr count outside 1..64");
+            }
+            return Ok((Insn::Shr64 { reg, imm }, rex_len + 3));
         }
         return fail("c1-group other than shr is outside the vocabulary");
     }
