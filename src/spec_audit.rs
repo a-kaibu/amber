@@ -285,8 +285,50 @@ fn expr_term(
         | Expr::Nonzero32(_) => {
             return Err("conditional expressions are outside the first translation slice".into())
         }
-        Expr::Repeat32(..) => {
-            return Err("repeat loops are outside the first translation slice".into())
+        Expr::Repeat32(count, init, body) => {
+            // Fixed-count iteration on a pure value unrolls at translation
+            // time: the count is a concrete constant bounded at parse time
+            // (1..=64), so the rounds expand into nested applications of
+            // the body with the accumulator substituted by the previous
+            // round's term - exactly the evaluation semantics, at term
+            // level.  Inside the body `acc` is the repeat accumulator -
+            // shadowing any outer fold accumulator, matching eval - so the
+            // init expression translates with the surrounding accumulator
+            // still symbolic while the body's acc references all bind to
+            // the round value.  A body containing a nested fold would make
+            // the substitution capture the fold's own accumulator; that
+            // shape is outside the slice and rejected.
+            fn contains_fold(expr: &Expr) -> bool {
+                match expr {
+                    Expr::Fold { .. } => true,
+                    Expr::Const8(_) | Expr::Const32(_) | Expr::Len32 | Expr::Iter32
+                    | Expr::Acc | Expr::Input(_) | Expr::Previous(_)
+                    | Expr::InitialOutput(_) | Expr::State(_) => false,
+                    Expr::Ref(_) => false,
+                    Expr::Zext32(inner) | Expr::Trunc8(inner) | Expr::Shr32(inner, _)
+                    | Expr::Shr32One(inner) | Expr::And32(inner, _) | Expr::Shl32(inner, _)
+                    | Expr::Signbit32(inner) | Expr::Nonzero32(inner) => contains_fold(inner),
+                    Expr::Add32(a, b) | Expr::Sub32(a, b) | Expr::Xor32(a, b)
+                    | Expr::Absdiff32(a, b) | Expr::Ult32(a, b) | Expr::Ule32(a, b) => {
+                        contains_fold(a) || contains_fold(b)
+                    }
+                    Expr::Select32(a, b, c) => {
+                        contains_fold(a) || contains_fold(b) || contains_fold(c)
+                    }
+                    Expr::Repeat32(_, a, b) => contains_fold(a) || contains_fold(b),
+                }
+            }
+            if contains_fold(body) {
+                return Err(
+                    "repeat bodies containing folds are outside the translation slice".into(),
+                );
+            }
+            let mut value = recur(init)?;
+            for _ in 0..*count {
+                let round = expr_term(body, spec, fold_variable, outer_variables, depth + 1)?;
+                value = round.substitute("acc", Sort::Bv32, &value);
+            }
+            value
         }
     })
 }
@@ -824,6 +866,81 @@ mod tests {
     /// symbolic-length loop, so the derivation must detect the contiguous
     /// copy shape and switch representations.
     #[test]
+    /// repeat32 unrolls at translation time: the CRC bit-step shape with
+    /// count 2 must produce exactly the twice-nested bitwise chain, with
+    /// the outer fold accumulator surviving only in the innermost init
+    /// position - shadowing means every acc inside the repeat body is the
+    /// round accumulator.
+    #[test]
+    fn repeat32_unrolls_into_nested_bitwise_steps() {
+        let spec = spec_of(
+            "length 0..=64
+             abi output-input-len
+             def crc = fold(j, 0, k + 1, const32(0), repeat32(2, xor32(acc, zext32(input(j))), xor32(shr32one(acc), and32(sub32(const32(0), and32(acc, 1)), 3988292384))))
+             output[0..len] = map(k, trunc8(crc))",
+        );
+        let derived = derive(&spec).expect("crc-shaped spec derives");
+        assert_eq!(derived.map_postcondition.len(), 1);
+        let fact = &derived.map_postcondition[0];
+        // The exact twice-unrolled step: bitstep(bitstep(xor(outer-acc,
+        // zext-load))).
+        let acc = || Term::Var("acc", Sort::Bv32);
+        let poly = || Term::BvLit(Sort::Bv32, 3988292384);
+        let load = || {
+            Term::Zext(
+                Sort::Bv32,
+                Box::new(Term::Load8("mem0", Box::new(Term::var("j", Sort::Nat)))),
+            )
+        };
+        let bitstep = |x: Term| {
+            Term::BvXor(
+                Box::new(Term::BvShr(Box::new(x.clone()), 1)),
+                Box::new(Term::BvAnd(
+                    Box::new(Term::BvSub(
+                        Box::new(Term::BvLit(Sort::Bv32, 0)),
+                        Box::new(Term::BvAnd(
+                            Box::new(x),
+                            Box::new(Term::BvLit(Sort::Bv32, 1)),
+                        )),
+                    )),
+                    Box::new(poly()),
+                )),
+            )
+        };
+        let round0 = Term::BvXor(Box::new(acc()), Box::new(load()));
+        let round1 = bitstep(round0);
+        let round2 = bitstep(round1);
+        let Expr::Fold { step, .. } = spec.definition("crc").expect("crc def") else {
+            panic!("crc is a fold");
+        };
+        let _ = (step, fact);
+        // Compare against the derived positional content fold step.
+        let content = format!("{:?}", fact.expr);
+        let expected = format!(
+            "{:?}",
+            Term::Trunc(
+                Sort::Bv8,
+                Box::new(Term::Fold {
+                    recurrence: "crc32".into(),
+                    memory: "mem0",
+                    low: Box::new(Term::var("src", Sort::Nat)),
+                    high: Box::new(Term::NatAdd(
+                        Box::new(Term::NatAdd(
+                            Box::new(Term::var("src", Sort::Nat)),
+                            Box::new(Term::var("k", Sort::Nat)),
+                        )),
+                        Box::new(Term::NatLit(1)),
+                    )),
+                    init: Box::new(Term::BvLit(Sort::Bv32, 0)),
+                    step_var: "j",
+                    acc_var: "acc",
+                    step: Box::new(round2),
+                }),
+            )
+        );
+        assert_eq!(content, expected, "repeat32 must unroll at translation");
+    }
+
     fn avg_filter_derivation_produces_the_shifted_lane_fold() {
         // Single-row grayscale avg: output[k] = input[k] + floor(output[k-1]/2)
         // mod 256.  The lane byte is extracted with and32 before halving -
