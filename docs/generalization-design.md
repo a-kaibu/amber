@@ -872,21 +872,49 @@ in place, each with focused positive tests:
    rule is semantics-preserving so any iteration count is sound; the
    fuel bound guards only against a rewrite cycle.
 
-**Truncation distribution - the negative result that shapes the lane
-design**: a prototype rewrite distributing trunc_w over the ring
-operations (truncation is a ring homomorphism mod 2^w, unconditionally
-sound) REGRESSED byte_sum and was reverted.  The mechanism is precise:
-the machine's write value collapses to width-8 lane arithmetic
-(load +8 trunc(fold)) while the evidence/postcondition stays
-trunc-shaped over a width-32 fold, and congruence recursion never
-reaches the fold because the outer constructors now mismatch - BvAdd8
-versus Trunc8.  Unblocking distribution therefore requires
-fold-truncation fusion: trunc_w of a width-32 accumulator fold equals
-the width-w fold with truncated init and step, itself a sound but deep
-congruence rule.  The lane design must either implement fusion first or
-carry lane content in shapes where machine and evidence widths agree
-without distribution.  This is now the central lane-recurrence risk,
-sharper than the fold-congruence interaction identified before.
+**Truncation distribution - RESOLVED, landed (2026-12-10)**: the
+distribution rewrite plus two companion pieces make width-8 lane
+arithmetic congruent with trunc-over-fold evidence shapes, WITHOUT
+needing fold-truncation fusion - the width-32 fold stays identically
+present inside trunc8 on both sides, so fold identity is exact.  The
+companions: trunc-wrapped fold unfolding in congruence (the fold only
+ever appears underneath a trunc in lane shapes, so bare-fold unfolding
+never fired) and congruence recursion on the simplified forms rather
+than the originals (constructor-matched recursion is meaningful only
+after the collapse).  byte_sum verifies through the new path;
+344/344 green at landing.
+
+**sub is migrated end-to-end (2026-12-10)**: the first lane-recurrence
+filter verifies through the production pipeline.  The chain:
+
+- examples/sub.amber: output[0..len] = map(k, trunc8(lane)) where
+  def lane = fold(j, 0, k+1, const32(0), add32(acc, zext32(input(j))))
+  - the positional content IS the prefix-sum fold, position-dependent
+  fold range and all.  The bpp=1 sub machine carries the lane in a
+  register (accumulator-style, exactly the byte_sum discipline), so no
+  output readback is exercised at bpp=1; the map-prefix forwarding
+  remains infrastructure for bpp>1 lanes and memory-readback machines.
+- spec_audit derives the map fact exactly: trunc8 of the lane fold,
+  low src, high (src+k)+1, recurrence key from the def name.
+- The machine invariant carries the width-32 accumulator fold and the
+  positional map fact; the extension obligation closes through the
+  lane-arithmetic chain - write value collapses to width-8 lane
+  addition, the positional content unfolds once inside its trunc, and
+  congruence recursion on the simplified forms aligns the accumulator
+  fold with the content fold prefix.
+- certgen validates and emits; audit-cert independently verifies.  The
+  harness tests/sub_filter_certgen.py pins the same five checks as up,
+  with the subtraction-fork mutation as the content sensitivity witness.
+
+Two implementation details surfaced, both now regression-pinned:
+
+1. Folds in map position expressions must be named through defs (the
+   recurrence key discipline) whose bodies may mention the position
+   variable; bounded evaluation expands definition references ahead of
+   positional binding exactly as fold-step lowering already did.
+2. The derived recurrence key for a def-named fold is the def name
+   with a width suffix (lane -> lane32); evidence must use the same
+   key for congruence.
 
 The remaining lane chain, in dependency order:
 

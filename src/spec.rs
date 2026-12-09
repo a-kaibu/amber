@@ -425,8 +425,15 @@ impl Spec {
             Some(OutputRule::Map(_, _, variable, expr)) => {
                 // Positionally bind the map variable exactly like a fold
                 // binds its iteration variable: textual substitution of
-                // the concrete position before lowering.
-                let bound = expr.bind(variable, at as i64);
+                // the concrete position before lowering.  Definition
+                // references expand ahead of the binding exactly as in
+                // fold-step lowering - a positional content expression may
+                // name a shared def whose body mentions the position
+                // variable (the lane fold of the sub filter is the shape),
+                // and the substitution is meaningful only once that body
+                // is part of the expression itself.
+                let expanded = expr.inline_refs(&self.definitions, 0)?;
+                let bound = expanded.bind(variable, at as i64);
                 let lowered = self.lower(&bound, len, None)?;
                 if lowered.width() != 8 {
                     return Err(format!(
@@ -2735,6 +2742,32 @@ abi output-input-len
         )
         .expect("stray variable parses");
         assert!(stray.output(4, 0).is_err());
+    }
+
+    #[test]
+    fn sub_filter_lane_map_evaluates_per_position() {
+        // The PNG sub reconstruction shape for bpp=1: output[k] is the
+        // prefix sum of input bytes through position k, wrapping mod 256.
+        // The lane fold is named through a def whose body mentions the
+        // position variable - the definition expands ahead of binding.
+        let mapped = parse_spec(
+            "length 0..=64 abi output-input-len              def lane = fold(j, 0, k + 1, const32(0), add32(acc, zext32(input(j))))              output[0..len] = map(k, trunc8(lane))",
+        )
+        .expect("sub-filter spec parses");
+        for at in 0..4usize {
+            let reference = parse_spec(&format!(
+                "length 0..=64 abi output-input-len                  output[{at}] = trunc8(fold(j, 0, {}, const32(0), add32(acc, zext32(input(j)))))                  output[4..64] = zero",
+                at + 1
+            ))
+            .expect("reference parses");
+            assert_eq!(
+                mapped.output(4, at).expect("map position lowers"),
+                reference.output(4, at).expect("reference position lowers"),
+                "position {at}: positional content is the prefix sum through the position"
+            );
+        }
+        assert!(mapped.output(4, 4).is_err());
+        assert_eq!(mapped.write_prefix(4), 4);
     }
 
     #[test]
