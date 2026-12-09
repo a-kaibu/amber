@@ -160,6 +160,42 @@ mod tests {
         }
     }
 
+    /// mov r64, r64 transfers exactly the source value.
+    #[test]
+    fn mov64_result_matches_isa_semantics() {
+        let mut state = State::entry("mem0");
+        state.step(&Insn::Mov64 { dst: 0, src: 1 }, 0, &[]).expect("step");
+        let post = state.regs[0].clone();
+        let mut bv = Bvx::new();
+        let sym = term_to_bv(&mut bv, &post).expect("translatable");
+        let src64 = bv.var("entry_rcx", 64);
+        prove_identical(&mut bv, sym, src64).expect("refinement certified");
+    }
+
+    /// test r64, r64: symexec's zf source, read as "zero iff", must equal
+    /// the sail-derived ZF of the bitwise AND.  This is the refinement of
+    /// the branch-condition chain: jz/jnz decisions in the verifier depend
+    /// on exactly this correspondence.
+    #[test]
+    fn test64_zf_matches_isa_semantics() {
+        let mut state = State::entry("mem0");
+        state.step(&Insn::Test64 { a: 0, b: 1 }, 0, &[]).expect("step");
+        let source = state.zf.clone().expect("zf tracked").bv;
+
+        let mut bv = Bvx::new();
+        let sym_value = term_to_bv(&mut bv, &source).expect("translatable");
+        let zero64 = bv.constant(64, 0);
+        let sym_zf = bv.eq(sym_value, zero64);
+
+        let a64 = bv.var("entry_rax", 64);
+        let b64 = bv.var("entry_rcx", 64);
+        let v = bv.and(a64, b64);
+        let undef = bv.var("undef", 1);
+        let flags = isa_x86::logic(&mut bv, 64, v, undef);
+
+        prove_identical(&mut bv, sym_zf, flags.zf).expect("refinement certified");
+    }
+
     /// xor r32, r32 - the zero idiom - must refine to the same composition.
     #[test]
     fn xor32_result_matches_isa_semantics() {
