@@ -456,6 +456,12 @@ fn copy_shape(spec: &Spec, prefix: u64) -> Result<bool, String> {
             }
             OutputRule::Expr(..) => expr_rules += 1,
             OutputRule::Zero(..) | OutputRule::Preserve(..) => {}
+            OutputRule::Map(..) => {
+                return Err(
+                    "ranged-map output rules await the map-fact memory generalization - no audit translation in this slice"
+                        .into(),
+                )
+            }
         }
     }
     if copy_rules > 0 {
@@ -486,6 +492,7 @@ fn copy_shape(spec: &Spec, prefix: u64) -> Result<bool, String> {
             }
             OutputRule::Expr(..) => return Ok(false),
             OutputRule::Copy(..) => unreachable!("copy rules handled above"),
+            OutputRule::Map(..) => return Ok(false),
             OutputRule::Zero(..) | OutputRule::Preserve(..) => {}
         }
     }
@@ -525,7 +532,7 @@ fn write_prefix(spec: &Spec) -> Result<u64, String> {
                 prefix = prefix.max(at as u64 + 1);
             }
             OutputRule::Zero(_, high) => prefix = prefix.max(*high as u64),
-            OutputRule::Copy(..) => {}
+            OutputRule::Copy(..) | OutputRule::Map(..) => {}
             OutputRule::Preserve(..) => {}
         }
     }
@@ -621,6 +628,12 @@ pub fn derive(spec: &Spec) -> Result<DerivedContract, String> {
                 OutputRule::Copy(..) => {
                     return Err(
                         "copy ranges did not form the canonical output[0..len] = input shape"
+                            .into(),
+                    )
+                }
+                OutputRule::Map(..) => {
+                    return Err(
+                        "ranged-map output rules await the map-fact memory generalization"
                             .into(),
                     )
                 }

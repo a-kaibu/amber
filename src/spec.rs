@@ -275,6 +275,13 @@ pub(crate) enum OutputRule {
     /// The bounds may mention `len` — the symbolic-length copy shape that
     /// per-byte enumeration cannot express.
     Copy(Index, Index),
+    /// Bytes `low..high` map positionally: `output[k] = expr` for every k
+    /// in the half-open range, where expr may read `input(k)` and
+    /// `previous(k)` at the position variable.  This is the ranged-map
+    /// shape the PNG up-filter reconstruction takes — the per-position
+    /// guarded equations compile into it, never the other way round.
+    /// The bounds may mention len exactly like Copy.
+    Map(Index, Index, String, Expr),
     /// Bytes `low..high` are the constant zero.
     Zero(i64, i64),
     /// Bytes `low..high` must retain their initial physical contents.
@@ -329,7 +336,7 @@ impl Spec {
                         prefix = prefix.max(at + 1);
                     }
                 }
-                OutputRule::Copy(_, high) => {
+                OutputRule::Copy(_, high) | OutputRule::Map(_, high, _, _) => {
                     if let Ok(hi) = high.eval(len, &BTreeMap::new()) {
                         prefix = prefix.max(hi);
                     }
@@ -388,7 +395,7 @@ impl Spec {
         for rule in &self.outputs {
             let applies = match rule {
                 OutputRule::Expr(index, _) => index.eval(len, &BTreeMap::new())? == at,
-                OutputRule::Copy(low, high) => {
+                OutputRule::Copy(low, high) | OutputRule::Map(low, high, _, _) => {
                     let empty = BTreeMap::new();
                     (low.eval(len, &empty)?..high.eval(len, &empty)?).contains(&at)
                 }
@@ -415,6 +422,20 @@ impl Spec {
                 Ok(lowered)
             }
             Some(OutputRule::Copy(_, _)) => Ok(Bv::atom8(Region::Input, at)),
+            Some(OutputRule::Map(_, _, variable, expr)) => {
+                // Positionally bind the map variable exactly like a fold
+                // binds its iteration variable: textual substitution of
+                // the concrete position before lowering.
+                let bound = expr.bind(variable, at as i64);
+                let lowered = self.lower(&bound, len, None)?;
+                if lowered.width() != 8 {
+                    return Err(format!(
+                        "output byte {at} map expression has width {}, expected 8",
+                        lowered.width()
+                    ));
+                }
+                Ok(lowered)
+            }
             Some(OutputRule::Zero(_, _)) => Ok(Bv::const8(0)),
             Some(OutputRule::Preserve(_, _)) => Ok(Bv::atom8(Region::Output, at)),
             None => Err(format!(
@@ -1292,6 +1313,22 @@ pub fn parse_spec(text: &str) -> Result<Spec, String> {
                     match parser.ident()?.as_str() {
                         "input" => {
                             outputs.push(OutputRule::Copy(first, high_index));
+                        }
+                        "map" => {
+                            // Ranged map: map(k, expr) binds the position
+                            // variable k inside expr — the up-filter shape
+                            // output[0..len] = map(k, trunc8(add32(...))).
+                            parser.expect(Token::Open)?;
+                            let variable = parser.ident()?;
+                            if variable == "len" || variable == "acc" {
+                                return Err(format!(
+                                    "map variable {variable} collides with a reserved name"
+                                ));
+                            }
+                            parser.expect(Token::Comma)?;
+                            let expr = parser.expr()?;
+                            parser.expect(Token::Close)?;
+                            outputs.push(OutputRule::Map(first, high_index, variable, expr));
                         }
                         fill => {
                             let low = match first {
@@ -2658,6 +2695,46 @@ abi output-input-len
         assert_eq!(spec.write_prefix(64), 64);
         assert!(parse_spec(&BYTE_SUM_TEXT.replace("preserve", "freeze")).is_err());
         assert!(parse_spec(&BYTE_SUM_TEXT.replace("zext32", "sext32")).is_err());
+    }
+
+    #[test]
+    fn ranged_map_rule_binds_the_position() {
+        // The up-filter reconstruction shape: output[k] = input[k] + previous[k]
+        // byte-wise (wrapping mod 256 through zext32/add32/trunc8).
+        let mapped = parse_spec(
+            "length 0..=64 abi output-input-previous-len              output[0..len] = map(k, trunc8(add32(zext32(input(k)), zext32(previous(k)))))",
+        )
+        .expect("ranged map parses");
+        // Position k lowers exactly like the per-position equation with k
+        // substituted - the binding is the fold bind mechanism, and the
+        // positional content must match structurally.
+        for at in 0..4usize {
+            let reference = parse_spec(&format!(
+                "length 0..=64 abi output-input-previous-len                  output[{at}] = trunc8(add32(zext32(input({at})), zext32(previous({at}))))                  output[4..64] = zero"
+            ))
+            .expect("reference parses");
+            assert_eq!(
+                mapped.output(4, at).expect("map position lowers"),
+                reference.output(4, at).expect("reference position lowers"),
+                "position {at}"
+            );
+        }
+        // Outside the length the positions are unassigned; the write prefix
+        // tracks the length-dependent bound per concrete length.
+        assert!(mapped.output(4, 4).is_err());
+        assert_eq!(mapped.write_prefix(4), 4);
+        assert_eq!(mapped.write_prefix(64), 64);
+        // A map variable colliding with len or acc is rejected at parse time.
+        assert!(parse_spec(
+            "length 0..=64 abi output-input-previous-len              output[0..len] = map(len, trunc8(zext32(input(len))))"
+        )
+        .is_err());
+        // An unbound position reference fails evaluation, not parsing.
+        let stray = parse_spec(
+            "length 0..=64 abi output-input-previous-len              output[0..len] = map(k, trunc8(add32(zext32(input(k)), zext32(input(j)))))",
+        )
+        .expect("stray variable parses");
+        assert!(stray.output(4, 0).is_err());
     }
 
     #[test]
