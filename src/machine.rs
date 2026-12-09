@@ -5281,7 +5281,15 @@ output[0] = trunc8(const32(0))
         }
         let mut program = BTreeMap::new();
         program.insert(role, code);
-        native_run(&program, role, arguments, Memory::new(1), 64)
+        let len = arguments
+            .iter()
+            .filter_map(|value| match value {
+                Value::Pointer(Region::Input, offset) => Some(offset + 1),
+                _ => None,
+            })
+            .max()
+            .unwrap_or(1);
+        native_run(&program, role, arguments, Memory::new(len), 64)
     }
 
     #[test]
@@ -5882,6 +5890,101 @@ output[0] = trunc8(const32(0))
         let x8 = bv.var("atom_input_0", 8);
         crate::refine::prove_identical(&mut bv, machine_side, x8)
             .expect("push/pop round trip refines to identity");
+    }
+
+    /// Translate an affine machine Byte into the shared bitvector world:
+    /// constant plus sum of coefficient-times-atom terms, all at width 8,
+    /// where wrapping is exactly the mod-256 arithmetic the affine
+    /// algebra implements.  Coefficient multiplication is constant
+    /// multiplication, built as a shift-add composition over the
+    /// coefficient's set bits - exact modular multiplication at width 8.
+    /// Atom variables share the bitsbridge naming so translations compose
+    /// with the nonlinear fragment's variables.
+    fn affine_byte_to_bvx(
+        bv: &mut crate::bv::Bvx,
+        byte: &Byte,
+    ) -> crate::bv::Ref {
+        let mut acc = bv.constant(8, u64::from(byte.constant));
+        for (atom, coefficient) in byte.terms.iter().copied() {
+            let region = match atom.region {
+                Region::Input => "input",
+                Region::Previous => "previous",
+                Region::Output => "output",
+            };
+            let name = format!("atom_{region}_{}", atom.index);
+            let x = bv.var(&name, 8);
+            let mut term: Option<crate::bv::Ref> = None;
+            for bit in 0..8u32 {
+                if coefficient & (1 << bit) == 0 {
+                    continue;
+                }
+                let shifted = if bit == 0 {
+                    x
+                } else {
+                    let amount = bv.constant(8, u64::from(bit));
+                    bv.shl(x, amount)
+                };
+                term = Some(match term {
+                    None => shifted,
+                    Some(prev) => bv.add(prev, shifted),
+                });
+            }
+            if let Some(term) = term {
+                acc = bv.add(acc, term);
+            }
+        }
+        acc
+    }
+
+    /// The affine byte-addition fragment, execution-driven: the PNG up/sub
+    /// filter arithmetic runs through the affine representation (Load under
+    /// an additive role produces affine bytes, AddByte combines them), and
+    /// the stored output byte is certified against the sail width-8
+    /// addition of the same input bytes.  This closes the last uncertified
+    /// scalar arithmetic fragment: the affine algebra is exact by
+    /// construction, and now the execution of its operations is certified
+    /// against sail semantics end to end.
+    #[test]
+    fn executed_addbyte_refines_to_sail_width8_addition() {
+        use native::Op::*;
+        // a = mem[s]; a = a + mem[n]; store - the shape of the PNG
+        // up/sub filter byte arithmetic.
+        // len 2 follows the input read at index 1, so the return
+        // discipline requires both output prefix bytes initialized: the
+        // same sum is stored at positions 0 and 1, and position 0 is the
+        // one certified.
+        let program = [
+            (0, Load, 1),
+            (1, AddByte, 2),
+            (2, Store, 3),
+            (3, StoreDisp(1), 4),
+            (4, Ret, 4),
+        ];
+        let result = run_repro(
+            &program,
+            vec![
+                Value::Pointer(Region::Output, 0),
+                Value::Pointer(Region::Input, 0),
+                Value::Pointer(Region::Input, 1),
+            ],
+        );
+        let Ok(result) = result else {
+            panic!(
+                "affine byte addition must execute: {:?}",
+                result.err().map(|d| d.message)
+            );
+        };
+        let byte = result.memory.output[0]
+            .affine()
+            .expect("affine output byte")
+            .clone();
+        let mut bv = crate::bv::Bvx::new();
+        let machine_side = affine_byte_to_bvx(&mut bv, &byte);
+        let x8 = bv.var("atom_input_0", 8);
+        let y8 = bv.var("atom_input_1", 8);
+        let sum = crate::isa_x86::add(&mut bv, 8, x8, y8);
+        crate::refine::prove_identical(&mut bv, machine_side, sum.result)
+            .expect("executed affine byte addition refines to sail width-8 addition");
     }
 
     #[test]
