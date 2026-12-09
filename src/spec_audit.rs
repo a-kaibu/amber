@@ -61,7 +61,17 @@ fn nat_add(left: Term, right: Term) -> Term {
 /// are only meaningful inside a fold step, where the fold variable denotes
 /// the iteration address itself; everywhere else they are a precise error.
 /// Division and negative scales are outside the fragment.
-fn index_term(index: &Index, fold_variable: Option<&str>) -> Result<Term, String> {
+///
+/// Loop variables resolve in two scopes: the innermost memory-indexing
+/// fold variable is the shifted address `j`, while enclosing non-memory
+/// fold variables (the rows of a rowsum, say) carry their spec names as
+/// unshifted natural variables - they iterate logical units, never byte
+/// addresses, so no src shift applies to them.
+fn index_term(
+    index: &Index,
+    fold_variable: Option<&str>,
+    outer_variables: &[String],
+) -> Result<Term, String> {
     Ok(match index {
         Index::Const(value) => {
             if *value < 0 {
@@ -73,6 +83,9 @@ fn index_term(index: &Index, fold_variable: Option<&str>) -> Result<Term, String
         Index::Loop(name) => {
             if Some(name.as_str()) == fold_variable {
                 Term::var("j", Sort::Nat)
+            } else if outer_variables.iter().any(|outer| outer == name) {
+                let leaked: &'static str = Box::leak(name.clone().into_boxed_str());
+                Term::var(leaked, Sort::Nat)
             } else {
                 return Err(format!(
                     "loop variable {name} outside its fold step is outside the audit fragment"
@@ -80,12 +93,12 @@ fn index_term(index: &Index, fold_variable: Option<&str>) -> Result<Term, String
             }
         }
         Index::Add(left, right) => nat_add(
-            index_term(left, fold_variable)?,
-            index_term(right, fold_variable)?,
+            index_term(left, fold_variable, outer_variables)?,
+            index_term(right, fold_variable, outer_variables)?,
         ),
         Index::Sub(left, right) => Term::NatSub(
-            Box::new(index_term(left, fold_variable)?),
-            Box::new(index_term(right, fold_variable)?),
+            Box::new(index_term(left, fold_variable, outer_variables)?),
+            Box::new(index_term(right, fold_variable, outer_variables)?),
         ),
         Index::Mul(base, scale) => {
             if *scale <= 0 {
@@ -93,7 +106,7 @@ fn index_term(index: &Index, fold_variable: Option<&str>) -> Result<Term, String
                     "index scale {scale} is outside the affine audit fragment"
                 ));
             }
-            let inner = index_term(base, fold_variable)?;
+            let inner = index_term(base, fold_variable, outer_variables)?;
             if *scale == 1 {
                 inner
             } else {
@@ -110,13 +123,17 @@ fn index_term(index: &Index, fold_variable: Option<&str>) -> Result<Term, String
 /// variable already denotes the absolute address (`j = src + i`), so the
 /// exact-variable occurrence is `j` itself; every other shape is `src`
 /// plus the affine index.
-fn input_address(index: &Index, fold_variable: Option<&str>) -> Result<Term, String> {
+fn input_address(
+    index: &Index,
+    fold_variable: Option<&str>,
+    outer_variables: &[String],
+) -> Result<Term, String> {
     if let (Index::Loop(name), Some(variable)) = (index, fold_variable) {
         if name == variable {
             return Ok(Term::var("j", Sort::Nat));
         }
     }
-    Ok(nat_add(src(), index_term(index, fold_variable)?))
+    Ok(nat_add(src(), index_term(index, fold_variable, outer_variables)?))
 }
 
 /// Width of a fold accumulator in bits, inferred from its initial
@@ -152,17 +169,20 @@ fn expr_term(
     expr: &Expr,
     spec: &Spec,
     fold_variable: Option<&str>,
+    outer_variables: &[String],
     depth: usize,
 ) -> Result<Term, String> {
     if depth > 32 {
         return Err("definition expansion exceeds the depth bound".into());
     }
-    let recur = |inner: &Expr| expr_term(inner, spec, fold_variable, depth);
+    let recur = |inner: &Expr| expr_term(inner, spec, fold_variable, outer_variables, depth);
     Ok(match expr {
         Expr::Const32(value) => Term::BvLit(Sort::Bv32, *value as u64),
         Expr::Const8(value) => Term::BvLit(Sort::Bv8, *value as u64),
         Expr::Len32 => Term::NatToBv(Sort::Bv32, Box::new(n())),
-        Expr::Input(index) => Term::Load8("mem0", Box::new(input_address(index, fold_variable)?)),
+        Expr::Input(index) => {
+            Term::Load8("mem0", Box::new(input_address(index, fold_variable, outer_variables)?))
+        }
         Expr::Zext32(inner) => Term::Zext(Sort::Bv32, Box::new(recur(inner)?)),
         Expr::Trunc8(inner) => Term::Trunc(Sort::Bv8, Box::new(recur(inner)?)),
         Expr::Shr32(inner, count) => Term::BvShr(Box::new(recur(inner)?), *count),
@@ -181,9 +201,9 @@ fn expr_term(
             // the definition name and accumulator width; other references
             // expand transparently.
             if let Expr::Fold { .. } = body {
-                return fold_term(body, spec, Some(name.as_str()), depth + 1);
+                return fold_term(body, spec, Some(name.as_str()), fold_variable, outer_variables, depth + 1);
             }
-            expr_term(body, spec, fold_variable, depth + 1)?
+            expr_term(body, spec, fold_variable, outer_variables, depth + 1)?
         }
         Expr::Fold { .. } => {
             // An anonymous fold has no definition name to key the recurrence
@@ -228,14 +248,89 @@ fn expr_term(
     })
 }
 
+/// Does any input read inside `expr` mention the loop variable `variable`?
+/// The scan decides whether a fold is memory-indexing: a memory-indexing
+/// fold's audit step variable is the shifted address `j`, while a fold
+/// whose variable never touches memory keeps its spec name - the rowsum
+/// outer fold iterates rows, a logical unit with no src shift.
+fn step_reads_memory_at(expr: &Expr, spec: &Spec, variable: &str, depth: usize) -> bool {
+    if depth > 32 {
+        return false;
+    }
+    fn index_mentions(index: &Index, variable: &str) -> bool {
+        match index {
+            Index::Loop(name) => name == variable,
+            Index::Add(left, right) | Index::Sub(left, right) => {
+                index_mentions(left, variable) || index_mentions(right, variable)
+            }
+            Index::Mul(base, _) => index_mentions(base, variable),
+            Index::Div(base, _) => index_mentions(base, variable),
+            Index::Const(_) | Index::Len => false,
+        }
+    }
+    match expr {
+        Expr::Input(index) => index_mentions(index, variable),
+        Expr::Ref(name) => spec
+            .definition(name)
+            .is_some_and(|body| step_reads_memory_at(body, spec, variable, depth + 1)),
+        Expr::Zext32(inner)
+        | Expr::Trunc8(inner)
+        | Expr::Shr32One(inner)
+        | Expr::Signbit32(inner)
+        | Expr::Nonzero32(inner)
+        | Expr::Shr32(inner, _)
+        | Expr::Shl32(inner, _)
+        | Expr::And32(inner, _) => step_reads_memory_at(inner, spec, variable, depth + 1),
+        Expr::Add32(left, right)
+        | Expr::Sub32(left, right)
+        | Expr::Xor32(left, right)
+        | Expr::Absdiff32(left, right)
+        | Expr::Ult32(left, right)
+        | Expr::Ule32(left, right) => {
+            step_reads_memory_at(left, spec, variable, depth + 1)
+                || step_reads_memory_at(right, spec, variable, depth + 1)
+        }
+        Expr::Select32(cond, then, els) => {
+            step_reads_memory_at(cond, spec, variable, depth + 1)
+                || step_reads_memory_at(then, spec, variable, depth + 1)
+                || step_reads_memory_at(els, spec, variable, depth + 1)
+        }
+        Expr::Fold { step, .. } => {
+            // Ranges are not memory reads: a rowsum inner range `k*4`
+            // mentions the outer row variable, but k indexes rows, not
+            // bytes - it is the fold's use inside `input()` that makes it
+            // memory-indexing.  Only the inner step can contain such reads.
+            step_reads_memory_at(step, spec, variable, depth + 1)
+        }
+        Expr::Repeat32(_, inner, _) => step_reads_memory_at(inner, spec, variable, depth + 1),
+        Expr::Const32(_)
+        | Expr::Const8(_)
+        | Expr::Len32
+        | Expr::Acc
+        | Expr::Iter32
+        | Expr::Previous(_)
+        | Expr::InitialOutput(_)
+        | Expr::State(_) => false,
+    }
+}
+
 /// Translate a fold body.  `name` is the defining `def` the recurrence key
 /// is derived from; `iter32` uses of the fold variable itself are rejected
 /// by `expr_term`, while `input(i)` at exactly the iteration variable
 /// becomes `Load8(mem0, j)` under the domain shift.
+///
+/// Variable scoping for nested folds: `enclosing` is the innermost
+/// enclosing memory-indexing fold variable if one is in scope, and
+/// `outer_variables` are the non-memory fold variables enclosing this
+/// fold.  This fold's own variable joins `outer_variables` while its
+/// step is translated exactly when the fold is non-memory - a
+/// memory-indexing fold rebinds the innermost memory scope instead.
 fn fold_term(
     fold: &Expr,
     spec: &Spec,
     name: Option<&str>,
+    enclosing: Option<&str>,
+    outer_variables: &[String],
     depth: usize,
 ) -> Result<Term, String> {
     let Expr::Fold {
@@ -260,17 +355,40 @@ fn fold_term(
             )
         }
     };
-    let low_term = nat_add(src(), index_term(low, None)?);
-    let high_term = nat_add(src(), index_term(high, None)?);
-    let init_term = expr_term(init, spec, None, depth)?;
-    let step_term = expr_term(step, spec, Some(variable.as_str()), depth)?;
+    let memory_indexing = step_reads_memory_at(step, spec, variable, 0);
+    // Ranges never belong to this fold's own variable scope, but enclosing
+    // variables are legitimate - a rowsum inner range is `4*k .. 4*k+4`
+    // with k the outer row variable.
+    let low_term = nat_add(src(), index_term(low, enclosing, outer_variables)?);
+    let high_term = nat_add(src(), index_term(high, enclosing, outer_variables)?);
+    let init_term = expr_term(init, spec, enclosing, outer_variables, depth)?;
+    let (step_var, step_memory, step_outer) = if memory_indexing {
+        // The memory-indexing fold rebinds the innermost scope: inside its
+        // step the shifted address is `j`, and any enclosing memory fold
+        // variable would shadow - nested memory-indexing folds are outside
+        // the fragment since one memory variable `j` cannot name two
+        // distinct shifted addresses.
+        if enclosing.is_some() {
+            return Err(
+                "nested memory-indexing folds are outside the audit translation fragment"
+                    .into(),
+            );
+        }
+        ("j", Some(variable.as_str()), outer_variables.to_vec())
+    } else {
+        let leaked: &'static str = Box::leak(variable.clone().into_boxed_str());
+        let mut outer = outer_variables.to_vec();
+        outer.push(variable.clone());
+        (leaked, enclosing, outer)
+    };
+    let step_term = expr_term(step, spec, step_memory, &step_outer, depth)?;
     Ok(Term::Fold {
         recurrence,
         memory: "mem0",
         low: Box::new(low_term),
         high: Box::new(high_term),
         init: Box::new(init_term),
-        step_var: "j",
+        step_var,
         acc_var: "acc",
         step: Box::new(step_term),
     })
@@ -412,7 +530,7 @@ pub fn derive(spec: &Spec) -> Result<DerivedContract, String> {
     // results there; the strict-provenance composition checks are
     // linear-decidable exactly because the layout is structural.
     if let Some(scratch_index) = spec.scratch() {
-        let scratch_len = index_term(scratch_index, None)?;
+        let scratch_len = index_term(scratch_index, None, &[])?;
         let scratch_base = nat_add(src(), n());
         regions.push(
             Region::new("mem0", scratch_base, scratch_len, Permissions::READ_WRITE, true)
@@ -423,7 +541,7 @@ pub fn derive(spec: &Spec) -> Result<DerivedContract, String> {
         let expr = spec
             .result_expr()
             .expect("input-len specs carry a result declaration");
-        vec![(0u8, expr_term(expr, spec, None, 0)?)]
+        vec![(0u8, expr_term(expr, spec, None, &[], 0)?)]
     } else {
         Vec::new()
     };
@@ -445,7 +563,7 @@ pub fn derive(spec: &Spec) -> Result<DerivedContract, String> {
         for rule in spec.output_rules() {
             match rule {
                 OutputRule::Expr(Index::Const(at), expr) if *at >= 0 => {
-                    bytes.push((*at as u64, expr_term(expr, spec, None, 0)?));
+                    bytes.push((*at as u64, expr_term(expr, spec, None, &[], 0)?));
                 }
                 OutputRule::Expr(..) => {
                     return Err(
@@ -615,6 +733,63 @@ mod tests {
 
     /// Bare iteration-variable uses do not translate under the domain
     /// shift, as the design documents.
+    /// The nested-fold translation: a rowsum spec (sum of n rows of 4
+    /// bytes) derives the two-level audit fold structure - the outer fold
+    /// iterates rows with its spec variable name unshifted, the inner fold
+    /// indexes memory through the shifted address `j`, and the inner range
+    /// `4*k .. 4*k+4` references the outer row variable.  This is the
+    /// user-level contract shape rowsum's proven audit machinery awaited.
+    #[test]
+    fn nested_rowsum_fold_derives_two_level_structure() {
+        let spec = spec_of(
+            "length 0..=16
+abi input-len
+def sum = fold(j, k*4, k*4+4, const32(0), add32(acc, zext32(input(j))))
+def rowsum = fold(k, 0, len, const32(0), add32(acc, sum))
+result u32 = rowsum
+",
+        );
+        let derived = derive(&spec).expect("rowsum spec derives");
+        assert_eq!(derived.register_postcondition.len(), 1);
+        let (_, term) = &derived.register_postcondition[0];
+        let Term::Fold {
+            recurrence,
+            step_var,
+            step,
+            ..
+        } = term
+        else {
+            panic!("outer result is a fold: {term:?}");
+        };
+        assert_eq!(*recurrence, "rowsum32");
+        assert_eq!(*step_var, "k");
+        // The outer step is acc + inner-fold; the inner fold is the memory
+        // indexing one with step variable j and recurrence sum32.
+        let Term::BvAdd(_, inner) = &**step else {
+            panic!("outer step is an addition: {step:?}");
+        };
+        let Term::Fold {
+            recurrence: inner_recurrence,
+            step_var: inner_step_var,
+            low,
+            high,
+            ..
+        } = &**inner
+        else {
+            panic!("inner operand is a fold: {inner:?}");
+        };
+        assert_eq!(*inner_recurrence, "sum32");
+        assert_eq!(*inner_step_var, "j");
+        // Inner range: src + 4*k .. src + (4*k + 4), with k the outer
+        // variable as an unshifted natural.
+        let expected_low = Term::NatAdd(
+            Box::new(Term::var("src", Sort::Nat)),
+            Box::new(Term::NatScale(4, Box::new(Term::var("k", Sort::Nat)))),
+        );
+        assert_eq!(**low, expected_low, "inner low is src + 4k");
+        let _ = high;
+    }
+
     #[test]
     fn bare_iter32_is_a_precise_error() {
         let spec = spec_of(
