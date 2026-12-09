@@ -58,6 +58,20 @@ pub enum Rule {
         /// Index into the evidence-level shared nonlinear bitvector table.
         bitvector: usize,
     },
+    /// Certificate-backed nonlinear bitvector equality: the witness is a
+    /// serialized LRAT certificate whose input clauses are exactly the
+    /// bit-blasted disequality of the two claim expressions, validated by
+    /// the independent checker at audit time with no solver present.
+    /// Unlike SameBvByte's structural comparison, this rule decides
+    /// equalities outside the canonical fragment - associativity, carry
+    /// reasoning, distributivity - with evidence a third party can
+    /// recheck.  Generation happens at proof time where solver use is
+    /// legitimate; audit stays solverless.
+    CertifiedBvByte {
+        width: u8,
+        /// The canonical serialized certificate (see lrat.rs).
+        certificate: String,
+    },
     CheckedDispatch {
         blocks: usize,
     },
@@ -3249,6 +3263,18 @@ pub fn check_with_stream_tables(
                     None => false,
                 }
             }
+            (Claim::BvByte { actual, expected }, Rule::CertifiedBvByte { width, certificate }) => {
+                // The certificate witness never appeals to structural
+                // equality: the disequality encoding is reconstructed
+                // from the regenerated claim expressions and must match
+                // the certificate input exactly, then the derivation is
+                // independently checked.  Both sides of the equality are
+                // thereby tied to the decoded artifact, and the proof is
+                // solverless-audit evidence in the design's sense.
+                *width == 8
+                    && crate::bitsbridge::validate_certificate(actual, expected, certificate)
+                        .is_ok()
+            }
             (
                 Claim::WasiErrnoCase {
                     errno,
@@ -4815,6 +4841,63 @@ mod tests {
             serde_json::to_value(&steps[0].rule).unwrap(),
             json!({"rule":"same_bv_byte","width":8,"bitvector":0})
         );
+    }
+
+    /// The certificate-backed equality rule, end to end through audit:
+    /// truncated addition reassociations are structurally different DAGs
+    /// - no SameBvByte witness can exist for them - yet they are the same
+    /// function, and the independently checked certificate proves it with
+    /// the audit staying solverless.
+    #[test]
+    fn certified_bv_byte_rule_accepts_certificate_backed_equality() {
+        let x = Bv::atom8(Region::Input, 0).zext32().unwrap();
+        let y = Bv::atom8(Region::Input, 1).zext32().unwrap();
+        let z = Bv::atom8(Region::Input, 2).zext32().unwrap();
+        let xy_z = Bv::add32(&Bv::add32(&x, &y).unwrap(), &z).unwrap();
+        let x_yz = Bv::add32(&x, &Bv::add32(&y, &z).unwrap()).unwrap();
+        let actual = xy_z.trunc8().unwrap();
+        let expected = x_yz.trunc8().unwrap();
+        assert_ne!(actual, expected, "structurally distinct reassociations");
+        let certificate =
+            crate::bitsbridge::generate_certificate(&actual, &expected).expect("theorem");
+        let obligations = vec![bv_obligation("cert.case", actual.clone(), expected.clone())];
+        let steps = vec![Step {
+            obligation: "cert.case".into(),
+            entry: Role::AvgSpan,
+            offset: 0,
+            length: Some(2),
+            depends_on: Vec::new(),
+            rule: Rule::CertifiedBvByte {
+                width: 8,
+                certificate: certificate.clone(),
+            },
+        }];
+        check(&empty_program(), &obligations, &[], &steps).unwrap();
+
+        // A tampered certificate no longer derives the empty clause.
+        let mut forged = steps.clone();
+        let Rule::CertifiedBvByte { certificate: text, .. } = &mut forged[0].rule else {
+            panic!("certified rule");
+        };
+        *text = text.replacen("l ", "l -", 1);
+        let error = check(&empty_program(), &obligations, &[], &forged).unwrap_err();
+        assert!(error.contains("invalid proof step"), "{error}");
+
+        // A certificate for a DIFFERENT equality fails the input-clause
+        // comparison even though it is a genuine certificate of something.
+        let other = crate::bitsbridge::generate_certificate(&actual, &actual).unwrap();
+        let mut mismatched = steps.clone();
+        let Rule::CertifiedBvByte { certificate: text, .. } = &mut mismatched[0].rule else {
+            panic!("certified rule");
+        };
+        *text = other;
+        let error = check(&empty_program(), &obligations, &[], &mismatched).unwrap_err();
+        assert!(error.contains("invalid proof step"), "{error}");
+
+        // And no certificate can exist for genuinely unequal expressions:
+        // generation itself must refuse.
+        let different = Bv::atom8(Region::Input, 3).zext32().unwrap().trunc8().unwrap();
+        assert!(crate::bitsbridge::generate_certificate(&actual, &different).is_err());
     }
 
     #[test]

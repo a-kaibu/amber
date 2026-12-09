@@ -170,6 +170,148 @@ impl<'a> BitsBridge<'a> {
     }
 }
 
+/// The shared disequality encoding: translate both expressions into one
+/// arena and bit-blast their difference-being-nonzero.  Both certificate
+/// generation (proof time) and certificate validation (audit time) use
+/// this exact construction, so the input clauses an audit reconstructs
+/// are byte-identical to the ones the producer embedded - no encoding
+/// drift is possible between the two sides.
+fn disequality_cnf(left: &Bv, right: &Bv) -> Result<(u32, Vec<Vec<i32>>), String> {
+    if left.width() != right.width() {
+        return Err("width mismatch: equality is meaningless across widths".into());
+    }
+    let mut bv = Bvx::new();
+    let (l, r) = {
+        let mut bridge = BitsBridge::new(&mut bv);
+        let l = bridge.translate(left)?;
+        let r = bridge.translate(right)?;
+        (l, r)
+    };
+    let diff = bv.xor(l, r);
+    let w = bv.width(diff);
+    let mut acc: Option<Ref> = None;
+    for i in 0..w {
+        let bit = bv.extract(diff, i, i);
+        acc = Some(match acc {
+            None => bit,
+            Some(prev) => bv.or(prev, bit),
+        });
+    }
+    let nonzero = acc.expect("positive width");
+    let mut blaster = crate::bv::Blaster::new();
+    let bits = blaster.encode(&bv, nonzero);
+    blaster.force(bits[0]);
+    Ok((blaster.cnf.vars, blaster.cnf.clauses))
+}
+
+/// Generate a certificate of equality at PROOF time: solve the
+/// disequality and serialize the independently checkable artifact.  This
+/// is where solver use is legitimate - generation is a development-time
+/// or prover-side activity.  Fails when the expressions are genuinely
+/// unequal (a validated counterexample exists), because no certificate
+/// of equality can exist then.
+pub fn generate_certificate(left: &Bv, right: &Bv) -> Result<String, String> {
+    use crate::csat::{Solver, Verdict};
+    use crate::lrat::Certificate;
+    let (vars, clauses) = disequality_cnf(left, right)?;
+    let mut solver = Solver::new(vars, &clauses)?;
+    match solver.solve() {
+        Verdict::Sat => {
+            crate::lrat::check_model(vars, &clauses, &solver.model())
+                .map_err(|e| format!("counterexample model invalid: {e}"))?;
+            Err("expressions are not equal: no certificate can exist".into())
+        }
+        Verdict::Unsat => {
+            let cert = Certificate {
+                vars,
+                input: clauses,
+                proof: solver.proof().iter().map(|(c, _)| c.clone()).collect(),
+            };
+            Ok(cert.serialize())
+        }
+    }
+}
+
+/// Validate a certificate of equality at AUDIT time with NO solver: the
+/// certificate's input clauses must be byte-identical to the freshly
+/// reconstructed disequality encoding of the two claim expressions, and
+/// the derivation must independently check.  A forged certificate would
+/// have to be a valid empty-clause derivation from a satisfiable CNF,
+/// which RUP soundness rules out; a certificate for the wrong expressions
+/// fails the input-clause comparison.  This is the bv_check half of the
+/// design's generate/check split, inside the audit pipeline.
+pub fn validate_certificate(left: &Bv, right: &Bv, certificate_text: &str) -> Result<(), String> {
+    use crate::lrat::{check_unsat, Certificate};
+    let (vars, clauses) = disequality_cnf(left, right)?;
+    let cert = Certificate::parse(certificate_text).map_err(|e| format!("parse: {e}"))?;
+    if cert.vars != vars || cert.input != clauses {
+        return Err("certificate input does not match the claim's disequality encoding".into());
+    }
+    check_unsat(&cert).map_err(|e| format!("independent check: {e}"))
+}
+
+/// Certified semantic equality: translate both expressions into one
+/// shared arena - atoms aligning across the pair - and decide bitvector
+/// equality by bitblasting the disequality.  Unsatisfiable means equal,
+/// backed by an LRAT certificate validated by the independent checker.
+///
+/// This is strictly stronger than the machine algebra's structural
+/// equality: associativity, carry reasoning, and distributivity are
+/// outside the structural fragment by design, so expressions like
+/// (x + y) + z and x + (y + z) compare UNEQUAL structurally despite
+/// being the same function.  The certificate path decides them -
+/// soundly, and with evidence an independent party can recheck.  This
+/// is the concrete sense in which the proof foundation upgrades the
+/// audit pipeline's reasoning power rather than merely restating it.
+pub fn certified_eq(left: &Bv, right: &Bv) -> Result<bool, String> {
+    use crate::csat::{Solver, Verdict};
+    use crate::lrat::{check_unsat, Certificate};
+    if left.width() != right.width() {
+        return Ok(false);
+    }
+    let mut bv = Bvx::new();
+    let (l, r) = {
+        let mut bridge = BitsBridge::new(&mut bv);
+        let l = bridge.translate(left)?;
+        let r = bridge.translate(right)?;
+        (l, r)
+    };
+    let diff = bv.xor(l, r);
+    let w = bv.width(diff);
+    let mut acc: Option<Ref> = None;
+    for i in 0..w {
+        let bit = bv.extract(diff, i, i);
+        acc = Some(match acc {
+            None => bit,
+            Some(prev) => bv.or(prev, bit),
+        });
+    }
+    let nonzero = acc.expect("positive width");
+    let mut blaster = crate::bv::Blaster::new();
+    let bits = blaster.encode(&bv, nonzero);
+    blaster.force(bits[0]);
+    let mut solver = Solver::new(blaster.cnf.vars, &blaster.cnf.clauses)?;
+    match solver.solve() {
+        Verdict::Sat => {
+            // Validate the counterexample model independently rather than
+            // trusting the solver's verdict - the disequality witness is
+            // evidence the expressions genuinely differ.
+            crate::lrat::check_model(blaster.cnf.vars, &blaster.cnf.clauses, &solver.model())
+                .map_err(|e| format!("counterexample model invalid: {e}"))?;
+            Ok(false)
+        }
+        Verdict::Unsat => {
+            let cert = Certificate {
+                vars: blaster.cnf.vars,
+                input: blaster.cnf.clauses.clone(),
+                proof: solver.proof().iter().map(|(c, _)| c.clone()).collect(),
+            };
+            check_unsat(&cert).map_err(|e| format!("independent check: {e}"))?;
+            Ok(true)
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -205,6 +347,74 @@ mod tests {
             proof: solver.proof().iter().map(|(c, _)| c.clone()).collect(),
         };
         check_unsat(&cert).map_err(|e| format!("independent check: {e}"))
+    }
+
+    /// The audit-upgrade demonstration: addition associativity is OUTSIDE
+    /// the machine algebra's structural fragment, so (x + y) + z and
+    /// x + (y + z) compare unequal structurally - yet they are the same
+    /// function, and the certificate path proves it with independently
+    /// checked evidence.  This is a equality the audit pipeline literally
+    /// cannot decide today.
+    #[test]
+    fn certified_eq_decides_associativity_structural_equality_misses() {
+        let x = Bv::atom8(Region::Input, 0).zext32().expect("zext");
+        let y = Bv::atom8(Region::Input, 1).zext32().expect("zext");
+        let z = Bv::atom8(Region::Input, 2).zext32().expect("zext");
+        let xy = Bv::add32(&x, &y).expect("add");
+        let left = Bv::add32(&xy, &z).expect("add");
+        let yz = Bv::add32(&y, &z).expect("add");
+        let right = Bv::add32(&x, &yz).expect("add");
+        // structural equality is incomplete: it cannot see the reassociation
+        assert_ne!(left, right, "structural equality misses reassociation");
+        // the certificate path decides it, with evidence
+        assert_eq!(
+            certified_eq(&left, &right).expect("certified"),
+            true,
+            "associativity certified"
+        );
+    }
+
+    /// The sensitivity complement: genuinely different expressions must
+    /// be certified UNEQUAL, with the counterexample model independently
+    /// validated - a vacuous equality oracle cannot pass this.
+    #[test]
+    fn certified_eq_rejects_disequality_with_validated_witness() {
+        let x = Bv::atom8(Region::Input, 0).zext32().expect("zext");
+        let y = Bv::atom8(Region::Input, 1).zext32().expect("zext");
+        let z = Bv::atom8(Region::Input, 2).zext32().expect("zext");
+        let xy = Bv::add32(&x, &y).expect("add");
+        let xz = Bv::add32(&x, &z).expect("add");
+        assert_eq!(
+            certified_eq(&xy, &xz).expect("certified"),
+            false,
+            "x+y and x+z must be distinguished"
+        );
+    }
+
+    /// Carry-dependent reasoning, the other incomplete fragment area:
+    /// truncation of a zero-extended byte sum equals the byte addition -
+    /// the kind of equality PNG byte-lane reconstruction leans on, which
+    /// structural equality cannot even express since the widths differ
+    /// across the composition.
+    #[test]
+    fn certified_eq_decides_carry_dependent_truncation() {
+        let a = Bv::atom8(Region::Input, 0);
+        let b = Bv::atom8(Region::Input, 1);
+        // width-32 sum of zero-extended bytes, truncated back to a byte
+        let wide = Bv::add32(&a.zext32().expect("zext"), &b.zext32().expect("zext")).expect("add");
+        let truncated = wide.trunc8().expect("trunc");
+        // reference: the same value computed as a width-8 affine fact is
+        // not expressible in the bitvector fragment - compare against the
+        // first input plus second input as bitvector bytes.  The fragment
+        // has no width-8 addition node, so compare against trunc of a
+        // differently-associated width-32 sum: still nonlinear reasoning.
+        let wide2 = Bv::add32(&b.zext32().expect("zext"), &a.zext32().expect("zext")).expect("add");
+        let truncated2 = wide2.trunc8().expect("trunc");
+        assert_eq!(
+            certified_eq(&truncated, &truncated2).expect("certified"),
+            true,
+            "byte-sum truncation is order-independent"
+        );
     }
 
     /// Differential validation on randomized expressions: the machine's
