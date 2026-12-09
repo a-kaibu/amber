@@ -5833,6 +5833,57 @@ output[0] = trunc8(const32(0))
             .expect("executed test/cmovnz refines to sail zero semantics");
     }
 
+    /// Push/pop ordering execution-driven: a value pushed and popped back
+    /// must round-trip exactly - the machine's abstract stack discipline is
+    /// the same ordering the sail-level pushpop semantics were
+    /// hardware-validated for.  The certificate covers the composition as
+    /// executed: push, pop into a different register, store the low byte.
+    /// The popped register cannot be callee-saved (the return discipline
+    /// requires those to stay unspecified), so the round trip lands in N.
+    #[test]
+    fn executed_push_pop_roundtrip_refines_to_identity() {
+        use native::Op::*;
+        let byte0 = Value::BitVector(Box::new(
+            Bv::atom8(Region::Input, 0).zext32().expect("zext"),
+        ));
+        // push c; pop n; a = n; store - with byte0 in C.
+        let program = [
+            (0, Push(Reg::C), 1),
+            (1, Pop(Reg::N), 2),
+            (2, Mov32(Reg::A, Reg::N), 3),
+            (3, Store, 4),
+            (4, Ret, 4),
+        ];
+        let result = run_repro_as(
+            &program,
+            vec![
+                Value::Pointer(Region::Output, 0),
+                Value::Pointer(Region::Input, 0),
+                Value::number(0),
+                byte0,
+            ],
+            exec_fixture_role(),
+        );
+        let Ok(result) = result else {
+            panic!(
+                "push/pop round trip must execute: {:?}",
+                result.err().map(|d| d.message)
+            );
+        };
+        let byte = result.memory.output[0]
+            .bitvector()
+            .expect("bitvector output");
+        let mut bv = crate::bv::Bvx::new();
+        let machine_side = {
+            let mut bridge = crate::bitsbridge::BitsBridge::new(&mut bv);
+            bridge.translate(&byte).expect("translates")
+        };
+        // Reference: the identity - the input byte itself.
+        let x8 = bv.var("atom_input_0", 8);
+        crate::refine::prove_identical(&mut bv, machine_side, x8)
+            .expect("push/pop round trip refines to identity");
+    }
+
     #[test]
     fn nonlinear_bitwise_and_is_rejected_but_constant_masks_are_linear() {
         let x = Value::Byte(Byte::from_region(Region::Input, 0));

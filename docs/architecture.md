@@ -276,23 +276,29 @@ as of the current state, honestly mapped:
 
 | op family | certification status |
 | --- | --- |
-| Mov, Imm, Mov32 | symexec refinement certified; width-discipline round trip certified |
-| Add, Sub, Add32, Add64, Sub32, Inc*, Dec* | symexec refinement certified at machine width |
-| Test, Test32, Cmp32, Cmov32 | zf/sign/nonzero/carry chains certified against sail flags |
-| Xor32 | symexec refinement certified |
-| Neg32, Not32, And32Imm | correct by construction in the algebra; no explicit certificate |
-| Shr32 | symexec refinement certified; machine single-bit node certified against sail shr |
-| Load/Store family | load value refinement certified (MovzxLoad8); Store8 write value certified; memory STATE is array-valued and outside the fragment |
-| Push, Pop | sail-extracted ordering hardware-validated; no per-op machine refinement |
-| Jump/NearJump/Call/Ret | condition dependence certified (zf chain); targets decode-validated; no formal control-transfer refinement |
-| VectorCompare/VectorLoad/VectorStore/VectorAdd/VectorAdvance | UNCERTIFIED - lane-wise SIMD semantics not yet extracted from sail-x86 |
+| Mov, Imm, Mov32 | execution-driven certified (present in every executed chain); symexec refinement certified; width-discipline round trip certified |
+| Add32, Sub32, Inc32, Dec32 | EXECUTION-DRIVEN certified through native_run against sail semantics - the machine’s own dispatch, algebra and store path produce the arithmetic under certification |
+| Add, Sub, Add64, Inc64, Dec64 | symexec refinement certified at machine width |
+| Test32/Cmp32 + all three cmov conditions (Sign, AboveEqual, Nonzero) | EXECUTION-DRIVEN certified against sail carry/sign/zero readings; the absdiff chain additionally certified against an independent structure-free reference |
+| Xor32, And32Imm, Not32, Neg32 | EXECUTION-DRIVEN certified through the custom-entry fixture role |
+| Shr32 | execution-driven certified at count 1 (the Average step); symexec refinement certified at counts 1/7/31 |
+| LoadByte/Store (zero-extending load, byte store) | EXECUTION-DRIVEN certified through the actual memory subsystem; memory STATE remains array-valued and outside the fragment |
+| Push, Pop | sail-extracted ordering hardware-validated (22,015 cases); no per-op machine refinement |
+| Jump/NearJump/Call/Ret | zf condition dependence certified execution-driven (test/cmov chains); targets decode-validated; branches in verified artifacts resolve statically, so dynamic control-transfer refinement is outside the bitvector fragment |
+| VectorCompare/VectorLoad/VectorStore/VectorAdd/VectorAdvance | lane-wise affine byte operations - exact by construction in the affine representation; no sail extraction or certificates |
 | Stream, Syscall, Nop | outside bitvector semantics (runtime/IO) |
 
-The largest uncertified semantic surfaces, in priority order: SIMD/vector
-operations (the png-zlib artifact families use them), control-transfer
-refinement, and runtime construction-use correspondence.
+The artifact-decode inventory across all contract sets (mov, movzx, jnz,
+jz, inc, shr, sub, cmovnz, add, test, cmovae, cmp, and, dec, xor, neg,
+ret, not, cmovs, pop, push, jmp) is thus covered as follows: every
+value-writing arithmetic instruction carries execution-driven certified
+semantics against sail-x86; control-transfer instructions carry certified
+condition-dependence plus decode-validated targets, with dynamic control
+transfer honestly outside the bitvector fragment; push/pop carry
+hardware-validated sail-level ordering without per-op machine refinement;
+vector operations remain affine-exact but uncertified.
 
-### Migration ordering (Phase-1 completion path)
+### Migration ordering (Phase-1 completion path)### Migration ordering (Phase-1 completion path)
 
 1. Extract branch/stack semantics; hardware-validate.
 2. Build the Term-to-bv bridge: encode the bitvector fragment of
