@@ -2113,6 +2113,36 @@ output[0] = trunc8({body})
         );
     }
 
+    /// The rowsum spec shape end-to-end in the bounded evaluator: len/4
+    /// rows of 4 bytes, the inner fold range referencing the outer row
+    /// variable, the division in the outer bound - the exact contract
+    /// shape the audit translation now derives.
+    #[test]
+    fn rowsum_spec_evaluates_len_div_4_nested_rows() {
+        let text = "length 0..=16
+abi input-len
+def sum = fold(j, k*4, k*4+4, const32(0), add32(acc, zext32(input(j))))
+def rowsum = fold(k, 0, len/4, const32(0), add32(acc, sum))
+result u32 = rowsum
+";
+        let spec = parse_spec(text).expect("rowsum spec parses");
+        let result = spec.result.clone().expect("rowsum declares a result");
+        // input(x) = x*x + 1 at byte positions; len=12 is 3 rows covering
+        // bytes 0..12.  The naive oracle sums them directly.
+        let input = |index: usize| (index * index + 1) as u32;
+        let naive: u32 = (0..12usize).map(input).fold(0u32, |a, b| a.wrapping_add(b));
+        let direct = spec
+            .eval_direct(&result, 12, &input)
+            .expect("rowsum evaluates");
+        assert_eq!(direct, naive, "len/4 rowsum matches the naive total");
+        // len=8: two rows, bytes 0..8 only - the division bounds the rows.
+        let naive8: u32 = (0..8usize).map(input).fold(0u32, |a, b| a.wrapping_add(b));
+        let direct8 = spec
+            .eval_direct(&result, 8, &input)
+            .expect("rowsum at len 8 evaluates");
+        assert_eq!(direct8, naive8, "two-row rowsum matches");
+    }
+
     #[test]
     fn spec_direct_evaluation_matches_lowering_on_nested_folds() {
         // The follow-up review's reproduction: the inner fold yields its last
