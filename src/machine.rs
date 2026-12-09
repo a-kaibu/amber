@@ -5511,6 +5511,62 @@ mod tests {
             .expect("executed cmp/cmovae refines to sail carry semantics");
     }
 
+    /// Execution-driven refinement through the actual memory subsystem:
+    /// the program loads a byte from input memory with the zero-extending
+    /// load, increments it, and stores the low byte.  The certificate covers
+    /// the load path, the zero extension, the increment arithmetic, and the
+    /// store path as the machine actually wires them - the input byte enters
+    /// through Memory's symbolic atoms rather than an injected register
+    /// value.
+    #[test]
+    fn executed_load_inc_store_refines_to_sail_through_memory() {
+        use native::Op::*;
+        let program = [
+            (
+                0,
+                LoadByte {
+                    to: Reg::C,
+                    base: Reg::S,
+                    displacement: 0,
+                },
+                1,
+            ),
+            (1, Inc32(Reg::C), 2),
+            (2, Mov32(Reg::A, Reg::C), 3),
+            (3, Store, 4),
+            (4, Ret, 4),
+        ];
+        let result = run_repro_as(
+            &program,
+            vec![
+                Value::Pointer(Region::Output, 0),
+                Value::Pointer(Region::Input, 0),
+            ],
+            Role::PaethSpan,
+        );
+        let Ok(result) = result else {
+            panic!(
+                "load/inc/store must execute: {:?}",
+                result.err().map(|d| d.message)
+            );
+        };
+        let byte = result.memory.output[0]
+            .bitvector()
+            .expect("bitvector output");
+        let mut bv = crate::bv::Bvx::new();
+        let machine_side = {
+            let mut bridge = crate::bitsbridge::BitsBridge::new(&mut bv);
+            bridge.translate(&byte).expect("output translates")
+        };
+        let x8 = bv.var("atom_input_0", 8);
+        let x32 = bv.zext(x8, 24);
+        let cf_in = bv.var("cf_in", 1);
+        let out = crate::isa_x86::inc(&mut bv, 32, x32, cf_in);
+        let low8 = bv.extract(out.result, 7, 0);
+        crate::refine::prove_identical(&mut bv, machine_side, low8)
+            .expect("executed load/inc/store refines to sail through memory");
+    }
+
     #[test]
     fn nonlinear_bitwise_and_is_rejected_but_constant_masks_are_linear() {
         let x = Value::Byte(Byte::from_region(Region::Input, 0));
