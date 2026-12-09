@@ -158,3 +158,147 @@ pub fn check_model(vars: u32, input: &[Vec<i32>], model: &[bool]) -> Result<(), 
     }
     Ok(())
 }
+
+// ---------------------------------------------------------------------------
+// Canonical certificate serialization: proof generation and independent
+// checking are separable in time and place.  Generation may happen once at
+// development time; checking happens in CI or audit with no solver present.
+// The format is textual and canonical so certificates can be diffed,
+// stored, and hash-committed like every other evidence artifact.
+//
+//   p bcert <vars> <n-input-clauses> <n-proof-steps>
+//   i <lit> <lit> ... 0        input clauses, DIMACS sign convention
+//   l <lit> <lit> ... 0        proof steps in derivation order, last empty
+// ---------------------------------------------------------------------------
+
+impl Certificate {
+    /// Serialize in the canonical text format.
+    pub fn serialize(&self) -> String {
+        let mut out = format!("p bcert {} {} {}
+", self.vars, self.input.len(), self.proof.len());
+        for clause in &self.input {
+            out.push('i');
+            for lit in clause {
+                out.push(' ');
+                out.push_str(&lit.to_string());
+            }
+            out.push_str(" 0
+");
+        }
+        for clause in &self.proof {
+            out.push('l');
+            for lit in clause {
+                out.push(' ');
+                out.push_str(&lit.to_string());
+            }
+            out.push_str(" 0
+");
+        }
+        out
+    }
+
+    /// Parse the canonical format, rejecting anything malformed: the
+    /// checker must never accept a certificate whose structure it merely
+    /// failed to notice.
+    pub fn parse(text: &str) -> Result<Certificate, String> {
+        let mut lines = text.lines().filter(|l| !l.is_empty());
+        let header = lines.next().ok_or("empty certificate")?;
+        let parts: Vec<&str> = header.split_whitespace().collect();
+        if parts.len() != 5 || parts[0] != "p" || parts[1] != "bcert" {
+            return Err(format!("malformed header: {header}"));
+        }
+        let vars: u32 = parts[2].parse().map_err(|_| "header vars not a number")?;
+        let n_input: usize = parts[3].parse().map_err(|_| "header input count not a number")?;
+        let n_proof: usize = parts[4].parse().map_err(|_| "header proof count not a number")?;
+        let mut input = Vec::new();
+        let mut proof = Vec::new();
+        for line in lines {
+            let mut tokens = line.split_whitespace();
+            let tag = tokens.next().ok_or("empty line")?;
+            let clause = parse_clause(tokens)?;
+            match tag {
+                "i" => input.push(clause),
+                "l" => proof.push(clause),
+                other => return Err(format!("unknown line tag: {other}")),
+            }
+        }
+        if input.len() != n_input {
+            return Err(format!("input clause count {} differs from header {n_input}", input.len()));
+        }
+        if proof.len() != n_proof {
+            return Err(format!("proof step count {} differs from header {n_proof}", proof.len()));
+        }
+        Ok(Certificate { vars, input, proof })
+    }
+}
+
+fn parse_clause<'a>(tokens: impl Iterator<Item = &'a str>) -> Result<Vec<i32>, String> {
+    let mut clause = Vec::new();
+    let mut terminated = false;
+    for token in tokens {
+        let lit: i32 = token.parse().map_err(|_| format!("literal not a number: {token}"))?;
+        if lit == 0 {
+            terminated = true;
+            break;
+        }
+        clause.push(lit);
+    }
+    if !terminated {
+        return Err("clause missing terminating 0".to_string());
+    }
+    Ok(clause)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn serialization_roundtrips_and_checks() {
+        // Build a small certified theorem end to end: prove the bitvector
+        // fact, serialize the certificate, reparse it, and validate the
+        // reloaded certificate with no solver involved - the bv_check
+        // workflow the kohaku design adopts.
+        use crate::bv::Bvx;
+        let mut bv = Bvx::new();
+        let a = bv.var("a", 8);
+        let b = bv.var("b", 8);
+        let ab = bv.add(a, b);
+        let ba = bv.add(b, a);
+        let diff = bv.xor(ab, ba);
+        let mut acc: Option<crate::bv::Ref> = None;
+        for i in 0..8 {
+            let bit = bv.extract(diff, i, i);
+            acc = Some(match acc {
+                None => bit,
+                Some(prev) => bv.or(prev, bit),
+            });
+        }
+        let mut blaster = crate::bv::Blaster::new();
+        let bits = blaster.encode(&bv, acc.expect("width"));
+        blaster.force(bits[0]);
+        let vars = blaster.cnf.vars;
+        let cnf = blaster.cnf.clauses.clone();
+        let mut solver = crate::csat::Solver::new(vars, &cnf).expect("valid");
+        assert_eq!(solver.solve(), crate::csat::Verdict::Unsat);
+        let proof: Vec<Vec<i32>> = solver.proof().iter().map(|(c, _)| c.clone()).collect();
+        let cert = Certificate { vars, input: cnf, proof };
+        let text = cert.serialize();
+        let reloaded = Certificate::parse(&text).expect("canonical text parses");
+        check_unsat(&reloaded).expect("reloaded certificate validates");
+    }
+
+    #[test]
+    fn parser_rejects_malformed_certificates() {
+        assert!(Certificate::parse("").is_err());
+        assert!(Certificate::parse("p bcert 1 2 0
+i 1 0
+").is_err()); // header says 2 input clauses, only 1 present
+        assert!(Certificate::parse("p bcert 1 1 0
+i 1
+").is_err()); // unterminated
+        assert!(Certificate::parse("p bcert 1 1 0
+x 1 0
+").is_err()); // bad tag
+    }
+}

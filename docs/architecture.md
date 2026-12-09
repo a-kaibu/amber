@@ -79,6 +79,9 @@ Built and validated:
   independent certificate checker (encoder correctness is itself
   validated semantically: two width-confusion encoding bugs in Eq/Ult
   were caught exactly because certificate-backed theorems failed);
+- canonical certificate serialization: generation and independent
+  checking are separable in time and place, so CI can split proof
+  production from proof validation exactly as the design requires;
 - the Sail-derived semantics for the ALU vocabulary, hardware-validated;
 - certificate-backed semantic lemmas at widths 32/64.
 
