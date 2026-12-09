@@ -1513,4 +1513,40 @@ mod tests {
         );
         drop(prefix);
     }
+
+    #[test]
+    fn division_shift_identities_decide() {
+        use crate::logic::{NatCmp, Term, Sort};
+        use std::rc::Rc;
+        let k = || Term::var("k", Sort::Nat);
+        let four = || Term::NatLit(4);
+        // (k-4)/4 + 1 vs k/4 - the bpp>1 lane join identity.
+        let lhs = Term::NatAdd(
+            Rc::new(Term::NatDiv(4, Rc::new(Term::NatSub(Rc::new(k()), Rc::new(four()))))),
+            Rc::new(Term::NatLit(1)),
+        );
+        let rhs = Term::NatDiv(4, Rc::new(k()));
+        let lhs = crate::symexec::simplify(&lhs);
+        let rhs = crate::symexec::simplify(&rhs);
+        let eq = NatCmp::Eq(lhs.clone(), rhs.clone());
+        assert_eq!(eq.decide().expect("decided"), crate::logic::Decision::True, "the lane join identity decides after floor-shift");
+        // Under the positivity hypothesis k >= 4 (the positions where the
+        // readback exists): k - 4 does not truncate.
+        let hypo = NatCmp::Le(four(), k());
+        assert_eq!(eq.decide_under(&[hypo]).expect("decided"), crate::logic::Decision::True);
+        // And the edge equality: (k-4) - 4*((k-4)/4) vs k - 4*(k/4).
+        let edge_l = Term::NatSub(
+            Rc::new(Term::NatSub(Rc::new(k()), Rc::new(four()))),
+            Rc::new(Term::NatScale(4, Rc::new(Term::NatDiv(4, Rc::new(Term::NatSub(Rc::new(k()), Rc::new(four()))))))),
+        );
+        let edge_r = Term::NatSub(
+            Rc::new(k()),
+            Rc::new(Term::NatScale(4, Rc::new(Term::NatDiv(4, Rc::new(k()))))),
+        );
+        let edge_l = crate::symexec::simplify(&edge_l);
+        let edge_r = crate::symexec::simplify(&edge_r);
+        let eeq = NatCmp::Eq(edge_l, edge_r);
+        assert_eq!(eeq.decide().expect("decided"), crate::logic::Decision::True, "the edge equality decides after floor-shift");
+        assert_eq!(eeq.decide_under(&[NatCmp::Le(Term::NatLit(4), k())]).expect("decided"), crate::logic::Decision::True);
+    }
 }

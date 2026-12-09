@@ -1100,13 +1100,22 @@ The verification-side arithmetic the edge-forward join requires, all
 inside the existing division-atom discipline: edge(k-bpp) = edge(k)
 because (k-bpp)/bpp = k/bpp - 1 exactly for positive strides, and the
 unfolded remainder bound k/bpp = (k-bpp)/bpp + 1 is the same identity.
-Whether the linear normalization decides these floor-division
-equalities at NON-multiple positions (rowsum only ever needed them at
-multiples-of-scale lengths) is the first trusted-base probe of the
-next bpp>1 session - if the division atoms stay opaque there, the
-exact-for-multiples discipline documented in index_term is no longer
-sufficient and the normalization needs the floor-shift identity
-(x - c)/s = x/s - c/s for positive constant strides.
+RESOLVED, same day: the floor-shift rewrite
+floor((x - s*c)/s) = floor(x/s) - c is exact even with truncating
+natural subtraction (exhaustively small-range verified: at x < s*c
+both sides truncate to zero; the subtraction must be a positive
+multiple of the stride) and now fires in simplify - which required
+extending the bottom-up pass to descend into Nat arithmetic nodes at
+all, a pre-existing gap.  Both join identities - (k-4)/4 + 1 = k/4
+and edge(k-4) = edge(k) - decide True after the rewrite, pinned by
+focused tests.  PROBE ITEM for the next session: the linear
+fragment's equality reasoning treats NatSub linearly, exact only
+where subtractions do not truncate - the documented discipline says
+obligations must discharge non-negativity; audit how congruence-side
+equality decisions enforce or rely on that discharge before the lane
+verification relies on these identities at positions k < bpp where
+truncation bites (the readback shape never evaluates there, but the
+decision procedure answers globally).
 
 Progress on (a), same day: repeat32 now translates by substitution
 unrolling (concrete parse-bounded counts expand into nested rounds at

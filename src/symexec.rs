@@ -455,6 +455,22 @@ fn simplify_once_rc(term: &Rc<Term>) -> Rc<Term> {
                 let ch = pass(inner, memo);
                 if Rc::ptr_eq(&ch, inner) { term.clone() } else { Rc::new(Term::BvToNat(ch)) }
             }
+            Term::NatAdd(a, b) => {
+                let (sa, sb) = (pass(a, memo), pass(b, memo));
+                if Rc::ptr_eq(&sa, a) && Rc::ptr_eq(&sb, b) { term.clone() } else { Rc::new(Term::NatAdd(sa, sb)) }
+            }
+            Term::NatSub(a, b) => {
+                let (sa, sb) = (pass(a, memo), pass(b, memo));
+                if Rc::ptr_eq(&sa, a) && Rc::ptr_eq(&sb, b) { term.clone() } else { Rc::new(Term::NatSub(sa, sb)) }
+            }
+            Term::NatScale(k, inner) => {
+                let ch = pass(inner, memo);
+                if Rc::ptr_eq(&ch, inner) { term.clone() } else { Rc::new(Term::NatScale(*k, ch)) }
+            }
+            Term::NatDiv(k, inner) => {
+                let ch = pass(inner, memo);
+                if Rc::ptr_eq(&ch, inner) { term.clone() } else { Rc::new(Term::NatDiv(*k, ch)) }
+            }
             _ => term.clone(),
         };
         let rewritten = order_commutative(&simplify_local(&rebuilt));
@@ -603,6 +619,42 @@ fn simplify_shallow(term: &Term) -> Term {
 
 fn simplify_local(term: &Term) -> Term {
     match term {
+        Term::NatDiv(stride, inner) => {
+            // floor((x - stride*c)/stride) = floor(x/stride) - c, exact
+            // even with truncating natural subtraction (exhaustively
+            // verified for small strides and offsets): when x < stride*c
+            // both sides truncate to zero, otherwise x = stride*q + r
+            // with r < stride shifts the quotient by exactly c.  The
+            // subtraction must be an exact positive multiple of the
+            // stride - other divisors diverge and stay opaque.  This is
+            // the strided-lane join identity: (k-bpp)/bpp becomes
+            // k/bpp - 1, exposing the shared quotient atom the lane
+            // congruence needs.
+            if let Term::NatSub(x, d) = inner.as_ref() {
+                let multiple = match d.as_ref() {
+                    Term::NatLit(m) if *m > 0 && m % stride == 0 => Some(m / stride),
+                    Term::NatScale(scale, c) if scale == stride => {
+                        if let Term::NatLit(c) = c.as_ref() {
+                            if *c > 0 {
+                                Some(*c)
+                            } else {
+                                None
+                            }
+                        } else {
+                            None
+                        }
+                    }
+                    _ => None,
+                };
+                if let Some(c) = multiple {
+                    return Term::NatSub(
+                        Rc::new(Term::NatDiv(*stride, x.clone())),
+                        Rc::new(Term::NatLit(c)),
+                    );
+                }
+            }
+            term.clone()
+        }
         Term::BvXor(a, b) if a == b => {
             let width = a.sort().bv_width().unwrap_or(64);
             Term::BvLit(
