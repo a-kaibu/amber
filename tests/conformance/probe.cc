@@ -626,6 +626,85 @@ static Outcome run_shr(T a, uint32_t count) {
     return {(uint64_t)result, flags};
 }
 
+// Memory access forms.  All take operands through the uniform line
+// format with op-specific meanings documented per case.
+
+// movzx loads: write byte `a` to memory, movzx into 32/64-bit register,
+// report the register.  Distinguishes zero-extension from sign extension
+// when the byte's high bit is set.
+static Outcome run_movzx(uint64_t byte_val, int width) {
+    static unsigned char mem[8] = {0};
+    mem[0] = (unsigned char)byte_val;
+    uint64_t result = 0;
+    uint64_t flags = 0;
+    if (width == 32) {
+        uint32_t r = 0;
+        __asm__ volatile(
+            "movzbl %1, %%eax\n\t"
+            "movl %%eax, %0"
+            : "=m"(r)
+            : "m"(mem[0])
+            : "eax");
+        result = r;
+    } else {
+        uint64_t r = 0;
+        __asm__ volatile(
+            "movzbl %1, %%eax\n\t"
+            "movq %%rax, %0"
+            : "=m"(r)
+            : "m"(mem[0])
+            : "rax");
+        result = r;
+    }
+    return {result, flags};
+}
+
+// Store `a` as a 64-bit little-endian value and report the memory bytes
+// lowest-address first, packed into the result as byte0 | byte1<<8 | ...
+// (i.e. the same value back - the interesting output is via `stldchk`).
+static Outcome run_store8x8(uint64_t val) {
+    static unsigned char mem[8] = {0};
+    uint64_t flags = 0;
+    __asm__ volatile(
+        "movq %1, %%rax\n\t"
+        "movq %%rax, %0"
+        : "=m"(*(uint64_t*)mem)
+        : "r"(val)
+        : "rax");
+    uint64_t packed = 0;
+    for (int i = 0; i < 8; i++) {
+        packed |= (uint64_t)mem[i] << (8 * i);
+    }
+    return {packed, flags};
+}
+
+// Partial register writes: load `a` (old) into rax, then write the low
+// byte (`wr8`: mov al) or low 32 bits (`wr32`: mov eax) from `b`, report
+// the full 64-bit register.
+static Outcome run_wr8(uint64_t old, uint64_t byte_val) {
+    uint64_t result = 0;
+    __asm__ volatile(
+        "movq %1, %%rax\n\t"
+        "movb %2, %%al\n\t"
+        "movq %%rax, %0"
+        : "=m"(result)
+        : "r"(old), "r"((unsigned char)byte_val)
+        : "rax");
+    return {result, 0};
+}
+
+static Outcome run_wr32(uint64_t old, uint64_t val32) {
+    uint64_t result = 0;
+    __asm__ volatile(
+        "movq %1, %%rax\n\t"
+        "movl %2, %%eax\n\t"
+        "movq %%rax, %0"
+        : "=m"(result)
+        : "r"(old), "r"((uint32_t)val32)
+        : "rax");
+    return {result, 0};
+}
+
 static void print_flags(uint64_t flags) {
     std::printf(" %d %d %d %d %d %d",
         (int)((flags >> CF_BIT) & 1),
@@ -660,6 +739,7 @@ int main() {
             else if (op == "dec") out = run_incdec<uint32_t>(a32, false);
             else if (op == "shr") out = run_shr<uint32_t>(a32, (uint32_t)b);
             else if (op.rfind("cc", 0) == 0) out = run_cc<uint32_t>(a32, b32, (uint32_t)std::stoul(op.substr(2)));
+            else if (op == "movzx") out = run_movzx(a, 32);
             else { std::fprintf(stderr, "unknown op %s\n", op.c_str()); return 1; }
         } else if (width == 64) {
             if (op == "add") out = run_add<uint64_t>(a, b);
@@ -672,6 +752,10 @@ int main() {
             else if (op == "dec") out = run_incdec<uint64_t>(a, false);
             else if (op == "shr") out = run_shr<uint64_t>(a, (uint32_t)b);
             else if (op.rfind("cc", 0) == 0) out = run_cc<uint64_t>(a, b, (uint32_t)std::stoul(op.substr(2)));
+            else if (op == "movzx") out = run_movzx(a, 64);
+            else if (op == "store8") out = run_store8x8(a);
+            else if (op == "wr8") out = run_wr8(a, b);
+            else if (op == "wr32") out = run_wr32(a, b);
             else { std::fprintf(stderr, "unknown op %s\n", op.c_str()); return 1; }
         } else {
             std::fprintf(stderr, "unsupported width %u\n", width);

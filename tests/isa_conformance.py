@@ -81,6 +81,30 @@ def vectors() -> list[str]:
             for _ in range(200):
                 a = rng.getrandbits(width)
                 lines.append(f"{op} {width} {a:x} 0")
+        # Memory access forms: movzx byte extension (high-bit bytes
+        # distinguish zero from sign extension), little-endian store
+        # byte order, partial register write merging.
+        for byte in (0, 1, 0x7F, 0x80, 0xFF, 0x41):
+            lines.append(f"movzx {width} {byte:x} 0")
+        for _ in range(60):
+            lines.append(f"movzx {width} {rng.getrandbits(8):x} 0")
+        if width == 64:
+            for v in edges:
+                lines.append(f"store8 64 {v:x} 0")
+            for _ in range(80):
+                lines.append(f"store8 64 {rng.getrandbits(64):x} 0")
+            wr_cases = [
+                (0xDEADBEEFCAFEBABE, 0x41), (0xFFFFFFFFFFFFFFFF, 0),
+                (0, 0xFF), (0x1234567890ABCDEF, 0x80),
+            ]
+            for old, byte in wr_cases:
+                lines.append(f"wr8 64 {old:x} {byte:x}")
+            for _ in range(60):
+                lines.append(f"wr8 64 {rng.getrandbits(64):x} {rng.getrandbits(8):x}")
+            for old, v32 in [(0xFFFFFFFFFFFFFFFF, 0), (0, 0xFFFFFFFF), (0xDEADBEEFCAFEBABE, 0x12345678)]:
+                lines.append(f"wr32 64 {old:x} {v32:x}")
+            for _ in range(60):
+                lines.append(f"wr32 64 {rng.getrandbits(64):x} {rng.getrandbits(32):x}")
         # Condition-code evaluation across all sixteen conditions:
         # boundary operand pairs plus randoms.
         for idx in range(16):
@@ -158,8 +182,8 @@ def main() -> int:
         if int(hw_result, 16) & ((1 << width) - 1) != int(sem_result, 16) & ((1 << width) - 1):
             mismatches.append((case, hwl, seml, "result"))
             continue
-        if op.startswith("cc"):
-            cols = []  # the result byte carries the condition; flags validated via cmp
+        if op.startswith("cc") or op in ("movzx", "store8", "wr8", "wr32"):
+            cols = []  # result column carries everything; mov forms do not write flags
         elif op == "shr":
             cols = shr_defined(int(b_s, 16))
         else:

@@ -13,6 +13,11 @@ use amber_machine_poc::isa_x86;
 use std::collections::HashMap;
 use std::io::{BufRead, Write};
 
+fn zero_flags(bv: &mut Bvx) -> isa_x86::Flags {
+    let z = bv.constant(1, 0);
+    isa_x86::Flags { cf: z, of: z, af: z, sf: z, zf: z, pf: z }
+}
+
 fn main() {
     let stdin = std::io::stdin();
     let stdout = std::io::stdout();
@@ -68,6 +73,39 @@ fn main() {
                 let r = isa_x86::shr_imm(&mut bv, width, a, count, undef, undef);
                 (r.result, r.flags)
             }
+            "movzx" => {
+                let byte = bv.var("m0", 8);
+                let old = bv.var("old", 64);
+                let merged = isa_x86::movzx(&mut bv, width, old, byte);
+                // Flags are unaffected by movzx; report zeros.
+                let f = zero_flags(&mut bv);
+                (merged, f)
+            }
+            "store8" => {
+                // Report the little-endian byte decomposition repacked in
+                // the same order the hardware probe packs memory bytes.
+                let x = bv.var("a64", 64);
+                let bytes = isa_x86::store_le(&mut bv, 64, x);
+                let reloaded = isa_x86::load_le(&mut bv, &bytes);
+                let f = zero_flags(&mut bv);
+                (reloaded, f)
+            }
+            "wr8" => {
+                let old = bv.var("old", 64);
+                let b64 = bv.var("b64", 64);
+                let byte = bv.extract(b64, 7, 0);
+                let merged = isa_x86::gpr_write(&mut bv, 8, old, byte);
+                let f = zero_flags(&mut bv);
+                (merged, f)
+            }
+            "wr32" => {
+                let old = bv.var("old", 64);
+                let b64 = bv.var("b64", 64);
+                let v = bv.extract(b64, 31, 0);
+                let merged = isa_x86::gpr_write(&mut bv, 32, old, v);
+                let f = zero_flags(&mut bv);
+                (merged, f)
+            }
             other if other.starts_with("cc") => {
                 let idx: u32 = other[2..].parse().expect("cc index");
                 let r = isa_x86::sub(&mut bv, width, a, b);
@@ -86,6 +124,10 @@ fn main() {
         env.insert("b".to_string(), b_val);
         env.insert("undef".to_string(), 0);
         env.insert("cf_in".to_string(), 0);
+        env.insert("m0".to_string(), a_val & 0xFF);
+        env.insert("a64".to_string(), a_val);
+        env.insert("old".to_string(), a_val);
+        env.insert("b64".to_string(), b_val);
         let rv = bv.eval(result, &env);
         let cf = bv.eval(flags.cf, &env);
         let of = bv.eval(flags.of, &env);

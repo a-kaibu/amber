@@ -279,6 +279,147 @@ pub fn eval_cc(bv: &mut Bvx, cc: u32, flags: &Flags) -> Ref {
     }
 }
 
+
+// ---------------------------------------------------------------------------
+// Memory access and partial-width register writes.
+// ---------------------------------------------------------------------------
+
+/// How writing `os` bits affects a 64-bit GPR holding `old`.
+///
+/// Sail `write_gpr` (model/regs.sail lines 45-50):
+/// ```sail
+/// 8  => GPR[idx] = GPR[idx][63..8] @ v,
+/// 16 => GPR[idx] = GPR[idx][63..16] @ v,
+/// 32 => GPR[idx] = if cur_mode == LongMode then zero_extend(v) else ...,
+/// 64 => GPR[idx] = v
+/// ```
+/// Long mode is the only mode in scope.  Byte writes preserve the upper 56
+/// bits and 16-bit writes the upper 48, while 32-bit writes zero the upper
+/// half - the asymmetry at the heart of x86-64 partial register behavior.
+///
+/// High-byte registers (AH/CH/DH/BH, indices 4-7 without REX) are out of
+/// scope: Amber's vocabulary does not use them.
+pub fn gpr_write(bv: &mut Bvx, os: u32, old: Ref, v: Ref) -> Ref {
+    assert_eq!(bv.width(old), 64);
+    assert_eq!(bv.width(v), os);
+    match os {
+        8 => {
+            let upper = bv.extract(old, 63, 8);
+            bv.concat(upper, v)
+        }
+        16 => {
+            let upper = bv.extract(old, 63, 16);
+            bv.concat(upper, v)
+        }
+        32 => bv.zext(v, 32),
+        64 => v,
+        _ => panic!("operand size {os} not in {{8, 16, 32, 64}}"),
+    }
+}
+
+/// Assemble a little-endian memory load: `bytes[0]` is the lowest address
+/// and forms the least significant byte.
+///
+/// x86 memory is byte-addressed little-endian; a load of `os` bits
+/// concatenates the bytes with the highest-addressed byte most
+/// significant.  This is the semantic content of every `mov` load form
+/// once the address is computed.
+pub fn load_le(bv: &mut Bvx, bytes: &[Ref]) -> Ref {
+    assert!(!bytes.is_empty() && bytes.len() <= 8);
+    let mut acc = bytes[0];
+    for &b in &bytes[1..] {
+        acc = bv.concat(b, acc);
+    }
+    acc
+}
+
+/// Decompose a value into little-endian store bytes: result[0] is the
+/// lowest-addressed byte.
+pub fn store_le(bv: &mut Bvx, os: u32, v: Ref) -> Vec<Ref> {
+    assert_eq!(bv.width(v), os);
+    let n = os / 8;
+    (0..n).map(|i| bv.extract(v, i * 8 + 7, i * 8)).collect()
+}
+
+/// movzx semantics: load byte(s) zero-extended through the register write.
+/// The interesting content is that the extension is zero, never sign -
+/// validated against hardware with the sign bit set.
+pub fn movzx(bv: &mut Bvx, os: u32, old: Ref, byte: Ref) -> Ref {
+    assert_eq!(bv.width(byte), 8);
+    assert!(os == 32 || os == 64);
+    let extended = bv.zext(byte, os - 8);
+    gpr_write(bv, os, old, extended)
+}
+
+#[cfg(test)]
+mod mem_tests {
+    use super::*;
+    use crate::bv::Bvx;
+    use crate::csat::{Solver, Verdict};
+    use crate::lrat::{check_unsat, Certificate};
+
+    #[test]
+    fn store_then_load_is_identity_at_width32() {
+        // Little-endian store byte decomposition reassembled by the load
+        // is the identity - certified end to end with an independently
+        // checked proof.
+        let mut bv = Bvx::new();
+        let x = bv.var("x", 32);
+        let bytes = store_le(&mut bv, 32, x);
+        let reloaded = load_le(&mut bv, &bytes);
+        let diff = bv.xor(x, reloaded);
+        let mut acc: Option<Ref> = None;
+        for i in 0..32 {
+            let bit = bv.extract(diff, i, i);
+            acc = Some(match acc {
+                None => bit,
+                Some(prev) => bv.or(prev, bit),
+            });
+        }
+        let mut blaster = crate::bv::Blaster::new();
+        let bits = blaster.encode(&bv, acc.expect("width"));
+        blaster.force(bits[0]);
+        let vars = blaster.cnf.vars;
+        let cnf = blaster.cnf.clauses.clone();
+        let mut solver = Solver::new(vars, &cnf).expect("valid");
+        assert_eq!(solver.solve(), Verdict::Unsat);
+        let proof: Vec<Vec<i32>> = solver.proof().iter().map(|(c, _)| c.clone()).collect();
+        let cert = Certificate { vars, input: cnf, proof };
+        check_unsat(&cert).expect("independent check");
+    }
+
+    #[test]
+    fn byte_write_preserves_upper_bits_certified() {
+        // An 8-bit write changes exactly the low byte: the upper 56 bits
+        // of the merge equal those of the old value, certified.
+        let mut bv = Bvx::new();
+        let old = bv.var("old", 64);
+        let byte = bv.var("byte", 8);
+        let merged = gpr_write(&mut bv, 8, old, byte);
+        let upper_merged = bv.extract(merged, 63, 8);
+        let upper_old = bv.extract(old, 63, 8);
+        let diff = bv.xor(upper_merged, upper_old);
+        let mut acc: Option<Ref> = None;
+        for i in 0..56 {
+            let bit = bv.extract(diff, i, i);
+            acc = Some(match acc {
+                None => bit,
+                Some(prev) => bv.or(prev, bit),
+            });
+        }
+        let mut blaster = crate::bv::Blaster::new();
+        let bits = blaster.encode(&bv, acc.expect("width"));
+        blaster.force(bits[0]);
+        let vars = blaster.cnf.vars;
+        let cnf = blaster.cnf.clauses.clone();
+        let mut solver = Solver::new(vars, &cnf).expect("valid");
+        assert_eq!(solver.solve(), Verdict::Unsat);
+        let proof: Vec<Vec<i32>> = solver.proof().iter().map(|(c, _)| c.clone()).collect();
+        let cert = Certificate { vars, input: cnf, proof };
+        check_unsat(&cert).expect("independent check");
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
