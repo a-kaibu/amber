@@ -68,6 +68,14 @@ fn main() {
                 let r = isa_x86::shr_imm(&mut bv, width, a, count, undef, undef);
                 (r.result, r.flags)
             }
+            other if other.starts_with("cc") => {
+                let idx: u32 = other[2..].parse().expect("cc index");
+                let r = isa_x86::sub(&mut bv, width, a, b);
+                let bit = isa_x86::eval_cc(&mut bv, idx, &r.flags);
+                // The width-1 condition bit evaluates to 0/1 exactly like
+                // the setcc byte the hardware probe reports.
+                (bit, r.flags)
+            }
             other => {
                 eprintln!("unknown op {other}");
                 std::process::exit(1);

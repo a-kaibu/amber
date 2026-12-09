@@ -81,6 +81,16 @@ def vectors() -> list[str]:
             for _ in range(200):
                 a = rng.getrandbits(width)
                 lines.append(f"{op} {width} {a:x} 0")
+        # Condition-code evaluation across all sixteen conditions:
+        # boundary operand pairs plus randoms.
+        for idx in range(16):
+            for a in edges:
+                for b in edges:
+                    lines.append(f"cc{idx} {width} {a:x} {b:x}")
+            for _ in range(120):
+                a = rng.getrandbits(width)
+                b = rng.getrandbits(width)
+                lines.append(f"cc{idx} {width} {a:x} {b:x}")
         # shr over the constrained immediate range, counts 1..width-1,
         # boundary operands plus random values.
         for count in (1, 2, 3, width - 2, width - 1, 7, 13):
@@ -148,7 +158,9 @@ def main() -> int:
         if int(hw_result, 16) & ((1 << width) - 1) != int(sem_result, 16) & ((1 << width) - 1):
             mismatches.append((case, hwl, seml, "result"))
             continue
-        if op == "shr":
+        if op.startswith("cc"):
+            cols = []  # the result byte carries the condition; flags validated via cmp
+        elif op == "shr":
             cols = shr_defined(int(b_s, 16))
         else:
             cols = DEFINED[op]
