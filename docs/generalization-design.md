@@ -1064,6 +1064,21 @@ study for the stream shape, (c) sequential-loop composition machinery,
 single-row lane shapes can proceed in parallel on the spec-surface
 axis and are the first real consumer of map-prefix forwarding.
 
+Progress on (a), same day: repeat32 now translates by substitution
+unrolling (concrete parse-bounded counts expand into nested rounds at
+term level, with the eval shadowing discipline: acc inside the repeat
+body is the round accumulator, so outer fold accumulators survive only
+in the init position; bodies containing nested folds are rejected
+because substitution would capture).  neg r32 joined the audit
+vocabulary - exactly BvSub(0, x), bit-identical to the sub32(const32(0),
+x) translation, so the CRC mask idiom and(neg(x & 1), poly) compares
+machine-matching.  And the derivation probe established fixed-position
+outputs are ALREADY inside the translation slice: the CRC spec shape
+(length fold, final xor, per-byte truncation at constant positions)
+derives its positional postcondition today - the standalone CRC machine
+needs no new derivation machinery, only the machine, the evidence, and
+the bitwise congruence doing its structural work.
+
 ## Write-chain map extension: peeled initialization (implemented)
 
 The bpp>1 lane shapes (sub/paeth read output[k-bpp]; the first bpp

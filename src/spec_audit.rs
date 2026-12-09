@@ -941,6 +941,37 @@ mod tests {
         assert_eq!(content, expected, "repeat32 must unroll at translation");
     }
 
+    /// Fixed-position outputs are inside the derivation slice: the CRC
+    /// shape - a length fold finalized by xor and truncated per byte -
+    /// derives its positional postcondition with the crc32 recurrence key
+    /// and the bitwise unrolled step intact.
+    #[test]
+    fn crc_fixed_position_outputs_derive() {
+        let spec = spec_of(
+            "length 0..=64
+             abi output-input-len
+             def crc = fold(j, 0, len, const32(4294967295), repeat32(8, xor32(acc, zext32(input(j))), xor32(shr32one(acc), and32(sub32(const32(0), and32(acc, 1)), 3988292384))))
+             output[0] = trunc8(xor32(crc, const32(4294967295)))
+             output[1..64] = zero",
+        );
+        let derived = derive(&spec).expect("crc spec derives");
+        let positions = derived.postcondition.as_ref().expect("positional postcondition");
+        let (at, term) = positions.iter().find(|(at, _)| *at == 0).expect("position 0");
+        assert_eq!(*at, 0);
+        let Term::Trunc(Sort::Bv8, inner) = term else {
+            panic!("position 0 is a truncated width-32 value");
+        };
+        let Term::BvXor(_, _) = **inner else {
+            panic!("the final xor with all-ones is outermost");
+        };
+        let text = format!("{inner:?}");
+        assert!(text.contains("crc32"), "the recurrence key is stable");
+        assert!(
+            text.contains("3988292384"),
+            "the unrolled bit-step polynomial survives translation"
+        );
+    }
+
     fn avg_filter_derivation_produces_the_shifted_lane_fold() {
         // Single-row grayscale avg: output[k] = input[k] + floor(output[k-1]/2)
         // mod 256.  The lane byte is extracted with and32 before halving -
