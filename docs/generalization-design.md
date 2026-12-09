@@ -1084,16 +1084,29 @@ contained such shapes: the certgen examples all use whole-index
 positions, and the composite shapes live only in legacy stream
 examples outside the spec-derivation path - so no issued certificate
 carried a mis-translated contract.  Remaining bpp>1 work, dependency
-order: (1) the fold-unfold congruence direction question - the spec
-fold iterates the stride count and unfolds at the EDGE end, while the
-machine recurrence output[k] = input[k] + output[k-bpp] peels the TOP
-term input(k) - either the spec indexes edge-forward
-(input(k - (k/bpp)*bpp + m*bpp), needing mod arithmetic k - (k/bpp)*bpp)
-or the congruence gains a reversed-unfold rule; (2) peeled machine
-shape copying the first bpp positions straight-line, invariant whose
-iteration count starts at bpp; (3) the readback write output[k] =
-input[k] + forward(output[k-bpp]) - the first real consumer of
-map-prefix forwarding.
+order: (1) RESOLVED - the spec indexes edge-forward:
+input(k - (k/bpp)*bpp + m*bpp) derives faithfully (pinned test), the
+upper-end unfold peels exactly input(k) since edge + (k/bpp)*bpp = k,
+and the remainder fold is lane(k-bpp) up to index arithmetic - no
+reversed-unfold rule needed.  The backward-indexed shape would unfold
+at the edge end and force re-association through the sum, so
+edge-forward is the load-bearing spec design choice.  (2) peeled
+machine shape copying the first bpp positions straight-line,
+invariant whose iteration count starts at bpp; (3) the readback write
+output[k] = input[k] + forward(output[k-bpp]) - the first real
+consumer of map-prefix forwarding.
+
+The verification-side arithmetic the edge-forward join requires, all
+inside the existing division-atom discipline: edge(k-bpp) = edge(k)
+because (k-bpp)/bpp = k/bpp - 1 exactly for positive strides, and the
+unfolded remainder bound k/bpp = (k-bpp)/bpp + 1 is the same identity.
+Whether the linear normalization decides these floor-division
+equalities at NON-multiple positions (rowsum only ever needed them at
+multiples-of-scale lengths) is the first trusted-base probe of the
+next bpp>1 session - if the division atoms stay opaque there, the
+exact-for-multiples discipline documented in index_term is no longer
+sufficient and the normalization needs the floor-shift identity
+(x - c)/s = x/s - c/s for positive constant strides.
 
 Progress on (a), same day: repeat32 now translates by substitution
 unrolling (concrete parse-bounded counts expand into nested rounds at

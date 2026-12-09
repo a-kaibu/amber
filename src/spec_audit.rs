@@ -1307,4 +1307,37 @@ output[1..64] = preserve
         let src_count = step_debug.matches("src").count();
         assert_eq!(src_count, 1, "exactly one src in the honest address, got {step_debug}");
     }
+
+    #[test]
+    fn edge_forward_strided_translation_is_faithful() {
+        // Edge-forward strided lane: positions edge, edge+4, ..., k where
+        // edge = k - 4*(k/4).  One-step unfold at the upper end peels
+        // input(k) itself - exactly the machine recurrence direction
+        // output[k] = input[k] + output[k-4].
+        let spec_text = "length 0..=64
+             abi output-input-len
+             def lane = fold(m, 0, k / 4 + 1, const32(0), add32(acc, zext32(input(k - (k / 4) * 4 + m * 4))))
+             output[0..len] = map(k, trunc8(lane))";
+        let spec = crate::spec::parse_spec(spec_text).expect("edge-forward parses");
+        let derived = crate::spec_audit::derive(&spec).expect("edge-forward derives");
+        let fact = derived.map_postcondition.first().expect("a map fact");
+        let Term::Trunc(_, lane) = &fact.expr else {
+            panic!("lane content must be truncated, got {:?}", fact.expr);
+        };
+        let Term::Fold { high, step, .. } = lane.as_ref() else {
+            panic!("lane must be a fold, got {lane:?}");
+        };
+        // The stride count domain [0, k/4 + 1) is unshifted and the read
+        // address is src + (k - 4*(k/4)) + 4*m: the edge position plus the
+        // forward stride.  The last iteration m = k/4 reads exactly
+        // position k - the one-step unfold peels input(k) itself, which is
+        // the machine recurrence direction output[k] = input[k] +
+        // output[k-4].  The backward-indexed shape would unfold at the
+        // edge end instead, forcing re-association through the sum.
+        let step_debug = format!("{step:?}");
+        assert!(step_debug.contains("NatDiv(4, Var(\"k\""), "the edge computation survives, got {step_debug}");
+        assert!(step_debug.contains("NatScale(4, Var(\"m\""), "the forward stride survives, got {step_debug}");
+        let high_debug = format!("{high:?}");
+        assert!(!high_debug.contains("src"), "count domain unshifted, got {high_debug}");
+    }
 }
