@@ -1077,6 +1077,30 @@ static Outcome run_cmov(T a, T b, uint32_t cc) {
     return {result, 0};
 }
 
+// Stack ordering: push stores at the DECREMENTED rsp, pop loads before
+// incrementing.  Balanced push/pop pairs are safe inside the probe frame.
+// result packs the readback at the new rsp; if the pop roundtrip differs
+// the result is poisoned so the comparison fails loudly.
+static Outcome run_pushpop(uint64_t val) {
+    uint64_t at_new_rsp = 0;
+    uint64_t roundtrip = 0;
+    __asm__ volatile(
+        "movq %2, %%rdx\n\t"
+        "push %%rdx\n\t"
+        "movq (%%rsp), %%rax\n\t"
+        "pop %%rcx\n\t"
+        "movq %%rax, %0\n\t"
+        "movq %%rcx, %1"
+        : "=m"(at_new_rsp), "=m"(roundtrip)
+        : "r"(val)
+        : "rax", "rcx", "rdx");
+    uint64_t result = at_new_rsp;
+    if (roundtrip != at_new_rsp) {
+        result = 0xDEADDEADDEADDEADULL;
+    }
+    return {result, 0};
+}
+
 static void print_flags(uint64_t flags) {
     std::printf(" %d %d %d %d %d %d",
         (int)((flags >> CF_BIT) & 1),
@@ -1130,6 +1154,7 @@ int main() {
             else if (op == "store8") out = run_store8x8(a);
             else if (op == "wr8") out = run_wr8(a, b);
             else if (op == "wr32") out = run_wr32(a, b);
+            else if (op == "pushpop") out = run_pushpop(a);
             else { std::fprintf(stderr, "unknown op %s\n", op.c_str()); return 1; }
         } else {
             std::fprintf(stderr, "unsupported width %u\n", width);

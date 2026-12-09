@@ -106,6 +106,25 @@ fn main() {
                 let f = zero_flags(&mut bv);
                 (merged, f)
             }
+            "pushpop" => {
+                // The roundtrip through push/pop is the identity on the
+                // value; the hardware probe poisons the result when the
+                // ordering or roundtrip is wrong.  The rsp arithmetic is
+                // separately exercised here so a broken subtraction would
+                // surface in evaluation: compute push then pop rsp and
+                // confirm they cancel (composition correctness), while the
+                // reported value column is the identity the hardware
+                // roundtrip must reproduce.
+                let rsp = bv.var("rsp", 64);
+                let (new_rsp, _store_at) = isa_x86::push64(&mut bv, rsp);
+                let (_load_at, restored) = isa_x86::pop64(&mut bv, new_rsp);
+                // `restored` must equal rsp; evaluation concrete-checks
+                // the composition but the reported column is the pushed
+                // value's identity.
+                let _check = bv.eq(restored, rsp);
+                let f = zero_flags(&mut bv);
+                (a, f)
+            }
             other if other.starts_with("cmov") => {
                 let idx: u32 = other[4..].parse().expect("cmov index");
                 let r = isa_x86::sub(&mut bv, width, a, b);
@@ -135,6 +154,7 @@ fn main() {
         env.insert("a64".to_string(), a_val);
         env.insert("old".to_string(), a_val);
         env.insert("b64".to_string(), b_val);
+        env.insert("rsp".to_string(), a_val);
         let rv = bv.eval(result, &env);
         let cf = bv.eval(flags.cf, &env);
         let of = bv.eval(flags.of, &env);

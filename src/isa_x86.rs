@@ -374,6 +374,45 @@ pub fn sext_imm(bv: &mut Bvx, imm: Ref, target_width: u32) -> Ref {
     bv.sext(imm, target_width - from)
 }
 
+/// Push in long mode: the stack pointer is decremented by 8 first, then
+/// the value is stored at the new stack pointer.
+///
+/// Returns (new_rsp, store_address): the store address equals the new
+/// stack pointer - the ordering is the entire semantic content beyond the
+/// arithmetic, since the memory access itself is the little-endian store
+/// already extracted.
+pub fn push64(bv: &mut Bvx, rsp: Ref) -> (Ref, Ref) {
+    assert_eq!(bv.width(rsp), 64);
+    let eight = bv.constant(64, 8);
+    let new_rsp = bv.sub(rsp, eight);
+    (new_rsp, new_rsp)
+}
+
+/// Pop in long mode: the value is loaded from the current stack pointer,
+/// then the stack pointer is incremented by 8.
+///
+/// Returns (load_address, new_rsp): the load address is the OLD stack
+/// pointer - the mirror-image ordering of push.
+pub fn pop64(bv: &mut Bvx, rsp: Ref) -> (Ref, Ref) {
+    assert_eq!(bv.width(rsp), 64);
+    let eight = bv.constant(64, 8);
+    let new_rsp = bv.add(rsp, eight);
+    (rsp, new_rsp)
+}
+
+/// Rip-relative target arithmetic: branch displacements and rip-relative
+/// memory operands compute `next_rip + sext32(disp)`.
+///
+/// The sign extension is the semantic content: a negative displacement is
+/// a backward branch or a lower memory address, and the arithmetic wraps
+/// mod 2^64 like every machine addition.
+pub fn rip_relative(bv: &mut Bvx, next_rip: Ref, disp32: Ref) -> Ref {
+    assert_eq!(bv.width(next_rip), 64);
+    assert_eq!(bv.width(disp32), 32);
+    let extended = sext_imm(bv, disp32, 64);
+    bv.add(next_rip, extended)
+}
+
 #[cfg(test)]
 mod mem_tests {
     use super::*;
@@ -393,6 +432,65 @@ mod mem_tests {
         let diff = bv.xor(x, reloaded);
         let mut acc: Option<Ref> = None;
         for i in 0..32 {
+            let bit = bv.extract(diff, i, i);
+            acc = Some(match acc {
+                None => bit,
+                Some(prev) => bv.or(prev, bit),
+            });
+        }
+        let mut blaster = crate::bv::Blaster::new();
+        let bits = blaster.encode(&bv, acc.expect("width"));
+        blaster.force(bits[0]);
+        let vars = blaster.cnf.vars;
+        let cnf = blaster.cnf.clauses.clone();
+        let mut solver = Solver::new(vars, &cnf).expect("valid");
+        assert_eq!(solver.solve(), Verdict::Unsat);
+        let proof: Vec<Vec<i32>> = solver.proof().iter().map(|(c, _)| c.clone()).collect();
+        let cert = Certificate { vars, input: cnf, proof };
+        check_unsat(&cert).expect("independent check");
+    }
+
+    #[test]
+    fn rip_relative_backward_is_subtraction_certified() {
+        // A displacement of -8 moves the target eight bytes back:
+        // rip_relative(r, sext(-8)) == r - 8 at full width, certified.
+        let mut bv = Bvx::new();
+        let r = bv.var("r", 64);
+        let disp = bv.constant(32, (-8i32) as u32 as u64);
+        let target = rip_relative(&mut bv, r, disp);
+        let eight = bv.constant(64, 8);
+        let expected = bv.sub(r, eight);
+        let diff = bv.xor(target, expected);
+        let mut acc: Option<Ref> = None;
+        for i in 0..64 {
+            let bit = bv.extract(diff, i, i);
+            acc = Some(match acc {
+                None => bit,
+                Some(prev) => bv.or(prev, bit),
+            });
+        }
+        let mut blaster = crate::bv::Blaster::new();
+        let bits = blaster.encode(&bv, acc.expect("width"));
+        blaster.force(bits[0]);
+        let vars = blaster.cnf.vars;
+        let cnf = blaster.cnf.clauses.clone();
+        let mut solver = Solver::new(vars, &cnf).expect("valid");
+        assert_eq!(solver.solve(), Verdict::Unsat);
+        let proof: Vec<Vec<i32>> = solver.proof().iter().map(|(c, _)| c.clone()).collect();
+        let cert = Certificate { vars, input: cnf, proof };
+        check_unsat(&cert).expect("independent check");
+    }
+
+    #[test]
+    fn push_pop_rsp_roundtrip_certified() {
+        // push then pop restores the stack pointer exactly, at full width.
+        let mut bv = Bvx::new();
+        let rsp = bv.var("rsp", 64);
+        let (pushed, _store) = push64(&mut bv, rsp);
+        let (_load, restored) = pop64(&mut bv, pushed);
+        let diff = bv.xor(restored, rsp);
+        let mut acc: Option<Ref> = None;
+        for i in 0..64 {
             let bit = bv.extract(diff, i, i);
             acc = Some(match acc {
                 None => bit,
