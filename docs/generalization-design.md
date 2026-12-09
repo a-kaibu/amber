@@ -1004,6 +1004,66 @@ paeth remains - absolute-difference selection arithmetic, needing the
 conditional/select fragment or a selection-shaped formulation; the
 rows2 multi-row shapes and bpp>1 lanes are the other open axes.
 
+## rows2 full-stream migration: architectural gap analysis (2026-12-10)
+
+With up/sub/avg single-row filters migrated, the remaining PNG target is
+the rows2 family: the full-stream artifacts (avg-avg-rows2-stream.amber
+and kin) are complete PNG file processors - header validation, IHDR/IDAT
+CRCs, zlib framing, two scanline rows with filter reconstruction - today
+verified by the bounded pipeline over length 60..=64 with per-position
+select32/ule32 guard expressions.  Inspection of the avg-avg machine
+established what the inductive migration actually requires; the gaps are
+architectural, not incremental:
+
+1. **Sequential loop composition in one entry.**  The machine runs the
+   IHDR CRC byte loop, then the scanline/IDAT loops, then the deflate
+   CRC loop - several independent loops in sequence, each needing its
+   own invariant, with the post-state of one feeding the pre-state of
+   the next.  Stage 3 today verifies entries with a single loop shape
+   (optionally around a call); there is no machinery for sequencing
+   multiple invariants through one control-flow graph.  This is the
+   largest single gap and it is generation-and-audit-deep: evidence
+   must name loop heads in order and the audit must chain them.
+
+2. **Branch merging.**  The machine branches on scanline parity
+   (`scan_parity_even`) and rejoins.  Symbolic execution today is
+   straight-line plus one back-edge; merging paths at join points with
+   distinct-but-mergeable state is a new symexec capability (or the
+   machines must be written branch-free, a generation-side constraint
+   worth considering first - it trades machine size for verifier
+   simplicity, the correct direction for this architecture).
+
+3. **CRC bitwise recurrence congruence.**  The spec encodes each CRC
+   byte step as repeat32(8, bit-step) and the machine unrolls exactly
+   those 8 bit steps inline (neg/and/shr/xor chains).  Verification
+   needs no inner-loop invariant - the bits are straight-line - but
+   the congruence must unfold the bounded repeat exactly and compare
+   the bitwise chains.  Bounded-repeat unfolding is a mechanical,
+   fuel-bounded congruence rule; the risk is DAG size, not soundness.
+
+4. **The conditional fragment becomes mandatory.**  Header validation
+   is genuinely conditional dataflow (select32 on byte equalities);
+   unlike the positional guards it does not compile away structurally.
+   Select32/Ule32 terms in the audit algebra, their congruence rules,
+   and their interaction with the linear fragment are trusted-base
+   work with focused positive and negative tests.
+
+5. **Row-structure lane arithmetic.**  Two scanline rows compose the
+   filter lanes across the row boundary: the vertical (up) and lane
+   (sub/avg) recurrences telescope into strided folds over a flat
+   memory layout - the rowsum division machinery applies, now with
+   lane state carried across rows.  bpp>1 lanes (spec-surface design
+   for multi-accumulator or strided lane folds) is the independent
+   smaller axis sharing the peeled-initialization machinery.
+
+A profitable decomposition order, simplest-consuming-first: (a) CRC
+inductive verification as a standalone shape - one byte loop, no
+branches, exercises repeat unfolding - (b) branch-free machine design
+study for the stream shape, (c) sequential-loop composition machinery,
+(d) the conditional fragment, (e) full rows2 migration.  The bpp>1
+single-row lane shapes can proceed in parallel on the spec-surface
+axis and are the first real consumer of map-prefix forwarding.
+
 ## Write-chain map extension: peeled initialization (implemented)
 
 The bpp>1 lane shapes (sub/paeth read output[k-bpp]; the first bpp
