@@ -110,13 +110,44 @@ Done since (migration steps 1-3 complete):
   slower than generation at these sizes - optimizing the checker is
   required before the generate/check split pays off at scale.
 
+Progress since (machine-side certification via the unification bridge):
+
+- `src/bitsbridge.rs` unifies the crate's two bitvector representations:
+  the machine's canonical nonlinear algebra (`bits.rs::Bv`, sound but
+  deliberately incomplete equality) translates into the proof-foundation
+  `bv.rs::Bvx`, where equality is decidable with independent LRAT
+  certificates.  Memory atoms map to input variables consistently across
+  expressions, so translated machine expressions compose.  Validation is
+  two-layered: randomized differential evaluation against the machine's
+  own evaluator, plus certified identities;
+- machine.rs construction chains now certified against the sail-derived
+  semantics at full machine width: the cmovae condition (machine's
+  ule32(right,left) is exactly the complement of the sail carry), the
+  cmovs sign chain (signbit32 matches bit 31 of the sail test result),
+  the cmovnz nonzero chain, the single-bit shift node against sail shr,
+  and the width-discipline round trip (zext-then-truncate is the
+  identity) with sensitivity complements;
+- the Paeth absolute-difference primitive is certified correct over the
+  byte-valued envelope the machine operates in, AND certified incorrect
+  outside it - the input-range discipline is thereby proven load-bearing
+  rather than merely assumed, exactly the kind of invariant the audit
+  trail needs for the PNG artifact family.
+
 Not yet done (step 4, the completion condition proper):
 
-- the refinement coverage above is for `src/symexec.rs`.  The artifact
-  verification pipeline primarily executes through `src/machine.rs`,
-  whose transition system (including the cmov condition tracking) is a
-  separate, larger surface that does not yet carry certified refinements.
-  Control-flow instructions (jz/jnz/jmp/call/ret) transfer control rather
+- the certified machine constructions replicate the exact algebra calls
+  machine.rs performs, verified by reading the source - what is not yet
+  mechanized is the correspondence that machine execution indeed invokes
+  these constructions and no others at runtime (a step-level refinement
+  harness would need machine.rs's deeply stateful execution to run over
+  fully symbolic inputs, a larger surgical change);
+- the affine fragment (machine.rs `Word` arithmetic for
+  non-bitvector-tracked values) is exact for addition, subtraction and
+  scaling by construction, but carries no certificates;
+- symexec-side refinement coverage is complete for value-writing
+  instructions as described above, but symexec is not the pipeline the
+  artifacts verify through;
+- control-flow instructions (jz/jnz/jmp/call/ret) transfer control rather
   than values: their condition dependence is certified through the Test64
   zf correspondence, and their target arithmetic is validated by the
   decode spec cross-check, but a formal refinement of control-transfer
