@@ -241,6 +241,17 @@ absdiff construction fails outside its byte envelope, a tighter zlib
 bound is refuted, divergent expressions never certify.  A certificate
 pipeline that cannot reject falsehoods proves nothing.
 
+**Measured scaling frontier.**  certmetrics now tracks the compositional
+families, and the cost distribution is visible: the width-32 ring
+rearrangement dominates the suite (15,656 proof steps, 1.2MB certificate,
+gen 129ms / check 1587ms).  The check/generation inversion at large proof
+sizes is the known quadratic contour of per-step RUP reproagation; the
+checker is the trusted base, so any optimization there requires the same
+differential-validation discipline the occurrence-list work carried.  A
+cheaper generation-side direction is proof trimming - smaller proofs
+check faster and audit smaller - and the solver is outside the trusted
+base, free to iterate.
+
 **Solver discipline.**  The CDCL solver is generation-side and outside
 the trusted base: unsound output cannot validate because certificates
 are independently checked, so optimization (restarts, activity tuning)
