@@ -343,19 +343,20 @@ fn step_reads_memory_at(expr: &Expr, spec: &Spec, variable: &str, depth: usize) 
     if depth > 32 {
         return false;
     }
-    fn index_mentions(index: &Index, variable: &str) -> bool {
-        match index {
-            Index::Loop(name) => name == variable,
-            Index::Add(left, right) | Index::Sub(left, right) => {
-                index_mentions(left, variable) || index_mentions(right, variable)
-            }
-            Index::Mul(base, _) => index_mentions(base, variable),
-            Index::Div(base, _) => index_mentions(base, variable),
-            Index::Const(_) | Index::Len => false,
-        }
+    // Memory-indexing means the variable IS a byte position: it appears as
+    // the whole index of some memory read.  A variable occurring only
+    // inside composite index arithmetic (the stride count m of
+    // input(k - m*bpp)) iterates logical units, not positions - shifting
+    // it to the address domain would rewrite the arithmetic to
+    // (src + m)-scaled forms, a DIFFERENT value than the spec declares.
+    // The unshifted logical translation is faithful for every usage; the
+    // shifted memory one is a congruence-alignment refinement exact only
+    // for position iterators.
+    fn whole_index_use(index: &Index, variable: &str) -> bool {
+        matches!(index, Index::Loop(name) if name == variable)
     }
     match expr {
-        Expr::Input(index) => index_mentions(index, variable),
+        Expr::Input(index) => whole_index_use(index, variable),
         Expr::Ref(name) => spec
             .definition(name)
             .is_some_and(|body| step_reads_memory_at(body, spec, variable, depth + 1)),
@@ -1243,5 +1244,67 @@ output[1..64] = preserve
         );
         let error = derive(&spec).err().expect("iter32 rejected");
         assert!(error.contains("iteration-variable"), "{error}");
+    }
+
+    #[test]
+    fn strided_lane_fold_translation_is_faithful() {
+        // bpp>1 lane spec shape: output[k] is the strided prefix sum of
+        // inputs at stride bpp - positions k, k-bpp, k-2bpp... down to
+        // the edge, which telescopes the output[k] = input[k] +
+        // output[k-bpp] recurrence exactly, edge positions included.
+        let spec_text = "length 0..=64
+             abi output-input-len
+             def lane = fold(m, 0, k / 4 + 1, const32(0), add32(acc, zext32(input(k - m * 4))))
+             output[0..len] = map(k, trunc8(lane))";
+        let spec = crate::spec::parse_spec(spec_text).expect("parse");
+        let derived = crate::spec_audit::derive(&spec).expect("strided lane derives");
+        let fact = derived.map_postcondition.first().expect("a map fact");
+        let Term::Trunc(_, lane) = &fact.expr else {
+            panic!("strided lane content must be the truncated lane fold, got {:?}", fact.expr);
+        };
+        let Term::Fold { low, high, step_var, step, .. } = lane.as_ref() else {
+            panic!("lane must be a fold, got {lane:?}");
+        };
+        // The stride count is a logical unit: the fold range stays in the
+        // count domain [0, k/4 + 1) with NO src shift, and the iteration
+        // variable keeps its spec name.  Shifting either would rewrite the
+        // scaled index arithmetic to a different value - the fidelity bug
+        // this test pins against.
+        assert_eq!(low.as_ref(), &Term::NatLit(0), "count-domain lower bound");
+        assert_eq!(*step_var, "m", "logical count keeps its spec name");
+        let high_debug = format!("{high:?}");
+        assert!(high_debug.contains("NatDiv"), "high bound carries the stride count, got {high_debug}");
+        assert!(!high_debug.contains("src"), "high bound must NOT be src-shifted, got {high_debug}");
+        // The memory read sits at src + (k - 4*m) with m the unshifted
+        // count - the exact strided telescoping position.
+        let step_debug = format!("{step:?}");
+        assert!(step_debug.contains("NatScale(4, Var(\"m\""), "scaled count in the read index, got {step_debug}");
+        assert!(step_debug.contains("Load8"), "the step reads input memory");
+    }
+
+    #[test]
+    fn affine_index_fold_translation_is_faithful() {
+        let spec_text = "length 0..=64
+             abi input-len
+             def a = fold(i, 0, len, const32(0), add32(acc, zext32(input(i + 7))))
+             result u32 = a";
+        let spec = crate::spec::parse_spec(spec_text).expect("parse");
+        let derived = crate::spec_audit::derive(&spec).expect("affine fold derives");
+        let (_, term) = derived.register_postcondition.first().expect("a register fact");
+        let Term::Fold { low, step_var, step, .. } = term else {
+            panic!("result must be the fold, got {term:?}");
+        };
+        // A fold whose variable reaches memory only inside composite
+        // arithmetic iterates logical units: no src shift on the range,
+        // the variable keeps its spec name, and the read address is
+        // exactly src + i + 7 - position (i+7) at its honest byte address.
+        // The memory-indexing shift would rewrite the interior arithmetic
+        // to src + (j + 7) with j = src + i - off by an entire src.
+        assert_eq!(low.as_ref(), &Term::NatLit(0), "unshifted count domain");
+        assert_eq!(*step_var, "i", "logical variable keeps its spec name");
+        let step_debug = format!("{step:?}");
+        assert!(step_debug.contains("NatLit(7"), "the +7 offset survives, got {step_debug}");
+        let src_count = step_debug.matches("src").count();
+        assert_eq!(src_count, 1, "exactly one src in the honest address, got {step_debug}");
     }
 }

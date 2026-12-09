@@ -1064,6 +1064,37 @@ study for the stream shape, (c) sequential-loop composition machinery,
 single-row lane shapes can proceed in parallel on the spec-surface
 axis and are the first real consumer of map-prefix forwarding.
 
+Progress on the bpp>1 axis: the strided lane spec shape IS surface-
+expressible today - `fold(m, 0, k/bpp + 1, const32(0), add32(acc,
+zext32(input(k - m*bpp))))` telescopes output[k] = input[k] +
+output[k-bpp] exactly, edge positions included - and exposing it
+immediately surfaced a derivation FIDELITY bug, now fixed: the
+memory-indexing classification fired on ANY memory-index mention of
+the fold variable, but the src shift is exact only when the variable
+IS a byte position (the whole-index use).  A stride count m lives in
+logical units; shifting it rewrote scaled index arithmetic to
+(src + m)-scaled forms - a different value than the spec declares.
+The classification now requires whole-index use; composite-only uses
+translate logically, which is faithful for every usage (positions map
+to addresses at the read: input(p) is Load8(src + p)).  The same fix
+corrects affine composite shapes input(i + 7) - previously off by an
+entire src under the memory classification.  Both directions are
+pinned by focused tests.  Note the pre-fix verified contracts never
+contained such shapes: the certgen examples all use whole-index
+positions, and the composite shapes live only in legacy stream
+examples outside the spec-derivation path - so no issued certificate
+carried a mis-translated contract.  Remaining bpp>1 work, dependency
+order: (1) the fold-unfold congruence direction question - the spec
+fold iterates the stride count and unfolds at the EDGE end, while the
+machine recurrence output[k] = input[k] + output[k-bpp] peels the TOP
+term input(k) - either the spec indexes edge-forward
+(input(k - (k/bpp)*bpp + m*bpp), needing mod arithmetic k - (k/bpp)*bpp)
+or the congruence gains a reversed-unfold rule; (2) peeled machine
+shape copying the first bpp positions straight-line, invariant whose
+iteration count starts at bpp; (3) the readback write output[k] =
+input[k] + forward(output[k-bpp]) - the first real consumer of
+map-prefix forwarding.
+
 Progress on (a), same day: repeat32 now translates by substitution
 unrolling (concrete parse-bounded counts expand into nested rounds at
 term level, with the eval shadowing discipline: acc inside the repeat
