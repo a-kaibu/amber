@@ -598,3 +598,67 @@ optional.
 **Failure discipline.**  Every unsupported form errors precisely; the
 hand-written-contract path (custom evidence input) remains as the escape
 hatch, and the derivation never guesses.
+
+## PNG spec-translation migration analysis (2026-12-09)
+
+Exploration of the next spec-to-audit translation step established the
+dependency structure for migrating PNG filter semantics into the spec
+language.  The ordering below is by intrinsic complexity, simplest first.
+
+**filter1/up is the correct first target**, not avg or paeth: the up
+reconstruction `output[k] = input[k] + previous[k]` has no recurrence
+(the byte at position k depends only on inputs at position k), no lane
+structure, and no selection logic.  avg adds the lane recurrence through
+already-written outputs; paeth adds the absolute-difference selection
+arithmetic on top.  Migrating up first exercises every piece of the
+translation machinery the harder shapes also need, with none of the
+recurrence questions.
+
+The required extensions, in dependency order:
+
+1. **output-input-previous-len ABI bindings in spec_audit::derive** -
+   mechanical: the Abi variant already exists in the spec language; the
+   audit bindings follow the same register discipline as output-input-len
+   with the third argument region.
+
+2. **Previous-region reads** - `previous(k)` translates to `Load8(mem0,
+   prev + k)` under the same domain shift as input, with the previous
+   region declared read-only initialized at length n.  No new Term
+   machinery.
+
+3. **Length-dependent write prefixes for map shapes** - the output
+   region length becomes n rather than a constant prefix.  The region
+   representation already supports this (copy shapes use it); the
+   derivation currently rejects non-copy length dependence and must
+   instead recognize the map shape.
+
+4. **Generalized memory facts** - THE deep piece.  `MemoryFact` today is
+   a pure copy fact (dst/src/len).  The up-filter postcondition is a
+   pointwise map: bytes [dst, dst+n) at position k equal
+   `trunc8(zext32(input(k)) + zext32(previous(k)))`.  The audit contract
+   needs a map-fact variant carrying the per-position expression with
+   the position variable bound.  Everything that consumes copy facts -
+   provenance chaining, compositional substitution, adjoining
+   composition - must either generalize to map facts or explicitly
+   restrict to copy-shaped facts with precise errors.  This is surgery
+   in the inductive proof engine (proof.rs, region.rs, stage3.rs) and
+   should land with the up-filter loop invariant as its first consumer,
+   exactly as copy facts landed with copy_disjoint.
+
+5. **No conditional Terms needed for the up shape** - the positional
+   select-guards in the current spec drafts
+   (`select32(ult32(const32(k), len32), value, output0(k))`) are the
+   bounded-enumeration encoding of what a length-prefix map fact says
+   structurally.  The spec surface for the inductive path should use
+   the ranged-map form (`output[0..len] = trunc8(add32(zext32(input(k)),
+   zext32(previous(k))))` with the map variable explicit) rather than
+   per-position guarded equations, and the guards compile away.  The
+   conditional-expression fragment (select32/ult32 in the Term language)
+   is thereby deferred until a shape genuinely needs it - row-edge
+   behavior in multi-row filters is the known candidate.
+
+The rowsum nested-fold extension (B5.7's outstanding user-level
+contract) is independent of this ordering and smaller: inner fold
+ranges depending on the outer iteration variable (`fold(j, 4*k,
+4*k+4, ...)`) require the index-term translation to scale-shift outer
+fold variables, with no new memory-fact machinery.
