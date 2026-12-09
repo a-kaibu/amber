@@ -160,6 +160,40 @@ mod tests {
         }
     }
 
+    /// mov byte [r64+disp], r8: the stored byte is exactly the low 8 bits
+    /// of the source register.  Memory-state content (what the byte array
+    /// becomes) is array-valued and outside the bitvector fragment; the
+    /// refinement here is the value semantics of the write itself.
+    #[test]
+    fn store8_value_matches_isa_semantics() {
+        let mut state = State::entry("mem0");
+        state.step(&Insn::Store8 { base: 1, disp: 0, src8: 0 }, 0, &[]).expect("step");
+        let write = state.writes.last().expect("a write is recorded").clone();
+        let mut bv = Bvx::new();
+        let sym = term_to_bv(&mut bv, &write.value).expect("translatable");
+        let r64 = bv.var("entry_rax", 64);
+        let isa_byte = bv.extract(r64, 7, 0);
+        prove_identical(&mut bv, sym, isa_byte).expect("refinement certified");
+    }
+
+    /// mov r64, imm32 sign-extended: the constant formation itself.  Both
+    /// sides are literals, so the certificate is small, but it pins the
+    /// sign-extension semantics exactly - negative immediates must sign
+    /// extend, not zero extend.
+    #[test]
+    fn mov64imm32_constant_matches_isa_semantics() {
+        for imm in [0i32, 1, -1, -8, i32::MAX, i32::MIN] {
+            let mut state = State::entry("mem0");
+            state.step(&Insn::Mov64Imm32 { reg: 0, imm }, 0, &[]).expect("step");
+            let post = state.regs[0].clone();
+            let mut bv = Bvx::new();
+            let sym = term_to_bv(&mut bv, &post).expect("translatable");
+            let imm32 = bv.constant(32, imm as u32 as u64);
+            let isa = isa_x86::sext_imm(&mut bv, imm32, 64);
+            prove_identical(&mut bv, sym, isa).expect("refinement certified");
+        }
+    }
+
     /// movzx r32, byte [r64]: the loaded byte zero-extends through the
     /// 32-bit register write.  Scope: the load-value semantics only - the
     /// address computation is validated through the access-obligation
