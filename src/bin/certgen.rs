@@ -157,6 +157,7 @@ fn custom_input_to_audit(
             callee_spans: Vec::new(),
             callee_effects: Vec::new(),
             memory_postcondition: derived.memory_postcondition,
+            map_postcondition: Vec::new(),
             register_postcondition: derived.register_postcondition,
         });
     }
@@ -224,6 +225,7 @@ fn custom_input_to_audit(
         callee_spans: Vec::new(),
         callee_effects: Vec::new(),
         memory_postcondition,
+        map_postcondition: Vec::new(),
         register_postcondition: Vec::new(),
     })
 }
@@ -432,6 +434,7 @@ fn run() -> Result<(), String> {
                 callee_spans: Vec::new(),
                 callee_effects: Vec::new(),
                 memory_postcondition: Vec::new(),
+                map_postcondition: Vec::new(),
                 register_postcondition: Vec::new(),
             };
             let contract = cert::produce_contract(&entry, &audit_input, &[])?;
@@ -463,6 +466,7 @@ fn run() -> Result<(), String> {
                 callee_spans: Vec::new(),
                 callee_effects: Vec::new(),
                 memory_postcondition: stage3::copy_memory_postcondition(),
+                map_postcondition: Vec::new(),
                 register_postcondition: Vec::new(),
             };
             let contract = cert::produce_contract(
@@ -514,6 +518,7 @@ fn run() -> Result<(), String> {
                 callee_spans: Vec::new(),
                 callee_effects: Vec::new(),
                 memory_postcondition: stage3::copy_memory_postcondition(),
+                map_postcondition: Vec::new(),
                 register_postcondition: Vec::new(),
             };
             let callee_contract = cert::produce_contract(
@@ -580,6 +585,7 @@ fn run() -> Result<(), String> {
                 callee_spans: vec![callee_span],
                 callee_effects: Vec::new(),
                 memory_postcondition: memory_postcondition.clone(),
+                map_postcondition: Vec::new(),
                 register_postcondition: Vec::new(),
             };
             if std::env::var("CERTGEN_DUMP_TEXT").is_ok() {

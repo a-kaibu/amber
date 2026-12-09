@@ -218,6 +218,17 @@ pub struct WireMemoryFact {
     pub len: WireTerm,
 }
 
+/// Wire form of a pointwise map fact.  Absent from every copy-shaped
+/// certificate - the field defaults empty and skips serialization when
+/// empty, so existing certificates are byte-stable.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct WireMapFact {
+    pub dst: WireTerm,
+    pub len: WireTerm,
+    pub var: String,
+    pub expr: WireTerm,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct WireLoopEvidence {
     /// The head is resolved against the rebuilt CFG, so the certificate
@@ -229,6 +240,8 @@ pub struct WireLoopEvidence {
     pub nats: Vec<WireFact>,
     pub bvs: Vec<WireFact>,
     pub memory: Vec<WireMemoryFact>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub maps: Vec<WireMapFact>,
     pub measure: WireTerm,
     pub measure_lower: WireNatCmp,
 }
@@ -352,6 +365,16 @@ fn evidence_to_wire(evidence: &LoopEvidence) -> WireLoopEvidence {
                 len: term_to_wire(&f.len),
             })
             .collect(),
+        maps: evidence
+            .maps
+            .iter()
+            .map(|f| WireMapFact {
+                dst: term_to_wire(&f.dst),
+                len: term_to_wire(&f.len),
+                var: f.var.to_string(),
+                expr: term_to_wire(&f.expr),
+            })
+            .collect(),
         measure: term_to_wire(&evidence.measure),
         measure_lower: cmp_to_wire(&evidence.measure_lower),
     }
@@ -394,6 +417,18 @@ pub fn evidence_from_wire(wire: &WireLoopEvidence) -> Result<LoopEvidence, Strin
                     dst: term_from_wire(&f.dst)?,
                     src: term_from_wire(&f.src)?,
                     len: term_from_wire(&f.len)?,
+                })
+            })
+            .collect::<Result<_, String>>()?,
+        maps: wire
+            .maps
+            .iter()
+            .map(|f| {
+                Ok(crate::proof::MapFact {
+                    dst: term_from_wire(&f.dst)?,
+                    len: term_from_wire(&f.len)?,
+                    var: intern(&f.var),
+                    expr: term_from_wire(&f.expr)?,
                 })
             })
             .collect::<Result<_, String>>()?,
@@ -715,6 +750,7 @@ fn audit_certificate_at(
         callee_spans,
         callee_effects,
         memory_postcondition,
+        map_postcondition: Vec::new(),
         register_postcondition,
     })
 }
@@ -818,6 +854,7 @@ mod tests {
             callee_spans: Vec::new(),
             callee_effects: Vec::new(),
             memory_postcondition: Vec::new(),
+            map_postcondition: Vec::new(),
             register_postcondition: Vec::new(),
         };
         let contract = produce_contract("byte_sum", &audit_input, &[])
@@ -882,6 +919,7 @@ mod tests {
             callee_spans: Vec::new(),
             callee_effects: Vec::new(),
             memory_postcondition: copy_memory_postcondition(),
+            map_postcondition: Vec::new(),
             register_postcondition: Vec::new(),
         };
         let contract = produce_contract("copy_disjoint", &audit_input, &copy_memory_postcondition())
@@ -925,6 +963,7 @@ mod tests {
             callee_spans: vec![callee_span],
             callee_effects: Vec::new(),
             memory_postcondition: memory_postcondition.clone(),
+            map_postcondition: Vec::new(),
             register_postcondition: Vec::new(),
         };
         let contract = produce_contract("copy2_chunked", &audit_input, &memory_postcondition)
@@ -1020,6 +1059,7 @@ mod tests {
             callee_spans: Vec::new(),
             callee_effects: Vec::new(),
             memory_postcondition: Vec::new(),
+            map_postcondition: Vec::new(),
             register_postcondition: Vec::new(),
         };
         let weak_contract = produce_contract("copy_disjoint", &weak_input, &[])

@@ -78,6 +78,18 @@ pub struct PrefixCopy {
     pub len: Term,
 }
 
+/// An in-scope pointwise map summary: bytes `[dst, dst+len)` of current
+/// memory carry, position by position, the content expression with the
+/// position variable bound.  Parallel to PrefixCopy so the copy-only
+/// provenance machinery never encounters one.
+#[derive(Debug, Clone)]
+pub struct PrefixMap {
+    pub dst: Term,
+    pub len: Term,
+    pub var: &'static str,
+    pub expr: Term,
+}
+
 /// Memory ranges a term reads, as `(low, high)` natural pairs: every
 /// fold range, and every bare byte read as a one-byte range.  The result
 /// template interference analysis is over these ranges - after fold
@@ -328,6 +340,8 @@ pub struct State {
     pub writes: Vec<Write>,
     /// Copy-prefix summaries in scope (from assumed invariants).
     pub prefixes: Vec<PrefixCopy>,
+    /// Map-prefix summaries in scope (from assumed invariants).
+    pub map_prefixes: Vec<PrefixMap>,
     /// Strict write provenance: set by the compositional driver when the
     /// caller contract has read-write regions.  With only single-permission
     /// regions the ambient allocation separation keeps every copy source
@@ -562,6 +576,7 @@ impl State {
             zf: None,
             writes: Vec::new(),
             prefixes: Vec::new(),
+            map_prefixes: Vec::new(),
             strict_provenance: false,
             accesses: Vec::new(),
             arith: Vec::new(),

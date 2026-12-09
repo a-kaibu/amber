@@ -47,6 +47,26 @@ pub struct MemoryFact {
     pub len: Term,
 }
 
+/// A pointwise map fact: for every position k in `[0, len)`, the byte at
+/// `dst + k` of current memory equals `expr` with the position variable
+/// bound to k, evaluated over initial memory.  This is the shape the PNG
+/// up-filter reconstruction takes - byte k is input(k)+previous(k) - and
+/// copy facts are the degenerate case expr = mem0[src+k].  The fact is
+/// separate from the copy shape rather than a variant of it so the
+/// copy-only machinery (provenance chaining, adjoining composition) is
+/// structurally unable to smuggle a map through: restriction by type,
+/// not by runtime check.
+#[derive(Debug, Clone, Eq, PartialEq)]
+pub struct MapFact {
+    pub dst: Term,
+    pub len: Term,
+    /// Position variable name bound inside expr.
+    pub var: &'static str,
+    /// Byte content at the position - a bitvector term over initial
+    /// memory reads (`Load8(mem0, ...)`) at addresses involving var.
+    pub expr: Term,
+}
+
 /// Loop-invariant evidence, parameterized by the iteration variable `iter`
 /// (a natural).  Bounds are nat comparisons over terms in `iter` and the
 /// entry parameters; register facts pin the correspondence.
@@ -64,6 +84,9 @@ pub struct LoopEvidence {
     pub bvs: Vec<BvFact>,
     /// Memory-content facts at the head (copy prefixes).
     pub memory: Vec<MemoryFact>,
+    /// Pointwise map facts at the head - separate from copy prefixes so
+    /// copy-only composition machinery never sees them.
+    pub maps: Vec<MapFact>,
     /// Termination measure in `iter`; must decrease strictly each iteration
     /// and be bounded below.
     pub measure: Term,
@@ -384,6 +407,19 @@ pub fn assume_invariant(entry_memory: &'static str, evidence: &LoopEvidence, ite
             len: fact.len.substitute(evidence.iter, Sort::Nat, iter),
         });
     }
+    for fact in &evidence.maps {
+        state.map_prefixes.push(crate::symexec::PrefixMap {
+            dst: fact.dst.substitute(evidence.iter, Sort::Nat, iter),
+            len: fact.len.substitute(evidence.iter, Sort::Nat, iter),
+            var: fact.var,
+            // The content expression is over initial memory at positions
+            // of the position variable - it does not mention the loop
+            // iteration variable, so no substitution applies.  (The
+            // position variable and the iteration variable are distinct
+            // binders by construction.)
+            expr: fact.expr.clone(),
+        });
+    }
     state
 }
 
@@ -454,6 +490,15 @@ pub fn invariant_holds(
             Decision::Unknown => unknown = true,
         }
     }
+    for fact in &evidence.maps {
+        let len = fact.len.substitute(evidence.iter, Sort::Nat, iter);
+        let dst = fact.dst.substitute(evidence.iter, Sort::Nat, iter);
+        match map_fact_holds(state, &dst, &len, fact.var, &fact.expr, hypotheses)? {
+            Decision::True => {}
+            Decision::False => return Ok(Decision::False),
+            Decision::Unknown => unknown = true,
+        }
+    }
     // The invariant's bounds are proof obligations at every arrival, not
     // free assumptions: they are USED as hypotheses in the body, so they
     // must be re-proven here — otherwise the evidence could smuggle in
@@ -491,6 +536,82 @@ pub fn invariant_holds(
     } else {
         Decision::True
     })
+}
+
+/// Does the state's memory satisfy the pointwise map fact - byte k of
+/// `[dst, dst+len)` carrying `expr` with the position variable bound to k?
+/// Inductive structure mirroring the copy rules: either an identical map
+/// summary is already in scope, or the newest write extends a shorter
+/// matching map prefix exactly at its end with the position-instantiated
+/// content expression.  Both rules are exact; there is no adjoining
+/// composition for maps in this slice because positional content has no
+/// source-contiguity structure to align.
+pub fn map_fact_holds(
+    state: &State,
+    dst: &Term,
+    len: &Term,
+    var: &'static str,
+    expr: &Term,
+    hypotheses: &[NatCmp],
+) -> Result<Decision, String> {
+    // Rule 1: an identical summary is already in scope.
+    for prefix in &state.map_prefixes {
+        let same = terms_congruent_under(&prefix.dst, dst, hypotheses)
+            && matches!(
+                NatCmp::Eq(prefix.len.clone(), len.clone()).decide_under(hypotheses),
+                Ok(Decision::True)
+            )
+            && prefix.var == var
+            && terms_congruent_under(&prefix.expr, expr, hypotheses);
+        if same {
+            return Ok(Decision::True);
+        }
+    }
+    // Rule 2: extension - the newest write is at dst+len-1 with value
+    // expr[var := len-1], and the shorter prefix of len-1 is in scope.
+    if let Some(write) = state.writes.last() {
+        let one = Term::NatLit(1);
+        let last_index = Term::NatSub(Box::new(len.clone()), Box::new(one));
+        let write_index = Term::NatSub(
+            Box::new(write.address.clone()),
+            Box::new(dst.clone()),
+        );
+        let index_matches = matches!(
+            NatCmp::Eq(write_index, last_index.clone()).decide_under(hypotheses),
+            Ok(Decision::True)
+        );
+        if index_matches {
+            let expected_value =
+                expr.substitute(var, Sort::Nat, &last_index);
+            let stored = crate::symexec::simplify(&write.value);
+            let expected_simplified = crate::symexec::simplify(&expected_value);
+            if terms_congruent_under(&stored, &expected_simplified, hypotheses) {
+                let shorter = Term::NatSub(Box::new(len.clone()), Box::new(Term::NatLit(1)));
+                for prefix in &state.map_prefixes {
+                    let same = terms_congruent_under(&prefix.dst, dst, hypotheses)
+                        && matches!(
+                            NatCmp::Eq(prefix.len.clone(), shorter.clone())
+                                .decide_under(hypotheses),
+                            Ok(Decision::True)
+                        )
+                        && prefix.var == var
+                        && terms_congruent_under(&prefix.expr, expr, hypotheses);
+                    if same {
+                        return Ok(Decision::True);
+                    }
+                }
+            }
+        }
+    }
+    // Rule 3: the empty map holds vacuously when len is provably zero -
+    // the initialization shape, exactly as for copy prefixes.
+    if matches!(
+        NatCmp::Eq(len.clone(), Term::NatLit(0)).decide_under(hypotheses),
+        Ok(Decision::True)
+    ) {
+        return Ok(Decision::True);
+    }
+    Ok(Decision::Unknown)
 }
 
 /// Does the state's memory satisfy the copy prefix `[dst,dst+len) =
@@ -1010,6 +1131,7 @@ mod tests {
             }],
             bvs: vec![],
             memory: vec![],
+                maps: vec![],
             measure: Term::NatSub(
                 Box::new(Term::var("n", Sort::Nat)),
                 Box::new(Term::var("i", Sort::Nat)),
@@ -1077,6 +1199,7 @@ mod tests {
                 value: fold(Term::NatAdd(Box::new(src.clone()), Box::new(i.clone()))),
             }],
             memory: vec![],
+                maps: vec![],
             measure: Term::NatSub(Box::new(n), Box::new(i)),
             measure_lower: NatCmp::Le(
                 Term::NatLit(0),
@@ -1164,6 +1287,7 @@ mod tests {
                 src: src.clone(),
                 len: i.clone(),
             }],
+                maps: vec![],
             measure: Term::NatSub(Box::new(n), Box::new(i)),
             measure_lower: NatCmp::Le(
                 Term::NatLit(0),
@@ -1476,6 +1600,7 @@ mod tests {
             ],
             bvs: vec![],
             memory: vec![],
+                maps: vec![],
             measure: Term::NatSub(
                 Box::new(Term::var("n", Sort::Nat)),
                 Box::new(Term::var("i", Sort::Nat)),

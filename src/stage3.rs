@@ -61,6 +61,10 @@ pub struct EntryAudit {
     /// entry parameters.  Byte-exact postconditions are impossible over
     /// symbolic lengths; provenance-exact prefixes are the honest shape.
     pub memory_postcondition: Vec<MemoryFact>,
+    /// Map postcondition: pointwise content facts expected in the final
+    /// state - the up-filter shape.  Parallel to the copy prefixes so
+    /// copy-only composition machinery never sees one.
+    pub map_postcondition: Vec<crate::proof::MapFact>,
     /// Register-result postcondition `(register, value term)`: at every
     /// reachable exit the low 32 bits of the register must hold the term.
     /// The integer-returning contract shape — no output memory involved.
@@ -493,6 +497,7 @@ pub fn audit(entry: &EntryAudit) -> AuditReport {
     // would otherwise be proving nothing about results.
     if entry.postcondition.is_none()
         && entry.memory_postcondition.is_empty()
+        && entry.map_postcondition.is_empty()
         && entry.register_postcondition.is_empty()
     {
         return fail(
@@ -610,6 +615,31 @@ fn check_exit_goals(
             ));
         }
     }
+    for fact in &entry.map_postcondition {
+        // The same vacuity discipline as copy prefixes: a zero-length
+        // requirement under this path's hypotheses is trivially satisfied.
+        if matches!(
+            NatCmp::Eq(fact.len.clone(), Term::NatLit(0)).decide_under(arrival),
+            Ok(Decision::True)
+        ) {
+            continue;
+        }
+        let found = matches!(
+            crate::proof::map_fact_holds(
+                state, &fact.dst, &fact.len, fact.var, &fact.expr, arrival,
+            ),
+            Ok(Decision::True)
+        );
+        if !found {
+            return Some(fail(
+                Verdict::Unproved,
+                format!(
+                    "output map dst={} len={} is not established in this exit path",
+                    fact.dst, fact.len
+                ),
+            ));
+        }
+    }
     None
 }
 
@@ -662,6 +692,7 @@ pub fn byte_sum_evidence() -> (LoopEvidence, Vec<(u8, Term)>, Vec<Region>, Vec<(
             value: fold(Term::NatAdd(Box::new(src.clone()), Box::new(i.clone()))),
         }],
         memory: vec![],
+                maps: vec![],
         measure: Term::NatSub(Box::new(n.clone()), Box::new(i.clone())),
         measure_lower: NatCmp::Le(
             Term::NatLit(0),
@@ -739,6 +770,7 @@ pub fn copy_evidence() -> (LoopEvidence, Vec<(u8, Term)>, Vec<Region>) {
             src: src.clone(),
             len: i.clone(),
         }],
+                maps: vec![],
         measure: Term::NatSub(Box::new(n.clone()), Box::new(i.clone())),
         measure_lower: NatCmp::Le(
             Term::NatLit(0),
@@ -965,6 +997,7 @@ fn audit_compositional(
     }
     if entry.postcondition.is_none()
         && entry.memory_postcondition.is_empty()
+        && entry.map_postcondition.is_empty()
         && entry.register_postcondition.is_empty()
     {
         return fail(
@@ -1043,6 +1076,7 @@ mod tests {
             callee_spans: Vec::new(),
             callee_effects: Vec::new(),
             memory_postcondition: Vec::new(),
+            map_postcondition: Vec::new(),
             register_postcondition: Vec::new(),
         });
         assert!(
@@ -1073,6 +1107,7 @@ mod tests {
             callee_spans: Vec::new(),
             callee_effects: Vec::new(),
             memory_postcondition: Vec::new(),
+            map_postcondition: Vec::new(),
             register_postcondition: Vec::new(),
         });
         assert!(
@@ -1108,6 +1143,7 @@ mod tests {
             callee_spans: Vec::new(),
             callee_effects: Vec::new(),
             memory_postcondition: Vec::new(),
+            map_postcondition: Vec::new(),
             register_postcondition: Vec::new(),
         });
         assert_eq!(
@@ -1140,6 +1176,7 @@ mod tests {
             callee_spans: Vec::new(),
             callee_effects: Vec::new(),
             memory_postcondition: copy_memory_postcondition(),
+            map_postcondition: Vec::new(),
             register_postcondition: Vec::new(),
         });
         assert!(
@@ -1168,6 +1205,7 @@ mod tests {
             callee_spans: Vec::new(),
             callee_effects: Vec::new(),
             memory_postcondition: Vec::new(),
+            map_postcondition: Vec::new(),
             register_postcondition: Vec::new(),
         });
         assert!(
@@ -1285,6 +1323,7 @@ mod tests {
                     len: n.clone(),
                 },
             ],
+            map_postcondition: Vec::new(),
             register_postcondition: Vec::new(),
         };
         let report = audit(&entry);
@@ -1320,6 +1359,7 @@ mod tests {
             callee_spans: Vec::new(),
             callee_effects: Vec::new(),
             memory_postcondition: copy_memory_postcondition(),
+            map_postcondition: Vec::new(),
             register_postcondition: Vec::new(),
         });
         assert!(
@@ -1348,6 +1388,7 @@ mod tests {
             callee_spans: Vec::new(),
             callee_effects: Vec::new(),
             memory_postcondition: Vec::new(),
+            map_postcondition: Vec::new(),
             register_postcondition: Vec::new(),
         });
         assert!(
@@ -1373,6 +1414,7 @@ entry_span: None,
 callee_spans: Vec::new(),
 callee_effects: Vec::new(),
 memory_postcondition: Vec::new(),
+map_postcondition: Vec::new(),
 register_postcondition: Vec::new(),
         });
         assert_eq!(
@@ -1398,6 +1440,7 @@ entry_span: None,
 callee_spans: Vec::new(),
 callee_effects: Vec::new(),
 memory_postcondition: copy_memory_postcondition(),
+map_postcondition: Vec::new(),
 register_postcondition: Vec::new(),
         });
         assert_eq!(
@@ -1405,6 +1448,193 @@ register_postcondition: Vec::new(),
             Verdict::Verified,
             "copy must verify through the production pipeline: {}",
             report.detail
+        );
+    }
+
+    /// The up-filter loop: output[k] = input[k] + previous[k] byte-wise,
+    /// the PNG up reconstruction.  rcx counts down, rsi/rdx/rdi are the
+    /// input/previous/output cursors - the output-input-previous-len ABI
+    /// exactly.  The invariant carries the pointwise map fact.
+    fn up_fragment() -> Vec<u8> {
+        vec![
+            0x48, 0x85, 0xc9, // test rcx, rcx
+            0x74, 0x1a, // jz +26 (to ret)
+            0x0f, 0xb6, 0x06, // movzx eax, byte [rsi]
+            0x44, 0x0f, 0xb6, 0x02, // movzx r8d, byte [rdx]
+            0x44, 0x01, 0xc0, // add eax, r8d
+            0x88, 0x07, // mov [rdi], al
+            0x48, 0xff, 0xc6, // inc rsi
+            0x48, 0xff, 0xc2, // inc rdx
+            0x48, 0xff, 0xc7, // inc rdi
+            0x48, 0xff, 0xc9, // dec rcx
+            0x75, 0xe6, // jnz -26 (to movzx)
+            0xc3, // ret
+        ]
+    }
+
+    /// The byte content of the up map at position k: trunc8 of the
+    /// 32-bit sum of the zero-extended input and previous bytes.
+    fn up_expr() -> Term {
+        let k = Term::var("k", Sort::Nat);
+        let src = Term::var("src", Sort::Nat);
+        let prev = Term::var("prev", Sort::Nat);
+        let read = |base: &Term| {
+            Term::Zext(
+                Sort::Bv32,
+                Box::new(Term::Load8(
+                    "mem0",
+                    Box::new(Term::NatAdd(Box::new(base.clone()), Box::new(k.clone()))),
+                )),
+            )
+        };
+        Term::Trunc(
+            Sort::Bv8,
+            Box::new(Term::BvAdd(Box::new(read(&src)), Box::new(read(&prev)))),
+        )
+    }
+
+    fn up_evidence() -> (LoopEvidence, Vec<(u8, Term)>, Vec<Region>) {
+        let i = Term::var("i", Sort::Nat);
+        let n = Term::var("n", Sort::Nat);
+        let src = Term::var("src", Sort::Nat);
+        let dst = Term::var("dst", Sort::Nat);
+        let prev = Term::var("prev", Sort::Nat);
+        let evidence = LoopEvidence {
+            head: usize::MAX,
+            iter: "i",
+            bounds: vec![
+                NatCmp::Le(Term::NatLit(0), i.clone()),
+                NatCmp::Lt(i.clone(), n.clone()),
+            ],
+            nats: vec![
+                NatFact {
+                    reg: 1,
+                    value: Term::NatSub(Box::new(n.clone()), Box::new(i.clone())),
+                },
+                NatFact {
+                    reg: 6,
+                    value: Term::NatAdd(Box::new(src.clone()), Box::new(i.clone())),
+                },
+                NatFact {
+                    reg: 2,
+                    value: Term::NatAdd(Box::new(prev.clone()), Box::new(i.clone())),
+                },
+                NatFact {
+                    reg: 7,
+                    value: Term::NatAdd(Box::new(dst.clone()), Box::new(i.clone())),
+                },
+            ],
+            bvs: vec![],
+            memory: vec![],
+            maps: vec![crate::proof::MapFact {
+                dst: dst.clone(),
+                len: i.clone(),
+                var: "k",
+                expr: up_expr(),
+            }],
+            measure: Term::NatSub(Box::new(n.clone()), Box::new(i.clone())),
+            measure_lower: NatCmp::Le(
+                Term::NatLit(0),
+                Term::NatSub(Box::new(n.clone()), Box::new(i.clone())),
+            ),
+        };
+        let bindings = vec![
+            (1u8, n.clone()),
+            (2u8, prev.clone()),
+            (6u8, src.clone()),
+            (7u8, dst.clone()),
+        ];
+        let regions = vec![
+            Region::new("mem0", src.clone(), n.clone(), Permissions::READ, true).expect("input"),
+            Region::new("mem0", prev.clone(), n.clone(), Permissions::READ, true).expect("prev"),
+            Region::new("mem0", dst.clone(), n.clone(), Permissions::WRITE, false).expect("output"),
+        ];
+        (evidence, bindings, regions)
+    }
+
+    #[test]
+    fn pipeline_verifies_up_filter() {
+        let (evidence, bindings, regions) = up_evidence();
+        let n = Term::var("n", Sort::Nat);
+        let dst = Term::var("dst", Sort::Nat);
+        let report = audit(&EntryAudit {
+            bytes: up_fragment(),
+            evidence,
+            bindings,
+            regions,
+            postcondition: None,
+            output_base: dst.clone(),
+            text: None,
+            entry_span: None,
+            callee_spans: Vec::new(),
+            callee_effects: Vec::new(),
+            memory_postcondition: Vec::new(),
+            map_postcondition: vec![crate::proof::MapFact {
+                dst: dst.clone(),
+                len: n.clone(),
+                var: "k",
+                expr: up_expr(),
+            }],
+            register_postcondition: Vec::new(),
+        });
+        assert_eq!(
+            report.verdict,
+            Verdict::Verified,
+            "up filter must verify through the production pipeline: {}",
+            report.detail
+        );
+    }
+
+    #[test]
+    fn pipeline_rejects_up_filter_wrong_content() {
+        // The subtraction map is NOT what the loop computes: the wrong
+        // content expression must never verify.  This is the sensitivity
+        // evidence - the map fact is positional content, not a shape check.
+        let (mut evidence, bindings, regions) = up_evidence();
+        let k = Term::var("k", Sort::Nat);
+        let src = Term::var("src", Sort::Nat);
+        let prev = Term::var("prev", Sort::Nat);
+        let read = |base: &Term| {
+            Term::Zext(
+                Sort::Bv32,
+                Box::new(Term::Load8(
+                    "mem0",
+                    Box::new(Term::NatAdd(Box::new(base.clone()), Box::new(k.clone()))),
+                )),
+            )
+        };
+        let wrong = Term::Trunc(
+            Sort::Bv8,
+            Box::new(Term::BvSub(Box::new(read(&src)), Box::new(read(&prev)))),
+        );
+        for fact in &mut evidence.maps {
+            fact.expr = wrong.clone();
+        }
+        let n = Term::var("n", Sort::Nat);
+        let dst = Term::var("dst", Sort::Nat);
+        let report = audit(&EntryAudit {
+            bytes: up_fragment(),
+            evidence,
+            bindings,
+            regions,
+            postcondition: None,
+            output_base: dst.clone(),
+            text: None,
+            entry_span: None,
+            callee_spans: Vec::new(),
+            callee_effects: Vec::new(),
+            memory_postcondition: Vec::new(),
+            map_postcondition: vec![crate::proof::MapFact {
+                dst: dst.clone(),
+                len: n.clone(),
+                var: "k",
+                expr: wrong,
+            }],
+            register_postcondition: Vec::new(),
+        });
+        assert!(
+            !matches!(report.verdict, Verdict::Verified),
+            "the subtraction map must not verify for an additive loop"
         );
     }
 
@@ -1426,6 +1656,7 @@ entry_span: None,
 callee_spans: Vec::new(),
 callee_effects: Vec::new(),
 memory_postcondition: copy_memory_postcondition(),
+map_postcondition: Vec::new(),
 register_postcondition: Vec::new(),
         });
         assert_ne!(
@@ -1474,6 +1705,7 @@ entry_span: None,
 callee_spans: Vec::new(),
 callee_effects: Vec::new(),
 memory_postcondition: Vec::new(),
+map_postcondition: Vec::new(),
 register_postcondition: Vec::new(),
         });
         assert_eq!(
@@ -1502,6 +1734,7 @@ entry_span: None,
 callee_spans: Vec::new(),
 callee_effects: Vec::new(),
 memory_postcondition: Vec::new(),
+map_postcondition: Vec::new(),
 register_postcondition: Vec::new(),
         });
         assert_eq!(
@@ -1544,6 +1777,7 @@ register_postcondition: Vec::new(),
             callee_spans: Vec::new(),
             callee_effects: Vec::new(),
             memory_postcondition: Vec::new(),
+            map_postcondition: Vec::new(),
             register_postcondition: Vec::new(),
         });
         assert!(
@@ -1580,6 +1814,7 @@ entry_span: None,
 callee_spans: Vec::new(),
 callee_effects: Vec::new(),
 memory_postcondition: Vec::new(),
+map_postcondition: Vec::new(),
 register_postcondition: Vec::new(),
         });
         assert!(
@@ -1613,6 +1848,7 @@ entry_span: None,
 callee_spans: Vec::new(),
 callee_effects: Vec::new(),
 memory_postcondition: Vec::new(),
+map_postcondition: Vec::new(),
 register_postcondition: Vec::new(),
         });
         assert!(
@@ -1712,6 +1948,7 @@ register_postcondition: Vec::new(),
                     len: n.clone(),
                 },
             ],
+            map_postcondition: Vec::new(),
             register_postcondition: Vec::new(),
         };
         (text, caller_span, callee_span, audit)
@@ -1805,6 +2042,7 @@ register_postcondition: Vec::new(),
                 param_vars: vec![(6, "n"), (7, "src")],
             }],
             memory_postcondition: Vec::new(),
+            map_postcondition: Vec::new(),
             register_postcondition: vec![(0, doubled)],
         }
     }
@@ -1919,6 +2157,7 @@ register_postcondition: Vec::new(),
                 src: input.clone(),
                 len: n.clone(),
             }],
+            map_postcondition: Vec::new(),
             register_postcondition: Vec::new(),
         }
     }
@@ -2054,6 +2293,7 @@ register_postcondition: Vec::new(),
                 },
             ],
             memory_postcondition: Vec::new(),
+            map_postcondition: Vec::new(),
             register_postcondition: vec![(0, fold_over(input.clone(), input_end))],
         }
     }
@@ -2297,6 +2537,7 @@ register_postcondition: Vec::new(),
                 value: rowsum_fold(i.clone()),
             }],
             memory: Vec::new(),
+            maps: vec![],
             measure: Term::NatSub(Box::new(n.clone()), Box::new(i.clone())),
             measure_lower: crate::logic::NatCmp::Le(
                 Term::NatLit(0),
@@ -2336,6 +2577,7 @@ register_postcondition: Vec::new(),
                 param_vars: vec![(6, "n"), (7, "src")],
             }],
             memory_postcondition: Vec::new(),
+            map_postcondition: Vec::new(),
             register_postcondition: vec![(0, rowsum_fold(n.clone()))],
         }
     }
@@ -2561,6 +2803,7 @@ register_postcondition: Vec::new(),
             callee_spans: vec![callee_span],
             callee_effects: Vec::new(),
             memory_postcondition: copy_memory_postcondition(),
+            map_postcondition: Vec::new(),
             register_postcondition: Vec::new(),
         });
         assert!(
@@ -2589,6 +2832,7 @@ entry_span: None,
 callee_spans: Vec::new(),
 callee_effects: Vec::new(),
 memory_postcondition: copy_memory_postcondition(),
+map_postcondition: Vec::new(),
 register_postcondition: Vec::new(),
         });
         // With no memory facts there is nothing left to disprove — but the
@@ -2609,6 +2853,7 @@ entry_span: None,
 callee_spans: Vec::new(),
 callee_effects: Vec::new(),
 memory_postcondition: copy_memory_postcondition(),
+map_postcondition: Vec::new(),
 register_postcondition: Vec::new(),
         });
         assert_ne!(
@@ -2656,6 +2901,7 @@ entry_span: None,
 callee_spans: Vec::new(),
 callee_effects: Vec::new(),
 memory_postcondition: copy_memory_postcondition(),
+map_postcondition: Vec::new(),
 register_postcondition: Vec::new(),
         });
         assert_eq!(
@@ -2686,6 +2932,7 @@ entry_span: None,
 callee_spans: Vec::new(),
 callee_effects: Vec::new(),
 memory_postcondition: copy_memory_postcondition(),
+map_postcondition: Vec::new(),
 register_postcondition: Vec::new(),
         });
         assert_eq!(
@@ -2713,6 +2960,7 @@ entry_span: None,
 callee_spans: Vec::new(),
 callee_effects: Vec::new(),
 memory_postcondition: copy_memory_postcondition(),
+map_postcondition: Vec::new(),
 register_postcondition: Vec::new(),
         });
         assert_eq!(report.verdict, Verdict::Unsupported);
