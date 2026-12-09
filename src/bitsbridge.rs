@@ -658,6 +658,89 @@ mod tests {
     /// certificates cover each step at full machine width, and the chain
     /// is documented rather than mechanized.
 
+    /// The zlib Adler extraction algebra, certified unconditionally:
+    /// shifting right by 8 and truncating, then recombining, yields
+    /// exactly the low 16 bits of any width-32 value.  This is the pure
+    /// extraction half of the checksum-exactness argument - no arithmetic
+    /// involved, so the certificate is small.
+    #[test]
+    fn zlib_extraction_recombines_to_low16() {
+        let mut bv = Bvx::new();
+        let x = bv.var("x", 32);
+        let eight = bv.constant(32, 8);
+        let shifted = bv.lshr(x, eight);
+        let hi = bv.extract(shifted, 7, 0);
+        let lo = bv.extract(x, 7, 0);
+        let joined = bv.concat(hi, lo);
+        let reconstructed = bv.zext(joined, 16);
+        let x2 = bv.var("x", 32);
+        let low16 = bv.extract(x2, 15, 0);
+        let reference = bv.zext(low16, 16);
+        prove_identical(&mut bv, reconstructed, reference).expect("extraction algebra");
+    }
+
+    /// The zlib Adler accumulator bounds, certified at the worst-case
+    /// payload length.  bits.rs documents that no wrap or modulo step can
+    /// occur because a <= 1+16*255 = 4081 and b <= 16+255*136 = 34696 -
+    /// hand arithmetic the checksum exactness depends on.  Here the
+    /// recurrence is replicated at payload length 16 (the worst case:
+    /// every accumulation adds nonnegative quantities, so shorter
+    /// payloads are pointwise smaller) and the certified fact is the
+    /// bound itself, as an always-true unsigned comparison over the input
+    /// bytes.  Together with the extraction algebra above, this machines
+    /// the chain: the extracted checksum bytes are exactly the
+    /// mathematical low and high bytes of the true Adler accumulators.
+    #[test]
+    fn zlib_adler_accumulators_stay_below_2to16() {
+        let mut bv = Bvx::new();
+        // recurrence replication: a = 1 + sum bytes, b accumulates the
+        // running a values - the same three lines zlib_stored_outputs
+        // uses, over the same input byte atoms.
+        let mut a = bv.constant(32, 1);
+        let mut b = bv.constant(32, 0);
+        for index in 0..16usize {
+            let atom = bv.var(&format!("zbyte_{index}"), 8);
+            let byte = bv.zext(atom, 24);
+            a = bv.add(a, byte);
+            b = bv.add(b, a);
+        }
+        // a <= 4081 < 4096; certify ult(a, 4096) is always true.
+        let bound = bv.constant(32, 4096);
+        let within = bv.ult(a, bound);
+        let one = bv.constant(1, 1);
+        prove_identical(&mut bv, within, one).expect("accumulator a bounded");
+        // b <= 34696 < 65536; certify ult(b, 65536) always true.
+        let bound2 = bv.constant(32, 65536);
+        let within2 = bv.ult(b, bound2);
+        let one2 = bv.constant(1, 1);
+        prove_identical(&mut bv, within2, one2).expect("accumulator b bounded");
+    }
+
+    /// The sensitivity complement: the bound is tight enough to be
+    /// meaningful.  A looser claim - a below 2048 - is FALSE (a can reach
+    /// 4081), so the harness must reject it; acceptance here would mean
+    /// the boundedness certificates are vacuous.
+    #[test]
+    fn zlib_adler_tighter_false_bound_is_rejected() {
+        let mut bv = Bvx::new();
+        let mut a = bv.constant(32, 1);
+        let mut b = bv.constant(32, 0);
+        for index in 0..16usize {
+            let atom = bv.var(&format!("zbyte_{index}"), 8);
+            let byte = bv.zext(atom, 24);
+            a = bv.add(a, byte);
+            b = bv.add(b, a);
+        }
+        let _ = b;
+        let tight = bv.constant(32, 2048);
+        let within = bv.ult(a, tight);
+        let one = bv.constant(1, 1);
+        assert!(
+            prove_identical(&mut bv, within, one).is_err(),
+            "a can exceed 2048 - the tight bound must be rejected"
+        );
+    }
+
     /// Step 1: the ring rearrangements behind the simplified Paeth
     /// differences, certified at width 32.  Each is a small arithmetic
     /// miter - the tractable scale for this solver.
