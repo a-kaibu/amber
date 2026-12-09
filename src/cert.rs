@@ -58,6 +58,7 @@ pub enum WireTerm {
     NatAdd(Box<WireTerm>, Box<WireTerm>),
     NatSub(Box<WireTerm>, Box<WireTerm>),
     NatScale(u64, Box<WireTerm>),
+    NatDiv(u64, Box<WireTerm>),
     Zext(Sort, Box<WireTerm>),
     Trunc(Sort, Box<WireTerm>),
     NatToBv(Sort, Box<WireTerm>),
@@ -88,6 +89,7 @@ pub fn term_to_wire(term: &Term) -> WireTerm {
         Term::NatAdd(a, b) => WireTerm::NatAdd(wire_box(a), wire_box(b)),
         Term::NatSub(a, b) => WireTerm::NatSub(wire_box(a), wire_box(b)),
         Term::NatScale(k, t) => WireTerm::NatScale(*k, wire_box(t)),
+        Term::NatDiv(k, t) => WireTerm::NatDiv(*k, wire_box(t)),
         Term::Zext(sort, t) => WireTerm::Zext(*sort, wire_box(t)),
         Term::Trunc(sort, t) => WireTerm::Trunc(*sort, wire_box(t)),
         Term::NatToBv(sort, t) => WireTerm::NatToBv(*sort, wire_box(t)),
@@ -138,6 +140,7 @@ pub fn term_from_wire(wire: &WireTerm) -> Result<Term, String> {
             Term::NatSub(core_box(a)?, core_box(b)?)
         }
         WireTerm::NatScale(k, t) => Term::NatScale(*k, core_box(t)?),
+        WireTerm::NatDiv(k, t) => Term::NatDiv(*k, core_box(t)?),
         WireTerm::Zext(sort, t) => Term::Zext(*sort, core_box(t)?),
         WireTerm::Trunc(sort, t) => Term::Trunc(*sort, core_box(t)?),
         WireTerm::NatToBv(sort, t) => Term::NatToBv(*sort, core_box(t)?),

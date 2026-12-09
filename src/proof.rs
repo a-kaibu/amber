@@ -109,6 +109,9 @@ pub fn rewrite_readbacks(term: &Term, nats: &[Option<Term>; 16], regs: &[Term; 1
         Term::NatScale(k, inner) => {
             Term::NatScale(*k, Box::new(rewrite_readbacks(inner, nats, regs)))
         }
+        Term::NatDiv(k, inner) => {
+            Term::NatDiv(*k, Box::new(rewrite_readbacks(inner, nats, regs)))
+        }
         Term::Zext(s, inner) => Term::Zext(*s, Box::new(rewrite_readbacks(inner, nats, regs))),
         Term::Trunc(s, inner) => Term::Trunc(*s, Box::new(rewrite_readbacks(inner, nats, regs))),
         Term::NatToBv(s, inner) => {
@@ -652,6 +655,7 @@ pub fn rewrite_empty_folds(term: &Term, hypotheses: &[NatCmp]) -> Term {
             Box::new(rewrite_empty_folds(b, hypotheses)),
         ),
         Term::NatScale(k, inner) => Term::NatScale(*k, Box::new(rewrite_empty_folds(inner, hypotheses))),
+        Term::NatDiv(k, inner) => Term::NatDiv(*k, Box::new(rewrite_empty_folds(inner, hypotheses))),
         Term::Load8(memory, address) => {
             Term::Load8(memory, Box::new(rewrite_empty_folds(address, hypotheses)))
         }

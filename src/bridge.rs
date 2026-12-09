@@ -77,7 +77,7 @@ pub fn term_to_bv(bv: &mut Bvx, term: &Term) -> Result<Ref, String> {
             let width = sort.bv_width().ok_or("NatToBv to non-bv sort")?;
             nat_term_as_bv(bv, inner, width)
         }
-        Term::NatLit(_) | Term::NatAdd(..) | Term::NatSub(..) | Term::NatScale(..) | Term::BvToNat(_) => {
+        Term::NatLit(_) | Term::NatAdd(..) | Term::NatSub(..) | Term::NatScale(..) | Term::NatDiv(..) | Term::BvToNat(_) => {
             Err("nat-sorted term outside NatToBv wrapper".to_string())
         }
         // A byte load encodes as a fresh input variable per memory object.

@@ -71,6 +71,13 @@ pub enum Term {
     NatSub(Box<Term>, Box<Term>),
     /// Multiplication of a natural by a positive literal constant (linear).
     NatScale(u64, Box<Term>),
+    /// Floor division of a natural by a positive literal constant.  This is
+    /// the inverse scaling strided shapes need - rowsum's row count is
+    /// len/4 - and stays inside the decidable fragment: linear
+    /// normalization treats the quotient as an opaque atom, which is sound
+    /// (structural equality of identical quotients still decides) because
+    /// evidence and contract carry the same term shape.
+    NatDiv(u64, Box<Term>),
     /// Zero extension of a bitvector to a wider bitvector sort.
     Zext(Sort, Box<Term>),
     /// Truncation of a bitvector to a narrower bitvector sort.
@@ -126,7 +133,9 @@ impl Term {
     /// terms, which `check` rejects at construction boundaries.
     pub fn sort(&self) -> Sort {
         match self {
-            Self::NatLit(_) | Self::NatAdd(..) | Self::NatSub(..) | Self::NatScale(..) => Sort::Nat,
+            Self::NatLit(_) | Self::NatAdd(..) | Self::NatSub(..) | Self::NatScale(..) | Self::NatDiv(..) => {
+            Sort::Nat
+        }
             Self::BvLit(sort, _) => *sort,
             Self::Var(_, sort) => *sort,
             Self::Zext(sort, _) | Self::Trunc(sort, _) | Self::NatToBv(sort, _) => *sort,
@@ -166,6 +175,16 @@ impl Term {
                 inner.check()?;
                 if inner.sort() != Sort::Nat {
                     return Err("scaling a non-natural term".into());
+                }
+                Ok(())
+            }
+            Self::NatDiv(scale, inner) => {
+                inner.check()?;
+                if inner.sort() != Sort::Nat {
+                    return Err("dividing a non-natural term".into());
+                }
+                if *scale == 0 {
+                    return Err("division by a zero constant".into());
                 }
                 Ok(())
             }
@@ -283,6 +302,7 @@ impl Term {
                 b.collect_free(out);
             }
             Self::NatScale(_, inner)
+            | Self::NatDiv(_, inner)
             | Self::Zext(_, inner)
             | Self::Trunc(_, inner)
             | Self::NatToBv(_, inner)
@@ -379,6 +399,9 @@ impl Term {
             ),
             Self::NatScale(k, inner) => {
                 Self::NatScale(*k, Box::new(inner.substitute(name, sort, value)))
+            }
+            Self::NatDiv(k, inner) => {
+                Self::NatDiv(*k, Box::new(inner.substitute(name, sort, value)))
             }
             Self::Zext(s, inner) => Self::Zext(*s, Box::new(inner.substitute(name, sort, value))),
             Self::Trunc(s, inner) => Self::Trunc(*s, Box::new(inner.substitute(name, sort, value))),
@@ -1040,6 +1063,7 @@ impl fmt::Display for Term {
             Self::NatAdd(a, b) => write!(f, "({a} + {b})"),
             Self::NatSub(a, b) => write!(f, "({a} - {b})"),
             Self::NatScale(k, inner) => write!(f, "{k}*{inner}"),
+            Self::NatDiv(k, inner) => write!(f, "{inner}/{k}"),
             Self::Zext(_, inner) => write!(f, "zext({inner})"),
             Self::Trunc(_, inner) => write!(f, "trunc({inner})"),
             Self::NatToBv(_, inner) => write!(f, "nat2bv({inner})"),
@@ -1162,6 +1186,36 @@ mod tests {
         let replaced = fold.substitute("n", Sort::Nat, &Term::NatLit(7));
         let rendered = format!("{replaced}");
         assert!(rendered.contains('7'), "bound substitution must reach the high bound");
+    }
+
+    #[test]
+    fn natdiv_is_a_well_sorted_opaque_linear_atom() {
+        let n = Term::var("n", Sort::Nat);
+        let rows = Term::NatDiv(4, Box::new(n.clone()));
+        rows.check().expect("len/4 is well-formed");
+        assert_eq!(rows.sort(), Sort::Nat);
+        // Zero divisors are rejected at the well-formedness boundary.
+        assert!(Term::NatDiv(0, Box::new(n.clone())).check().is_err());
+        // Non-natural operands are rejected.
+        assert!(Term::NatDiv(4, Box::new(Term::BvLit(Sort::Bv32, 0))).check().is_err());
+        // Opaque-atom linear equality: identical quotients decide equal,
+        // which is exactly the shape contract/evidence agreement takes.
+        let again = Term::NatDiv(4, Box::new(n.clone()));
+        assert_eq!(
+            LinearForm::equal(&rows, &again).expect("decidable"),
+            true,
+            "identical quotients are linearly equal"
+        );
+        // A different divisor is a different atom: never wrongly unified.
+        let halves = Term::NatDiv(2, Box::new(n.clone()));
+        assert_eq!(
+            LinearForm::equal(&rows, &halves).expect("decidable"),
+            false,
+            "len/4 and len/2 do not unify"
+        );
+        // Substitution reaches inside the quotient.
+        let replaced = rows.substitute("n", Sort::Nat, &Term::NatLit(16));
+        assert_eq!(format!("{replaced}"), "16/4");
     }
 
         #[test]

@@ -113,8 +113,18 @@ fn index_term(
                 Term::NatScale(*scale as u64, Box::new(inner))
             }
         }
-        Index::Div(..) => {
-            return Err("divided indices are outside the affine audit fragment".into())
+        Index::Div(base, scale) => {
+            if *scale <= 0 {
+                return Err(format!(
+                    "index divisor {scale} is outside the positive-constant audit fragment"
+                ));
+            }
+            let inner = index_term(base, fold_variable, outer_variables)?;
+            // Floor division by a positive constant: rowsum's row count is
+            // len/4.  The quotient stays an opaque linear atom in
+            // normalization - sound, and exact for the multiples-of-scale
+            // lengths strided shapes declare.
+            Term::NatDiv(*scale as u64, Box::new(inner))
         }
     })
 }
@@ -357,10 +367,15 @@ fn fold_term(
     };
     let memory_indexing = step_reads_memory_at(step, spec, variable, 0);
     // Ranges never belong to this fold's own variable scope, but enclosing
-    // variables are legitimate - a rowsum inner range is `4*k .. 4*k+4`
-    // with k the outer row variable.
-    let low_term = nat_add(src(), index_term(low, enclosing, outer_variables)?);
-    let high_term = nat_add(src(), index_term(high, enclosing, outer_variables)?);
+    // variables are legitimate - a rowsum inner range is `k*4 .. k*4+4`
+    // with k the outer row variable.  The src shift applies exactly when
+    // the fold indexes memory: its range counts byte positions in the
+    // input.  A non-memory fold iterates logical units (rows), and its
+    // range is already in those units - rowsum's outer fold runs 0..len
+    // rows with no shift, matching the proven audit machinery.
+    let shift = |term: Term| if memory_indexing { nat_add(src(), term) } else { term };
+    let low_term = shift(index_term(low, enclosing, outer_variables)?);
+    let high_term = shift(index_term(high, enclosing, outer_variables)?);
     let init_term = expr_term(init, spec, enclosing, outer_variables, depth)?;
     let (step_var, step_memory, step_outer) = if memory_indexing {
         // The memory-indexing fold rebinds the innermost scope: inside its
@@ -745,7 +760,7 @@ mod tests {
             "length 0..=16
 abi input-len
 def sum = fold(j, k*4, k*4+4, const32(0), add32(acc, zext32(input(j))))
-def rowsum = fold(k, 0, len, const32(0), add32(acc, sum))
+def rowsum = fold(k, 0, len/4, const32(0), add32(acc, sum))
 result u32 = rowsum
 ",
         );
@@ -756,6 +771,8 @@ result u32 = rowsum
             recurrence,
             step_var,
             step,
+            low: outer_low,
+            high: outer_high,
             ..
         } = term
         else {
@@ -763,6 +780,15 @@ result u32 = rowsum
         };
         assert_eq!(*recurrence, "rowsum32");
         assert_eq!(*step_var, "k");
+        // The outer fold iterates rows: its range is the unshifted 0..n,
+        // matching rowsum's proven audit machinery - the src shift belongs
+        // only to memory-indexing folds.
+        assert_eq!(**outer_low, Term::NatLit(0), "outer low is unshifted");
+        assert_eq!(
+            **outer_high,
+            Term::NatDiv(4, Box::new(Term::var("n", Sort::Nat))),
+            "outer high is len/4 rows"
+        );
         // The outer step is acc + inner-fold; the inner fold is the memory
         // indexing one with step variable j and recurrence sum32.
         let Term::BvAdd(_, inner) = &**step else {

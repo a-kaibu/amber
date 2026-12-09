@@ -662,3 +662,48 @@ contract) is independent of this ordering and smaller: inner fold
 ranges depending on the outer iteration variable (`fold(j, 4*k,
 4*k+4, ...)`) require the index-term translation to scale-shift outer
 fold variables, with no new memory-fact machinery.
+
+## Rowsum end-to-end: the division decision (2026-12-09)
+
+The nested-fold spec-to-audit translation now derives rowsum's two-level
+contract structure (recurrences rowsum32/sum32, step variables k/j,
+inner range src+4k .. src+4k+4, outer range unshifted 0..n - the shift
+applies only to memory-indexing folds, since non-memory folds iterate
+logical units).  End-to-end certificate generation for a rowsum package
+is blocked on one language-design decision, and the analysis is recorded
+so the decision is explicit rather than accidental.
+
+The artifact's length argument is a byte length - bounded evaluation
+defines `len` as the input byte count, and the input region length is
+derived as len plus the additive slack.  A rowsum fold therefore needs
+row count `len/4` as its upper bound.  Two honest paths exist:
+
+1. **Constant division in the Term language** - a NatDiv-by-positive-
+   constant variant.  Constant division stays inside linear integer
+   arithmetic (it is inverse scaling; divisibility-side conditions are
+   dischargeable), so the linear normalization extends without leaving
+   the decidable fragment.  The cost is real: a new variant in the
+   trusted checker, its normalization rules, and the certificate wire
+   format.  The benefit is generality - every strided rowsum-like shape
+   (rows of 4, scanlines of bpp*k, tile widths) needs exactly this.
+
+2. **Scaled input-length declaration** - surface syntax declaring the
+   input region as scale*len bytes, with len re-interpreted as row
+   count.  This avoids the Term extension but breaks the uniform
+   len-is-bytes semantics: bounded evaluation, ABI conventions, and
+   every existing spec treat len as the byte length.  The inconsistency
+   cost is higher than the trusted-base cost of path 1.
+
+Path 1 is the design-conformant direction and is now IMPLEMENTED at the
+language and translation level: Term::NatDiv(scale, term) carries floor
+division by a positive literal constant, with well-formedness rejecting
+zero divisors and non-natural operands.  Linear normalization treats the
+quotient as an opaque atom - sound, since the atom key is the structural
+term: identical quotients decide equal (the shape contract/evidence
+agreement takes), distinct divisors never unify.  The certificate wire format round-trips the variant, the proof-engine term rewrites recurse
+into it, and spec_audit translates Index::Div - the rowsum derivation
+test exercises the true len/4 row-count shape.  What remains for the
+end-to-end rowsum certificate is generation-side only: the package
+(spec + assembly implementation in the call-composition layout rowsum's
+proven audit machinery uses), the loop evidence, and the harness - no
+further trusted-base or translation work.
