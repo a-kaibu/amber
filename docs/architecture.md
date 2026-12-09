@@ -160,6 +160,33 @@ Not yet done (step 4, the completion condition proper):
   refinements for the artifact inventory, re-verify the addition/copy/PNG
   artifacts end to end and declare the pipeline on the new foundation.
 
+### Audit-pipeline integration (a completion-condition milestone)
+
+The new foundation is no longer only test-validated infrastructure - it
+is wired into production evidence.  The audit's nonlinear bitvector
+equality rule was sound but incomplete: structural comparison of
+canonical DAGs, with associativity, carry reasoning, and distributivity
+deliberately outside the fragment.  Two pieces now close the gap:
+
+- `Rule::CertifiedBvByte` carries a serialized LRAT certificate as
+  evidence.  Validation reconstructs the bit-blasted disequality of the
+  two claim expressions (shared encoding with the producer, so no drift),
+  requires byte-identical input clauses, and independently checks the
+  derivation.  Audit stays solverless - the certificate is the proof,
+  exactly the generate/check split the design specifies;
+- `produce()` decides width-8 nonlinear equality exactly on structural
+  mismatch: certificate success emits CertifiedBvByte evidence,
+  inequality falls through to validated counterexample search.  The
+  admitted fragment thereby upgraded from incomplete to complete for
+  width-8 equalities within the node cap - the audit can now accept
+  equalities it previously had to refuse even when true.
+
+Sensitivity is tested at every seam: tampered derivations rejected,
+genuine certificates for the wrong equality rejected by input
+comparison, generation refusing unequal expressions with independently
+validated counterexample models, and the historical one-way case
+(reassociated truncated addition) now certified end to end.
+
 ### Certified-instruction inventory (native.rs Op enum)
 
 The artifact verification pipeline decodes to `native.rs` ops.  Coverage
