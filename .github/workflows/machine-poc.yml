@@ -65,6 +65,27 @@ jobs:
       - name: Self-audit lint (structural recurrence prevention)
         run: python3 tests/selflint.py
 
+  spec-crosscheck:
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Install the pinned Rust toolchain
+        run: rustup toolchain install 1.100.0 --profile minimal
+      - name: Cache the Rust toolchain build artifacts
+        uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: release-1.100.0
+      - name: Clone the Intel executable specification
+        run: git clone --depth 1 https://github.com/intel/SDM target/sdm-spec
+      - name: Build the decode probe
+        run: cargo +1.100.0 build --release --locked --bin x86probe
+      - name: Cross-check both x86 decoders against the specification
+        run: python3 tests/x86_spec_check.py
+
   suites:
     needs: build
     runs-on: ubuntu-latest

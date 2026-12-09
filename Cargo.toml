@@ -16,6 +16,10 @@ path = "src/bin/prover.rs"
 name = "amber-certgen"
 path = "src/bin/certgen.rs"
 
+[[bin]]
+name = "x86probe"
+path = "src/bin/x86probe.rs"
+
 [features]
 metrics = []
 

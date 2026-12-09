@@ -67,6 +67,27 @@ bounded verifications):
 
 On this Windows host, Linux execution is expected to be reported as `not_run`. Do not treat that as a test failure; full Linux execution requires CI or a Linux x86-64 host.
 
+## x86 decoder cross-check against the Intel executable specification
+
+`tests/x86_spec_check.py` validates both artifact decoders (the flat
+`x86.rs` decoder and the native custom-entry decoder in `native.rs`)
+against Intel's machine-readable executable specification.  The spec is
+NOT redistributed - clone it first (the file layout is referenced as
+`target/sdm-spec`):
+
+```sh
+git clone --depth 1 https://github.com/intel/SDM target/sdm-spec
+cargo build --release --locked --bin x86probe
+"$PY" tests/x86_spec_check.py
+```
+
+The check derives operand routing authoritatively from the spec XMLs and
+drives the real decoders through `src/bin/x86probe` across the register
+permutation space (1600+ vectors): REX extension bits, operand direction,
+width discipline, sign extension of immediates and displacements, branch
+target arithmetic, and the fail-closed rejection boundaries.  Run it after
+any decoder change.  CI runs it in the `spec-crosscheck` job.
+
 ## Evidence discipline
 
 Stream witness hints in prover requests are untrusted generation input only. Audit must regenerate obligations from the decoded artifact and independently validate evidence embedded in the proof. Do not weaken exact artifact/layout/contract-set/binding checks to make tests pass.

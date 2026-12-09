@@ -1654,6 +1654,15 @@ fn decode_movimm(bytes: &[u8]) -> Option<(Reg, u32, usize)> {
     Some((at, value, bytes.len() - rest.len() + 5))
 }
 
+/// Development-time probe hook exercised by tests/x86_spec_check.py: decode
+/// a byte span through the exact verification decoder for the role.  This
+/// exposes no additional power - the decode logic is precisely what artifact
+/// verification uses - it only makes the behavior observable to the
+/// cross-check harness.
+pub fn probe_decode(bytes: &[u8], role: Role) -> Answer<Code> {
+    decode(bytes, 0, bytes.len(), role, false)
+}
+
 fn decode(bytes: &[u8], start: usize, end: usize, role: Role, sse2: bool) -> Answer<Code> {
     let mut code = Code::new();
     let mut at = start;
