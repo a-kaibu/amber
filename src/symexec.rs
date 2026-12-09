@@ -508,6 +508,36 @@ fn simplify_local(term: &Term) -> Term {
             if let Term::BvLit(_, value) = inner.as_ref() {
                 return Term::BvLit(*sort, value & width_mask(sort.bv_width().unwrap_or(64)));
             }
+            // Truncation distributes over the ring operations: the low w
+            // bits of a sum, difference, xor or and depend only on the low
+            // w bits of the operands - truncation is a ring homomorphism
+            // mod 2^w, unconditionally sound.  Combined with the
+            // trunc(zext) collapse this rewrites machine-width arithmetic
+            // into width-8 lane arithmetic exactly where byte filters need
+            // it: trunc8(zext32(x) + zext32(y)) becomes x +8 y.  The
+            // rewrite fires only when both narrowed operands land at or
+            // below the target width - otherwise the rewrite would
+            // oscillate against the reconstructing direction.
+            let distributes = match inner.as_ref() {
+                Term::BvAdd(a, b) => Some((Term::BvAdd as fn(Box<Term>, Box<Term>) -> Term, a, b)),
+                Term::BvSub(a, b) => Some((Term::BvSub as fn(Box<Term>, Box<Term>) -> Term, a, b)),
+                Term::BvXor(a, b) => Some((Term::BvXor as fn(Box<Term>, Box<Term>) -> Term, a, b)),
+                Term::BvAnd(a, b) => Some((Term::BvAnd as fn(Box<Term>, Box<Term>) -> Term, a, b)),
+                _ => None,
+            };
+            if let Some((op, a, b)) = distributes {
+                let narrow = |t: &Term| simplify_shallow(&Term::Trunc(*sort, Box::new(t.clone())));
+                let na = narrow(a);
+                let nb = narrow(b);
+                if !matches!(na, Term::Trunc(..)) && !matches!(nb, Term::Trunc(..)) {
+                    return op(Box::new(na), Box::new(nb));
+                }
+                let target_width = sort.bv_width().unwrap_or(64);
+                let width_of = |t: &Term| t.sort().bv_width().unwrap_or(64);
+                if width_of(&na) <= target_width && width_of(&nb) <= target_width {
+                    return op(Box::new(na), Box::new(nb));
+                }
+            }
             // trunc(zext(x)) collapses exactly: when the truncation width
             // covers the original width, the round trip is the identity;
             // when it exceeds it, the result is the intermediate extension.
@@ -1447,6 +1477,72 @@ mod tests {
         assert_eq!(state.accesses.len(), 2, "both accesses are obligations");
         assert!(state.accesses[0].write);
         assert!(!state.accesses[1].write);
+    }
+
+    fn trunc_distributes_over_zext_addition() {
+        // trunc8(zext32(x) + zext32(y)) collapses to x +8 y - the lane-
+        // arithmetic collapse byte filters rely on.  The operands here are
+        // width-8 loads, so the inner truncations collapse exactly.
+        let x = Term::Load8("mem0", Box::new(Term::NatLit(3)));
+        let y = Term::Load8("mem0", Box::new(Term::NatLit(4)));
+        let wide = Term::Trunc(
+            crate::logic::Sort::Bv8,
+            Box::new(Term::BvAdd(
+                Box::new(Term::Zext(crate::logic::Sort::Bv32, Box::new(x.clone()))),
+                Box::new(Term::Zext(crate::logic::Sort::Bv32, Box::new(y.clone()))),
+            )),
+        );
+        let collapsed = simplify(&wide);
+        assert_eq!(
+            collapsed,
+            Term::BvAdd(Box::new(x), Box::new(y)),
+            "machine-width addition must collapse to width-8 lane addition"
+        );
+    }
+
+    #[test]
+    fn trunc_distribution_is_exact_modular_arithmetic() {
+        // Native-width operands narrow soundly too: trunc8(a32 + b32) is
+        // trunc8(a32) +8 trunc8(b32) - a ring homomorphism, not a heuristic.
+        let a = Term::var("a", crate::logic::Sort::Bv32);
+        let b = Term::var("b", crate::logic::Sort::Bv32);
+        let wide = Term::Trunc(
+            crate::logic::Sort::Bv8,
+            Box::new(Term::BvAdd(Box::new(a.clone()), Box::new(b.clone()))),
+        );
+        let narrowed = simplify(&wide);
+        let expect = Term::BvAdd(
+            Box::new(Term::Trunc(crate::logic::Sort::Bv8, Box::new(a))),
+            Box::new(Term::Trunc(crate::logic::Sort::Bv8, Box::new(b))),
+        );
+        assert_eq!(narrowed, expect, "truncation narrows operandwise exactly");
+    }
+
+    #[test]
+    fn trunc_collapse_survives_zext64_wrapping() {
+        // The machine shape: a 32-bit add zero-extended into the 64-bit
+        // architectural register, then truncated for a byte store.
+        // trunc8(zext64(add32(zext32(x8), zext32(y8)))) must collapse all
+        // the way to x8 +8 y8 - the fixpoint iteration is what reaches
+        // through the intermediate zext-collapse form.
+        let x = Term::Load8("mem0", Box::new(Term::NatLit(3)));
+        let y = Term::Load8("mem0", Box::new(Term::NatLit(4)));
+        let machine_shape = Term::Trunc(
+            crate::logic::Sort::Bv8,
+            Box::new(Term::Zext(
+                crate::logic::Sort::Bv64,
+                Box::new(Term::BvAdd(
+                    Box::new(Term::Zext(crate::logic::Sort::Bv32, Box::new(x.clone()))),
+                    Box::new(Term::Zext(crate::logic::Sort::Bv32, Box::new(y.clone()))),
+                )),
+            )),
+        );
+        let collapsed = simplify(&machine_shape);
+        assert_eq!(
+            collapsed,
+            Term::BvAdd(Box::new(x), Box::new(y)),
+            "the full machine shape must collapse to width-8 lane addition"
+        );
     }
 
     #[test]

@@ -830,6 +830,16 @@ pub fn terms_congruent_under(a: &Term, b: &Term, hypotheses: &[NatCmp]) -> bool 
     if a == b {
         return true;
     }
+    // The deep matching below proceeds on the SIMPLIFIED forms:
+    // simplification is semantics-preserving, so congruence of the
+    // simplified terms implies congruence of the originals, and the
+    // collapsed shapes are exactly where constructor-matched recursion
+    // is meaningful - lane arithmetic only aligns after truncation
+    // distribution, never before.  Skipping this would compare the
+    // un-collapsed forms structurally and miss every width-collapsed
+    // alignment.
+    let a = &a_simplified;
+    let b = &b_simplified;
     // One-sided fold positions: unfold once and retry.  Termination is
     // structural — the unfolded shape exposes the step constructor, so the
     // recursion descends into strictly smaller positions.
@@ -890,6 +900,36 @@ pub fn terms_congruent_under(a: &Term, b: &Term, hypotheses: &[NatCmp]) -> bool 
             return false;
         }
         _ => {}
+    }
+    // Trunc-wrapped folds: a truncation over a fold unfolds inside the
+    // trunc exactly as a bare fold does - the one-step expansion is an
+    // exact identity of the folded value, and trunc of both sides
+    // preserves the equality.  This is the lane-arithmetic shape: the
+    // machine accumulates width-8 values while the evidence carries
+    // trunc8 of a width-32 accumulator fold, so the fold only ever
+    // appears underneath a trunc.  Without this case the outer
+    // constructors mismatch before congruence recursion ever reaches
+    // the fold.  The same non-emptiness discipline applies: unfolding
+    // an empty range is unsound, undecided means no unfolding.
+    let trunc_fold_unfold = |term: &Term| -> Option<Term> {
+        if let Term::Trunc(sort, inner) = term {
+            if matches!(inner.as_ref(), Term::Fold { .. }) && nonempty(inner) {
+                if let Some((_prefix, unfolded)) = crate::logic::unfold_step_once(inner) {
+                    return Some(Term::Trunc(*sort, Box::new(unfolded)));
+                }
+            }
+        }
+        None
+    };
+    if !matches!(b, Term::Trunc(_, x) if matches!(x.as_ref(), Term::Fold { .. })) {
+        if let Some(unfolded) = trunc_fold_unfold(a) {
+            return terms_congruent_under(&unfolded, b, hypotheses);
+        }
+    }
+    if !matches!(a, Term::Trunc(_, x) if matches!(x.as_ref(), Term::Fold { .. })) {
+        if let Some(unfolded) = trunc_fold_unfold(b) {
+            return terms_congruent_under(a, &unfolded, hypotheses);
+        }
     }
     if a.sort() == Sort::Nat && b.sort() == Sort::Nat {
         return matches!(
