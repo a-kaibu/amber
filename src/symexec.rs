@@ -1895,4 +1895,36 @@ mod tests {
             "provably distinct address must fall through to initial memory: {rendered}"
         );
     }
+
+    #[test]
+    fn byte_readback_truncation_joins_wide_lane_addition() {
+        // The width half of the bpp>1 readback join: only the low byte of
+        // the previous lane was stored, but adding it byte-modulo is the
+        // same as adding the wide previous lane and truncating afterward.
+        // This is the exact modular-collapse shape the strided machine's
+        // movzx/add/store sequence relies on.
+        let input = Term::Load8("mem0", Rc::new(Term::var("p", crate::logic::Sort::Nat)));
+        let previous = Term::var("lane", crate::logic::Sort::Bv32);
+        let sum = Term::BvAdd(
+            Rc::new(Term::Zext(crate::logic::Sort::Bv32, Rc::new(input.clone()))),
+            Rc::new(Term::Zext(
+                crate::logic::Sort::Bv32,
+                Rc::new(Term::Trunc(crate::logic::Sort::Bv8, Rc::new(previous.clone()))),
+            )),
+        );
+        let stored = Term::Trunc(crate::logic::Sort::Bv8, Rc::new(sum));
+        let wide = Term::Trunc(
+            crate::logic::Sort::Bv8,
+            Rc::new(Term::BvAdd(
+                Rc::new(Term::Zext(crate::logic::Sort::Bv32, Rc::new(input))),
+                Rc::new(previous),
+            )),
+        );
+        assert!(
+            crate::proof::terms_congruent_under(&stored, &wide, &[]),
+            "byte readback truncation must join the wide lane addition
+stored: {stored:?}
+wide: {wide:?}"
+        );
+    }
 }

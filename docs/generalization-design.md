@@ -1160,6 +1160,21 @@ divisibility at all: positions k >= bpp satisfy the edge recurrence for
 every length, so len >= bpp suffices.  Focused tests pin both the derived
 domain and the discharge of the strided floor-shift guard from len >= 4.
 
+The first readback probe then isolated the remaining verifier gap precisely.
+The width half already holds: trunc8(zext32(input) +32 zext32(trunc8(lane)))
+is congruent to trunc8(zext32(input) +32 lane), pinned as a modular-arithmetic
+test.  The full positional join does not yet close because map-prefix
+forwarding substitutes the RAW natural position `(dst + (i-4)) - dst` through
+the entire lane fold.  That position is linearly equal to `i-4` under the
+readback guard, but the unreduced dst-cancellation noise is duplicated into
+every quotient and memory index inside the fold, so structural congruence
+cannot align the unfolded recurrence even though each nat position is in the
+decidable fragment.  The next trusted-core piece is therefore hypothesis-
+directed natural-position normalization at the map-forwarding boundary:
+produce the guarded canonical position before substitution, rather than
+teaching fold congruence to see through copies of the same arithmetic noise.
+This is a normalization/computation problem, not a missing solver.
+
 Progress on (a), same day: repeat32 now translates by substitution
 unrolling (concrete parse-bounded counts expand into nested rounds at
 term level, with the eval shadowing discipline: acc inside the repeat
