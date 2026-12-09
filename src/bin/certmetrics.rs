@@ -1,0 +1,148 @@
+//! Certificate pipeline metrics: measures proof generation time and
+//! independent checking time SEPARATELY, as the kohaku design requires.
+//!
+//! The design rationale: proof search may be slow, but if a generated
+//! certificate checks fast, development-time generation and CI-time
+//! validation can be split.  This binary produces the measurement as a
+//! canonical text report CI can archive and trend.
+//!
+//! Output columns: lemma, width, variables, clauses, proof steps,
+//! generation milliseconds (encode + solve), checking milliseconds
+//! (independent validation of the reloaded certificate).
+
+use amber_machine_poc::bv::{Blaster, Bvx, Ref};
+use amber_machine_poc::csat::{Solver, Verdict};
+use amber_machine_poc::isa_x86;
+use amber_machine_poc::lrat::{check_unsat, Certificate};
+use std::time::Instant;
+
+struct Measurement {
+    name: String,
+    width: u32,
+    vars: u32,
+    clauses: usize,
+    steps: usize,
+    gen_ms: u128,
+    check_ms: u128,
+    cert_bytes: usize,
+}
+
+/// Measure one disequality-unsatisfiable lemma end to end.
+fn measure(name: &str, width: u32, build: impl FnOnce(&mut Bvx) -> (Ref, Ref)) -> Result<Measurement, String> {
+    let mut bv = Bvx::new();
+    let (a, b) = build(&mut bv);
+    assert_eq!(bv.width(a), bv.width(b));
+    let gen_start = Instant::now();
+    let diff = bv.xor(a, b);
+    let w = bv.width(diff);
+    let mut acc: Option<Ref> = None;
+    for i in 0..w {
+        let bit = bv.extract(diff, i, i);
+        acc = Some(match acc {
+            None => bit,
+            Some(prev) => bv.or(prev, bit),
+        });
+    }
+    let nonzero = acc.expect("width");
+    let mut blaster = Blaster::new();
+    let bits = blaster.encode(&bv, nonzero);
+    blaster.force(bits[0]);
+    let vars = blaster.cnf.vars;
+    let cnf = blaster.cnf.clauses.clone();
+    let mut solver = Solver::new(vars, &cnf)?;
+    if solver.solve() != Verdict::Unsat {
+        return Err(format!("{name}: not a theorem"));
+    }
+    let proof: Vec<Vec<i32>> = solver.proof().iter().map(|(c, _)| c.clone()).collect();
+    let gen_ms = gen_start.elapsed().as_millis();
+    let cert = Certificate { vars, input: cnf.clone(), proof };
+    let serialized = cert.serialize();
+    let cert_bytes = serialized.len();
+    // The checking side: reparse and validate with no solver present.
+    let check_start = Instant::now();
+    let reloaded = Certificate::parse(&serialized).map_err(|e| format!("parse: {e}"))?;
+    check_unsat(&reloaded).map_err(|e| format!("check: {e}"))?;
+    let check_ms = check_start.elapsed().as_millis();
+    Ok(Measurement {
+        name: name.to_string(),
+        width,
+        vars,
+        clauses: cnf.len(),
+        steps: reloaded_steps(&reloaded),
+        gen_ms,
+        check_ms,
+        cert_bytes,
+    })
+}
+
+fn reloaded_steps(cert: &Certificate) -> usize {
+    cert.proof.len()
+}
+
+fn main() {
+    let mut measurements = Vec::new();
+    let mut failures = Vec::new();
+
+    // xor-self zeroing at both machine widths.
+    for width in [32u32, 64] {
+        let m = measure(&format!("xor-self-zero-{width}"), width, |bv| {
+            let x = bv.var("x", width);
+            let v = bv.xor(x, x);
+            let zero = bv.constant(width, 0);
+            (v, zero)
+        });
+        match m {
+            Ok(m) => measurements.push(m),
+            Err(e) => failures.push(e),
+        }
+    }
+
+    // addition commutativity including carry-sensitive encoding.
+    for width in [32u32, 64] {
+        let m = measure(&format!("add-commutative-{width}"), width, |bv| {
+            let a = bv.var("a", width);
+            let b = bv.var("b", width);
+            let ab = bv.add(a, b);
+            let ba = bv.add(b, a);
+            (ab, ba)
+        });
+        match m {
+            Ok(m) => measurements.push(m),
+            Err(e) => failures.push(e),
+        }
+    }
+
+    // the cf/ult correspondence behind the cmp-carry idioms.
+    for width in [32u32, 64] {
+        let m = measure(&format!("cf-eq-ult-{width}"), width, |bv| {
+            let a = bv.var("a", width);
+            let b = bv.var("b", width);
+            let r = isa_x86::sub(bv, width, a, b);
+            let ult = bv.ult(a, b);
+            (r.flags.cf, ult)
+        });
+        match m {
+            Ok(m) => measurements.push(m),
+            Err(e) => failures.push(e),
+        }
+    }
+
+    println!("lemma width vars clauses proof_steps gen_ms check_ms cert_bytes");
+    let mut total_gen = 0u128;
+    let mut total_check = 0u128;
+    for m in &measurements {
+        println!(
+            "{} {} {} {} {} {} {} {}",
+            m.name, m.width, m.vars, m.clauses, m.steps, m.gen_ms, m.check_ms, m.cert_bytes
+        );
+        total_gen += m.gen_ms;
+        total_check += m.check_ms;
+    }
+    println!("totals gen_ms={total_gen} check_ms={total_check}");
+    if !failures.is_empty() {
+        for f in &failures {
+            eprintln!("FAILURE: {f}");
+        }
+        std::process::exit(1);
+    }
+}

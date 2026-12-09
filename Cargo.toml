@@ -35,3 +35,7 @@ sha2 = "0.10"
 
 [dev-dependencies]
 iced-x86 = "1.21.0"
+
+[[bin]]
+name = "certmetrics"
+path = "src/bin/certmetrics.rs"

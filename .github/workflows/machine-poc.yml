@@ -86,6 +86,30 @@ jobs:
       - name: Cross-check both x86 decoders against the specification
         run: python3 tests/x86_spec_check.py
 
+  cert-metrics:
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Install the pinned Rust toolchain
+        run: rustup toolchain install 1.100.0 --profile minimal
+      - name: Cache the Rust toolchain build artifacts
+        uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: release-1.100.0
+      - name: Build the certificate metrics probe
+        run: cargo build --release --locked --bin certmetrics
+      - name: Measure proof generation versus independent checking time
+        run: ./target/release/certmetrics | tee cert-metrics.txt
+      - name: Archive the measurement
+        uses: actions/upload-artifact@v4
+        with:
+          name: cert-metrics
+          path: cert-metrics.txt
+
   isa-conformance:
     needs: build
     runs-on: ubuntu-latest
