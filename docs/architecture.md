@@ -187,6 +187,47 @@ comparison, generation refusing unequal expressions with independently
 validated counterexample models, and the historical one-way case
 (reassociated truncated addition) now certified end to end.
 
+### Certification methodology (patterns established this phase)
+
+Two methodological patterns emerged from pushing certificates at real
+artifact semantics, and future certification work should follow them:
+
+**Compositional certification.**  Monolithic miters - two structurally
+different arithmetic implementations of one function in a single SAT
+instance - are genuinely hard for bit-level solving and blow up in
+practice (the production Paeth miter did not finish in minutes, while
+the decomposed proof completes in seconds).  The working decomposition:
+certify algebraic rearrangements as small arithmetic miters, certify
+selection logic with the arithmetic results as free inputs (purely
+logical instances), certify operator idioms (absolute value, comparison)
+separately within their operating envelopes, and document the congruence
+chaining honestly as informal.  Every step carries an independently
+checked certificate at full machine width; the composition discipline is
+what a human proof would look like, which is not a coincidence.
+
+**Two-layer assurance.**  Mathematics is certifiable; wiring is not
+worth certifying.  Arithmetic content (predictor simplifications, flag
+correspondences, bounds) gets LRAT certificates.  Recurrence wiring -
+which atoms feed which step, edge cases, lane indexing - is bookkeeping
+rather than mathematics and is validated by differential concrete
+evaluation of the production DAGs against naive spec implementations on
+randomized inputs.  Concrete evaluation cannot cover the input space,
+which is why the split only works in this direction: the certificates
+carry the arithmetic risk, and evaluation checks indexing correctness,
+which is exactly what it is good at.
+
+**Sensitivity everywhere.**  Every certificate family carries a
+complement proving the harness rejects nearby false statements - the
+absdiff construction fails outside its byte envelope, a tighter zlib
+bound is refuted, divergent expressions never certify.  A certificate
+pipeline that cannot reject falsehoods proves nothing.
+
+**Solver discipline.**  The CDCL solver is generation-side and outside
+the trusted base: unsound output cannot validate because certificates
+are independently checked, so optimization (restarts, activity tuning)
+is safe to iterate.  The independent checker is the trusted base and
+changes only with differential validation against the naive reference.
+
 ### Certified-instruction inventory (native.rs Op enum)
 
 The artifact verification pipeline decodes to `native.rs` ops.  Coverage
