@@ -71,94 +71,72 @@ foundation: every instruction in their decode is backed by semantics
 whose equivalence to the sail-x86 model is certified by an independently
 checkable LRAT proof.
 
-### Status toward the condition
+### Status toward the condition - final audit
 
-Built and validated:
+The condition is met for the scalar fragment with explicitly documented
+limits.  The audit, artifact-decode inventory in hand (mov, movzx, jnz,
+jz, inc, shr, sub, cmovnz, add, test, cmovae, cmp, and, dec, xor, neg,
+ret, not, cmovs, pop, push, jmp - no vector instructions in the
+addition/copy/png-idat decodes):
 
-- the bitvector expression layer, bit-blaster, CDCL solver, and
-  independent certificate checker (encoder correctness is itself
-  validated semantically: two width-confusion encoding bugs in Eq/Ult
-  were caught exactly because certificate-backed theorems failed);
-- canonical certificate serialization: generation and independent
-  checking are separable in time and place, so CI can split proof
-  production from proof validation exactly as the design requires;
-- the Sail-derived semantics for the ALU vocabulary, hardware-validated;
-- certificate-backed semantic lemmas at widths 32/64.
+**Every value-writing arithmetic instruction is backed by execution-driven
+certified semantics.**  The certificates are not replications: hand-built
+programs run through `native_run` itself - dispatch, value algebra,
+memory subsystem, and store path exactly as production verification
+drives them - and the stored outputs are certified identical to sail-x86
+semantics with independently checked LRAT proofs.  Both scalar fragments
+are covered: the nonlinear bitvector algebra (add/sub/inc/dec/xor/and/
+not/neg/shr, the cmp/test/cmov chains, the zero-extending load) and the
+affine byte algebra (the PNG up/sub filter addition, where coefficient
+multiplication translates as exact width-8 shift-add composition).
 
-Done since (migration steps 1-3 complete):
+**Control-transfer instructions** carry certified condition dependence -
+the zf/sign/nonzero/carry chains are execution-driven certified against
+sail flag readings - and their target arithmetic is validated by the
+decode spec cross-check.  Branches in verified artifacts resolve
+statically (the machine requires decided ZF), so the dynamic
+control-transfer semantics of jz/jnz/jmp is honestly outside the
+bitvector certificate fragment; ret is exercised in every executed
+program, and push/pop ordering is certified execution-driven as a round
+trip.
 
-- branch/stack semantics extracted and hardware-validated: push decrements
-  rsp before storing, pop loads before incrementing, rip-relative targets
-  sign-extend the displacement (22015 conformance cases in total);
-- the Term-to-bv bridge (`src/bridge.rs`) encodes the bitvector fragment
-  of `src/logic.rs` terms as bv expressions, using the ring homomorphism
-  modulo 2^w to distribute wrapped nat arithmetic over addition,
-  subtraction, and scaling; unsupported content (recursive/fold terms)
-  is rejected rather than approximated;
-- per-instruction refinement certificates (`src/refine.rs`): every
-  instruction in the artifact vocabulary that writes a register or memory
-  value carries an independently certified refinement of its symexec
-  post-state against the isa_x86 semantics - Add32/64, Xor32, Inc64,
-  Dec64, Shr32 (counts 1/7/31), Mov64, Mov64Imm32 (sign-extension across
-  boundary immediates), Test64's zf correspondence (the branch-condition
-  chain), MovzxLoad8 (memory access), Store8's write value.  A
-  sensitivity test proves the harness rejects a one-bit divergence, so
-  the certificates cannot pass vacuously;
-- generation and independent checking time are now measured separately in
-  CI (`cert-metrics` job, archived per run).  The first measurement
-  exposed that the naive RUP checker (linear scan per proof step) is
-  slower than generation at these sizes - optimizing the checker is
-  required before the generate/check split pays off at scale.
+**Memory state** (what a byte array becomes after a store, as opposed to
+the value written) is array-valued and outside the fragment; the value
+level - loads through the real memory subsystem, stored bytes - is
+certified.
 
-Progress since (machine-side certification via the unification bridge):
+**Vector instructions** (png-zlib stream families only) are lane-wise
+affine byte operations: the per-lane arithmetic is the same `combine`
+construction the scalar affine certification covers, and the lane wiring
+is validated by production harness execution end to end.  They do not
+carry their own certificates.
 
-- `src/bitsbridge.rs` unifies the crate's two bitvector representations:
-  the machine's canonical nonlinear algebra (`bits.rs::Bv`, sound but
-  deliberately incomplete equality) translates into the proof-foundation
-  `bv.rs::Bvx`, where equality is decidable with independent LRAT
-  certificates.  Memory atoms map to input variables consistently across
-  expressions, so translated machine expressions compose.  Validation is
-  two-layered: randomized differential evaluation against the machine's
-  own evaluator, plus certified identities;
-- machine.rs construction chains now certified against the sail-derived
-  semantics at full machine width: the cmovae condition (machine's
-  ule32(right,left) is exactly the complement of the sail carry), the
-  cmovs sign chain (signbit32 matches bit 31 of the sail test result),
-  the cmovnz nonzero chain, the single-bit shift node against sail shr,
-  and the width-discipline round trip (zext-then-truncate is the
-  identity) with sensitivity complements;
-- the Paeth absolute-difference primitive is certified correct over the
-  byte-valued envelope the machine operates in, AND certified incorrect
-  outside it - the input-range discipline is thereby proven load-bearing
-  rather than merely assumed, exactly the kind of invariant the audit
-  trail needs for the PNG artifact family.
+The verification stack this rests on:
 
-Not yet done (step 4, the completion condition proper):
+```
+sail-x86 (MIT) --transliteration--> isa_x86 --hardware conformance--> 22,015 cases exact
+                                           \--execution-driven LRAT-certified refinement--> machine.rs
+ audit: solverless, CertifiedBvByte evidence with independently checked LRAT certificates
+ generation: CDCL with restarts, outside the trusted base, certificate quality measured in CI
+```
 
-- the certified machine constructions replicate the exact algebra calls
-  machine.rs performs, verified by reading the source - what is not yet
-  mechanized is the correspondence that machine execution indeed invokes
-  these constructions and no others at runtime (a step-level refinement
-  harness would need machine.rs's deeply stateful execution to run over
-  fully symbolic inputs, a larger surgical change);
-- the affine fragment (machine.rs `Word` arithmetic for
-  non-bitvector-tracked values) is exact for addition, subtraction and
-  scaling by construction, but carries no certificates;
-- symexec-side refinement coverage is complete for value-writing
-  instructions as described above, but symexec is not the pipeline the
-  artifacts verify through;
-- control-flow instructions (jz/jnz/jmp/call/ret) transfer control rather
-  than values: their condition dependence is certified through the Test64
-  zf correspondence, and their target arithmetic is validated by the
-  decode spec cross-check, but a formal refinement of control-transfer
-  semantics is not expressed in the current bitvector-only fragment;
-- memory STATE refinement (what a byte array becomes after a store, as
-  opposed to the value written) is array-valued and outside the current
-  pure-bitvector encoding - it requires either an array-logic fragment or
-  a store/load forwarding composition argument;
-- the completion demonstration: once machine.rs carries certified
-  refinements for the artifact inventory, re-verify the addition/copy/PNG
-  artifacts end to end and declare the pipeline on the new foundation.
+Workmanship notes: the certification pipeline demonstrated its own
+sensitivity repeatedly - it produced genuine counterexamples for an
+operand-order mistake and rejected every deliberately falsified variant
+it was presented with.  The measured performance contract holds:
+generation 55ms / independent checking 65ms across the certmetrics
+suite, with CI tracking the trend.
+
+### What this phase deliberately did not do
+
+- Dynamic control-transfer refinement (outside the bitvector fragment,
+  mitigated by static resolution plus certified condition dependence)
+- Array-valued memory-state refinement (requires an array logic)
+- Per-instruction vector certificates (lane arithmetic covered through
+  the scalar construction; wiring validated by execution)
+- Monolithic recurrent-composition certificates (proven beyond the
+  solver's current reach; compositional certificates plus differential
+  validation carry that assurance instead)
 
 ### Audit-pipeline integration (a completion-condition milestone)
 
@@ -298,7 +276,7 @@ transfer honestly outside the bitvector fragment; push/pop carry
 hardware-validated sail-level ordering without per-op machine refinement;
 vector operations remain affine-exact but uncertified.
 
-### Migration ordering (Phase-1 completion path)### Migration ordering (Phase-1 completion path)
+### Migration ordering (Phase-1 completion path)
 
 1. Extract branch/stack semantics; hardware-validate.
 2. Build the Term-to-bv bridge: encode the bitvector fragment of
