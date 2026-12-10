@@ -1298,10 +1298,22 @@ preservation and termination are checked per loop, entry initialization
 uses a fresh entry state, and a transition executes from the source
 invariant then must establish the destination invariant at iteration
 zero.  Final exits and bypasses share the same contract-goal checks as
-before.  The current evidence plumbing still supplies one bundle, so
-multi-loop certificates are the next step; the single-loop behavior is a
-special case of the generalized driver and the representative certgen
-harnesses remain green.
+before.  Multi-loop evidence plumbing is now wired end to end.  `EntryAudit`
+carries the first bundle plus ordered `additional_evidence`; certificate
+format 4 carries the same ordered tail as optional wire evidence, with
+empty tails omitted so single-loop certificates keep their compact shape.
+Custom certgen input accepts the same field.  Format 4 is a deliberate
+version bump, and the committed example certificates were reissued.
+
+The first real composition fixture is two independent count-down loops.
+Its proof exposed the load-bearing rule of sequential composition: every
+piece of state needed later must be framed explicitly in the source loop
+invariant.  The first invariant must carry `rcx=m` for the second loop's
+entry counter, and both invariants must carry `eax=0` for the final
+register result.  These are not verifier gaps - the assume side of a loop
+intentionally forgets all non-invariant state.  The focused test verifies
+the composition, rejects a destination invariant over the wrong parameter,
+and rejects omission of the cross-loop frame fact.
 
 ## Write-chain map extension: peeled initialization (implemented)
 

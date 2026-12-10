@@ -85,6 +85,10 @@ pub struct EntryAudit {
     /// rebuilt CFG (the constructor uses `head: usize::MAX` as a marker
     /// to resolve the single loop automatically).
     pub evidence: LoopEvidence,
+    /// Additional loop evidence in program order after `evidence`.  Empty
+    /// for the established single-loop certificates; multi-loop entries
+    /// carry one bundle per natural loop total.
+    pub additional_evidence: Vec<LoopEvidence>,
     /// Symbolic length domain the contract quantifies over.  None means
     /// the audit proves the stronger universal-natural statement.
     pub length_domain: Option<LengthDomain>,
@@ -295,7 +299,8 @@ pub fn audit(entry: &EntryAudit) -> AuditReport {
     if cfg.loops.is_empty() {
         return audit_compositional(entry, &cfg, &decoded);
     }
-    let ordered_evidence = vec![entry.evidence.clone()];
+    let mut ordered_evidence = vec![entry.evidence.clone()];
+    ordered_evidence.extend(entry.additional_evidence.iter().cloned());
     let evidences = match resolve_loop_evidences(&cfg, &ordered_evidence) {
         Ok(evidences) => evidences,
         Err(reason) => return fail(Verdict::InvalidEvidence, reason),
@@ -1119,12 +1124,121 @@ mod tests {
         truncated
     }
 
+    fn two_loop_fragment() -> Vec<u8> {
+        vec![
+            0x31, 0xc0, // xor eax,eax       0
+            0x48, 0x85, 0xd2, // test rdx,rdx 2
+            0x74, 0x05, // jz 12             5
+            0x48, 0xff, 0xca, // dec rdx     7
+            0x75, 0xfb, // jnz 7             10
+            0x48, 0x85, 0xc9, // test rcx,rcx 12
+            0x74, 0x05, // jz 22             15
+            0x48, 0xff, 0xc9, // dec rcx     17
+            0x75, 0xfb, // jnz 17            20
+            0xc3, // ret                     22
+        ]
+    }
+
+    fn countdown_evidence(iter: &'static str, reg: u8, param: &'static str) -> LoopEvidence {
+        let i = Term::var(iter, Sort::Nat);
+        let n = Term::var(param, Sort::Nat);
+        let remaining = Term::NatSub(Rc::new(n.clone()), Rc::new(i.clone()));
+        LoopEvidence {
+            head: usize::MAX,
+            iter,
+            bounds: vec![
+                NatCmp::Le(Term::NatLit(0), i.clone()),
+                NatCmp::Lt(i, n),
+            ],
+            nats: vec![NatFact { reg, value: remaining.clone() }],
+            // eax is zeroed in the preheader and never touched by either
+            // loop.  Cross-loop results must be framed explicitly just
+            // like later loop parameters.
+            bvs: vec![BvFact {
+                reg: 0,
+                value: Term::BvLit(Sort::Bv32, 0),
+            }],
+            memory: vec![],
+            maps: vec![],
+            measure: remaining.clone(),
+            measure_lower: NatCmp::Le(Term::NatLit(0), remaining),
+        }
+    }
+
+    fn two_loop_audit(additional: Vec<LoopEvidence>) -> EntryAudit {
+        let mut first = countdown_evidence("i", 2, "n");
+        // Frame fact: the first loop does not touch rcx, but the second
+        // loop's entry value m must still be known at the transition.
+        // Sequential composition is exact about such cross-loop state;
+        // omitting it correctly leaves initialization unproved.
+        first.nats.push(NatFact {
+            reg: 1,
+            value: Term::var("m", Sort::Nat),
+        });
+        EntryAudit {
+            bytes: two_loop_fragment(),
+            evidence: first,
+            additional_evidence: additional,
+            length_domain: None,
+            bindings: vec![
+                (2, Term::var("n", Sort::Nat)),
+                (1, Term::var("m", Sort::Nat)),
+            ],
+            regions: vec![],
+            postcondition: None,
+            output_base: Term::NatLit(0),
+            text: None,
+            entry_span: None,
+            callee_spans: Vec::new(),
+            callee_effects: Vec::new(),
+            memory_postcondition: vec![],
+            map_postcondition: vec![],
+            register_postcondition: vec![(0, Term::BvLit(Sort::Bv32, 0))],
+        }
+    }
+
+    #[test]
+    fn audit_composes_two_sequential_loop_invariants() {
+        let report = audit(&two_loop_audit(vec![countdown_evidence("j", 1, "m")]));
+        assert_eq!(
+            report.verdict,
+            Verdict::Verified,
+            "the first loop exit must initialize the second loop invariant: {}",
+            report.detail
+        );
+
+        // If the destination invariant is about the wrong parameter, the
+        // transition must fail: composition is value-exact, not a check
+        // that merely some invariant-shaped evidence exists.
+        let report = audit(&two_loop_audit(vec![countdown_evidence("j", 1, "n")]));
+        assert!(
+            !matches!(report.verdict, Verdict::Verified),
+            "a wrong destination invariant must not compose: {:?}: {}",
+            report.verdict,
+            report.detail
+        );
+
+        // The frame fact is load-bearing: without rcx=m in the first
+        // invariant, the transition cannot know what the second loop
+        // counter starts from, even though the machine never mutates rcx.
+        let mut missing_frame = two_loop_audit(vec![countdown_evidence("j", 1, "m")]);
+        missing_frame.evidence.nats.pop();
+        let report = audit(&missing_frame);
+        assert!(
+            !matches!(report.verdict, Verdict::Verified),
+            "dropping the cross-loop frame fact must not compose: {:?}: {}",
+            report.verdict,
+            report.detail
+        );
+    }
+
     #[test]
     fn audit_rejects_byte_sum_without_output_writes() {
         let (evidence, bindings, regions, postcondition, dst) = byte_sum_evidence();
         let report = audit(&EntryAudit {
             bytes: byte_sum_without_stores(),
             evidence,
+            additional_evidence: Vec::new(),
             length_domain: None,
             bindings,
             regions,
@@ -1157,6 +1271,7 @@ mod tests {
         let report = audit(&EntryAudit {
             bytes: byte_sum_fragment(),
             evidence,
+            additional_evidence: Vec::new(),
             length_domain: None,
             bindings,
             regions,
@@ -1194,6 +1309,7 @@ mod tests {
         let report = audit(&EntryAudit {
             bytes: byte_sum_fragment(),
             evidence,
+            additional_evidence: Vec::new(),
             length_domain: None,
             bindings,
             regions,
@@ -1228,6 +1344,7 @@ mod tests {
         let report = audit(&EntryAudit {
             bytes: inverted,
             evidence,
+            additional_evidence: Vec::new(),
             length_domain: None,
             bindings,
             regions,
@@ -1258,6 +1375,7 @@ mod tests {
         let report = audit(&EntryAudit {
             bytes: vec![0xc3],
             evidence,
+            additional_evidence: Vec::new(),
             length_domain: None,
             bindings,
             regions,
@@ -1366,6 +1484,7 @@ mod tests {
         let entry = EntryAudit {
             bytes: text[caller_span.0..caller_span.1].to_vec(),
             evidence: copy_evidence().0,
+            additional_evidence: Vec::new(),
             length_domain: None,
             bindings: vec![(7, dst.clone()), (6, src.clone()), (2, n.clone())],
             regions,
@@ -1414,6 +1533,7 @@ mod tests {
         let report = audit(&EntryAudit {
             bytes: extended,
             evidence,
+            additional_evidence: Vec::new(),
             length_domain: None,
             bindings,
             regions,
@@ -1444,6 +1564,7 @@ mod tests {
         let report = audit(&EntryAudit {
             bytes: byte_sum_fragment(),
             evidence,
+            additional_evidence: Vec::new(),
             length_domain: None,
             bindings,
             regions,
@@ -1471,6 +1592,7 @@ mod tests {
         let report = audit(&EntryAudit {
             bytes: byte_sum_fragment(),
             evidence,
+            additional_evidence: Vec::new(),
             length_domain: None,
             bindings,
             regions,
@@ -1498,6 +1620,7 @@ register_postcondition: Vec::new(),
         let report = audit(&EntryAudit {
             bytes: copy_fragment(),
             evidence,
+            additional_evidence: Vec::new(),
             length_domain: None,
             bindings,
             regions,
@@ -1628,6 +1751,7 @@ register_postcondition: Vec::new(),
         let report = audit(&EntryAudit {
             bytes: up_fragment(),
             evidence,
+            additional_evidence: Vec::new(),
             length_domain: None,
             bindings,
             regions,
@@ -1684,6 +1808,7 @@ register_postcondition: Vec::new(),
         let report = audit(&EntryAudit {
             bytes: up_fragment(),
             evidence,
+            additional_evidence: Vec::new(),
             length_domain: None,
             bindings,
             regions,
@@ -1717,6 +1842,7 @@ register_postcondition: Vec::new(),
         let report = audit(&EntryAudit {
             bytes: byte_sum_fragment(),
             evidence,
+            additional_evidence: Vec::new(),
             length_domain: None,
             bindings,
             regions,
@@ -1767,6 +1893,7 @@ register_postcondition: Vec::new(),
         let report = audit(&EntryAudit {
             bytes: body,
             evidence,
+            additional_evidence: Vec::new(),
             length_domain: None,
             bindings,
             regions,
@@ -1797,6 +1924,7 @@ register_postcondition: Vec::new(),
         let report = audit(&EntryAudit {
             bytes: byte_sum_fragment(),
             evidence,
+            additional_evidence: Vec::new(),
             length_domain: None,
             bindings,
             regions,
@@ -1841,6 +1969,7 @@ register_postcondition: Vec::new(),
         let report = audit(&EntryAudit {
             bytes: byte_sum_fragment(),
             evidence,
+            additional_evidence: Vec::new(),
             length_domain: None,
             bindings,
             regions,
@@ -1879,6 +2008,7 @@ register_postcondition: Vec::new(),
         let report = audit(&EntryAudit {
             bytes: byte_sum_fragment(),
             evidence,
+            additional_evidence: Vec::new(),
             length_domain: None,
             bindings,
             regions,
@@ -1914,6 +2044,7 @@ register_postcondition: Vec::new(),
         let report = audit(&EntryAudit {
             bytes: byte_sum_fragment(),
             evidence,
+            additional_evidence: Vec::new(),
             length_domain: None,
             bindings,
             regions,
@@ -1994,6 +2125,7 @@ register_postcondition: Vec::new(),
         let audit = EntryAudit {
             bytes: text[caller_span.0..caller_span.1].to_vec(),
             evidence: copy_evidence().0,
+            additional_evidence: Vec::new(),
             length_domain: None,
             bindings: vec![
                 (7, dst.clone()),
@@ -2101,6 +2233,7 @@ register_postcondition: Vec::new(),
         EntryAudit {
             bytes: text[caller_span.0..caller_span.1].to_vec(),
             evidence: copy_evidence().0,
+            additional_evidence: Vec::new(),
             length_domain: None,
             bindings: vec![(6, n.clone()), (7, src.clone())],
             regions: vec![
@@ -2206,6 +2339,7 @@ register_postcondition: Vec::new(),
         EntryAudit {
             bytes: text[caller_span.0..caller_span.1].to_vec(),
             evidence: copy_evidence().0,
+            additional_evidence: Vec::new(),
             length_domain: None,
             bindings: vec![(7, arena.clone()), (6, n.clone())],
             regions: vec![
@@ -2337,6 +2471,7 @@ register_postcondition: Vec::new(),
         EntryAudit {
             bytes: text[caller_span.0..caller_span.1].to_vec(),
             evidence: copy_evidence().0,
+            additional_evidence: Vec::new(),
             length_domain: None,
             bindings: vec![(7, arena.clone()), (6, n.clone())],
             regions: vec![
@@ -2627,6 +2762,7 @@ register_postcondition: Vec::new(),
         EntryAudit {
             bytes: text[caller_span.0..caller_span.1].to_vec(),
             evidence,
+            additional_evidence: Vec::new(),
             length_domain: None,
             bindings: vec![(7, src.clone()), (6, n.clone())],
             regions: vec![
@@ -2875,6 +3011,7 @@ register_postcondition: Vec::new(),
         let report = audit(&EntryAudit {
             bytes: wrong_body,
             evidence,
+            additional_evidence: Vec::new(),
             length_domain: None,
             bindings,
             regions,
@@ -2905,6 +3042,7 @@ register_postcondition: Vec::new(),
         let report = audit(&EntryAudit {
             bytes: copy_fragment(),
             evidence,
+            additional_evidence: Vec::new(),
             length_domain: None,
             bindings,
             regions,
@@ -2927,6 +3065,7 @@ register_postcondition: Vec::new(),
         let report2 = audit(&EntryAudit {
             bytes: copy_fragment(),
             evidence: evidence2,
+            additional_evidence: Vec::new(),
             length_domain: None,
             bindings: bindings2,
             regions: regions2,
@@ -2976,6 +3115,7 @@ register_postcondition: Vec::new(),
         let report = audit(&EntryAudit {
             bytes: body,
             evidence,
+            additional_evidence: Vec::new(),
             length_domain: None,
             bindings,
             regions,
@@ -3008,6 +3148,7 @@ register_postcondition: Vec::new(),
         let report = audit(&EntryAudit {
             bytes,
             evidence,
+            additional_evidence: Vec::new(),
             length_domain: None,
             bindings,
             regions,
@@ -3037,6 +3178,7 @@ register_postcondition: Vec::new(),
         let report = audit(&EntryAudit {
             bytes: vec![0xcc], // int3 — outside the vocabulary
             evidence,
+            additional_evidence: Vec::new(),
             length_domain: None,
             bindings,
             regions,

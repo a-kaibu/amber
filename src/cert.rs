@@ -24,7 +24,7 @@ use std::sync::{Mutex, OnceLock};
 
 /// The certificate format version.  Any change to the wire layout or to the
 /// meaning of the fields bumps this; mismatches are invalid certificates.
-pub const FORMAT_VERSION: u32 = 3;
+pub const FORMAT_VERSION: u32 = 4;
 
 /// Identity of the instruction-model the evidence was produced against.
 /// The decoder, the symbolic semantics, and the proof rules together form
@@ -357,6 +357,11 @@ pub struct Certificate {
     /// Entry name — must match the contract's entry; the binding is by digest.
     pub entry: String,
     pub evidence: WireLoopEvidence,
+    /// Additional loop evidence in program order.  Empty for the
+    /// established single-loop certificates; multi-loop certificates
+    /// carry one bundle per additional natural loop.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub additional_evidence: Vec<WireLoopEvidence>,
     #[serde(default)]
     pub composition: Option<WireComposition>,
 }
@@ -491,6 +496,11 @@ pub fn produce_certificate_with_composition(
         model_sha256: digest(MODEL_ID.as_bytes()),
         entry: entry.to_string(),
         evidence: evidence_to_wire(&audit_input.evidence),
+        additional_evidence: audit_input
+            .additional_evidence
+            .iter()
+            .map(evidence_to_wire)
+            .collect(),
         composition,
     };
     serde_json::to_string_pretty(&certificate)
@@ -767,6 +777,13 @@ fn audit_certificate_at(
         Ok(evidence) => evidence,
         Err(reason) => return invalid(format!("evidence payload malformed: {reason}")),
     };
+    let mut additional_evidence = Vec::new();
+    for wire in &certificate.additional_evidence {
+        match evidence_from_wire(wire) {
+            Ok(evidence) => additional_evidence.push(evidence),
+            Err(reason) => return invalid(format!("additional evidence payload malformed: {reason}")),
+        }
+    }
     // Compositional chain: every callee effect is ESTABLISHED, never
     // claimed — recursively audit the nested certificate against the
     // exact bytes the callee occupies in this same text, then derive the
@@ -833,6 +850,7 @@ fn audit_certificate_at(
     crate::stage3::audit(&EntryAudit {
         bytes: body,
         evidence,
+        additional_evidence,
         length_domain,
         bindings,
         regions,
@@ -938,6 +956,7 @@ mod tests {
         let audit_input = EntryAudit {
             bytes: artifact.clone(),
             evidence,
+            additional_evidence: Vec::new(),
             length_domain: None,
             bindings,
             regions,
@@ -957,6 +976,30 @@ mod tests {
         let certificate = produce_certificate("byte_sum", &artifact, &contract, &audit_input)
             .expect("certificate serializes");
         (artifact, contract, certificate)
+    }
+
+    #[test]
+    fn certificate_wire_roundtrips_additional_loop_evidence() {
+        let (_, _, certificate) = byte_sum_certificate();
+        let parsed: Certificate = serde_json::from_str(&certificate).expect("parse");
+        assert!(
+            parsed.additional_evidence.is_empty(),
+            "single-loop certificates remain byte-shape compatible"
+        );
+        assert!(
+            !certificate.contains("additional_evidence"),
+            "empty additional evidence is omitted from the wire form"
+        );
+
+        let mut multi = parsed;
+        multi.additional_evidence.push(multi.evidence.clone());
+        let serialized = serde_json::to_string_pretty(&multi).expect("serialize");
+        assert!(serialized.contains("additional_evidence"));
+        let reparsed: Certificate = serde_json::from_str(&serialized).expect("reparse");
+        assert_eq!(reparsed.additional_evidence.len(), 1);
+        let evidence = evidence_from_wire(&reparsed.additional_evidence[0])
+            .expect("additional evidence converts");
+        assert_eq!(evidence.iter, "i");
     }
 
     /// Hand-assembled copy2 layout matching the stage3 compositional
@@ -1004,6 +1047,7 @@ mod tests {
         let audit_input = EntryAudit {
             bytes: body.clone(),
             evidence,
+            additional_evidence: Vec::new(),
             length_domain: None,
             bindings,
             regions,
@@ -1049,6 +1093,7 @@ mod tests {
         let audit_input = EntryAudit {
             bytes: text[caller_span.0..caller_span.1].to_vec(),
             evidence: copy_evidence().0,
+            additional_evidence: Vec::new(),
             length_domain: None,
             bindings: vec![(7, dst.clone()), (6, src.clone()), (2, n.clone())],
             regions,
@@ -1146,6 +1191,7 @@ mod tests {
         let weak_input = EntryAudit {
             bytes: body.clone(),
             evidence,
+            additional_evidence: Vec::new(),
             length_domain: None,
             bindings,
             regions,

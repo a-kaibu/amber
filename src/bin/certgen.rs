@@ -81,6 +81,8 @@ fn extract_linked_at(
 struct CustomInput {
     evidence: cert::WireLoopEvidence,
     #[serde(default)]
+    additional_evidence: Vec<cert::WireLoopEvidence>,
+    #[serde(default)]
     bindings: Option<Vec<CustomBinding>>,
     #[serde(default)]
     regions: Option<Vec<cert::WireRegion>>,
@@ -122,6 +124,12 @@ fn custom_input_to_audit(
 ) -> Result<stage3::EntryAudit, String> {
     let evidence = cert::evidence_from_wire(&input.evidence)
         .map_err(|e| format!("evidence malformed: {e}"))?;
+    let additional_evidence = input
+        .additional_evidence
+        .iter()
+        .map(cert::evidence_from_wire)
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|e| format!("additional evidence malformed: {e}"))?;
     let hand_written = input.bindings.is_some()
         || input.regions.is_some()
         || input.output_base.is_some()
@@ -149,6 +157,7 @@ fn custom_input_to_audit(
         return Ok(stage3::EntryAudit {
             bytes,
             evidence,
+            additional_evidence: additional_evidence.clone(),
             length_domain: derived.length_domain,
             bindings: derived.bindings,
             regions: derived.regions,
@@ -215,6 +224,7 @@ fn custom_input_to_audit(
     Ok(stage3::EntryAudit {
         bytes,
         evidence,
+        additional_evidence,
         length_domain: None,
         bindings,
         regions,
@@ -296,6 +306,7 @@ fn run() -> Result<(), String> {
                 let callee_input = input.callees.get(name).expect("keyed");
                 let leaf = CustomInput {
                     evidence: callee_input.evidence.clone(),
+                    additional_evidence: Vec::new(),
                     bindings: None,
                     regions: None,
                     postcondition: None,
@@ -342,6 +353,7 @@ fn run() -> Result<(), String> {
             let caller_body = text[caller_span.0..caller_span.1].to_vec();
             let leaf = CustomInput {
                 evidence: input.evidence.clone(),
+                additional_evidence: input.additional_evidence.clone(),
                 bindings: input.bindings.clone(),
                 regions: input.regions.clone(),
                 postcondition: input.postcondition.clone(),
@@ -433,6 +445,7 @@ fn run() -> Result<(), String> {
             let audit_input = stage3::EntryAudit {
                 bytes: body.clone(),
                 evidence: stage3::byte_sum_evidence().0,
+                additional_evidence: Vec::new(),
                 length_domain: None,
                 bindings: stage3::byte_sum_evidence().1,
                 regions: stage3::byte_sum_evidence().2,
@@ -466,6 +479,7 @@ fn run() -> Result<(), String> {
             let audit_input = stage3::EntryAudit {
                 bytes: body.clone(),
                 evidence,
+                additional_evidence: Vec::new(),
                 length_domain: None,
                 bindings,
                 regions,
@@ -519,6 +533,7 @@ fn run() -> Result<(), String> {
             let callee_input = stage3::EntryAudit {
                 bytes: callee_body.clone(),
                 evidence: callee_evidence,
+                additional_evidence: Vec::new(),
                 length_domain: None,
                 bindings: callee_bindings,
                 regions: callee_regions,
@@ -587,6 +602,7 @@ fn run() -> Result<(), String> {
             let audit_input = stage3::EntryAudit {
                 bytes: text[caller_span.0..caller_span.1].to_vec(),
                 evidence: stage3::copy_evidence().0,
+                additional_evidence: Vec::new(),
                 length_domain: None,
                 bindings: vec![(7, dst.clone()), (6, src.clone())],
                 regions,
