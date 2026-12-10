@@ -1157,6 +1157,23 @@ adler_done:
   inc rsi
   inc rsi
   mov r10, rsi
+  mov eax, 0
+  mov byte [rdi], al
+  mov byte [rdi+1], al
+  mov byte [rdi+2], al
+  mov byte [rdi+3], al
+  mov byte [rdi+4], al
+  mov byte [rdi+5], al
+  mov byte [rdi+6], al
+  mov byte [rdi+7], al
+  mov byte [rdi+8], al
+  mov byte [rdi+9], al
+  mov byte [rdi+10], al
+  mov byte [rdi+11], al
+  mov byte [rdi+12], al
+  mov byte [rdi+13], al
+  mov byte [rdi+14], al
+  mov byte [rdi+15], al
   mov rcx, r8
   dec rcx
   dec rcx
@@ -1202,15 +1219,7 @@ row1_copy_done:
   add edx, eax
   mov ecx, 16
   sub ecx, edx
-  test rcx, rcx
-  jz zero_done
-zero:
-  mov eax, 0
-  mov byte [rdi], al
-  inc rdi
-  dec rcx
-  jnz zero
-zero_done:
+  add rdi, rcx
   mov eax, r11d
   mov byte [rdi], al
   ret
