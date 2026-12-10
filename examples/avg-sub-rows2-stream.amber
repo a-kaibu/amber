@@ -179,10 +179,7 @@ implementation x86-64-linux avg_sub_rows2_stream implements png.image-gray8-avg-
   mov r11d, 1
   mov rcx, r8
   and ecx, 1
-  test rcx, rcx
-  jz scan_parity_even
-  mov r11d, 0
-scan_parity_even:
+  xor r11d, ecx
   mov eax, 4294967295
   mov r9, rsi
   inc r9

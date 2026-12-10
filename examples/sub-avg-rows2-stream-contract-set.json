@@ -51,7 +51,6 @@
         "jz row0_done",
         "jz row1_done",
         "jz row1_filter_ptr_done",
-        "jz scan_parity_even",
         "jz zero_done",
         "mov byte [rdi+imm8], al",
         "mov byte [rdi], al",
@@ -131,7 +130,8 @@
         "sub edx, r8d",
         "test r11d, r11d",
         "test rcx, rcx",
-        "xor eax, ecx"
+        "xor eax, ecx",
+        "xor r11d, ecx"
       ],
       "wasm_forms": [
         "br_if 0",
