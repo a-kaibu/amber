@@ -1325,6 +1325,7 @@ fn match_step_template(
         static MATCH_OWNERS: RefCell<Vec<(Term, Term)>> = RefCell::new(Vec::new());
         static MATCH_CALLS: RefCell<u64> = RefCell::new(0);
         static MISS_DEPTH: RefCell<u32> = const { RefCell::new(0) };
+        static MATCH_DEPTH: RefCell<u32> = const { RefCell::new(0) };
     }
     if std::env::var("AMBER_DEBUG_MISS").is_ok() {
         // probe: log constructor pairs down the leftmost template spine
@@ -1361,9 +1362,32 @@ fn match_step_template(
     }
     // The template tree expands the round skeleton twice per round, so an
     // unmemoized match is exponential in the round count while the pair
-    // space is only template-nodes times term-nodes.  Both sides are
-    // immutable for the whole refold pass, and the owned clones keep the
-    // keys alive, so the pointer-keyed entries are exact.
+    // space is only template-nodes times term-nodes.  The cache is valid
+    // only for the duration of one top-level match: entries are keyed by
+    // the addresses of the nodes being compared, and while every node
+    // reached during a single match is kept alive by the borrowed root,
+    // rebuilt chain nodes are ephemeral across matches - a cache that
+    // outlives its top-level call keys on dangling pointers and collides
+    // with later allocations.  Clearing at top-level entry is the exact
+    // lifetime boundary: within one match the trees are immutable and
+    // alive, so every hit is what the recursive descent would recompute.
+    struct DepthGuard;
+    impl Drop for DepthGuard {
+        fn drop(&mut self) {
+            MATCH_DEPTH.with(|d| *d.borrow_mut() -= 1);
+        }
+    }
+    let is_top = MATCH_DEPTH.with(|d| {
+        let mut dd = d.borrow_mut();
+        let top = *dd == 0;
+        *dd += 1;
+        top
+    });
+    let _guard = DepthGuard;
+    if is_top {
+        MATCH_CACHE.with(|c| c.borrow_mut().clear());
+        MATCH_OWNERS.with(|o| o.borrow_mut().clear());
+    }
     fn matched(
         template: &Term,
         term: &Term,
@@ -1374,7 +1398,9 @@ fn match_step_template(
             return match_step_template_core(template, term, acc_var, step_var);
         }
         let key = (template as *const Term as usize, term as *const Term as usize);
+        MATCH_LOOKUPS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         if let Some(hit) = MATCH_CACHE.with(|c| c.borrow().get(&key).cloned()) {
+            MATCH_HITS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             return hit;
         }
         if std::env::var("AMBER_DEBUG_MATCH").is_ok() {
@@ -1388,12 +1414,28 @@ fn match_step_template(
     matched(template, term, acc_var, step_var)
 }
 
+thread_local! {
+    static MISS_BEST: std::cell::RefCell<(u32, String, String)> =
+        const { std::cell::RefCell::new((0, String::new(), String::new())) };
+}
+
+pub static MATCH_PAIR_QUERIES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+pub static MATCH_LOOKUPS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+pub static MATCH_HITS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+pub static MATCH_TOP_NANOS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+pub static REWALK_NANOS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+pub static ADDR_NANOS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+pub static CHECK_NANOS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+pub static WALK_POSITIONS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+pub static MATCH_ATTEMPTS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
 fn match_step_template_core(
     template: &Term,
     term: &Term,
     acc_var: &str,
     step_var: &str,
 ) -> Option<(Option<Term>, Option<Term>)> {
+    MATCH_PAIR_QUERIES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     fn merge(hole: &mut Option<Term>, value: &Term) -> bool {
         match hole {
             None => {
@@ -1545,7 +1587,31 @@ fn match_step_template_core(
                 match_step_template(e1, e2, acc_var, step_var),
             ),
         ),
-        _ => None,
+        pair => {
+            if std::env::var("AMBER_DEBUG_MISS").is_ok() {
+                let (t, m) = pair;
+                let complex = |x: &Term| matches!(
+                    x,
+                    Term::BvXor(_, _) | Term::BvAnd(_, _) | Term::BvShr(_, _)
+                        | Term::Zext(_, _) | Term::BvSub(_, _) | Term::BvAdd(_, _)
+                        | Term::Load8(_, _)
+                );
+                if complex(t) && complex(m) {
+                    MISS_BEST.with(|b| {
+                        let mut bb = b.borrow_mut();
+                        bb.0 += 1;
+                        if bb.0 <= 8 {
+                            eprintln!(
+                                "MISMATCH ctor template {} vs machine {}",
+                                skeleton(t, 3),
+                                skeleton(m, 3)
+                            );
+                        }
+                    });
+                }
+            }
+            None
+        }
     }
 }
 
@@ -1645,6 +1711,42 @@ struct FoldTemplate {
 }
 
 fn collect_fold_templates(term: &Term, out: &mut Vec<(String, FoldTemplate)>) {
+    use std::collections::HashSet;
+    fn visit(
+        term: &Term,
+        out: &mut Vec<(String, FoldTemplate)>,
+        seen: &mut HashSet<*const Term>,
+    ) {
+        // The collection is a pure function of the node, and the chains are
+        // dag-shaped (the round accumulator is referenced twice per round):
+        // an unguarded structural recursion explores the tree expansion,
+        // which is exponential in the sharing depth.  Deduplicating by
+        // pointer identity visits every distinct node exactly once - linear
+        // in the dag - while reaching exactly the same folds.
+        if !seen.insert(term as *const Term) {
+            return;
+        }
+        collect_fold_templates_node(term, out, seen);
+    }
+    let mut seen = HashSet::new();
+    visit(term, out, &mut seen);
+}
+
+fn collect_fold_templates_node(
+    term: &Term,
+    out: &mut Vec<(String, FoldTemplate)>,
+    seen: &mut std::collections::HashSet<*const Term>,
+) {
+    fn collect_fold_templates(
+        term: &Term,
+        out: &mut Vec<(String, FoldTemplate)>,
+        seen: &mut std::collections::HashSet<*const Term>,
+    ) {
+        if !seen.insert(term as *const Term) {
+            return;
+        }
+        collect_fold_templates_node(term, out, seen);
+    }
     match term {
         Term::Fold { recurrence, step, step_var, acc_var, low, high, init, .. } => {
             if !out.iter().any(|(r, _)| r == recurrence) {
@@ -1665,10 +1767,10 @@ fn collect_fold_templates(term: &Term, out: &mut Vec<(String, FoldTemplate)>) {
                     },
                 ));
             }
-            collect_fold_templates(step, out);
-            collect_fold_templates(low, out);
-            collect_fold_templates(high, out);
-            collect_fold_templates(init, out);
+            collect_fold_templates(step, out, seen);
+            collect_fold_templates(low, out, seen);
+            collect_fold_templates(high, out, seen);
+            collect_fold_templates(init, out, seen);
         }
         Term::NatAdd(a, b)
         | Term::NatSub(a, b)
@@ -1678,19 +1780,19 @@ fn collect_fold_templates(term: &Term, out: &mut Vec<(String, FoldTemplate)>) {
         | Term::BvAnd(a, b)
         | Term::BvUlt(a, b)
         | Term::BvUle(a, b) => {
-            collect_fold_templates(a, out);
-            collect_fold_templates(b, out);
+            collect_fold_templates(a, out, seen);
+            collect_fold_templates(b, out, seen);
         }
         Term::Zext(_, x) | Term::Trunc(_, x) | Term::NatToBv(_, x) | Term::BvToNat(x) => {
-            collect_fold_templates(x, out)
+            collect_fold_templates(x, out, seen)
         }
         Term::BvShr(x, _) | Term::Load8(_, x) | Term::NatScale(_, x) | Term::NatDiv(_, x) => {
-            collect_fold_templates(x, out)
+            collect_fold_templates(x, out, seen)
         }
         Term::BvSelect(c, t, e) => {
-            collect_fold_templates(c, out);
-            collect_fold_templates(t, out);
-            collect_fold_templates(e, out);
+            collect_fold_templates(c, out, seen);
+            collect_fold_templates(t, out, seen);
+            collect_fold_templates(e, out, seen);
         }
         _ => {}
     }
@@ -1705,9 +1807,16 @@ fn collect_fold_templates(term: &Term, out: &mut Vec<(String, FoldTemplate)>) {
 /// recurrence equation equates with `fold(low..high+1)`.  No semantic
 /// guessing: positions that do not match exactly are left untouched,
 /// which is incompleteness, never unsoundness.
+pub static COLLECT_NANOS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+pub static PASS_NANOS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+pub static EQ_NANOS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+pub static FIXSIMP_NANOS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
 pub fn refold_step_applications(term: &Term) -> Term {
+    let ct = std::time::Instant::now();
     let mut templates = Vec::new();
     collect_fold_templates(term, &mut templates);
+    COLLECT_NANOS.fetch_add(ct.elapsed().as_nanos() as u64, std::sync::atomic::Ordering::Relaxed);
     if templates.is_empty() {
         return term.clone();
     }
@@ -1729,6 +1838,7 @@ pub fn refold_step_applications(term: &Term) -> Term {
         if let Some((_, hit)) = memo.get(&key) {
             return hit.clone();
         }
+        WALK_POSITIONS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         // Bottom-up: children collapse first, so a nested residue chain
         // refolds one byte step per level within this single pass.
         let rebuilt = match term {
@@ -1753,22 +1863,32 @@ pub fn refold_step_applications(term: &Term) -> Term {
             ),
             _ => term.clone(),
         };
+        if std::env::var("AMBER_DEBUG_WALK").is_ok() {
+            if matches!(&rebuilt, Term::BvXor(_, _)) {
+                eprintln!("WALKPOS {}", skeleton(&rebuilt, 4));
+            }
+        }
         // Try to refold the rebuilt node against each recurrence template.
         for (recurrence, template) in templates {
+            MATCH_ATTEMPTS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            let mt = std::time::Instant::now();
             let attempt = match_step_template(
                 &template.step,
                 &rebuilt,
                 &template.acc_var,
                 &template.step_var,
             );
+            MATCH_TOP_NANOS.fetch_add(mt.elapsed().as_nanos() as u64, std::sync::atomic::Ordering::Relaxed);
             if attempt.is_none() && std::env::var("AMBER_DEBUG_REFOLD").is_ok() {
                 use std::sync::atomic::{AtomicUsize, Ordering};
                 static LOGGED: AtomicUsize = AtomicUsize::new(0);
-                if matches!(&rebuilt, Term::BvXor(_, _))
-                    && LOGGED.fetch_add(1, Ordering::Relaxed) < 2
+                let roundtop = matches!(&rebuilt, Term::BvXor(a, b)
+                    if matches!(&**a, Term::BvAnd(_, _)) && matches!(&**b, Term::BvShr(_, _)));
+                if roundtop
+                    && LOGGED.fetch_add(1, Ordering::Relaxed) < 3
                 {
-                    eprintln!("REFOLD-MISS template: {}", skeleton(&template.step, 7));
-                    eprintln!("REFOLD-MISS term    : {}", skeleton(&rebuilt, 7));
+                    eprintln!("REFOLD-MISS template: {}", skeleton(&template.step, 9));
+                    eprintln!("REFOLD-MISS term    : {}", skeleton(&rebuilt, 9));
                 }
             }
             if attempt.is_some() && std::env::var("AMBER_DEBUG_MATCH").is_ok() {
@@ -1810,11 +1930,13 @@ pub fn refold_step_applications(term: &Term) -> Term {
             // k's output.  Refold the capture itself first - the recursive
             // walk is memoized, so the shared suffix collapses once and
             // every enclosing level above it sees the extended fold.
+            let rw = std::time::Instant::now();
             let acc = if matches!(acc, Term::Fold { .. }) {
                 acc
             } else {
                 walk(&acc, templates, memo)
             };
+            REWALK_NANOS.fetch_add(rw.elapsed().as_nanos() as u64, std::sync::atomic::Ordering::Relaxed);
             if let Term::Fold {
                 recurrence: acc_rec,
                 memory,
@@ -1838,6 +1960,7 @@ pub fn refold_step_applications(term: &Term) -> Term {
                 // with high substituted for the step variable.  Linear
                 // arithmetic decides the equality exactly; no structural
                 // assumption about the address shape remains.
+                let av = std::time::Instant::now();
                 let addr_template = find_step_address_template(&template.step, &template.step_var);
                 let idx_can = crate::symexec::simplify(&idx);
                 let high_can = crate::symexec::simplify(high);
@@ -1858,6 +1981,7 @@ pub fn refold_step_applications(term: &Term) -> Term {
                 {
                     eprintln!("refold miss: captured {idx_can} vs high {high_can}");
                 }
+                ADDR_NANOS.fetch_add(av.elapsed().as_nanos() as u64, std::sync::atomic::Ordering::Relaxed);
                 if *acc_rec == recurrence.as_str() && address_matches {
                     if std::env::var("AMBER_DEBUG_MATCH").is_ok() {
                         eprintln!("refold fired: {recurrence} at high {high_can}");
@@ -1866,7 +1990,7 @@ pub fn refold_step_applications(term: &Term) -> Term {
                         high.clone(),
                         Rc::new(Term::NatLit(1)),
                     ));
-                    return Term::Fold {
+                    let collapsed_fold = Term::Fold {
                         recurrence: acc_rec,
                         memory,
                         low: low.clone(),
@@ -1876,6 +2000,8 @@ pub fn refold_step_applications(term: &Term) -> Term {
                         acc_var,
                         step: step.clone(),
                     };
+                    memo.insert(key, (term.clone(), collapsed_fold.clone()));
+                    return collapsed_fold;
                 }
             }
         }
@@ -1883,7 +2009,111 @@ pub fn refold_step_applications(term: &Term) -> Term {
         rebuilt
     }
     let mut memo = HashMap::new();
-    walk(term, &templates, &mut memo)
+    let wt = std::time::Instant::now();
+    let out = walk(term, &templates, &mut memo);
+    PASS_NANOS.fetch_add(wt.elapsed().as_nanos() as u64, std::sync::atomic::Ordering::Relaxed);
+    out
+}
+
+/// Structural equality with pointer-pair memoization.  Derived equality on
+/// dag-shaped chains - the bitwise round chains reference the accumulator
+/// twice per round, and simplification duplicates each round top - explores
+/// the tree expansion, exponential in the sharing depth.  Terms are
+/// immutable, so a verdict keyed by the child pointer pair is exactly what
+/// the recursive comparison would recompute; the cost becomes linear in
+/// the dag-pair space instead of the tree path count.
+pub fn terms_equal_dag(a: &Term, b: &Term) -> bool {
+    use std::collections::HashMap;
+    fn eq_rc(
+        a: &Rc<Term>,
+        b: &Rc<Term>,
+        memo: &mut HashMap<(usize, usize), bool>,
+    ) -> bool {
+        if Rc::ptr_eq(a, b) {
+            return true;
+        }
+        let key = (Rc::as_ptr(a) as usize, Rc::as_ptr(b) as usize);
+        if let Some(hit) = memo.get(&key) {
+            return *hit;
+        }
+        let result = eq_node(a, b, memo);
+        memo.insert(key, result);
+        result
+    }
+    fn eq_node(
+        a: &Term,
+        b: &Term,
+        memo: &mut HashMap<(usize, usize), bool>,
+    ) -> bool {
+        match (a, b) {
+            (Term::BvLit(s1, v1), Term::BvLit(s2, v2)) => s1 == s2 && v1 == v2,
+            (Term::NatLit(v1), Term::NatLit(v2)) => v1 == v2,
+            (Term::Var(n1, s1), Term::Var(n2, s2)) => n1 == n2 && s1 == s2,
+            (Term::Trunc(w1, x1), Term::Trunc(w2, x2))
+            | (Term::Zext(w1, x1), Term::Zext(w2, x2))
+            | (Term::NatToBv(w1, x1), Term::NatToBv(w2, x2)) => {
+                w1 == w2 && eq_rc(x1, x2, memo)
+            }
+            (Term::BvToNat(x1), Term::BvToNat(x2)) => eq_rc(x1, x2, memo),
+            (Term::BvShr(x1, k1), Term::BvShr(x2, k2)) => {
+                k1 == k2 && eq_rc(x1, x2, memo)
+            }
+            (Term::Load8(m1, x1), Term::Load8(m2, x2)) => {
+                m1 == m2 && eq_rc(x1, x2, memo)
+            }
+            (Term::NatScale(k1, x1), Term::NatScale(k2, x2))
+            | (Term::NatDiv(k1, x1), Term::NatDiv(k2, x2)) => {
+                k1 == k2 && eq_rc(x1, x2, memo)
+            }
+            (Term::BvAdd(x1, y1), Term::BvAdd(x2, y2))
+            | (Term::BvSub(x1, y1), Term::BvSub(x2, y2))
+            | (Term::BvXor(x1, y1), Term::BvXor(x2, y2))
+            | (Term::BvAnd(x1, y1), Term::BvAnd(x2, y2))
+            | (Term::BvUlt(x1, y1), Term::BvUlt(x2, y2))
+            | (Term::BvUle(x1, y1), Term::BvUle(x2, y2))
+            | (Term::NatAdd(x1, y1), Term::NatAdd(x2, y2))
+            | (Term::NatSub(x1, y1), Term::NatSub(x2, y2)) => {
+                eq_rc(x1, x2, memo) && eq_rc(y1, y2, memo)
+            }
+            (Term::BvSelect(c1, t1, e1), Term::BvSelect(c2, t2, e2)) => {
+                eq_rc(c1, c2, memo) && eq_rc(t1, t2, memo) && eq_rc(e1, e2, memo)
+            }
+            (
+                Term::Fold {
+                    recurrence: r1,
+                    memory: m1,
+                    low: l1,
+                    high: h1,
+                    init: i1,
+                    step_var: sv1,
+                    acc_var: av1,
+                    step: st1,
+                },
+                Term::Fold {
+                    recurrence: r2,
+                    memory: m2,
+                    low: l2,
+                    high: h2,
+                    init: i2,
+                    step_var: sv2,
+                    acc_var: av2,
+                    step: st2,
+                },
+            ) => {
+                r1 == r2
+                    && m1 == m2
+                    && sv1 == sv2
+                    && av1 == av2
+                    && eq_rc(l1, l2, memo)
+                    && eq_rc(h1, h2, memo)
+                    && eq_rc(i1, i2, memo)
+                    && eq_rc(st1, st2, memo)
+            }
+            _ => false,
+        }
+    }
+    let mut memo = HashMap::new();
+    eq_node(a, b, &mut memo)
 }
 
 /// Iterate the refold pass to a fixpoint.  A single bottom-up pass can miss
@@ -1894,8 +2124,14 @@ pub fn refold_step_applications(term: &Term) -> Term {
 pub fn refold_step_applications_fixpoint(term: &Term) -> Term {
     let mut current = refold_step_applications(term);
     for _ in 0..8 {
-        let next = refold_step_applications(&crate::symexec::simplify(&current));
-        if next == current {
+        let fs = std::time::Instant::now();
+        let simped = crate::symexec::simplify(&current);
+        FIXSIMP_NANOS.fetch_add(fs.elapsed().as_nanos() as u64, std::sync::atomic::Ordering::Relaxed);
+        let next = refold_step_applications(&simped);
+        let et = std::time::Instant::now();
+        let eqr = terms_equal_dag(&next, &current);
+        EQ_NANOS.fetch_add(et.elapsed().as_nanos() as u64, std::sync::atomic::Ordering::Relaxed);
+        if eqr {
             break;
         }
         current = next;
@@ -2974,12 +3210,101 @@ mod tests {
         let started = std::time::Instant::now();
         let simplified = crate::symexec::simplify(&machine);
         eprintln!("simplify of {steps} steps took {:?}", started.elapsed());
+        MATCH_PAIR_QUERIES.store(0, std::sync::atomic::Ordering::Relaxed);
+        MATCH_LOOKUPS.store(0, std::sync::atomic::Ordering::Relaxed);
+        MATCH_HITS.store(0, std::sync::atomic::Ordering::Relaxed);
+        MATCH_TOP_NANOS.store(0, std::sync::atomic::Ordering::Relaxed);
+        WALK_POSITIONS.store(0, std::sync::atomic::Ordering::Relaxed);
+        MATCH_ATTEMPTS.store(0, std::sync::atomic::Ordering::Relaxed);
         if let Ok(path) = std::env::var("AMBER_DUMP_CHAIN") {
             std::fs::write(path, format!("{simplified:?}")).ok();
         }
+        // Isolation probe: simplify the innermost single step standalone
+        // and compare structurally against the innermost step region of
+        // the nested simplified chain.  If they differ, simplification is
+        // context-dependent and the matcher sees different shapes; if they
+        // agree, the matcher input is provably identical to the passing
+        // single-step case and the defect is in the walk or matcher.
+        if std::env::var("AMBER_PROBE_TMPL").is_ok() {
+            // The exact template the walker uses: the fold's step body
+            // canonically simplified, holes still as variables.
+            let canon_tmpl = crate::symexec::simplify(&step_rc);
+            eprintln!("PROBE template: {}", skeleton(&canon_tmpl, 9));
+            let standalone_step = apply_step(fold(Term::NatLit(0), c.clone()), c.clone());
+            let standalone = crate::symexec::simplify(&standalone_step);
+            eprintln!("PROBE machine1: {}", skeleton(&standalone, 9));
+            let direct = match_step_template(&canon_tmpl, &standalone, "acc", "j");
+            eprintln!("PROBE tmpl-direct-match: {}", direct.is_some());
+        }
+        if std::env::var("AMBER_PROBE_ISOLATION").is_ok() && steps >= 2 {
+            let standalone_step = apply_step(fold(Term::NatLit(0), c.clone()), c.clone());
+            let standalone = crate::symexec::simplify(&standalone_step);
+            // the nested chain's step0 region: strip one outer step by
+            // descending the shift branch rounds-times then taking the
+            // second operand of the center xor - instead, cheaper: check
+            // whether the standalone form occurs structurally anywhere in
+            // the nested chain.
+            fn occurs(haystack: &Term, needle: &Term, hit: &mut bool) {
+                if *hit {
+                    return;
+                }
+                if haystack == needle {
+                    *hit = true;
+                    return;
+                }
+                match haystack {
+                    Term::BvXor(a, b) | Term::BvAnd(a, b) | Term::BvAdd(a, b) | Term::BvSub(a, b) => {
+                        occurs(a, needle, hit);
+                        occurs(b, needle, hit);
+                    }
+                    Term::BvShr(a, _) => occurs(a, needle, hit),
+                    Term::Zext(_, a) | Term::Trunc(_, a) => occurs(a, needle, hit),
+                    _ => {}
+                }
+            }
+            let mut found = false;
+            occurs(&simplified, &standalone, &mut found);
+            eprintln!("PROBE standalone-step occurs in nested chain: {found}");
+            eprintln!("PROBE standalone head: {}", skeleton(&standalone, 4));
+            // Direct matcher probe: canonicalize the step template the way
+            // collect_fold_templates does and match the standalone chain
+            // directly.  This is exactly the input structure proven to
+            // occur verbatim in the nested chain.
+            let f = fold(Term::NatLit(0), c.clone());
+            if let Term::Fold { step, step_var, acc_var, .. } = &f {
+                let canon = crate::symexec::simplify(step);
+                let direct = match_step_template(&canon, &standalone, acc_var, step_var);
+                match &direct {
+                    Some((Some(ac), ix)) => eprintln!(
+                        "PROBE direct-match: acc={} idx={}",
+                        skeleton(ac, 2),
+                        ix.as_ref().map(|i| skeleton(i, 3)).unwrap_or_else(|| "-".into())
+                    ),
+                    other => eprintln!("PROBE direct-match FAILED: {:?}", other.is_some()),
+                }
+            }
+        }
+
         let started = std::time::Instant::now();
         let collapsed = refold_step_applications_fixpoint(&simplified);
-        eprintln!("refold took {:?}", started.elapsed());
+        eprintln!(
+            "refold took {:?} positions={} attempts={} pairs={} lookups={} hits={} matchtime={}ms rewalk={}ms addr={}ms simp_total={}ms simp_calls={} collect={}ms pass={}ms fixsimp={}ms eq={}ms",
+            started.elapsed(),
+            WALK_POSITIONS.load(std::sync::atomic::Ordering::Relaxed),
+            MATCH_ATTEMPTS.load(std::sync::atomic::Ordering::Relaxed),
+            MATCH_PAIR_QUERIES.load(std::sync::atomic::Ordering::Relaxed),
+            MATCH_LOOKUPS.load(std::sync::atomic::Ordering::Relaxed),
+            MATCH_HITS.load(std::sync::atomic::Ordering::Relaxed),
+            MATCH_TOP_NANOS.load(std::sync::atomic::Ordering::Relaxed) / 1_000_000,
+            REWALK_NANOS.load(std::sync::atomic::Ordering::Relaxed) / 1_000_000,
+            ADDR_NANOS.load(std::sync::atomic::Ordering::Relaxed) / 1_000_000,
+            crate::symexec::SIMP_NANOS.load(std::sync::atomic::Ordering::Relaxed) / 1_000_000,
+            crate::symexec::SIMP_CALLS.load(std::sync::atomic::Ordering::Relaxed),
+            COLLECT_NANOS.load(std::sync::atomic::Ordering::Relaxed) / 1_000_000,
+            PASS_NANOS.load(std::sync::atomic::Ordering::Relaxed) / 1_000_000,
+            FIXSIMP_NANOS.load(std::sync::atomic::Ordering::Relaxed) / 1_000_000,
+            EQ_NANOS.load(std::sync::atomic::Ordering::Relaxed) / 1_000_000,
+        );
         let expected_high = Term::NatAdd(Rc::new(c.clone()), Rc::new(Term::NatLit(steps)));
         match &collapsed {
             Term::Fold { high, recurrence, .. } => {
