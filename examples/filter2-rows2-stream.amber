@@ -1043,13 +1043,7 @@ crc_bytes:
   dec rcx
   dec rcx
   shr ecx, 1
-  test rcx, rcx
-  jz row1_filter_ptr_done
-row1_filter_ptr:
-  inc r9
-  dec rcx
-  jnz row1_filter_ptr
-row1_filter_ptr_done:
+  add r9, rcx
   movzx r10d, byte [r9]
   mov edx, 2
   mov eax, 0
@@ -1153,13 +1147,7 @@ adler_done:
   dec rcx
   dec rcx
   shr ecx, 1
-  test rcx, rcx
-  jz row1_cursor_done
-row1_cursor:
-  inc r9
-  dec rcx
-  jnz row1_cursor
-row1_cursor_done:
+  add r9, rcx
   inc rsi
   inc rsi
   inc rsi
