@@ -117,7 +117,14 @@ pub fn rewrite_head_leaf_bridges(term: &Term, nats: &[NatFact]) -> Term {
     match term {
         Term::Trunc(Sort::Bv32, inner) => {
             if let Term::Var(name, Sort::Bv64) = inner.as_ref() {
-                if let Some(reg) = name.strip_prefix("entry_r").and_then(|rest| rest.parse::<u8>().ok()) {
+                // Entry registers use architectural spellings for r0-r7
+                // (rax..rdi) and numeric spellings for r8-r15.
+                let reg = name.strip_prefix("entry_").and_then(|rest| match rest {
+                    "rax" => Some(0), "rcx" => Some(1), "rdx" => Some(2), "rbx" => Some(3),
+                    "rsp" => Some(4), "rbp" => Some(5), "rsi" => Some(6), "rdi" => Some(7),
+                    numeric => numeric.strip_prefix('r').and_then(|d| d.parse::<u8>().ok()),
+                });
+                if let Some(reg) = reg {
                     if let Some(fact) = nats.iter().find(|f| f.reg == reg) {
                         return Term::NatToBv(Sort::Bv32, Rc::new(fact.value.clone()));
                     }

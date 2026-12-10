@@ -891,6 +891,21 @@ fn simplify_local(term: &Term) -> Term {
             )
         }
         Term::BvAnd(a, b) if Rc::ptr_eq(a, b) || a == b => (**a).clone(),
+        // 1 ^ (x & 1) is exactly the zero test of the low bit: the
+        // conjunction is a zero/one bit, so xor-with-one flips it -
+        // the same value as ule(bit, 0), which is the form spec
+        // validity chains canonicalize into.  Exact at every width.
+        Term::BvXor(a, b)
+            if matches!(a.as_ref(), Term::BvLit(_, 1)) != matches!(b.as_ref(), Term::BvLit(_, 1)) =>
+        {
+            let conj = if matches!(a.as_ref(), Term::BvLit(_, 1)) { b } else { a };
+            if let Term::BvAnd(x, d) = conj.as_ref() {
+                if matches!(x.as_ref(), Term::BvLit(_, 1)) || matches!(d.as_ref(), Term::BvLit(_, 1)) {
+                    return Term::BvUle(conj.clone(), Rc::new(Term::BvLit(conj.sort(), 0)));
+                }
+            }
+            term.clone()
+        }
         Term::NatToBv(sort, inner) => {
             // nat2bv is a modular-ring homomorphism: distribution over
             // natural addition is exact always, and over natural subtraction
@@ -1000,6 +1015,10 @@ fn simplify_local(term: &Term) -> Term {
                 return Term::BvLit(*s, u64::from((x & mask) <= (y & mask)));
             }
             if a == b {
+                return Term::BvLit(a.sort(), 1);
+            }
+            // Zero is the unsigned minimum at every width: 0 <=u x always.
+            if matches!(a.as_ref(), Term::BvLit(_, 0)) {
                 return Term::BvLit(a.sort(), 1);
             }
             term.clone()
