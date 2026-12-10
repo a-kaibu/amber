@@ -1191,6 +1191,8 @@ pub fn terms_congruent_under(a: &Term, b: &Term, hypotheses: &[NatCmp]) -> bool 
         .and_then(|v| v.parse::<u64>().ok())
         .unwrap_or(2_000_000);
     CONG_FUEL.with(|fuel| fuel.set(budget));
+    CONG_CACHE.with(|cache| cache.borrow_mut().clear());
+    CONG_OWNERS.with(|owners| owners.borrow_mut().clear());
     // Raw structural equality first: machine-matching shapes produce
     // literally identical terms, and the check is linear in the term size
     // with no rewriting or simplification cost at all.  This ordering is
@@ -1245,6 +1247,21 @@ fn prepare_unfolded(term: &Term, hypotheses: &[NatCmp]) -> Term {
 /// boundary.
 thread_local! {
     static CONG_FUEL: std::cell::Cell<u64> = std::cell::Cell::new(0);
+    // Pointer-pair memoization for the congruence recursion, scoped to one
+    // terms_congruent_under invocation.  Hypotheses are fixed within the
+    // invocation, so a cached verdict cannot migrate across proof
+    // obligations.  The owners vector holds a shallow clone of every memoized
+    // term: cloning a Term bumps the reference counts of its immediate Rc
+    // children, which transitively keeps the entire tree alive, so the raw
+    // pointers used as keys can neither dangle nor be reused by a different
+    // term while the entries live.  Both caches are cleared at every
+    // terms_congruent_under entry - the recursion only ever goes through
+    // terms_congruent_core and congruence_deep, never back into the public
+    // boundary, so no invocation observes another's entries.
+    static CONG_CACHE: std::cell::RefCell<std::collections::HashMap<(usize, usize), bool>> =
+        std::cell::RefCell::new(std::collections::HashMap::new());
+    static CONG_OWNERS: std::cell::RefCell<Vec<(Term, Term)>> =
+        std::cell::RefCell::new(Vec::new());
 }
 
 /// Congruence is a positive-only proof device: `false` never means
@@ -1266,6 +1283,26 @@ fn congruence_fuel_exhausted() -> bool {
 }
 
 fn terms_congruent_core(a: &Term, b: &Term, hypotheses: &[NatCmp]) -> bool {
+    if a == b {
+        return true;
+    }
+    if congruence_fuel_exhausted() {
+        return false;
+    }
+    let key = (a as *const Term as usize, b as *const Term as usize);
+    if let Some(hit) = CONG_CACHE.with(|cache| cache.borrow().get(&key).copied()) {
+        return hit;
+    }
+    let result = terms_congruent_core_uncached(a, b, hypotheses);
+    // Owners first, then the verdict: the clones keep both trees alive
+    // before any key becomes queryable, and the entry is only ever read
+    // within the same fixed-hypothesis invocation.
+    CONG_OWNERS.with(|owners| owners.borrow_mut().push((a.clone(), b.clone())));
+    CONG_CACHE.with(|cache| cache.borrow_mut().insert(key, result));
+    result
+}
+
+fn terms_congruent_core_uncached(a: &Term, b: &Term, hypotheses: &[NatCmp]) -> bool {
     if a == b {
         return true;
     }
