@@ -425,13 +425,30 @@ fn simplify_inner(term: &Term) -> Term {
     // cycle, which the narrowing disciplines rule out structurally.
     let root = Rc::new(term.clone());
     let mut current = simplify_once_rc(&root);
-    for _ in 0..32 {
+    for iteration in 0..32 {
+        let iterstart = std::time::Instant::now();
         let next = simplify_once_rc(&current);
+        if std::env::var("AMBER_DEBUG_SIMP").is_ok() {
+            eprintln!(
+                "simp iter {iteration}: {:?} hits={} misses={}",
+                iterstart.elapsed(),
+                SIMP_HITS.load(std::sync::atomic::Ordering::Relaxed),
+                SIMP_MISSES.load(std::sync::atomic::Ordering::Relaxed),
+            );
+        }
         // Pointer equality first: an unchanged pass returns the identical
         // Rc at every node (children reuse `term.clone()`), so a fixpoint
         // is exactly pointer-stable at the root — the deep structural
         // comparison on a dag-shaped chain is only the fallback.
-        if Rc::ptr_eq(&next, &current) || next == current {
+        // Pointer equality is the complete convergence criterion: a pass
+        // that changes nothing returns the identical Rc at every node
+        // (children reuse term.clone()), so pointer-stability at the root
+        // is exactly a no-change pass.  The former structural comparison
+        // fallback was not merely redundant but ruinous - derived equality
+        // on a dag-shaped chain explores the tree expansion, which is
+        // exponential in the sharing depth (the CRC round chains reference
+        // the accumulator twice per round).
+        if Rc::ptr_eq(&next, &current) {
             current = next;
             break;
         }
