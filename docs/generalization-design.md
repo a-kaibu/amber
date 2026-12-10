@@ -1530,3 +1530,45 @@ every width - and a focused test pins both the nested CRC shift/mask join
 and rejection of the wrong polynomial.  CRC32 generation drops to 31
 seconds and independent audit to 29 seconds on the Windows development
 host.
+
+## Conditional-chain scaling and the rows2 evidence frontier (2026-12-11)
+
+The branchless `filter2_rows2_stream` audit exposed three scaling and
+exactness questions beyond the crc32 shapes, answered without weakening
+any check:
+
+1. Fold congruence is alpha-invariant and recurrence-key insensitive.
+   Binder spellings and definition names carry no semantics - the
+   low/high/init/step fields fully determine a fold.  The nested Adler
+   recurrence (`b_fin` stepping through `aj` while the machine
+   accumulator matches `a_fin`) is the load-bearing case: same range,
+   same initial value, alpha-equivalent steps, different keys.
+2. Truncation distributes over select exactly: the choice is made on
+   the untruncated condition, so truncating the result equals selecting
+   among the truncated branches.  Machine cmovs build width-64 selects
+   whose low32 projection is the spec's width-32 validity chain; only
+   this homomorphism exposes it.  The same narrowing discipline as the
+   ring operations prevents oscillation.
+3. Write-log provenance is region-indexed.  Distinct contract regions
+   are disjoint allocations - the ambient domain condition copy
+   provenance already relies on - so a write provably inside one region
+   cannot alias a read provably inside another.  Region membership is
+   decided once per store and once per load rather than by
+   per-(load, write) linear arithmetic; rows2's validation paths needed
+   millions of decisions before the indexing, thousands after.
+
+The remaining frontier is structural, not semantic.  At the first
+inter-loop transition the machine and spec validity chains already agree
+in shape exactly: 109 nested selects, 55 unsigned-less-than and 55
+unsigned-less-equal comparisons on each side.  The divergence is purely
+in natural arithmetic inside memory indices: machine cursors count in
+unit increment/decrement steps (`(src+33)+1)+1)...`, `(n-45)-1)-1).../2`)
+while spec arithmetic phrases the same positions as constant offsets
+(`src+49`, `n/2-29`).  Two exact canonicalizations close the join:
+literate natural add/sub chain flattening (guards are invariant since
+`(x-a)-b` is meaningful exactly when `x-(a+b)` is) and the pre-existing
+floor-division distribution `floor((x - stride*c)/stride) = floor(x/stride) - c`
+which fires once the chain is flattened.  Congruence itself carries a
+fuel budget; exhaustion is inconclusive, never wrong, since congruence
+is a positive-only proof device.
+

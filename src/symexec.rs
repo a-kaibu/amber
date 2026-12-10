@@ -768,12 +768,48 @@ fn simplify_local(term: &Term) -> Term {
                     return Term::NatLit(sum);
                 }
             }
+            // (x+c1)+c2 = x+(c1+c2): machine cursors increment one byte
+            // at a time while spec arithmetic phrases the same position
+            // as one constant offset - the same position, structurally
+            // joined.  Addition is total, so no guard reasoning is needed.
+            if let Term::NatAdd(x, d1) = a.as_ref() {
+                if let (Term::NatLit(c1), Term::NatLit(c2)) = (d1.as_ref(), b.as_ref()) {
+                    return Term::NatAdd(x.clone(), Rc::new(Term::NatLit(c1 + c2)));
+                }
+            }
+            if let Term::NatAdd(x, d1) = b.as_ref() {
+                if let (Term::NatLit(c1), Term::NatLit(c2)) = (d1.as_ref(), a.as_ref()) {
+                    return Term::NatAdd(x.clone(), Rc::new(Term::NatLit(c1 + c2)));
+                }
+            }
             term.clone()
         }
         Term::NatSub(a, b) => {
             if let (Term::NatLit(x), Term::NatLit(y)) = (a.as_ref(), b.as_ref()) {
                 if x >= y {
                     return Term::NatLit(x - y);
+                }
+            }
+            // (x-a)-b = x-(a+b) for literals: meaningful exactly when
+            // x >= a+b on both sides, since (x-a)-b needs x-a >= b and
+            // x >= a, which is the same constraint.  Machine cursors
+            // count down in unit steps while spec arithmetic phrases the
+            // same offset as one subtraction; this canonicalization is
+            // what joins them structurally.
+            if let Term::NatSub(x, d1) = a.as_ref() {
+                if let (Term::NatLit(c1), Term::NatLit(c2)) = (d1.as_ref(), b.as_ref()) {
+                    return Term::NatSub(x.clone(), Rc::new(Term::NatLit(c1 + c2)));
+                }
+            }
+            // (x+a)-b with literals: x+(a-b) when a >= b, x-(b-a) when
+            // a < b.  Exact under the same meaningfulness constraint
+            // x+a >= b on both readings.
+            if let Term::NatAdd(x, d1) = a.as_ref() {
+                if let (Term::NatLit(c1), Term::NatLit(c2)) = (d1.as_ref(), b.as_ref()) {
+                    if c1 >= c2 {
+                        return Term::NatAdd(x.clone(), Rc::new(Term::NatLit(c1 - c2)));
+                    }
+                    return Term::NatSub(x.clone(), Rc::new(Term::NatLit(c2 - c1)));
                 }
             }
             term.clone()
