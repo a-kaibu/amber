@@ -1250,6 +1250,36 @@ The negative space is pinned by the harness: the wrong polynomial
 generation - bitwise content is verified, never shape-checked.
 
 
+## rows2 branch-free machine design: parity merge eliminated (2026-12-10)
+
+The branch study is now conclusive.  Mechanically classifying every x86
+control-transfer target in all sixteen `*-rows2-stream.amber`
+implementations gives the same shape: backward targets are exactly the
+natural loop heads (`adler`, the row loops, `row1_filter_ptr`, `zero`,
+and family-specific row cursor/copy heads); forward targets are exactly
+their loop-exit blocks plus one additional merge, `scan_parity_even`.
+There is no other join-point merging problem in the rows2 machines.
+
+That sole non-loop merge is not architecturally necessary.  It exists
+only to materialize `r11 = 1` when the scanline count is even and
+`r11 = 0` when odd.  The branch-free shape is the exact bit inverse:
+
+```text
+mov rcx, r8
+and ecx, 1
+mov r11d, 1
+xor r11d, ecx
+```
+
+so `r11d = 1 xor (r8d & 1)`.  Every instruction is already inside the
+supported exact x86 vocabulary.  A focused symbolic-execution test pins
+the zero-extended bitvector meaning; no select/cmov/conditional term is
+needed for this piece.  Therefore rows2 migration should use branch-free
+machines and need not build general join-point state merging for the
+parity branch.  Branch merging remains useful future infrastructure, but
+it is no longer on the critical path.  The next rows2 dependency is
+sequential-loop composition.
+
 ## Write-chain map extension: peeled initialization (implemented)
 
 The bpp>1 lane shapes (sub/paeth read output[k-bpp]; the first bpp

@@ -2100,6 +2100,43 @@ expected: {expected:?}"
     }
 
     #[test]
+    fn branchless_scanline_parity_uses_exact_xor_inverse() {
+        // rows2 computes r11 = 1 when the scanline count is even and 0
+        // when odd.  The branchy machine materializes that case split with
+        // a forward merge; the branch-free machine shape is the exact bit
+        // inverse r11d = 1 xor (r8d & 1), inside the already-supported
+        // instruction vocabulary and requiring no conditional fragment.
+        let mut state = State::entry("mem0");
+        for (at, insn) in [
+            Insn::Mov64 { dst: 1, src: 8 },
+            Insn::And32Imm { reg: 1, imm: 1 },
+            Insn::Mov32Imm { reg: 11, imm: 1 },
+            Insn::Xor32 { dst: 11, src: 1 },
+        ]
+        .iter()
+        .enumerate()
+        {
+            state.step(insn, at, &[]).expect("branchless parity step");
+        }
+        let parity = Term::BvAnd(
+            Rc::new(Term::Trunc(Sort::Bv32, Rc::new(Term::var("entry_r8", Sort::Bv64)))),
+            Rc::new(Term::BvLit(Sort::Bv32, 1)),
+        );
+        let expected = Term::Zext(
+            Sort::Bv64,
+            Rc::new(Term::BvXor(
+                Rc::new(Term::BvLit(Sort::Bv32, 1)),
+                Rc::new(parity),
+            )),
+        );
+        assert!(
+            crate::proof::terms_congruent(&state.regs[11], &expected),
+            "branchless parity must be exactly 1 xor (r8 & 1): {} vs {expected}",
+            state.regs[11]
+        );
+    }
+
+    #[test]
     fn commutative_constructor_order_is_stable_for_shift_mask_rounds() {
         // CRC-style rounds always pair a shifted accumulator with a mask.
         // Constructor rank must dominate the content hash: otherwise the
