@@ -1712,3 +1712,40 @@ Promising next-step designs, in priority order:
 A certgen run with the cache-retention build was in progress at session end
 (much longer than the 2-minute default-fuel failure - deeper progress). Check
 target/filter2-cert.json / target/f2cn.err for the outcome.
+
+
+## Refolding implementation frontier (updated)
+
+The refolding infrastructure is implemented and committed: template
+collection canonicalizes the fold step body, the direct-only structural
+matcher uses hole-aware orientation at commutative positions, capture of
+the memory index is opaque with semantic verification against the
+high-substituted template address, and the pass iterates to a fixpoint.
+Single-step collapse is proven by the regression test in milliseconds.
+
+The open blocker is nested (multi-step) collapse, pinned exactly by the
+round/step-parameterized regression test (`AMBER_TEST_ROUNDS`,
+`AMBER_TEST_STEPS`): even at one round times two steps the inner step
+application never collapses.  Established facts:
+
+- the inner step chain inside the nested input is construction-identical
+  to the single-step chain whose collapse passes (verified on complete
+  small-chain dumps: same canonical center `xor(zext(byte), fold)`, same
+  mask-first canonical rounds, same byte addresses);
+- the only successful template matches in the nested run are the outer
+  step positions, which capture the inner round chain as the
+  accumulator - correct structure, not yet a fold;
+- the failure is not cost (fails identically at one round), not the
+  match cache (fails identically with the cache disabled), and not the
+  commutative ordering (the center-orientation fallback demonstrably
+  works in the single-step case with the same flipped orders).
+
+The most plausible remaining suspect is in the walk/memo interaction:
+the memo stores pre-collapse rebuilds and the hit path returns them
+without re-attempting collapse, so a re-walk of a captured chain whose
+inner nodes were already memoized in an uncollapsed state can never
+collapse - the recursion sees memo hits all the way down.  The fix
+direction: memoize collapse results (not just rebuilds), or make the
+hit path re-attempt the collapse on the memoized rebuilt node.  Once
+nested collapse fires, certgen's byte-0 residue join reduces to natural
+arithmetic and the certificate should follow.

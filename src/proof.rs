@@ -1370,6 +1370,9 @@ fn match_step_template(
         acc_var: &str,
         step_var: &str,
     ) -> Option<(Option<Term>, Option<Term>)> {
+        if std::env::var("AMBER_MATCH_NOCACHE").is_ok() {
+            return match_step_template_core(template, term, acc_var, step_var);
+        }
         let key = (template as *const Term as usize, term as *const Term as usize);
         if let Some(hit) = MATCH_CACHE.with(|c| c.borrow().get(&key).cloned()) {
             return hit;
@@ -2919,11 +2922,15 @@ mod tests {
             )
         };
         let j = Term::var("j", Sort::Nat);
+        let rounds: u32 = std::env::var("AMBER_TEST_ROUNDS")
+            .ok()
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(8);
         let mut step_body = Term::BvXor(
             Rc::new(Term::Var("acc", Sort::Bv32)),
             Rc::new(byte_at(j.clone())),
         );
-        for _ in 0..8 {
+        for _ in 0..rounds {
             step_body = round(step_body);
         }
         let step_rc = Rc::new(step_body);
@@ -2939,7 +2946,7 @@ mod tests {
         };
         let apply_step = |acc: Term, idx: Term| {
             let mut v = Term::BvXor(Rc::new(acc), Rc::new(byte_at(idx)));
-            for _ in 0..8 {
+            for _ in 0..rounds {
                 v = round(v);
             }
             v
