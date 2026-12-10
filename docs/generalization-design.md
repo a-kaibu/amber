@@ -1274,11 +1274,15 @@ xor r11d, ecx
 so `r11d = 1 xor (r8d & 1)`.  Every instruction is already inside the
 supported exact x86 vocabulary.  A focused symbolic-execution test pins
 the zero-extended bitvector meaning; no select/cmov/conditional term is
-needed for this piece.  Therefore rows2 migration should use branch-free
-machines and need not build general join-point state merging for the
-parity branch.  Branch merging remains useful future infrastructure, but
-it is no longer on the critical path.  The next rows2 dependency is
-sequential-loop composition.
+needed for this piece.  All sixteen rows2 x86 implementations now use
+this branch-free shape; `scan_parity_even` no longer exists, and the
+approved contract-set native forms were mechanically re-derived.  The
+filter2 acceptance harness verifies both targets, native/wasm/model/
+oracle execution agreement, and mutation refutation against the
+branchless shape.  Therefore rows2 need not build general join-point
+state merging for the parity branch.  Branch merging remains useful
+future infrastructure, but it is no longer on the critical path.  The
+next rows2 dependency is evidence for its sequential loops.
 
 Sequential composition now has its first endpoint-exact checker primitive:
 paths between different loop heads are classified as directional
