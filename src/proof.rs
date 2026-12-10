@@ -2184,7 +2184,7 @@ fn terms_congruent_under_body(a: &Term, b: &Term, hypotheses: &[NatCmp]) -> bool
     // what keeps wide bitwise chains (the unrolled CRC rounds) affordable:
     // every recursion level exits before paying for normalization when the
     // shapes already agree exactly.
-    if a == b {
+    if terms_equal_dag(a, b) {
         return true;
     }
     // Joining transformations are boundary operations, not per-recursion
@@ -2285,7 +2285,7 @@ fn congruence_fuel_exhausted() -> bool {
 }
 
 fn terms_congruent_core(a: &Term, b: &Term, hypotheses: &[NatCmp]) -> bool {
-    if a == b {
+    if terms_equal_dag(a, b) {
         return true;
     }
     if congruence_fuel_exhausted() {
@@ -2305,7 +2305,7 @@ fn terms_congruent_core(a: &Term, b: &Term, hypotheses: &[NatCmp]) -> bool {
 }
 
 fn terms_congruent_core_uncached(a: &Term, b: &Term, hypotheses: &[NatCmp]) -> bool {
-    if a == b {
+    if terms_equal_dag(a, b) {
         return true;
     }
     if congruence_fuel_exhausted() {
@@ -2333,7 +2333,7 @@ fn terms_congruent_core_uncached(a: &Term, b: &Term, hypotheses: &[NatCmp]) -> b
     if a_simplified == b_simplified {
         return true;
     }
-    if a == b {
+    if terms_equal_dag(a, b) {
         return true;
     }
     // The normalized-phase deep matching proceeds on the SIMPLIFIED forms:
