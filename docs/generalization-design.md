@@ -1625,3 +1625,43 @@ untrusted input: if a link is semantically inconsistent rather than
 representationally divergent, the fix belongs in evidencegen, not in
 the congruence machinery.
 
+## Bridge design for the scanline divergence (2026-12-11, precise)
+
+Link-level comparison of the failing positions shows the two sides are
+the SAME comparison against the SAME memory byte: machine
+`trunc32(entry_r8) <u zext(mem0[src+36])` vs spec
+`(11 + (nat2bv(n) - 56)) <u zext(mem0[src+36])`.  The values are
+semantically equal: at the crc2 head the invariant pins reg8 to n-45,
+and 11+(n-56) = n-45.  The divergence is purely representational, but
+naive rewriting does not reach it:
+
+1. `rewrite_readbacks` only fires on `BvToNat` wrappers.  The leaf here
+   is `Trunc(Bv32, reg)` inside a bitvector comparison - no readback.
+2. The exact trunc bridge is sound: if a register's value corresponds
+   exactly to natural N, then trunc32 of it equals `nat2bv32(N)` because
+   nat2bv is inherently modular - no side conditions.  Width-safe nat2bv
+   distribution over bv add/sub then joins 11+(nat2bv(n)-56) with
+   nat2bv32(n-45) through natural linear normalization.
+3. BUT the correspondence cannot be read off the LIVE register state:
+   the chain embeds the crc2-HEAD variable entry_r8, while the
+   transition execution has since decremented register 8 eleven times.
+   The needed correspondence is the SOURCE invariant's nat fact (crc2
+   head: reg8 = n-45), which the transition validation assumes.  The
+   correct implementation is therefore a hypothesis-carried bridge:
+   when validating invariant bv facts, collect the register nat
+   correspondences in scope (the invariant being instantiated, whose
+   variables the chain embeds) and rewrite bitvector leaves
+   Trunc(Bv32, var) / bare head-variable leaves to nat2bv32 of their
+   correspondence BEFORE structural congruence - the inverse direction
+   of rewrite_readbacks, keyed on head variables rather than live
+   register values.
+
+The CRC-fold positions (the 34x replication) are separate and larger:
+congruence_deep's one-sided fold unfolding must join a bitwise-unrolled
+round chain against dcrc_fin32 deep inside the select spine.  Check in
+order: whether the transition seeds the crc register with the fold term
+or re-executes one final round level, whether the unfold high-bound
+substitution (c -> n-41) is correct, and whether prepare_unfolded
+scrambles the step structure.  Both fixes are additive proof power;
+neither weakens any check.
+
