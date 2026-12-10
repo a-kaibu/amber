@@ -1352,6 +1352,24 @@ are unchanged; older checkers reject the unknown wire variant fail-closed.
 The rows2 probe contracts shrink from roughly 540 MB tree-expanded JSON to
 about 1.07 MB, and committed example certificates were reissued as format 5.
 
+For the filter2 vertical slice, the row-copy loops are now removed rather than
+proved as symbolic-length maps.  Width is bounded to 1..3 by the length domain,
+so the six possibly nonzero output bytes are constructed straight-line with the
+same nested unsigned-select shape the spec already declares.  The one dynamic
+row1 source address is `input+49+k-width`; the machine computes its base once
+as a full-width pointer subtraction.  That required adding exact register-direct
+`sub r64, r64` to the artifact decoder, concrete executor, native model, and
+symbolic executor.  Its natural correspondence is the full-width difference
+under an explicit no-underflow obligation; no 32-bit fit condition applies.
+Zero-extension of a bitvector select condition also canonicalizes away, since
+zero-extension exactly preserves zeroness.  The resulting filter2 machine is
+4088 bytes, decodes completely, and has only three natural loops: IHDR CRC,
+data CRC, and Adler accumulation.  The acceptance harness remains green on both
+targets, native/wasm/model/oracle execution agreement, and mutation refutation.
+This is a semantics-preserving implementation simplification, not an audit
+shortcut: every byte of the straight-line select construction remains in the
+decoded artifact and must still match the derived postcondition exactly.
+
 The first real composition fixture is two independent count-down loops.
 Its proof exposed the load-bearing rule of sequential composition: every
 piece of state needed later must be framed explicitly in the source loop

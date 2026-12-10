@@ -2251,6 +2251,38 @@ fn native_run(
                 call_result[to] = false;
                 zero = regs[to].constant().ok().map(|value| value == 0);
             }
+            Sub64(to, from) => {
+                // 64-bit register subtraction.  As with Add64, nonlinear
+                // operands stay inside the width-exact bitvector algebra;
+                // pointer-like numeric operands use the checked natural
+                // arithmetic path.  Carry/sign cmov provenance is not yet
+                // represented here, so those conditions become unavailable
+                // rather than guessed.
+                let (to, from) = (to as usize, from as usize);
+                let nonconstant_bitvector = |value: &Value| {
+                    matches!(value, Value::BitVector(expression) if expression.constant_value().is_none())
+                };
+                regs[to] = if nonconstant_bitvector(&regs[to]) || nonconstant_bitvector(&regs[from]) {
+                    regs[to]
+                        .bitvector_sub64(&regs[from])
+                        .map_err(unsupported)?
+                } else {
+                    regs[to]
+                        .arithmetic(
+                            &regs[from],
+                            true,
+                            u64::MAX,
+                            pointer_arithmetic_limit(role, len),
+                            false,
+                        )
+                        .map_err(unsupported)?
+                };
+                call_result[to] = false;
+                zero = regs[to].constant().ok().map(|value| value == 0);
+                cmov_above_equal = None;
+                cmov_sign = None;
+                cmov_nonzero = None;
+            }
             Add32(to, from) => {
                 if !role.uses_nonlinear_bv() {
                     return Err(unsupported(

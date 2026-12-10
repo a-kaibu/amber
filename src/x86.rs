@@ -85,6 +85,8 @@ pub enum Insn {
     Mov64 { dst: u8, src: u8 },
     /// add r64, r64 — wrapping 64-bit addition, writes all arithmetic flags.
     Add64 { dst: u8, src: u8 },
+    /// sub r64, r64 — wrapping 64-bit subtraction, writes all arithmetic flags.
+    Sub64 { dst: u8, src: u8 },
     /// mov r64, imm32 sign-extended — for loop setup constants.
     Mov64Imm32 { reg: u8, imm: i32 },
     /// jz/jnz with absolute byte target in the decoded slice.
@@ -146,6 +148,7 @@ impl fmt::Display for Insn {
             }
             Self::Mov64 { dst, src } => write!(f, "mov {}, {}", Self::reg64(*dst), Self::reg64(*src)),
             Self::Add64 { dst, src } => write!(f, "add {}, {}", Self::reg64(*dst), Self::reg64(*src)),
+            Self::Sub64 { dst, src } => write!(f, "sub {}, {}", Self::reg64(*dst), Self::reg64(*src)),
             Self::Add32 { dst, src } => write!(f, "add {}, {}", Self::reg32(*dst), Self::reg32(*src)),
             Self::Inc64 { reg } => write!(f, "inc {}", Self::reg64(*reg)),
             Self::Dec64 { reg } => write!(f, "dec {}", Self::reg64(*reg)),
@@ -388,6 +391,18 @@ pub fn decode_one(at: usize, bytes: &[u8]) -> Result<(Insn, usize), Unsupported>
             return Ok((Insn::Add64 { dst, src }, rex_len + 2));
         }
         return fail("add with memory operand is outside the vocabulary");
+    }
+    // sub r64, r64 — REX.W 29 /r in register-direct mode.
+    if w && op == 0x29 {
+        if rest.len() < 2 {
+            return fail("truncated sub64");
+        }
+        if let Some((reg, rm)) = modrm_direct(rest[1]) {
+            let dst = rm | if b { 8 } else { 0 };
+            let src = reg | if r { 8 } else { 0 };
+            return Ok((Insn::Sub64 { dst, src }, rex_len + 2));
+        }
+        return fail("sub64 with memory operand is outside the vocabulary");
     }
     // inc/dec r64 — REX.W ff /0 or /1
     if w && op == 0xff {
@@ -953,11 +968,13 @@ mod tests {
             0x44, 0x29, 0xc1, // sub ecx, r8d
             0xf7, 0xd0, // not eax
             0x44, 0x0f, 0xb6, 0x56, 0x01, // movzx r10d, byte [rsi+1]
+            0x49, 0x29, 0xc9, // sub r9, rcx
             0xc3,
         ]).expect("rows2 fragment decodes");
         assert!(matches!(placed[0].insn, Insn::Sub32 { dst: 1, src: 8 }));
         assert!(matches!(placed[1].insn, Insn::Not32 { reg: 0 }));
         assert!(matches!(placed[2].insn, Insn::MovzxLoad8 { dst32: 10, base: 6, disp: 1 }));
+        assert!(matches!(placed[3].insn, Insn::Sub64 { dst: 9, src: 1 }));
     }
 
     #[test]

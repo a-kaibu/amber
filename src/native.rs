@@ -84,6 +84,7 @@ pub enum Op {
     AddByte,
     Add32(Reg, Reg),
     Add64(Reg, Reg),
+    Sub64(Reg, Reg),
     Sub32(Reg, Reg),
     Mov32(Reg, Reg),
     Cmp32(Reg, Reg),
@@ -140,6 +141,7 @@ impl Op {
             | Op::Dec64(to)
             | Op::Add32(to, _)
             | Op::Add64(to, _)
+            | Op::Sub64(to, _)
             | Op::Sub32(to, _)
             | Op::Mov32(to, _)
             | Op::Cmov32(_, to, _)
@@ -1419,6 +1421,12 @@ fn decode_custom_family(bytes: &[u8], role: Role) -> Option<(Op, usize)> {
         let (to, from) = (reg_from_encoding(rm)?, reg_from_encoding(reg)?);
         if declare(format!("add {}, {}", reg_text64(to), reg_text64(from))) {
             return Some((Op::Add64(to, from), size));
+        }
+    }
+    if let Some((reg, rm, size)) = decode_regpair64(bytes, 0x29) {
+        let (to, from) = (reg_from_encoding(rm)?, reg_from_encoding(reg)?);
+        if declare(format!("sub {}, {}", reg_text64(to), reg_text64(from))) {
+            return Some((Op::Sub64(to, from), size));
         }
     }
     // test r64, r64: REX.W 85 /r, same-register nonzero form - mirrors the

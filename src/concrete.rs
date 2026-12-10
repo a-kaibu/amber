@@ -242,6 +242,14 @@ impl Concrete {
                     self.set_szc(value, 64, cf);
                     pc += placed_insn.length;
                 }
+                Insn::Sub64 { dst, src } => {
+                    let left = self.regs[*dst as usize];
+                    let right = self.regs[*src as usize];
+                    let value = left.wrapping_sub(right);
+                    self.regs[*dst as usize] = value;
+                    self.set_szc(value, 64, left < right);
+                    pc += placed_insn.length;
+                }
                 Insn::Mov64Imm32 { reg, imm } => {
                     self.regs[*reg as usize] = *imm as i64 as u64;
                     pc += placed_insn.length;

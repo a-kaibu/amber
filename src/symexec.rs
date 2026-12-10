@@ -290,7 +290,7 @@ pub fn clobber_of(placed: &[crate::x86::Placed]) -> Vec<u8> {
         let reg = match &p.insn {
             Insn::Xor32 { dst, .. } => Some(*dst),
             Insn::MovzxLoad8 { dst32, .. } => Some(*dst32),
-            Insn::Add32 { dst, .. } | Insn::Add64 { dst, .. } => Some(*dst),
+            Insn::Add32 { dst, .. } | Insn::Add64 { dst, .. } | Insn::Sub64 { dst, .. } => Some(*dst),
             Insn::Inc64 { reg } | Insn::Dec64 { reg } => Some(*reg),
             Insn::Shr32 { reg, .. } | Insn::Shr64 { reg, .. } => Some(*reg),
             Insn::Mov64Imm32 { reg, .. } => Some(*reg),
@@ -851,8 +851,24 @@ fn simplify_local(term: &Term) -> Term {
             term.clone()
         }
         Term::BvSelect(condition, then, otherwise) => {
+            // Zero-extension preserves zeroness exactly, so a widened
+            // condition is interchangeable with its source.  Machine
+            // test/cmov sequences naturally carry zext64(valid32), while
+            // specs write the 32-bit validity bit directly; this rewrite
+            // is the exact width bridge between those shapes.
+            if let Term::Zext(_, source) = condition.as_ref() {
+                if source.sort().bv_width().is_some() {
+                    return Term::BvSelect(
+                        Rc::new(source.as_ref().clone()),
+                        Rc::new(then.as_ref().clone()),
+                        Rc::new(otherwise.as_ref().clone()),
+                    );
+                }
+            }
             // unsigned comparison complement, exact at every width:
             // select(a <=u b, x, y) is select(b <u a, y, x).  The
+            // machine's cmp/cmovae shape and the spec's ult-first shape
+            // thereby share one canonical form.
             if let Term::BvUle(a, b) = condition.as_ref() {
                 return Term::BvSelect(
                     Rc::new(Term::BvUlt(b.clone(), a.clone())),
@@ -1444,6 +1460,31 @@ impl State {
                 };
                 self.sf = Some(value.clone());
                 self.cf_clear = None;
+                self.zf = Some(ZfSource { bv: value, nat: self.nats[*dst as usize].clone() });
+            }
+            Insn::Sub64 { dst, src } => {
+                let prior = self.nats[*dst as usize].clone();
+                let subtrahend = self.nats[*src as usize].clone();
+                let left = self.regs[*dst as usize].clone();
+                let right = self.regs[*src as usize].clone();
+                let value = simplify(&Term::BvSub(Rc::new(left.clone()), Rc::new(right.clone())));
+                self.write64(*dst, value.clone());
+                // At full width the exact natural reading needs only the
+                // no-underflow obligation; unlike a 32-bit write there is no
+                // additional truncation fit condition.
+                self.nats[*dst as usize] = match (prior, subtrahend) {
+                    (Some(a), Some(b)) => {
+                        self.arith.push(ArithObligation {
+                            condition: NatCmp::Le(b.clone(), a.clone()),
+                            hypotheses: hypotheses.to_vec(),
+                            at,
+                        });
+                        Some(Term::NatSub(Rc::new(a), Rc::new(b)))
+                    }
+                    _ => None,
+                };
+                self.sf = Some(value.clone());
+                self.cf_clear = Some(Term::BvUle(Rc::new(right), Rc::new(left)));
                 self.zf = Some(ZfSource { bv: value, nat: self.nats[*dst as usize].clone() });
             }
             Insn::Call { target } => {
@@ -2494,6 +2535,39 @@ expected: {expected:?}"
             Rc::new(Term::BvLit(Sort::Bv64, 0)),
         );
         assert!(bad.check().is_err(), "select branches must share one width");
+    }
+
+    #[test]
+    fn sub64_tracks_exact_natural_difference_and_select_condition_widths_collapse() {
+        let mut state = State::entry("mem0");
+        state.nats[9] = Some(Term::NatLit(49));
+        state.nats[1] = Some(Term::NatLit(3));
+        state.regs[9] = Term::BvLit(Sort::Bv64, 49);
+        state.regs[1] = Term::BvLit(Sort::Bv64, 3);
+        state
+            .step(&Insn::Sub64 { dst: 9, src: 1 }, 0, &[])
+            .unwrap();
+        assert_eq!(state.regs[9], Term::BvLit(Sort::Bv64, 46));
+        assert_eq!(
+            state.nats[9],
+            Some(Term::NatSub(Rc::new(Term::NatLit(49)), Rc::new(Term::NatLit(3))))
+        );
+
+        let valid = Term::var("valid", Sort::Bv32);
+        let widened = Term::Zext(Sort::Bv64, Rc::new(valid.clone()));
+        let selected = simplify(&Term::BvSelect(
+            Rc::new(widened),
+            Rc::new(Term::BvLit(Sort::Bv32, 7)),
+            Rc::new(Term::BvLit(Sort::Bv32, 0)),
+        ));
+        assert_eq!(
+            selected,
+            Term::BvSelect(
+                Rc::new(valid),
+                Rc::new(Term::BvLit(Sort::Bv32, 7)),
+                Rc::new(Term::BvLit(Sort::Bv32, 0)),
+            )
+        );
     }
 
     #[test]
