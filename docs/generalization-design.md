@@ -1287,7 +1287,12 @@ loop.  The established single-loop `PathKind` is unchanged.  A minimal
 two-loop machine fixture pins the distinction: `head1→head2` is the edge
 that must close loop 1 and initialize loop 2, while `head2→head1` is
 never guessed as a backwards composition.  The remaining composition work
-is to carry per-loop evidence across exactly those transitions.
+is to carry per-loop evidence across exactly those transitions.  The
+binding rule is now fixed as well: an ordered evidence bundle corresponds
+to loop heads in program order, `usize::MAX` resolves to the head at that
+position, and any concrete head must match exactly.  Resolution returns a
+head-keyed map, so a transition can select source and destination
+invariants without order guessing.
 
 ## Write-chain map extension: peeled initialization (implemented)
 

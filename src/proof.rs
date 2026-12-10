@@ -353,6 +353,42 @@ pub fn classify_sequential_path(cfg: &Cfg, path: &Path) -> SequentialPathKind {
     }
 }
 
+/// Resolve ordered loop evidence against the CFG's loop heads in program
+/// order.  The established single-loop certificates use `usize::MAX` as
+/// an auto-resolution marker; the same marker is convenient for every
+/// entry in an ordered multi-loop bundle.  A concrete head is accepted
+/// only when it matches exactly — a head index is part of the binding
+/// between evidence and control flow, never advisory.  The result is
+/// keyed by CFG block index so transition edges can select the source
+/// and destination invariant without searching or guessing.
+pub fn resolve_loop_evidences(
+    cfg: &Cfg,
+    evidences: &[LoopEvidence],
+) -> Result<BTreeMap<usize, LoopEvidence>, String> {
+    if evidences.len() != cfg.loops.len() {
+        return Err(format!(
+            "evidence count {} does not match loop count {}",
+            evidences.len(),
+            cfg.loops.len()
+        ));
+    }
+    let mut loops: Vec<_> = cfg.loops.iter().collect();
+    loops.sort_by_key(|l| cfg.blocks[l.head].start);
+    let mut resolved = BTreeMap::new();
+    for (natural, evidence) in loops.into_iter().zip(evidences.iter()) {
+        if evidence.head != usize::MAX && evidence.head != natural.head {
+            return Err(format!(
+                "evidence head {} does not match CFG loop head {}",
+                evidence.head, natural.head
+            ));
+        }
+        let mut bound = evidence.clone();
+        bound.head = natural.head;
+        resolved.insert(natural.head, bound);
+    }
+    Ok(resolved)
+}
+
 /// Execute the straight-line instruction content of a path, skipping
 /// control-flow terminators (the driver resolves branches itself).
 /// `hypotheses` are in scope for access obligations and readbacks.
@@ -1556,6 +1592,31 @@ mod tests {
             !classes.contains(&SequentialPathKind::Transition { from: second, to: first }),
             "sequential composition is directional, never a guessed back-composition"
         );
+    }
+
+    #[test]
+    fn resolve_loop_evidences_binds_ordered_heads_exactly() {
+        let bytes = two_loop_fragment();
+        let placed = decode_all(&bytes).expect("two-loop fragment decodes");
+        let cfg = build_cfg(&placed, bytes.len()).expect("two-loop cfg");
+        let first = cfg.loops[0].head;
+        let second = cfg.loops[1].head;
+        let mut first_evidence = sum_evidence(usize::MAX);
+        first_evidence.iter = "i";
+        let mut second_evidence = sum_evidence(usize::MAX);
+        second_evidence.iter = "j";
+        let resolved = resolve_loop_evidences(&cfg, &[first_evidence, second_evidence])
+            .expect("ordered evidence resolves");
+        assert_eq!(resolved[&first].iter, "i");
+        assert_eq!(resolved[&second].iter, "j");
+
+        let wrong_head = sum_evidence(second);
+        let err = resolve_loop_evidences(&cfg, &[wrong_head, sum_evidence(usize::MAX)])
+            .expect_err("a concrete evidence head is part of the binding");
+        assert!(err.contains("does not match CFG loop head"), "{err}");
+        let err = resolve_loop_evidences(&cfg, &[sum_evidence(usize::MAX)])
+            .expect_err("every loop requires exactly one evidence bundle");
+        assert!(err.contains("evidence count"), "{err}");
     }
 
     #[test]
