@@ -375,7 +375,12 @@ pub fn audit(entry: &EntryAudit) -> AuditReport {
                 if hypotheses_infeasible(&arrival) {
                     continue;
                 }
-                match invariant_holds(&state, evidence, &Term::NatLit(0), &arrival) {
+                let bridge_nats: Vec<NatFact> = entry
+                    .bindings
+                    .iter()
+                    .map(|(reg, value)| NatFact { reg: *reg, value: value.clone() })
+                    .collect();
+                match invariant_holds(&state, evidence, &Term::NatLit(0), &arrival, &bridge_nats) {
                     Ok(Decision::True) => {}
                     Ok(Decision::False) => return fail(Verdict::InvariantNotInductive, "the invariant does not hold at iteration zero"),
                     Ok(Decision::Unknown) => return fail(Verdict::Unproved, "initialization obligation is undecided — strengthen the evidence"),
@@ -401,7 +406,8 @@ pub fn audit(entry: &EntryAudit) -> AuditReport {
                 if hypotheses_infeasible(&arrival) {
                     continue;
                 }
-                match invariant_holds(&body, evidence, &next, &arrival) {
+                let bridge_nats = evidence.instantiate_nats(&iter);
+                match invariant_holds(&body, evidence, &next, &arrival, &bridge_nats) {
                     Ok(Decision::True) => {}
                     Ok(Decision::False) => return fail(Verdict::InvariantNotInductive, "the invariant is not preserved across one iteration"),
                     Ok(Decision::Unknown) => return fail(Verdict::Unproved, "preservation obligation is undecided"),
@@ -427,7 +433,8 @@ pub fn audit(entry: &EntryAudit) -> AuditReport {
                 if hypotheses_infeasible(&arrival) {
                     continue;
                 }
-                match invariant_holds(&state, destination, &Term::NatLit(0), &arrival) {
+                let bridge_nats = source.instantiate_nats(&iter);
+                match invariant_holds(&state, destination, &Term::NatLit(0), &arrival, &bridge_nats) {
                     Ok(Decision::True) => {}
                     Ok(Decision::False) => return fail(Verdict::InvariantNotInductive, "a loop transition does not initialize the destination invariant"),
                     Ok(Decision::Unknown) => return fail(Verdict::Unproved, "loop transition initialization is undecided"),

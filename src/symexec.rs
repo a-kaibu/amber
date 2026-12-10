@@ -891,6 +891,35 @@ fn simplify_local(term: &Term) -> Term {
             )
         }
         Term::BvAnd(a, b) if Rc::ptr_eq(a, b) || a == b => (**a).clone(),
+        Term::NatToBv(sort, inner) => {
+            // nat2bv is a modular-ring homomorphism: distribution over
+            // natural addition is exact always, and over natural subtraction
+            // exact whenever the subtraction is meaningful (the rewrite only
+            // needs the conditional direction - a defined left side implies
+            // the same value on the total right side).  This canonicalizes
+            // nat2bv(n-45) toward nat2bv(n)-45, joining the spec form
+            // 11+(nat2bv(n)-56) through the ring algebra above.
+            let width = sort.bv_width().unwrap_or(64);
+            if let Term::NatSub(x, d) = inner.as_ref() {
+                if let Term::NatLit(k) = d.as_ref() {
+                    return Term::BvSub(
+                        Rc::new(Term::NatToBv(*sort, x.clone())),
+                        Rc::new(Term::BvLit(*sort, k & width_mask(width))),
+                    );
+                }
+            }
+            if let Term::NatAdd(x, d) = inner.as_ref() {
+                for (base, lit) in [(x, d), (d, x)] {
+                    if let Term::NatLit(k) = lit.as_ref() {
+                        return Term::BvAdd(
+                            Rc::new(Term::NatToBv(*sort, base.clone())),
+                            Rc::new(Term::BvLit(*sort, k & width_mask(width))),
+                        );
+                    }
+                }
+            }
+            term.clone()
+        }
         Term::BvAdd(a, b) => {
             if let (Term::BvLit(s, x), Term::BvLit(_, y)) = (a.as_ref(), b.as_ref()) {
                 let mask = width_mask(s.bv_width().unwrap_or(64));
@@ -902,12 +931,53 @@ fn simplify_local(term: &Term) -> Term {
             if matches!(a.as_ref(), Term::BvLit(_, 0)) {
                 return (**b).clone();
             }
+            // Modular ring algebra with literals is exact in every bitvector
+            // ring: k1 + (x - k2) = x + (k1 - k2), no side conditions.  This
+            // is what joins spec arithmetic phrased as 11+(nat2bv(n)-56)
+            // with the nat2bv-distributed machine form nat2bv(n)-45.
+            for (lit, sub) in [(a, b), (b, a)] {
+                if let (Term::BvLit(ls, k1), Term::BvSub(x, d)) = (lit.as_ref(), sub.as_ref()) {
+                    if let Term::BvLit(_, k2) = d.as_ref() {
+                        let w = ls.bv_width().unwrap_or(64);
+                        let mask = width_mask(w);
+                        let (k1, k2) = (k1 & mask, k2 & mask);
+                        if k2 >= k1 {
+                            return Term::BvSub(x.clone(), Rc::new(Term::BvLit(*ls, k2 - k1)));
+                        }
+                        return Term::BvAdd(x.clone(), Rc::new(Term::BvLit(*ls, k1 - k2)));
+                    }
+                }
+                if let (Term::BvLit(ls, k1), Term::BvAdd(x, d)) = (lit.as_ref(), sub.as_ref()) {
+                    if let Term::BvLit(_, k2) = d.as_ref() {
+                        let w = ls.bv_width().unwrap_or(64);
+                        let mask = width_mask(w);
+                        return Term::BvAdd(
+                            x.clone(),
+                            Rc::new(Term::BvLit(*ls, (k1 & mask).wrapping_add(k2 & mask) & mask)),
+                        );
+                    }
+                }
+            }
             term.clone()
         }
         Term::BvSub(a, b) => {
             if let (Term::BvLit(s, x), Term::BvLit(_, y)) = (a.as_ref(), b.as_ref()) {
                 let mask = width_mask(s.bv_width().unwrap_or(64));
                 return Term::BvLit(*s, x.wrapping_sub(*y) & mask);
+            }
+            if let Term::BvLit(_, 0) = b.as_ref() {
+                return (**a).clone();
+            }
+            // (x-k1)-k2 = x-(k1+k2) in the modular ring - exact always.
+            if let Term::BvSub(x, d1) = a.as_ref() {
+                if let (Term::BvLit(ls, k1), Term::BvLit(_, k2)) = (d1.as_ref(), b.as_ref()) {
+                    let w = ls.bv_width().unwrap_or(64);
+                    let mask = width_mask(w);
+                    return Term::BvSub(
+                        x.clone(),
+                        Rc::new(Term::BvLit(*ls, (k1 & mask).wrapping_add(k2 & mask) & mask)),
+                    );
+                }
             }
             if matches!(b.as_ref(), Term::BvLit(_, 0)) {
                 return (**a).clone();

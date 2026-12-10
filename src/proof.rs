@@ -601,11 +601,19 @@ pub fn assume_invariant(entry_memory: &'static str, evidence: &LoopEvidence, ite
 /// Check that a state satisfies the invariant at a given iteration: every
 /// register correspondence must agree.  Three-valued per fact; the
 /// conjunction is True only when all are True.
+/// `bridge_nats` are the register correspondences of the state the
+/// execution was SEEDED from: the source invariant for transitions and
+/// preservation, the entry bindings for initialization.  Head variables
+/// entry_rN embedded in carried chains denote values at that seed boundary,
+/// so only those correspondences may rewrite them - using the target
+/// invariant's facts would rewrite a crc2-head leaf with an adler-head
+/// meaning of the same name, which is simply a different value.
 pub fn invariant_holds(
     state: &State,
     evidence: &LoopEvidence,
     iter: &Term,
     hypotheses: &[NatCmp],
+    bridge_nats: &[NatFact],
 ) -> Result<Decision, String> {
     let mut unknown = false;
     for fact in evidence.instantiate_nats(iter) {
@@ -637,10 +645,10 @@ pub fn invariant_holds(
             Rc::new(state.regs[fact.reg as usize].clone()),
         ));
         let rewritten = rewrite_readbacks(&actual, &state.nats, &state.regs);
-        let nats = evidence.instantiate_nats(iter);
-        let bridged = rewrite_head_leaf_bridges(&rewritten, &nats);
+        let bridged = rewrite_head_leaf_bridges(&rewritten, bridge_nats);
         let simplified = simplify(&bridged);
-        let expected = simplify(&rewrite_head_leaf_bridges(&fact.value, &nats));
+        let target_nats = evidence.instantiate_nats(iter);
+        let expected = simplify(&rewrite_head_leaf_bridges(&fact.value, &target_nats));
         let debug = std::env::var("AMBER_DEBUG_PROOF").is_ok();
         if std::env::var("AMBER_DUMP_CHAINS").is_ok() && fact.reg == 11 {
             eprintln!("CHAIN-ACTUAL-BEGIN");
@@ -652,7 +660,12 @@ pub fn invariant_holds(
         if debug {
             eprintln!("bv fact reg{}: raw congruence start", fact.reg);
         }
-        let raw_congruent = terms_congruent(&simplified, &expected);
+        // Hypothesis-scoped from the start: transition validations must
+        // join iteration-variable positions against exit-count positions
+        // through the exit-edge measure equation ((n-41)-c-1 = 0 pins
+        // c = n-42).  The hypotheses are the path conditions in scope for
+        // this validation - using them is exact, not a weakening.
+        let raw_congruent = terms_congruent_under(&simplified, &expected, hypotheses);
         if debug {
             eprintln!("bv fact reg{}: raw congruence => {raw_congruent}", fact.reg);
         }
@@ -1670,7 +1683,7 @@ pub fn fold_congruent(actual: &Term, expected: &Term, hypotheses: &[NatCmp]) -> 
             if std::env::var("AMBER_DEBUG_PROOF").is_ok() {
                 eprintln!("fold unfolded = {unfolded}");
             }
-            return terms_congruent(actual, &unfolded);
+            return terms_congruent_under(actual, &unfolded, hypotheses);
         }
     }
     false
@@ -1980,7 +1993,7 @@ mod tests {
             ),
         };
         let state = assume_invariant("mem0", &evidence, &Term::var("i", Sort::Nat));
-        let decision = invariant_holds(&state, &evidence, &Term::var("i", Sort::Nat), &evidence.hypotheses(&Term::var("i", Sort::Nat)))
+        let decision = invariant_holds(&state, &evidence, &Term::var("i", Sort::Nat), &evidence.hypotheses(&Term::var("i", Sort::Nat)), &[])
             .expect("decision");
         assert_eq!(decision, Decision::True);
     }
@@ -2046,6 +2059,151 @@ mod tests {
         }
     }
 
+    /// The loop-exit transition choreography at small scale: the machine
+    /// arrives with one step applied on top of the seeded partial fold
+    /// (step_c(fold(0..c))) while the target invariant phrases the same
+    /// value as the completed fold(0..n-41), with the exit-edge measure
+    /// hypothesis (n-41)-c-1 = 0 pinning c = n-42.  This is the exact
+    /// shape the rows2 crc2-to-adler transition must join.
+    #[test]
+    fn transition_step_over_fold_joins_completed_fold() {
+        let c = Term::var("c", Sort::Nat);
+        let n = Term::var("n", Sort::Nat);
+        let fold = |high: Term| Term::Fold {
+            recurrence: "dcrc",
+            memory: "mem0",
+            low: Rc::new(Term::NatLit(0)),
+            high: Rc::new(high),
+            init: Rc::new(Term::BvLit(Sort::Bv32, 0)),
+            step_var: "j",
+            acc_var: "acc",
+            step: Rc::new(Term::BvAdd(
+                Rc::new(Term::Var("acc", Sort::Bv32)),
+                Rc::new(Term::Zext(
+                    Sort::Bv32,
+                    Rc::new(Term::Load8("mem0", Rc::new(Term::var("j", Sort::Nat)))),
+                )),
+            )),
+        };
+        let n41 = Term::NatSub(Rc::new(n.clone()), Rc::new(Term::NatLit(41)));
+        // machine: step applied at index c over the partial fold(0..c)
+        let machine = Term::BvAdd(
+            Rc::new(fold(c.clone())),
+            Rc::new(Term::Zext(
+                Sort::Bv32,
+                Rc::new(Term::Load8("mem0", Rc::new(c.clone()))),
+            )),
+        );
+        let spec = fold(n41.clone());
+        let hypotheses = vec![
+            NatCmp::Le(Term::NatLit(60), n.clone()),
+            NatCmp::Eq(
+                Term::NatSub(
+                    Rc::new(Term::NatSub(Rc::new(n41.clone()), Rc::new(c.clone()))),
+                    Rc::new(Term::NatLit(1)),
+                ),
+                Term::NatLit(0),
+            ),
+        ];
+        assert!(
+            terms_congruent_under(&machine, &spec, &hypotheses),
+            "step_c(fold(0..c)) must join fold(0..n-41) under the exit hypothesis"
+        );
+    }
+
+    /// The crc round choreography with the exact machine/spec operand
+    /// arrangements: machine rounds are (poly & (0 - (1 & X))) ^ (X >> 1)
+    /// while spec rounds are (X >> 1) ^ ((0 - (X & 1)) & poly) - commuted
+    /// in both the xor and the and.  Eight rounds per byte step.
+    #[test]
+    fn crc_round_step_over_fold_joins_completed_fold() {
+        let c = Term::var("c", Sort::Nat);
+        let n = Term::var("n", Sort::Nat);
+        let poly = || Term::BvLit(Sort::Bv32, 3988292384);
+        let zero = || Term::BvLit(Sort::Bv32, 0);
+        let one = || Term::BvLit(Sort::Bv32, 1);
+        // spec step body over step var j, accumulator acc (spec arrangement)
+        let spec_round = |x: Term| {
+            Term::BvXor(
+                Rc::new(Term::BvShr(Rc::new(x.clone()), 1)),
+                Rc::new(Term::BvAnd(
+                    Rc::new(Term::BvSub(
+                        Rc::new(zero()),
+                        Rc::new(Term::BvAnd(Rc::new(x), Rc::new(one()))),
+                    )),
+                    Rc::new(poly()),
+                )),
+            )
+        };
+        let byte_at = |idx: Term| {
+            Term::Zext(
+                Sort::Bv32,
+                Rc::new(Term::Load8(
+                    "mem0",
+                    Rc::new(Term::NatAdd(
+                        Rc::new(Term::NatAdd(Rc::new(Term::var("src", Sort::Nat)), Rc::new(idx))),
+                        Rc::new(Term::NatLit(37)),
+                    )),
+                )),
+            )
+        };
+        let j = Term::var("j", Sort::Nat);
+        let mut spec_step = Term::BvXor(
+            Rc::new(Term::Var("acc", Sort::Bv32)),
+            Rc::new(byte_at(j.clone())),
+        );
+        for _ in 0..8 {
+            spec_step = spec_round(spec_step);
+        }
+        let spec_step_rc = Rc::new(spec_step);
+        let fold = |high: Term| Term::Fold {
+            recurrence: "dcrc_fin32",
+            memory: "mem0",
+            low: Rc::new(Term::NatLit(0)),
+            high: Rc::new(high),
+            init: Rc::new(Term::BvLit(Sort::Bv32, 4294967295)),
+            step_var: "j",
+            acc_var: "acc",
+            step: spec_step_rc.clone(),
+        };
+        // machine arrangement: byte-first xor, mask-first rounds
+        let machine_round = |x: Term| {
+            Term::BvXor(
+                Rc::new(Term::BvAnd(
+                    Rc::new(poly()),
+                    Rc::new(Term::BvSub(
+                        Rc::new(zero()),
+                        Rc::new(Term::BvAnd(Rc::new(one()), Rc::new(x.clone()))),
+                    )),
+                )),
+                Rc::new(Term::BvShr(Rc::new(x), 1)),
+            )
+        };
+        let mut machine_step = Term::BvXor(
+            Rc::new(byte_at(c.clone())),
+            Rc::new(fold(c.clone())),
+        );
+        for _ in 0..8 {
+            machine_step = machine_round(machine_step);
+        }
+        let n41 = Term::NatSub(Rc::new(n.clone()), Rc::new(Term::NatLit(41)));
+        let spec = fold(n41.clone());
+        let hypotheses = vec![
+            NatCmp::Le(Term::NatLit(60), n.clone()),
+            NatCmp::Eq(
+                Term::NatSub(
+                    Rc::new(Term::NatSub(Rc::new(n41.clone()), Rc::new(c.clone()))),
+                    Rc::new(Term::NatLit(1)),
+                ),
+                Term::NatLit(0),
+            ),
+        ];
+        assert!(
+            terms_congruent_under(&machine_step, &spec, &hypotheses),
+            "machine crc rounds over fold must join the completed fold under the exit hypothesis"
+        );
+    }
+
     #[test]
     fn accumulator_preservation_with_fold() {
         let bytes = byte_sum_fragment();
@@ -2063,7 +2221,7 @@ mod tests {
         let arrival = execute_path(&cfg, preservation, &mut state, &hypotheses).expect("execution");
         let next = Term::NatAdd(Rc::new(i.clone()), Rc::new(Term::NatLit(1)));
         let decision =
-            invariant_holds(&state, &evidence, &next, &arrival).expect("decision");
+            invariant_holds(&state, &evidence, &next, &arrival, &[]).expect("decision");
         assert_eq!(
             decision,
             Decision::True,
@@ -2158,7 +2316,7 @@ mod tests {
         entry.nats[7] = Some(dst.clone());
         let init_arrival = execute_path(&cfg, init_path, &mut entry, &[]).expect("init exec");
         assert_eq!(
-            invariant_holds(&entry, &evidence, &Term::NatLit(0), &init_arrival).unwrap(),
+            invariant_holds(&entry, &evidence, &Term::NatLit(0), &init_arrival, &[]).unwrap(),
             Decision::True,
             "initialization must establish the invariant including the empty copy prefix"
         );
@@ -2174,7 +2332,7 @@ mod tests {
         let body_arrival = execute_path(&cfg, preservation, &mut body, &hypotheses).expect("body exec");
         let next = Term::NatAdd(Rc::new(i.clone()), Rc::new(Term::NatLit(1)));
         assert_eq!(
-            invariant_holds(&body, &evidence, &next, &body_arrival).unwrap(),
+            invariant_holds(&body, &evidence, &next, &body_arrival, &[]).unwrap(),
             Decision::True,
             "preservation must extend the copy prefix exactly"
         );
@@ -2268,7 +2426,7 @@ mod tests {
         entry.nats[7] = Some(dst.clone());
         let init_arrival = execute_path(&cfg, init_path, &mut entry, &[]).expect("initialization execution");
         let zero = Term::NatLit(0);
-        let decision = invariant_holds(&entry, &evidence, &zero, &init_arrival).expect("init decision");
+        let decision = invariant_holds(&entry, &evidence, &zero, &init_arrival, &[]).expect("init decision");
         assert_eq!(decision, Decision::True, "invariant must hold at i=0 after the preheader");
 
         // --- 2. Preservation (already covered in detail above).
@@ -2281,7 +2439,7 @@ mod tests {
         let body_arrival = execute_path(&cfg, preservation, &mut body, &hypotheses).expect("body execution");
         let next = Term::NatAdd(Rc::new(i.clone()), Rc::new(Term::NatLit(1)));
         assert_eq!(
-            invariant_holds(&body, &evidence, &next, &body_arrival).unwrap(),
+            invariant_holds(&body, &evidence, &next, &body_arrival, &[]).unwrap(),
             Decision::True
         );
 
@@ -2455,7 +2613,7 @@ mod tests {
         // After one iteration the invariant must hold at i+1.
         let next = Term::NatAdd(Rc::new(i.clone()), Rc::new(Term::NatLit(1)));
         let decision =
-            invariant_holds(&state, &evidence, &next, &arrival).expect("decision");
+            invariant_holds(&state, &evidence, &next, &arrival, &[]).expect("decision");
         assert_eq!(
             decision,
             Decision::True,
