@@ -13,8 +13,8 @@
 use std::rc::Rc;
 use crate::logic::{Decision, NatCmp, Sort, Term};
 use crate::proof::{
-    assume_invariant, classify_sequential_path, enumerate_paths, execute_path, invariant_holds,
-    resolve_loop_evidences, terms_congruent_under, BvFact, LoopEvidence, MemoryFact, NatFact,
+    assume_invariant, classify_sequential_path, enumerate_paths, execute_path, hypotheses_infeasible,
+    invariant_holds, resolve_loop_evidences, terms_congruent_under, BvFact, LoopEvidence, MemoryFact, NatFact,
     PathKind, SequentialPathKind, Verdict,
 };
 use crate::region::{Access, Permissions, Region, RegionSet};
@@ -368,6 +368,9 @@ pub fn audit(entry: &EntryAudit) -> AuditReport {
                     Ok(h) => h,
                     Err(reason) => return fail(Verdict::Unsupported, format!("initialization execution: {reason}")),
                 };
+                if hypotheses_infeasible(&arrival) {
+                    continue;
+                }
                 match invariant_holds(&state, evidence, &Term::NatLit(0), &arrival) {
                     Ok(Decision::True) => {}
                     Ok(Decision::False) => return fail(Verdict::InvariantNotInductive, "the invariant does not hold at iteration zero"),
@@ -390,6 +393,9 @@ pub fn audit(entry: &EntryAudit) -> AuditReport {
                     Ok(h) => h,
                     Err(reason) => return fail(Verdict::Unsupported, format!("preservation execution: {reason}")),
                 };
+                if hypotheses_infeasible(&arrival) {
+                    continue;
+                }
                 match invariant_holds(&body, evidence, &next, &arrival) {
                     Ok(Decision::True) => {}
                     Ok(Decision::False) => return fail(Verdict::InvariantNotInductive, "the invariant is not preserved across one iteration"),
@@ -412,6 +418,9 @@ pub fn audit(entry: &EntryAudit) -> AuditReport {
                     Ok(h) => h,
                     Err(reason) => return fail(Verdict::Unsupported, format!("transition execution: {reason}")),
                 };
+                if hypotheses_infeasible(&arrival) {
+                    continue;
+                }
                 match invariant_holds(&state, destination, &Term::NatLit(0), &arrival) {
                     Ok(Decision::True) => {}
                     Ok(Decision::False) => return fail(Verdict::InvariantNotInductive, "a loop transition does not initialize the destination invariant"),
@@ -434,9 +443,11 @@ pub fn audit(entry: &EntryAudit) -> AuditReport {
                     Err(reason) => return fail(Verdict::Unsupported, format!("exit execution: {reason}")),
               
                 };
-                all_accesses.extend(tail.accesses.clone());
-                all_arith.extend(tail.arith.clone());
-                exit_states.push((tail, arrival));
+                if !hypotheses_infeasible(&arrival) {
+                    all_accesses.extend(tail.accesses.clone());
+                    all_arith.extend(tail.arith.clone());
+                    exit_states.push((tail, arrival));
+                }
             }
             SequentialPathKind::Bypass => {
                 let mut state = fresh_entry_state(entry);
@@ -444,9 +455,11 @@ pub fn audit(entry: &EntryAudit) -> AuditReport {
                     Ok(h) => h,
                     Err(reason) => return fail(Verdict::Unsupported, format!("bypass execution: {reason}")),
                 };
-                all_accesses.extend(state.accesses.clone());
-                all_arith.extend(state.arith.clone());
-                exit_states.push((state, arrival));
+                if !hypotheses_infeasible(&arrival) {
+                    all_accesses.extend(state.accesses.clone());
+                    all_arith.extend(state.arith.clone());
+                    exit_states.push((state, arrival));
+                }
             }
         }
     }

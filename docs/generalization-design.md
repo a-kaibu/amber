@@ -1315,6 +1315,25 @@ intentionally forgets all non-invariant state.  The focused test verifies
 the composition, rejects a destination invariant over the wrong parameter,
 and rejects omission of the cross-loop frame fact.
 
+Correlated sequential loops expose a second structural fact: path
+enumeration can contain impossible combinations, such as bypassing the
+first count-down loop because `n = 0` and then entering the second loop
+because `0 < n`.  These paths are not evidence failures.  The audit now
+skips a path only when one hypothesis is decidably false under the other
+hypotheses in the solverless linear fragment.  This is deliberately
+partial - a missed contradiction simply retains the conservative proof
+obligation - but every skip is sound, because the remaining hypotheses
+exactly imply the negation of the skipped hypothesis.
+
+The first end-to-end sequential-loop package is `examples/twoloop.amber`.
+It is intentionally data-trivial (a constant zero result) so the
+certificate isolates control-flow composition: two count-down loops over
+the same ABI length, ordered format-4 evidence, source-loop framing of
+the length register, exact transition initialization, independent
+termination measures, independent audit, and negative tests for missing
+frames/evidence, wrong heads, corrupted measures, and corrupted
+certificates.
+
 ## Write-chain map extension: peeled initialization (implemented)
 
 The bpp>1 lane shapes (sub/paeth read output[k-bpp]; the first bpp

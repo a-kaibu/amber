@@ -389,6 +389,23 @@ pub fn resolve_loop_evidences(
     Ok(resolved)
 }
 
+/// Exact path infeasibility: some hypothesis is decidably false under
+/// the others.  This is intentionally partial - multi-constraint
+/// contradictions that the linear fragment cannot expose are simply not
+/// skipped - but every skip is sound: if the remaining hypotheses imply
+/// the negation of one hypothesis, their conjunction is unreachable.
+pub fn hypotheses_infeasible(hypotheses: &[NatCmp]) -> bool {
+    for (index, hypothesis) in hypotheses.iter().enumerate() {
+        let mut rest = Vec::with_capacity(hypotheses.len() - 1);
+        rest.extend_from_slice(&hypotheses[..index]);
+        rest.extend_from_slice(&hypotheses[index + 1..]);
+        if matches!(hypothesis.decide_under(&rest), Ok(Decision::False)) {
+            return true;
+        }
+    }
+    false
+}
+
 /// Execute the straight-line instruction content of a path, skipping
 /// control-flow terminators (the driver resolves branches itself).
 /// `hypotheses` are in scope for access obligations and readbacks.
@@ -1617,6 +1634,21 @@ mod tests {
         let err = resolve_loop_evidences(&cfg, &[sum_evidence(usize::MAX)])
             .expect_err("every loop requires exactly one evidence bundle");
         assert!(err.contains("evidence count"), "{err}");
+    }
+
+    #[test]
+    fn hypotheses_infeasible_requires_an_exact_contradiction() {
+        let n = Term::var("n", Sort::Nat);
+        let impossible = [
+            NatCmp::Eq(n.clone(), Term::NatLit(0)),
+            NatCmp::Lt(Term::NatLit(0), n.clone()),
+        ];
+        assert!(hypotheses_infeasible(&impossible));
+        let possible = [
+            NatCmp::Eq(n.clone(), Term::NatLit(0)),
+            NatCmp::Le(Term::NatLit(0), n),
+        ];
+        assert!(!hypotheses_infeasible(&possible));
     }
 
     #[test]

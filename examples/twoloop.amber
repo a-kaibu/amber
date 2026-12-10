@@ -1,0 +1,28 @@
+package amber-twoloop
+
+contract twoloop.zero.words.v1 = spec {
+  length 0..=64
+  abi input-len
+  result u32 = const32(0)
+}
+
+require_target x86-64-linux
+
+implementation x86-64-linux twoloop implements twoloop.zero.words.v1 {
+  xor eax, eax @ 31c0
+  mov rdx, rsi @ 4889f2
+  test rdx, rdx @ 4885d2
+  jz first_done
+first:
+  dec rdx @ 48ffca
+  jnz first
+first_done:
+  mov rdx, rsi @ 4889f2
+  test rdx, rdx @ 4885d2
+  jz done
+second:
+  dec rdx @ 48ffca
+  jnz second
+done:
+  ret @ c3
+}
