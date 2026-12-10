@@ -1280,6 +1280,15 @@ parity branch.  Branch merging remains useful future infrastructure, but
 it is no longer on the critical path.  The next rows2 dependency is
 sequential-loop composition.
 
+Sequential composition now has its first endpoint-exact checker primitive:
+paths between different loop heads are classified as directional
+`Transition { from, to }` edges, distinct from preservation of either
+loop.  The established single-loop `PathKind` is unchanged.  A minimal
+two-loop machine fixture pins the distinction: `head1→head2` is the edge
+that must close loop 1 and initialize loop 2, while `head2→head1` is
+never guessed as a backwards composition.  The remaining composition work
+is to carry per-loop evidence across exactly those transitions.
+
 ## Write-chain map extension: peeled initialization (implemented)
 
 The bpp>1 lane shapes (sub/paeth read output[k-bpp]; the first bpp

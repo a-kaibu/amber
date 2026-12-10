@@ -314,6 +314,45 @@ pub fn enumerate_paths(cfg: &Cfg) -> Vec<(PathKind, Path)> {
     result
 }
 
+/// Endpoint-exact path classification for entries with several loops in
+/// sequence.  `PathKind` is retained for the established single-loop
+/// checker; this richer classification is additive and does not change
+/// its meaning.  A path between two different heads is neither the
+/// preservation of either loop nor a final exit: it is the composition
+/// edge that must simultaneously close the source loop at its exit and
+/// initialize the destination loop.
+#[derive(Debug, Clone, Copy, Eq, PartialEq)]
+pub enum SequentialPathKind {
+    Initialization { head: usize },
+    Preservation { head: usize },
+    Transition { from: usize, to: usize },
+    LoopExit { head: usize },
+    Bypass,
+}
+
+pub fn classify_sequential_path(cfg: &Cfg, path: &Path) -> SequentialPathKind {
+    let heads: Vec<usize> = cfg.loops.iter().map(|l| l.head).collect();
+    let start = path.blocks[0];
+    let end = *path.blocks.last().expect("non-empty path");
+    let start_head = heads.contains(&start).then_some(start);
+    let end_head = heads.contains(&end).then_some(end);
+    if cfg.exits.contains(&end) {
+        return match start_head {
+            Some(head) => SequentialPathKind::LoopExit { head },
+            None => SequentialPathKind::Bypass,
+        };
+    }
+    match (start_head, end_head) {
+        (Some(from), Some(to)) if from == to => SequentialPathKind::Preservation { head: from },
+        (Some(from), Some(to)) => SequentialPathKind::Transition { from, to },
+        (None, Some(head)) => SequentialPathKind::Initialization { head },
+        // The loop-cut DAG construction only produces the endpoint shapes
+        // above.  Anything else is outside the supported control-flow
+        // composition discipline rather than a guessed role.
+        _ => SequentialPathKind::Bypass,
+    }
+}
+
 /// Execute the straight-line instruction content of a path, skipping
 /// control-flow terminators (the driver resolves branches itself).
 /// `hypotheses` are in scope for access obligations and readbacks.
@@ -1474,6 +1513,49 @@ mod tests {
             0x88, 0x47, 0x03, // mov [rdi+3]  39
             0xc3, // ret                     42
         ]
+    }
+
+    /// Two independent count-down loops in sequence: enough control flow
+    /// to expose the composition edge head1→head2 that the single-loop
+    /// four-kind classification cannot represent.
+    fn two_loop_fragment() -> Vec<u8> {
+        vec![
+            0x31, 0xc0, // xor eax, eax       0
+            0x48, 0x85, 0xd2, // test rdx,rdx 2
+            0x74, 0x05, // jz 12              5
+            0x48, 0xff, 0xca, // dec rdx      7
+            0x75, 0xfb, // jnz 7             10
+            0x48, 0x85, 0xc9, // test rcx,rcx 12
+            0x74, 0x05, // jz 22             15
+            0x48, 0xff, 0xc9, // dec rcx     17
+            0x75, 0xfb, // jnz 17            20
+            0xc3, // ret                     22
+        ]
+    }
+
+    #[test]
+    fn sequential_classification_distinguishes_loop_composition_edges() {
+        let bytes = two_loop_fragment();
+        let placed = decode_all(&bytes).expect("two-loop fragment decodes");
+        let cfg = build_cfg(&placed, bytes.len()).expect("two-loop cfg");
+        assert_eq!(cfg.loops.len(), 2, "the fixture has two natural loops");
+        let first = cfg.loops[0].head;
+        let second = cfg.loops[1].head;
+        let classes: Vec<_> = enumerate_paths(&cfg)
+            .iter()
+            .map(|(_, path)| classify_sequential_path(&cfg, path))
+            .collect();
+        assert!(
+            classes.contains(&SequentialPathKind::Transition { from: first, to: second }),
+            "the exit of the first loop initializes the second: {classes:?}"
+        );
+        assert!(classes.contains(&SequentialPathKind::Preservation { head: first }));
+        assert!(classes.contains(&SequentialPathKind::Preservation { head: second }));
+        assert!(classes.contains(&SequentialPathKind::LoopExit { head: second }));
+        assert!(
+            !classes.contains(&SequentialPathKind::Transition { from: second, to: first }),
+            "sequential composition is directional, never a guessed back-composition"
+        );
     }
 
     #[test]
