@@ -1335,6 +1335,23 @@ empty tails omitted so single-loop certificates keep their compact shape.
 Custom certgen input accepts the same field.  Format 4 is a deliberate
 version bump, and the committed example certificates were reissued.
 
+The rows2 specification then exposed a representation-scalability problem
+rather than a logical one: its validity chain is a deep DAG reused by every
+output byte.  Transparent tree expansion duplicated that DAG until the
+wire probe was hundreds of megabytes.  Spec derivation now memoizes only
+context-independent top-level definition references; expansion inside
+fold/map binders remains context-sensitive and uncached.  The rows2 output
+contract is a small shared DAG internally (17 outputs, about 1.6k nodes).
+Certificate format 5 makes the wire form hybrid: terms whose tree-expanded
+size stays within the small bound keep the original tree JSON shape, while
+larger shared terms serialize as a topological child-index DAG.  Decoding
+enforces nonempty nodes, in-bounds roots, strictly prior child references,
+and the same local sort discipline as the tree form.  This is a transparent
+representation change, not a new logical constructor, so contract versions
+are unchanged; older checkers reject the unknown wire variant fail-closed.
+The rows2 probe contracts shrink from roughly 540 MB tree-expanded JSON to
+about 1.07 MB, and committed example certificates were reissued as format 5.
+
 The first real composition fixture is two independent count-down loops.
 Its proof exposed the load-bearing rule of sequential composition: every
 piece of state needed later must be framed explicitly in the source loop

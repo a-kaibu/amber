@@ -1,5 +1,5 @@
 {
-  "format_version": 4,
+  "format_version": 5,
   "artifact_sha256": "24e9e99980ae7aa59f1285119b176cfbc061fa5a1ce44aaf8e491f4823e1ca51",
   "contract_sha256": "87a4465d21c577091f1b377af71a5d6c78b98184df58b010c67df572c3a95ee8",
   "model_sha256": "2649136748f59c9fdea5e4e256750db02af0fbe422136488ea6d36e5206da8d6",

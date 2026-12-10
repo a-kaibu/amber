@@ -11,20 +11,20 @@
 //! Wire types mirror the core logic types with owned strings; conversion
 //! interns names so the core `&'static str` representation is unchanged.
 
-use std::rc::Rc;
 use crate::common::digest;
 use crate::logic::{NatCmp, Sort, Term};
+use crate::proof::Verdict;
 use crate::proof::{BvFact, LoopEvidence, MemoryFact, NatFact};
 use crate::region::{Permissions, Region};
 use crate::stage3::{AuditReport, EntryAudit, LengthDomain};
-use crate::proof::Verdict;
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
+use std::rc::Rc;
 use std::sync::{Mutex, OnceLock};
 
 /// The certificate format version.  Any change to the wire layout or to the
 /// meaning of the fields bumps this; mismatches are invalid certificates.
-pub const FORMAT_VERSION: u32 = 4;
+pub const FORMAT_VERSION: u32 = 5;
 
 /// Identity of the instruction-model the evidence was produced against.
 /// The decoder, the symbolic semantics, and the proof rules together form
@@ -83,9 +83,115 @@ pub enum WireTerm {
         acc_var: String,
         step: Box<WireTerm>,
     },
+    Dag(WireTermDag),
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub enum WireTermNode {
+    NatLit(u64),
+    BvLit(Sort, u64),
+    Var(String, Sort),
+    NatAdd(usize, usize),
+    NatSub(usize, usize),
+    NatScale(u64, usize),
+    NatDiv(u64, usize),
+    Zext(Sort, usize),
+    Trunc(Sort, usize),
+    NatToBv(Sort, usize),
+    BvAdd(usize, usize),
+    BvSub(usize, usize),
+    BvXor(usize, usize),
+    BvAnd(usize, usize),
+    BvUlt(usize, usize),
+    BvUle(usize, usize),
+    BvSelect(usize, usize, usize),
+    BvToNat(usize),
+    BvShr(usize, u32),
+    Load8(String, usize),
+    Fold {
+        recurrence: String,
+        memory: String,
+        low: usize,
+        high: usize,
+        init: usize,
+        step_var: String,
+        acc_var: String,
+        step: usize,
+    },
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct WireTermDag {
+    pub nodes: Vec<WireTermNode>,
+    pub root: usize,
 }
 
 pub fn term_to_wire(term: &Term) -> WireTerm {
+    const TREE_EXPANDED_LIMIT: u64 = 2048;
+    if expanded_size_capped(term, TREE_EXPANDED_LIMIT + 1) <= TREE_EXPANDED_LIMIT {
+        term_to_tree_wire(term)
+    } else {
+        WireTerm::Dag(term_to_dag_wire(term))
+    }
+}
+
+fn expanded_size_capped(term: &Term, cap: u64) -> u64 {
+    fn visit(term: &Term, memo: &mut std::collections::HashMap<*const Term, u64>, cap: u64) -> u64 {
+        if let Some(size) = memo.get(&(term as *const Term)) {
+            return *size;
+        }
+        let mut total = 1u64;
+        let mut child = |inner: &Term| {
+            if total < cap {
+                total = total.saturating_add(visit(inner, memo, cap)).min(cap);
+            }
+        };
+        match term {
+            Term::NatLit(_) | Term::BvLit(_, _) | Term::Var(_, _) => {}
+            Term::NatAdd(a, b)
+            | Term::NatSub(a, b)
+            | Term::BvAdd(a, b)
+            | Term::BvSub(a, b)
+            | Term::BvXor(a, b)
+            | Term::BvAnd(a, b)
+            | Term::BvUlt(a, b)
+            | Term::BvUle(a, b) => {
+                child(a);
+                child(b);
+            }
+            Term::NatScale(_, a)
+            | Term::NatDiv(_, a)
+            | Term::Zext(_, a)
+            | Term::Trunc(_, a)
+            | Term::NatToBv(_, a)
+            | Term::BvToNat(a)
+            | Term::BvShr(a, _)
+            | Term::Load8(_, a) => child(a),
+            Term::BvSelect(c, t, e) => {
+                child(c);
+                child(t);
+                child(e);
+            }
+            Term::Fold {
+                low,
+                high,
+                init,
+                step,
+                ..
+            } => {
+                child(low);
+                child(high);
+                child(init);
+                child(step);
+            }
+        }
+        memo.insert(term as *const Term, total);
+        total
+    }
+    visit(term, &mut std::collections::HashMap::new(), cap)
+}
+
+fn term_to_tree_wire(term: &Term) -> WireTerm {
     match term {
         Term::NatLit(v) => WireTerm::NatLit(*v),
         Term::BvLit(sort, v) => WireTerm::BvLit(*sort, *v),
@@ -106,9 +212,7 @@ pub fn term_to_wire(term: &Term) -> WireTerm {
         Term::BvSelect(c, t, e) => WireTerm::BvSelect(wire_box(c), wire_box(t), wire_box(e)),
         Term::BvToNat(t) => WireTerm::BvToNat(wire_box(t)),
         Term::BvShr(t, k) => WireTerm::BvShr(wire_box(t), *k),
-        Term::Load8(memory, index) => {
-            WireTerm::Load8(memory.to_string(), wire_box(index))
-        }
+        Term::Load8(memory, index) => WireTerm::Load8(memory.to_string(), wire_box(index)),
         Term::Fold {
             recurrence,
             memory,
@@ -132,7 +236,314 @@ pub fn term_to_wire(term: &Term) -> WireTerm {
 }
 
 fn wire_box(term: &Term) -> Box<WireTerm> {
-    Box::new(term_to_wire(term))
+    Box::new(term_to_tree_wire(term))
+}
+
+fn term_to_dag_wire(root: &Term) -> WireTermDag {
+    fn emit(
+        term: &Term,
+        nodes: &mut Vec<WireTermNode>,
+        indices: &mut std::collections::HashMap<*const Term, usize>,
+    ) -> usize {
+        if let Some(index) = indices.get(&(term as *const Term)) {
+            return *index;
+        }
+        let node = match term {
+            Term::NatLit(v) => WireTermNode::NatLit(*v),
+            Term::BvLit(sort, v) => WireTermNode::BvLit(*sort, *v),
+            Term::Var(name, sort) => WireTermNode::Var(name.to_string(), *sort),
+            Term::NatAdd(a, b) => {
+                WireTermNode::NatAdd(emit(a, nodes, indices), emit(b, nodes, indices))
+            }
+            Term::NatSub(a, b) => {
+                WireTermNode::NatSub(emit(a, nodes, indices), emit(b, nodes, indices))
+            }
+            Term::NatScale(k, a) => WireTermNode::NatScale(*k, emit(a, nodes, indices)),
+            Term::NatDiv(k, a) => WireTermNode::NatDiv(*k, emit(a, nodes, indices)),
+            Term::Zext(sort, a) => WireTermNode::Zext(*sort, emit(a, nodes, indices)),
+            Term::Trunc(sort, a) => WireTermNode::Trunc(*sort, emit(a, nodes, indices)),
+            Term::NatToBv(sort, a) => WireTermNode::NatToBv(*sort, emit(a, nodes, indices)),
+            Term::BvAdd(a, b) => {
+                WireTermNode::BvAdd(emit(a, nodes, indices), emit(b, nodes, indices))
+            }
+            Term::BvSub(a, b) => {
+                WireTermNode::BvSub(emit(a, nodes, indices), emit(b, nodes, indices))
+            }
+            Term::BvXor(a, b) => {
+                WireTermNode::BvXor(emit(a, nodes, indices), emit(b, nodes, indices))
+            }
+            Term::BvAnd(a, b) => {
+                WireTermNode::BvAnd(emit(a, nodes, indices), emit(b, nodes, indices))
+            }
+            Term::BvUlt(a, b) => {
+                WireTermNode::BvUlt(emit(a, nodes, indices), emit(b, nodes, indices))
+            }
+            Term::BvUle(a, b) => {
+                WireTermNode::BvUle(emit(a, nodes, indices), emit(b, nodes, indices))
+            }
+            Term::BvSelect(c, t, e) => WireTermNode::BvSelect(
+                emit(c, nodes, indices),
+                emit(t, nodes, indices),
+                emit(e, nodes, indices),
+            ),
+            Term::BvToNat(a) => WireTermNode::BvToNat(emit(a, nodes, indices)),
+            Term::BvShr(a, k) => WireTermNode::BvShr(emit(a, nodes, indices), *k),
+            Term::Load8(memory, a) => {
+                WireTermNode::Load8(memory.to_string(), emit(a, nodes, indices))
+            }
+            Term::Fold {
+                recurrence,
+                memory,
+                low,
+                high,
+                init,
+                step_var,
+                acc_var,
+                step,
+            } => WireTermNode::Fold {
+                recurrence: recurrence.to_string(),
+                memory: memory.to_string(),
+                low: emit(low, nodes, indices),
+                high: emit(high, nodes, indices),
+                init: emit(init, nodes, indices),
+                step_var: step_var.to_string(),
+                acc_var: acc_var.to_string(),
+                step: emit(step, nodes, indices),
+            },
+        };
+        let index = nodes.len();
+        nodes.push(node);
+        indices.insert(term as *const Term, index);
+        index
+    }
+    let mut nodes = Vec::new();
+    let mut indices = std::collections::HashMap::new();
+    let root = emit(root, &mut nodes, &mut indices);
+    WireTermDag { nodes, root }
+}
+
+fn dag_node_term(node: &WireTermNode, built: &[Rc<Term>], index: usize) -> Result<Term, String> {
+    let child = |at: usize| -> Result<Rc<Term>, String> {
+        if at >= index {
+            return Err(format!("dag node {index} references non-prior child {at}"));
+        }
+        built
+            .get(at)
+            .cloned()
+            .ok_or_else(|| format!("dag child {at} missing"))
+    };
+    Ok(match node {
+        WireTermNode::NatLit(v) => Term::NatLit(*v),
+        WireTermNode::BvLit(sort, v) => Term::BvLit(*sort, *v),
+        WireTermNode::Var(name, sort) => Term::Var(intern(name), *sort),
+        WireTermNode::NatAdd(a, b) => Term::NatAdd(child(*a)?, child(*b)?),
+        WireTermNode::NatSub(a, b) => Term::NatSub(child(*a)?, child(*b)?),
+        WireTermNode::NatScale(k, a) => Term::NatScale(*k, child(*a)?),
+        WireTermNode::NatDiv(k, a) => Term::NatDiv(*k, child(*a)?),
+        WireTermNode::Zext(sort, a) => Term::Zext(*sort, child(*a)?),
+        WireTermNode::Trunc(sort, a) => Term::Trunc(*sort, child(*a)?),
+        WireTermNode::NatToBv(sort, a) => Term::NatToBv(*sort, child(*a)?),
+        WireTermNode::BvAdd(a, b) => Term::BvAdd(child(*a)?, child(*b)?),
+        WireTermNode::BvSub(a, b) => Term::BvSub(child(*a)?, child(*b)?),
+        WireTermNode::BvXor(a, b) => Term::BvXor(child(*a)?, child(*b)?),
+        WireTermNode::BvAnd(a, b) => Term::BvAnd(child(*a)?, child(*b)?),
+        WireTermNode::BvUlt(a, b) => Term::BvUlt(child(*a)?, child(*b)?),
+        WireTermNode::BvUle(a, b) => Term::BvUle(child(*a)?, child(*b)?),
+        WireTermNode::BvSelect(c, t, e) => Term::BvSelect(child(*c)?, child(*t)?, child(*e)?),
+        WireTermNode::BvToNat(a) => Term::BvToNat(child(*a)?),
+        WireTermNode::BvShr(a, k) => Term::BvShr(child(*a)?, *k),
+        WireTermNode::Load8(memory, a) => Term::Load8(intern(memory), child(*a)?),
+        WireTermNode::Fold {
+            recurrence,
+            memory,
+            low,
+            high,
+            init,
+            step_var,
+            acc_var,
+            step,
+        } => Term::Fold {
+            recurrence: intern(recurrence),
+            memory: intern(memory),
+            low: child(*low)?,
+            high: child(*high)?,
+            init: child(*init)?,
+            step_var: intern(step_var),
+            acc_var: intern(acc_var),
+            step: child(*step)?,
+        },
+    })
+}
+
+fn dag_node_sort(node: &WireTermNode, sorts: &[Sort]) -> Result<Sort, String> {
+    let child = |at: usize| {
+        sorts
+            .get(at)
+            .copied()
+            .ok_or_else(|| format!("dag child {at} missing"))
+    };
+    Ok(match node {
+        WireTermNode::NatLit(_)
+        | WireTermNode::NatAdd(..)
+        | WireTermNode::NatSub(..)
+        | WireTermNode::NatScale(..)
+        | WireTermNode::NatDiv(..)
+        | WireTermNode::BvToNat(_) => Sort::Nat,
+        WireTermNode::BvLit(sort, _)
+        | WireTermNode::Var(_, sort)
+        | WireTermNode::Zext(sort, _)
+        | WireTermNode::Trunc(sort, _)
+        | WireTermNode::NatToBv(sort, _) => *sort,
+        WireTermNode::BvAdd(a, _)
+        | WireTermNode::BvSub(a, _)
+        | WireTermNode::BvXor(a, _)
+        | WireTermNode::BvAnd(a, _)
+        | WireTermNode::BvUlt(a, _)
+        | WireTermNode::BvUle(a, _) => child(*a)?,
+        WireTermNode::BvSelect(_, then, _) => child(*then)?,
+        WireTermNode::BvShr(inner, _) => child(*inner)?,
+        WireTermNode::Load8(..) => Sort::Bv8,
+        WireTermNode::Fold { step, .. } => child(*step)?,
+    })
+}
+
+fn check_dag_node(node: &WireTermNode, sorts: &[Sort]) -> Result<(), String> {
+    let sort = |at: usize| {
+        sorts
+            .get(at)
+            .copied()
+            .ok_or_else(|| format!("dag child {at} missing"))
+    };
+    let binary = |a: usize, b: usize, what: &str| -> Result<(), String> {
+        if sort(a)? != sort(b)? {
+            return Err(format!(
+                "{what}: operand sort mismatch ({} vs {})",
+                sort(a)?,
+                sort(b)?
+            ));
+        }
+        Ok(())
+    };
+    match node {
+        WireTermNode::NatLit(_) | WireTermNode::BvLit(..) | WireTermNode::Var(..) => Ok(()),
+        WireTermNode::NatAdd(a, b) | WireTermNode::NatSub(a, b) => {
+            binary(*a, *b, "natural arithmetic")?;
+            if sort(*a)? != Sort::Nat {
+                return Err("natural arithmetic on non-natural operand".into());
+            }
+            Ok(())
+        }
+        WireTermNode::NatScale(_, inner) => {
+            if sort(*inner)? != Sort::Nat {
+                return Err("scaling a non-natural term".into());
+            }
+            Ok(())
+        }
+        WireTermNode::NatDiv(scale, inner) => {
+            if sort(*inner)? != Sort::Nat {
+                return Err("dividing a non-natural term".into());
+            }
+            if *scale == 0 {
+                return Err("division by a zero constant".into());
+            }
+            Ok(())
+        }
+        WireTermNode::Zext(to, inner) => {
+            let from = sort(*inner)?.bv_width().ok_or("zext of a non-bitvector")?;
+            let to = to.bv_width().ok_or("zext to a non-bitvector")?;
+            if to <= from {
+                return Err(format!("zext must widen ({from} to {to})"));
+            }
+            Ok(())
+        }
+        WireTermNode::Trunc(to, inner) => {
+            let from = sort(*inner)?.bv_width().ok_or("trunc of a non-bitvector")?;
+            let to = to.bv_width().ok_or("trunc to a non-bitvector")?;
+            if to >= from {
+                return Err(format!("trunc must narrow ({from} to {to})"));
+            }
+            Ok(())
+        }
+        WireTermNode::NatToBv(sortv, inner) => {
+            if sort(*inner)? != Sort::Nat {
+                return Err("nat-to-bv of a non-natural".into());
+            }
+            if sortv.bv_width().is_none() {
+                return Err("nat-to-bv into a non-bitvector".into());
+            }
+            Ok(())
+        }
+        WireTermNode::BvAdd(a, b)
+        | WireTermNode::BvSub(a, b)
+        | WireTermNode::BvXor(a, b)
+        | WireTermNode::BvAnd(a, b) => {
+            binary(*a, *b, "bitvector arithmetic")?;
+            if sort(*a)?.bv_width().is_none() {
+                return Err("bitvector arithmetic on naturals".into());
+            }
+            Ok(())
+        }
+        WireTermNode::BvUlt(a, b) | WireTermNode::BvUle(a, b) => {
+            binary(*a, *b, "unsigned bitvector comparison")?;
+            if sort(*a)?.bv_width().is_none() {
+                return Err("unsigned comparison on naturals".into());
+            }
+            Ok(())
+        }
+        WireTermNode::BvSelect(condition, then, otherwise) => {
+            if sort(*condition)?.bv_width().is_none() {
+                return Err("select condition is not a bitvector".into());
+            }
+            if sort(*then)? != sort(*otherwise)? || sort(*then)?.bv_width().is_none() {
+                return Err("select branches must share one bitvector sort".into());
+            }
+            Ok(())
+        }
+        WireTermNode::BvToNat(inner) => {
+            if sort(*inner)?.bv_width().is_none() {
+                return Err("bv-to-nat of a non-bitvector".into());
+            }
+            Ok(())
+        }
+        WireTermNode::BvShr(inner, amount) => {
+            let width = sort(*inner)?.bv_width().ok_or("shift of a non-bitvector")?;
+            if amount >= &width {
+                return Err(format!(
+                    "shift amount {amount} meets or exceeds width {width}"
+                ));
+            }
+            Ok(())
+        }
+        WireTermNode::Load8(_, index) => {
+            if sort(*index)? != Sort::Nat {
+                return Err("memory index is not a natural".into());
+            }
+            Ok(())
+        }
+        WireTermNode::Fold { low, high, .. } => {
+            if sort(*low)? != Sort::Nat || sort(*high)? != Sort::Nat {
+                return Err("fold bounds must be naturals".into());
+            }
+            Ok(())
+        }
+    }
+}
+
+fn term_from_dag_wire(dag: &WireTermDag) -> Result<Term, String> {
+    if dag.nodes.is_empty() {
+        return Err("dag term has no nodes".into());
+    }
+    if dag.root >= dag.nodes.len() {
+        return Err("dag root is out of bounds".into());
+    }
+    let mut built = Vec::with_capacity(dag.nodes.len());
+    let mut sorts = Vec::with_capacity(dag.nodes.len());
+    for (index, node) in dag.nodes.iter().enumerate() {
+        check_dag_node(node, &sorts)?;
+        sorts.push(dag_node_sort(node, &sorts)?);
+        built.push(Rc::new(dag_node_term(node, &built, index)?));
+    }
+    Ok((*built[dag.root]).clone())
 }
 
 pub fn term_from_wire(wire: &WireTerm) -> Result<Term, String> {
@@ -140,12 +551,8 @@ pub fn term_from_wire(wire: &WireTerm) -> Result<Term, String> {
         WireTerm::NatLit(v) => Term::NatLit(*v),
         WireTerm::BvLit(sort, v) => Term::BvLit(*sort, *v),
         WireTerm::Var(name, sort) => Term::Var(intern(name), *sort),
-        WireTerm::NatAdd(a, b) => {
-            Term::NatAdd(core_box(a)?, core_box(b)?)
-        }
-        WireTerm::NatSub(a, b) => {
-            Term::NatSub(core_box(a)?, core_box(b)?)
-        }
+        WireTerm::NatAdd(a, b) => Term::NatAdd(core_box(a)?, core_box(b)?),
+        WireTerm::NatSub(a, b) => Term::NatSub(core_box(a)?, core_box(b)?),
         WireTerm::NatScale(k, t) => Term::NatScale(*k, core_box(t)?),
         WireTerm::NatDiv(k, t) => Term::NatDiv(*k, core_box(t)?),
         WireTerm::Zext(sort, t) => Term::Zext(*sort, core_box(t)?),
@@ -160,9 +567,8 @@ pub fn term_from_wire(wire: &WireTerm) -> Result<Term, String> {
         WireTerm::BvSelect(c, t, e) => Term::BvSelect(core_box(c)?, core_box(t)?, core_box(e)?),
         WireTerm::BvToNat(t) => Term::BvToNat(core_box(t)?),
         WireTerm::BvShr(t, k) => Term::BvShr(core_box(t)?, *k),
-        WireTerm::Load8(memory, index) => {
-            Term::Load8(intern(memory), core_box(index)?)
-        }
+        WireTerm::Load8(memory, index) => Term::Load8(intern(memory), core_box(index)?),
+        WireTerm::Dag(dag) => return term_from_dag_wire(dag),
         WireTerm::Fold {
             recurrence,
             memory,
@@ -524,14 +930,15 @@ pub fn produce_contract(
     audit_input: &EntryAudit,
     memory_prefixes: &[crate::proof::MemoryFact],
 ) -> Result<String, String> {
-    let length_domain = audit_input.length_domain.as_ref().map(|domain| {
-        WireLengthDomain {
+    let length_domain = audit_input
+        .length_domain
+        .as_ref()
+        .map(|domain| WireLengthDomain {
             min_len: domain.min_len,
             max_len: domain.max_len,
             len_step: domain.len_step,
             length: term_to_wire(&domain.length),
-        }
-    });
+        });
     let contract_version = if length_domain.is_some() {
         CONTRACT_VERSION_WITH_LENGTH_DOMAIN
     } else {
@@ -633,20 +1040,14 @@ fn audit_certificate_at(
     }
     let artifact_digest = digest(artifact);
     if certificate.artifact_sha256 != artifact_digest {
-        return invalid(
-            "stale certificate: artifact digest does not match the presented bytes",
-        );
+        return invalid("stale certificate: artifact digest does not match the presented bytes");
     }
     let contract_digest = digest(contract);
     if certificate.contract_sha256 != contract_digest {
-        return invalid(
-            "stale certificate: contract digest does not match the presented contract",
-        );
+        return invalid("stale certificate: contract digest does not match the presented contract");
     }
     if certificate.model_sha256 != digest(MODEL_ID.as_bytes()) {
-        return invalid(
-            "stale certificate: produced for a different instruction-model version",
-        );
+        return invalid("stale certificate: produced for a different instruction-model version");
     }
     // The verification goal comes from the CONTRACT — parsed and
     // converted here, never from the certificate.  A malformed contract
@@ -746,9 +1147,7 @@ fn audit_certificate_at(
         })();
         match converted {
             Ok(fact) => memory_postcondition.push(fact),
-            Err(reason) => {
-                return invalid(format!("contract output prefix malformed: {reason}"))
-            }
+            Err(reason) => return invalid(format!("contract output prefix malformed: {reason}")),
         }
     }
     let mut map_postcondition = Vec::new();
@@ -763,18 +1162,14 @@ fn audit_certificate_at(
         })();
         match converted {
             Ok(fact) => map_postcondition.push(fact),
-            Err(reason) => {
-                return invalid(format!("contract output map malformed: {reason}"))
-            }
+            Err(reason) => return invalid(format!("contract output map malformed: {reason}")),
         }
     }
     let mut register_postcondition = Vec::new();
     for (reg, value) in &goal.register_results {
         match term_from_wire(value) {
             Ok(value) => register_postcondition.push((*reg, value)),
-            Err(reason) => {
-                return invalid(format!("contract register result malformed: {reason}"))
-            }
+            Err(reason) => return invalid(format!("contract register result malformed: {reason}")),
         }
     }
     let output_base = match term_from_wire(&goal.output_base) {
@@ -790,7 +1185,9 @@ fn audit_certificate_at(
     for wire in &certificate.additional_evidence {
         match evidence_from_wire(wire) {
             Ok(evidence) => additional_evidence.push(evidence),
-            Err(reason) => return invalid(format!("additional evidence payload malformed: {reason}")),
+            Err(reason) => {
+                return invalid(format!("additional evidence payload malformed: {reason}"))
+            }
         }
     }
     // Compositional chain: every callee effect is ESTABLISHED, never
@@ -833,9 +1230,7 @@ fn audit_certificate_at(
             let callee_goal: AuditContract =
                 match serde_json::from_slice(callee.contract.as_bytes()) {
                     Ok(goal) => goal,
-                    Err(e) => {
-                        return invalid(format!("callee contract does not parse: {e}"))
-                    }
+                    Err(e) => return invalid(format!("callee contract does not parse: {e}")),
                 };
             let effect = match derive_callee_effect(&callee_goal) {
                 Ok(effect) => effect,
@@ -954,13 +1349,51 @@ mod tests {
     use super::*;
 
     fn byte_sum_certificate() -> (Vec<u8>, Vec<u8>, String) {
-        let (evidence, bindings, regions, postcondition, dst) =
-            crate::stage3::byte_sum_evidence();
+        let (evidence, bindings, regions, postcondition, dst) = crate::stage3::byte_sum_evidence();
         let artifact = vec![
-            0x31, 0xc0, 0x48, 0x85, 0xd2, 0x74, 15, 0x44, 0x0f, 0xb6, 0x06, 0x44, 0x01, 0xc0,
-            0x48, 0xff, 0xc6, 0x48, 0xff, 0xca, 0x75, (-15i8) as u8, 0x88, 0x07, 0xc1, 0xe8,
-            0x08, 0x88, 0x47, 0x01, 0xc1, 0xe8, 0x08, 0x88, 0x47, 0x02, 0xc1, 0xe8, 0x08,
-            0x88, 0x47, 0x03, 0xc3,
+            0x31,
+            0xc0,
+            0x48,
+            0x85,
+            0xd2,
+            0x74,
+            15,
+            0x44,
+            0x0f,
+            0xb6,
+            0x06,
+            0x44,
+            0x01,
+            0xc0,
+            0x48,
+            0xff,
+            0xc6,
+            0x48,
+            0xff,
+            0xca,
+            0x75,
+            (-15i8) as u8,
+            0x88,
+            0x07,
+            0xc1,
+            0xe8,
+            0x08,
+            0x88,
+            0x47,
+            0x01,
+            0xc1,
+            0xe8,
+            0x08,
+            0x88,
+            0x47,
+            0x02,
+            0xc1,
+            0xe8,
+            0x08,
+            0x88,
+            0x47,
+            0x03,
+            0xc3,
         ];
         let audit_input = EntryAudit {
             bytes: artifact.clone(),
@@ -985,6 +1418,75 @@ mod tests {
         let certificate = produce_certificate("byte_sum", &artifact, &contract, &audit_input)
             .expect("certificate serializes");
         (artifact, contract, certificate)
+    }
+
+    #[test]
+    fn large_shared_terms_use_the_dag_wire_shape() {
+        let mut shared = Rc::new(Term::var("x", Sort::Bv32));
+        for _ in 0..12 {
+            shared = Rc::new(Term::BvAdd(shared.clone(), shared.clone()));
+        }
+        let root = Term::BvAdd(shared.clone(), shared);
+        let wire = term_to_wire(&root);
+        let dag = match &wire {
+            WireTerm::Dag(dag) => dag,
+            _ => panic!("exponentially expanded shared term must use dag wire"),
+        };
+        assert!(
+            dag.nodes.len() < 32,
+            "wire preserves sharing: {} nodes",
+            dag.nodes.len()
+        );
+        let decoded = term_from_wire(&wire).expect("dag decodes");
+        let rewire = term_to_wire(&decoded);
+        match rewire {
+            WireTerm::Dag(redag) => assert!(redag.nodes.len() < 32),
+            _ => panic!("decoded term must retain enough sharing for dag wire"),
+        }
+    }
+
+    #[test]
+    fn small_terms_keep_the_original_tree_wire_shape() {
+        let term = Term::BvAdd(
+            Rc::new(Term::var("x", Sort::Bv32)),
+            Rc::new(Term::BvLit(Sort::Bv32, 1)),
+        );
+        assert!(!matches!(term_to_wire(&term), WireTerm::Dag(_)));
+    }
+
+    #[test]
+    fn malformed_dag_indices_are_rejected() {
+        let forward = WireTermDag {
+            nodes: vec![
+                WireTermNode::BvAdd(1, 0),
+                WireTermNode::BvLit(Sort::Bv32, 0),
+            ],
+            root: 0,
+        };
+        assert!(term_from_wire(&WireTerm::Dag(forward)).is_err());
+        let empty = WireTermDag {
+            nodes: Vec::new(),
+            root: 0,
+        };
+        assert!(term_from_wire(&WireTerm::Dag(empty)).is_err());
+        let bad_root = WireTermDag {
+            nodes: vec![WireTermNode::BvLit(Sort::Bv32, 0)],
+            root: 1,
+        };
+        assert!(term_from_wire(&WireTerm::Dag(bad_root)).is_err());
+    }
+
+    #[test]
+    fn ill_sorted_dag_nodes_are_rejected_without_tree_recursion() {
+        let bad = WireTermDag {
+            nodes: vec![
+                WireTermNode::BvLit(Sort::Bv32, 0),
+                WireTermNode::BvLit(Sort::Bv8, 0),
+                WireTermNode::BvAdd(0, 1),
+            ],
+            root: 2,
+        };
+        assert!(term_from_wire(&WireTerm::Dag(bad)).is_err());
     }
 
     #[test]
@@ -1015,17 +1517,35 @@ mod tests {
     /// tests: straight-line caller invoking a copy callee twice.
     fn copy2_text() -> (Vec<u8>, (usize, usize), (usize, usize)) {
         let callee: &[u8] = &[
-            0x48, 0x85, 0xd2, 0x74, 16, 0x0f, 0xb6, 0x06, 0x88, 0x07, 0x48, 0xff, 0xc6, 0x48,
-            0xff, 0xc7, 0x48, 0xff, 0xca, 0x75, (-16i8) as u8, 0xc3,
+            0x48,
+            0x85,
+            0xd2,
+            0x74,
+            16,
+            0x0f,
+            0xb6,
+            0x06,
+            0x88,
+            0x07,
+            0x48,
+            0xff,
+            0xc6,
+            0x48,
+            0xff,
+            0xc7,
+            0x48,
+            0xff,
+            0xca,
+            0x75,
+            (-16i8) as u8,
+            0xc3,
         ];
-        let mut caller: Vec<u8> = vec![
-            0x49, 0x89, 0xf8, 0x49, 0x89, 0xf1, 0x49, 0x89, 0xd2,
-        ];
+        let mut caller: Vec<u8> = vec![0x49, 0x89, 0xf8, 0x49, 0x89, 0xf1, 0x49, 0x89, 0xd2];
         let call1_at = caller.len();
         caller.extend([0xe8, 0, 0, 0, 0]);
         caller.extend([
-            0x4c, 0x89, 0xc7, 0x4c, 0x01, 0xd7, 0x4c, 0x89, 0xce, 0x4c, 0x01, 0xd6, 0x4c,
-            0x89, 0xd2,
+            0x4c, 0x89, 0xc7, 0x4c, 0x01, 0xd7, 0x4c, 0x89, 0xce, 0x4c, 0x01, 0xd6, 0x4c, 0x89,
+            0xd2,
         ]);
         let call2_at = caller.len();
         caller.extend([0xe8, 0, 0, 0, 0]);
@@ -1041,11 +1561,11 @@ mod tests {
         (text, (0, callee_at), (callee_at, callee_end))
     }
 
-    use crate::logic::Term;
     use crate::logic::Sort;
+    use crate::logic::Term;
+    use crate::proof::MemoryFact;
     use crate::region::Permissions;
     use crate::stage3::{copy_evidence, copy_memory_postcondition};
-    use crate::proof::MemoryFact;
 
     /// The callee leaf certificate bundle: copy-shaped contract and
     /// certificate over exactly the callee bytes of the copy2 layout.
@@ -1070,10 +1590,12 @@ mod tests {
             map_postcondition: Vec::new(),
             register_postcondition: Vec::new(),
         };
-        let contract = produce_contract("copy_disjoint", &audit_input, &copy_memory_postcondition())
-            .expect("callee contract");
-        let certificate = produce_certificate("copy_disjoint", &body, contract.as_bytes(), &audit_input)
-            .expect("callee certificate");
+        let contract =
+            produce_contract("copy_disjoint", &audit_input, &copy_memory_postcondition())
+                .expect("callee contract");
+        let certificate =
+            produce_certificate("copy_disjoint", &body, contract.as_bytes(), &audit_input)
+                .expect("callee certificate");
         (contract, certificate)
     }
 
@@ -1088,11 +1610,21 @@ mod tests {
         let regions = vec![
             crate::region::Region::new("mem0", src.clone(), two_n.clone(), Permissions::READ, true)
                 .expect("input region"),
-            crate::region::Region::new("mem0", dst.clone(), two_n.clone(), Permissions::WRITE, false)
-                .expect("output region"),
+            crate::region::Region::new(
+                "mem0",
+                dst.clone(),
+                two_n.clone(),
+                Permissions::WRITE,
+                false,
+            )
+            .expect("output region"),
         ];
         let memory_postcondition = vec![
-            MemoryFact { dst: dst.clone(), src: src.clone(), len: n.clone() },
+            MemoryFact {
+                dst: dst.clone(),
+                src: src.clone(),
+                len: n.clone(),
+            },
             MemoryFact {
                 dst: Term::NatAdd(Rc::new(dst.clone()), Rc::new(n.clone())),
                 src: Term::NatAdd(Rc::new(src.clone()), Rc::new(n.clone())),
@@ -1214,11 +1746,15 @@ mod tests {
             map_postcondition: Vec::new(),
             register_postcondition: Vec::new(),
         };
-        let weak_contract = produce_contract("copy_disjoint", &weak_input, &[])
-            .expect("weak contract");
-        let weak_certificate =
-            produce_certificate("copy_disjoint", &body, weak_contract.as_bytes(), &weak_input)
-                .expect("weak certificate");
+        let weak_contract =
+            produce_contract("copy_disjoint", &weak_input, &[]).expect("weak contract");
+        let weak_certificate = produce_certificate(
+            "copy_disjoint",
+            &body,
+            weak_contract.as_bytes(),
+            &weak_input,
+        )
+        .expect("weak certificate");
         callee.contract = weak_contract;
         callee.certificate = weak_certificate;
         let reissued = serde_json::to_string(&parsed).expect("serialize");
@@ -1315,8 +1851,7 @@ mod tests {
     fn stale_model_is_invalid_certificate() {
         let (artifact, contract, certificate) = byte_sum_certificate();
         // Forge a certificate whose model binding names a different model.
-        let mut parsed: Certificate =
-            serde_json::from_str(&certificate).expect("parses");
+        let mut parsed: Certificate = serde_json::from_str(&certificate).expect("parses");
         parsed.model_sha256 = digest(b"a-different-model-version");
         let forged = serde_json::to_string(&parsed).expect("serializes");
         let report = audit_certificate(&artifact, &contract, forged.as_bytes());

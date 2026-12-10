@@ -963,6 +963,23 @@ mod tests {
             nodes < 10_000,
             "rows2 output terms must stay a shared DAG, got {nodes} nodes"
         );
+        let largest = bytes
+            .iter()
+            .map(|(_, term)| term)
+            .max_by_key(|term| dag_nodes(&[term]))
+            .expect("a rows2 output term");
+        let wire = crate::cert::term_to_wire(largest);
+        assert!(
+            matches!(wire, crate::cert::WireTerm::Dag(_)),
+            "the large shared rows2 term must use dag wire form"
+        );
+        crate::cert::term_from_wire(&wire).expect("rows2 dag wire decodes");
+        let serialized = serde_json::to_string(&wire).expect("wire serializes");
+        assert!(
+            serialized.len() < 2_000_000,
+            "rows2 wire form must stay compact, got {} bytes",
+            serialized.len()
+        );
     }
 
     #[test]

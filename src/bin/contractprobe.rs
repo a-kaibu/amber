@@ -109,6 +109,17 @@ fn run() {
         eprintln!("derive failed: {err}");
         std::process::exit(1);
     });
+    if args.iter().any(|arg| arg == "--simplify") {
+        let mut simplified_nodes = 0usize;
+        if let Some(bytes) = &derived.postcondition {
+            for (_, term) in bytes {
+                let simplified = amber_machine_poc::symexec::simplify(term);
+                simplified_nodes += dag_shape(&[&simplified]).0;
+            }
+        }
+        println!("{{\"simplified_nodes\":{}}}", simplified_nodes);
+        return;
+    }
     if !args.iter().any(|arg| arg == "--wire") {
         let output_terms: Vec<&Term> = derived
             .postcondition

@@ -74,7 +74,7 @@ def main():
     assert result.returncode == 0, f"twoloop certgen failed: {result.stderr.strip()[:500]}"
     assert cert_file.exists(), "no certificate emitted for valid evidence"
     cert = json.loads(cert_file.read_bytes())
-    assert cert["format_version"] == 4, "multi-loop certificate must use format 4"
+    assert cert["format_version"] == 5, "multi-loop certificate must use format 5"
     assert len(cert.get("additional_evidence", [])) == 1, "second loop evidence missing from wire"
     assert [cert["evidence"]["iter"], cert["additional_evidence"][0]["iter"]] == ["i", "j"]
     print("twoloop: certificate emitted with ordered loop evidence")
