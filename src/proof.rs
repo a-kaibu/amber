@@ -1273,7 +1273,13 @@ fn contains_natdiv(term: &Term) -> bool {
     scan(term, &mut std::collections::HashSet::new())
 }
 
-pub fn terms_congruent_under(a: &Term, b: &Term, hypotheses: &[NatCmp]) -> bool {
+/// Reset the hypothesis-scoped congruence caches.  Every cached verdict
+/// is only valid under the hypothesis set it was computed with, so the
+/// caller must reset exactly when the hypothesis basis changes - and may
+/// deliberately retain the caches across a sequence of comparisons that
+/// share one fixed basis, which is what makes the repeated checksum joins
+/// across an exit state's output bytes affordable.
+pub fn congruence_reset_hypothesis_caches() {
     let budget = std::env::var("AMBER_CONG_FUEL")
         .ok()
         .and_then(|v| v.parse::<u64>().ok())
@@ -1282,6 +1288,30 @@ pub fn terms_congruent_under(a: &Term, b: &Term, hypotheses: &[NatCmp]) -> bool 
     CONG_CACHE.with(|cache| cache.borrow_mut().clear());
     CONG_OWNERS.with(|owners| owners.borrow_mut().clear());
     REWRITE_CACHE.with(|cache| cache.borrow_mut().clear());
+}
+
+/// Congruence-check without resetting the shared caches.  Sound only when
+/// the caller has established that every comparison since the last reset
+/// shares the same hypothesis basis: a cached verdict is a theorem under
+/// the hypotheses it was derived with, and reusing it under a different
+/// basis would be unsound (for positive verdicts) or incomplete (for
+/// negative ones).  The exit-goal byte comparisons of one state satisfy
+/// the fixed-basis discipline exactly.
+pub fn terms_congruent_within_fixed_hypotheses(a: &Term, b: &Term, hypotheses: &[NatCmp]) -> bool {
+    terms_congruent_under_body(a, b, hypotheses)
+}
+
+pub fn terms_congruent_under(a: &Term, b: &Term, hypotheses: &[NatCmp]) -> bool {
+    let budget = std::env::var("AMBER_CONG_FUEL")
+        .ok()
+        .and_then(|v| v.parse::<u64>().ok())
+        .unwrap_or(2_000_000);
+    CONG_FUEL.with(|fuel| fuel.set(budget));
+    congruence_reset_hypothesis_caches();
+    terms_congruent_under_body(a, b, hypotheses)
+}
+
+fn terms_congruent_under_body(a: &Term, b: &Term, hypotheses: &[NatCmp]) -> bool {
     // Raw structural equality first: machine-matching shapes produce
     // literally identical terms, and the check is linear in the term size
     // with no rewriting or simplification cost at all.  This ordering is

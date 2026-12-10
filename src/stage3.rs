@@ -602,6 +602,12 @@ fn check_exit_goals(
     bridge_nats: &[NatFact],
 ) -> Option<AuditReport> {
     if let Some(expected_bytes) = &entry.postcondition {
+        // Every byte comparison of this exit state shares the one arrival
+        // hypothesis basis, so the congruence cache is sound to retain
+        // across bytes: the checksum joins repeat in every validity chain
+        // and the per-invocation reset would rederive each one from
+        // scratch.  Reset exactly once here, at the basis boundary.
+        crate::proof::congruence_reset_hypothesis_caches();
         for (offset, expected) in expected_bytes {
             if std::env::var("AMBER_DEBUG_PROOF").is_ok() {
                 eprintln!("exit goal byte {offset} start");
@@ -647,7 +653,7 @@ fn check_exit_goals(
                         let expected = crate::proof::rewrite_with_equalities(expected, arrival);
                         let expected = crate::proof::collapse_trunc_zext(&expected);
                         let expected = crate::proof::rewrite_head_leaf_bridges(&expected, bridge_nats);
-                        if !terms_congruent_under(&value, &expected, arrival) {
+                        if !crate::proof::terms_congruent_within_fixed_hypotheses(&value, &expected, arrival) {
                             return Some(fail(
                                 Verdict::Unproved,
                                 format!("output byte {offset}: stored {value} does not match {expected}"),
