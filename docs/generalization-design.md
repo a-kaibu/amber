@@ -1572,3 +1572,56 @@ which fires once the chain is flattened.  Congruence itself carries a
 fuel budget; exhaustion is inconclusive, never wrong, since congruence
 is a positive-only proof device.
 
+## Rows2 frontier after congruence memoization (2026-12-11, precise)
+
+With pointer-pair memoized congruence and memoized empty-fold rewriting,
+`filter2_rows2_stream` certgen runs to completion in about a minute.
+Exactly one proof fact remains unproven; everything else passes:
+
+- Preservation of the crc2 (head 3) and adler (head 5) invariants,
+  including the reg11 validity chains: congruent.
+- Loop-exit paths, all natural register facts, bounds, measures: decided.
+- FAILING: Transition { from: 3, to: 5 } (crc2-exit to adler-head)
+  initialization of bv fact reg11 - the 109-deep nested-select validity
+  chain.
+
+Token-level diff of the failing pair (actual 126558 tokens vs expected
+3658): the chains are IDENTICAL for their first 2333 tokens and the
+select/comparison skeletons match exactly (109 selects, 55 ult, 55 ule
+on each side).  Two structural divergences remain:
+
+1. CRC trailer comparison links: the machine side carries the crc
+   recurrence as a bitwise-unrolled chain (`3988292384 & (0 - (1 & ...`,
+   the branchless low-bit CRC round nested per bit) while the spec side
+   carries `trunc(dcrc_fin32(mem0, 0, n-41))` - the folded recurrence.
+   This is where the 34x size ratio comes from: the unrolled chain is
+   replicated across the trailer comparison links in the tree
+   representation.  `fold_congruent` never fires here because it only
+   handles TOP-LEVEL folds (the chain head is a select); the deep
+   one-sided fold unfolding inside congruence_deep is the mechanism that
+   must join these positions, and it currently does not.  Open questions
+   for the next step, in order of likelihood: (a) whether the transition
+   start state seeds the crc register with the invariant's fold term or
+   re-executes the final loop iteration and wraps it in one more bitwise
+   round level, (b) whether unfold_step_once's high-bound substitution
+   instantiates the exit count correctly (c vs n-41), (c) whether
+   prepare_unfolded's natural normalization scrambles the bitwise step
+   structure before the recursive match, (d) fuel.
+2. Scanline-length comparisons: machine compares trunc32(entry_r8)
+   directly while the spec builds the same value as BV32 arithmetic
+   (11 + (nat2bv(n) - 56)).  Six occurrences - minor in size but the
+   same class of problem: bitvector values whose natural correspondences
+   are pinned by the invariant's nat facts need a bridge rewriting
+   bitvector register leaves to nat2bv of their correspondence (or the
+   inverse) before structural congruence.  Only six positions, so a
+   targeted canonicalization suffices once the CRC fold join lands.
+
+Important caveat: semantically, at the adler head r8 carries n-56 while
+the scanline length is n-45 - the divergence positions may involve
+DIFFERENT machine values than first assumed, and the comparison contexts
+(byte positions, operand order) must be read link-by-link before
+concluding any single rewrite suffices.  The evidence generator is
+untrusted input: if a link is semantically inconsistent rather than
+representationally divergent, the fix belongs in evidencegen, not in
+the congruence machinery.
+
