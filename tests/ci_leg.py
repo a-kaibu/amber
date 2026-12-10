@@ -74,6 +74,7 @@ LEGS = {
         harness("rowsum-certgen-linux", "rowsum_certgen.py"),
         harness("up-filter-certgen-linux", "up_filter_certgen.py"),
         harness("sub-filter-certgen-linux", "sub_filter_certgen.py"),
+        harness("sub4-filter-certgen-linux", "sub4_filter_certgen.py"),
         harness("avg-filter-certgen-linux", "avg_filter_certgen.py"),
         harness("workspace-custom-linux", "workspace_custom.py"),
     ],

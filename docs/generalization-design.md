@@ -1275,6 +1275,79 @@ This is the last verifier mechanism the bpp>1 lane migration needs; the
 remaining work is generation-side: the peeled machine shape, evidence
 whose iteration count starts at bpp, and the row-edge spec surface.
 
+## bpp=4 strided lane verification: completed (2026-12-10)
+
+The first bpp>1 lane package, `examples/sub4.amber` with
+`examples/sub4-evidence.json`, now certifies and independently audits
+`Verified` solverlessly.  The spec is edge-forward:
+`lane(k) = fold(m, 0, k/4+1, 0, acc + zext32(input(k - 4*(k/4) + 4*m)))`,
+so the upper-end unfold peels exactly `input(k)` and the remainder is the
+lane four bytes earlier.  The machine peels the first four output bytes
+straight-line and then executes the memory-readback recurrence
+`output[i+4] = input[i+4] + output[i]`.  The peel deliberately reads all
+four input bytes into registers before any output store: interleaving
+loads and stores makes later input loads alias the newer output writes,
+correctly unsupported in the exact memory model.  The length-domain
+contract (`4..=64`, version 2) supplies `len >= 4`; no divisibility
+assumption is needed.
+
+Four trusted-base pieces were needed beyond the write-chain base rule:
+
+1. **Literal natural folding and fold/load descent.**  Simplification now
+   evaluates literal addition, scaling and division exactly, and literal
+   subtraction exactly when the mathematical difference exists.  A
+   negative literal subtraction remains the same partial term rather than
+   silently saturating.  The bottom-up pass also descends into `Load8`
+   addresses and fold bounds/init/step bodies.  Without this, the peeled
+   edge positions never reduced `floor(((0+4)-1)/4)` to zero, so even the
+   one-element edge fold could not unfold.
+2. **Deep hypothesis-directed natural normalization.**  The existing
+   exact `normalize_nat_under` boundary rule is now available bottom-up
+   as `normalize_nats_under`.  It canonicalizes linear position noise such
+   as `((i+1)+4)-1` before the floor-shift rewrite, enabling
+   `floor((i+4)/4) = floor(i/4)+1`.  Every candidate is still adopted only
+   after semantic equality - including subtraction guards - decides True
+   under the hypotheses.  Fold step bodies are normalized with any
+   hypothesis mentioning the bound natural index excluded, so an outer
+   equality cannot capture a recurrence binder.
+3. **Equality rewriting is part of congruence.**  The term-level exact
+   linear equality rewriting previously applied only to byte-level exit
+   comparisons is now applied to both sides inside `terms_congruent_under`.
+   This joins the machine's iteration-counter phrasing with the contract's
+   length phrasing on loop exit (`n = i+5` for sub4), including inside the
+   positional lane fold.  Inequalities remain assumptions for the decision
+   procedure, never rewrite rules.  Equality rewriting and deep natural
+   normalization are boundary operations: they run once when a comparison
+   is entered, not again at every constructor recursion.  Only arithmetic
+   manufactured by a fold unfolding is re-prepared before re-entry; this
+   preserves the joined basis without the quadratic repeated traversal
+   that made the wide CRC chains impractical.  Deep normalization itself
+   is pointer-memoized over the shared term DAG; the unrolled bitwise
+   chains are DAGs, and tree recursion would revisit shared rounds
+   exponentially.  Memo contexts are split whenever a fold binder filters
+   an outer hypothesis, preserving the capture discipline exactly.  The
+   normalized fallback is division-directed: chains with no `NatDiv` cannot
+   benefit from the floor/edge joins and keep the raw wide-bitwise fast
+   path.  This affects only completeness heuristics; every normalization
+   actually applied is still proved exactly under the hypotheses.
+4. **Dynamic write-before-read provenance.**  Static region initialization
+   cannot express lane readback: the output is uninitialized at entry, but
+   positions read by the machine have already been written.  Load
+   resolution therefore records whether a byte was proven to come from the
+   execution's own writes, either directly or inductively through a copy or
+   map summary.  Access checking treats only those reads as
+   write-before-read inside a writable region; fallthrough reads of initial
+   memory still require ordinary read permission and an initialized region.
+   This does not permit inspecting arbitrary uninitialized output memory.
+
+The regression harness `tests/sub4_filter_certgen.py` pins the positive
+certificate and independent audit, the version-2 length-domain map
+contract, refusal of a corrupted measure, refusal of a wrong lane stride
+(positional content is verified rather than shape-checked), refusal of a
+semantically dead but uninitialized output read, and refusal of a
+corrupted certificate by the independent checker.  The harness is wired
+into the CI byte-family leg.
+
 ## CRC32 standalone verification: in progress (2026-12-10, exact state)
 
 Pieces landed and building green, NOT yet regression-committed:

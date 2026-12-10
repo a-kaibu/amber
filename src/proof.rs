@@ -579,7 +579,7 @@ fn extension_chain_holds(
         Rc::new(dst.clone()),
     );
     let index_matches = matches!(
-        NatCmp::Eq(write_index, last_index.clone()).decide_under(hypotheses),
+        NatCmp::Eq(write_index.clone(), last_index.clone()).decide_under(hypotheses),
         Ok(Decision::True)
     );
     if !index_matches {
@@ -984,6 +984,35 @@ pub fn collapse_trunc_zext(term: &Term) -> Term {
     }
 }
 
+
+/// Whether strided-division arithmetic occurs anywhere in a term.  Deep
+/// natural normalization is complete but expensive on the wide bitwise
+/// chains; they contain no NatDiv and never benefit from the floor-shift
+/// joins, so the normalized fallback is reserved for terms that can
+/// actually need it.  The scan is pointer-memoized because terms are DAGs.
+fn contains_natdiv(term: &Term) -> bool {
+    fn scan(term: &Term, seen: &mut std::collections::HashSet<*const Term>) -> bool {
+        if !seen.insert(term as *const Term) {
+            return false;
+        }
+        match term {
+            Term::NatDiv(..) => true,
+            Term::NatAdd(a, b) | Term::NatSub(a, b) | Term::BvAdd(a, b)
+            | Term::BvSub(a, b) | Term::BvXor(a, b) | Term::BvAnd(a, b) => {
+                scan(a, seen) || scan(b, seen)
+            }
+            Term::NatScale(_, x) | Term::Zext(_, x) | Term::Trunc(_, x)
+            | Term::NatToBv(_, x) | Term::BvToNat(x) | Term::BvShr(x, _) => scan(x, seen),
+            Term::Load8(_, x) => scan(x, seen),
+            Term::Fold { low, high, init, step, .. } => {
+                scan(low, seen) || scan(high, seen) || scan(init, seen) || scan(step, seen)
+            }
+            _ => false,
+        }
+    }
+    scan(term, &mut std::collections::HashSet::new())
+}
+
 pub fn terms_congruent_under(a: &Term, b: &Term, hypotheses: &[NatCmp]) -> bool {
     // Raw structural equality first: machine-matching shapes produce
     // literally identical terms, and the check is linear in the term size
@@ -994,8 +1023,55 @@ pub fn terms_congruent_under(a: &Term, b: &Term, hypotheses: &[NatCmp]) -> bool 
     if a == b {
         return true;
     }
+    // Joining transformations are boundary operations, not per-recursion
+    // operations.  Applying exact equality rewriting and deep natural
+    // normalization again at every constructor descent is quadratic (and
+    // worse across unfoldings) on wide bitwise chains.  Apply them once
+    // here; recursive positions of the resulting term are already in the
+    // joined basis.  Unfolding is the one operation that manufactures new
+    // arithmetic, and congruence_deep re-prepares only those unfolded
+    // terms before re-entering the recursion.
+    let a_joined = rewrite_with_equalities(a, hypotheses);
+    let b_joined = rewrite_with_equalities(b, hypotheses);
+    // Raw machine-matching first.  Deep natural normalization is exact,
+    // but it can rewrite the natural positions inside a fold or memory
+    // index into a different syntactic basis; the wide bitwise chains are
+    // designed to align before that arithmetic normalization.  Only when
+    // the raw joined forms do not match do we pay for (and navigate) the
+    // normalized forms.
+    if terms_congruent_core(&a_joined, &b_joined, hypotheses) {
+        return true;
+    }
+    if !contains_natdiv(&a_joined) && !contains_natdiv(&b_joined) {
+        return false;
+    }
+    let a_normalized = crate::logic::normalize_nats_under(&a_joined, hypotheses);
+    let b_normalized = crate::logic::normalize_nats_under(&b_joined, hypotheses);
+    terms_congruent_core(&a_normalized, &b_normalized, hypotheses)
+}
+
+/// Prepare arithmetic manufactured by a fold unfolding for the joined
+/// basis.  This is the same exact transformation as the public boundary:
+/// hypothesis equalities first, then guarded linear normalization of every
+/// natural position.  It is intentionally used only where unfolding
+/// substitutes a new high-bound expression into the step body, not at
+/// every ordinary constructor recursion.
+fn prepare_unfolded(term: &Term, hypotheses: &[NatCmp]) -> Term {
+    crate::logic::normalize_nats_under(&rewrite_with_equalities(term, hypotheses), hypotheses)
+}
+
+/// Recursive congruence on terms whose free arithmetic has already been
+/// rewritten into the path basis.  The normalized phase below still uses
+/// semantics-preserving simplification at each depth: that is needed for
+/// width-collapsed lane arithmetic and was already affordable once the
+/// much larger equality/deep-normalization traversals moved to the
+/// boundary.
+fn terms_congruent_core(a: &Term, b: &Term, hypotheses: &[NatCmp]) -> bool {
+    if a == b {
+        return true;
+    }
     // Raw-phase deep matching: constructor-matched recursion on the
-    // un-normalized forms.  Machine-matching widths align exactly here —
+    // un-simplified forms.  Machine-matching widths align exactly here —
     // the CRC output byte compares trunc8 of a width-32 chain against
     // trunc8 of a width-32 fold, and the trunc-trunc case recursing into
     // the width-32 positions is the ONLY clean alignment: simplification
@@ -1057,10 +1133,10 @@ fn congruence_deep(a: &Term, b: &Term, hypotheses: &[NatCmp]) -> bool {
         None
     };
     if let Some(init) = empty_init(a) {
-        return terms_congruent_under(&init, b, hypotheses);
+        return terms_congruent_core(&init, b, hypotheses);
     }
     if let Some(init) = empty_init(b) {
-        return terms_congruent_under(a, &init, hypotheses);
+        return terms_congruent_core(a, &init, hypotheses);
     }
     // One-step unfolding of a fold is the recurrence identity
     // fold(low..high) = step[high-1](fold(low..high-1)) — valid only when
@@ -1082,7 +1158,7 @@ fn congruence_deep(a: &Term, b: &Term, hypotheses: &[NatCmp]) -> bool {
         (Term::Fold { .. }, _) if !matches!(b, Term::Fold { .. }) => {
             if nonempty(a) {
                 if let Some((_prefix, unfolded)) = crate::logic::unfold_step_once(a) {
-                    return terms_congruent_under(&unfolded, b, hypotheses);
+                    return terms_congruent_core(&prepare_unfolded(&unfolded, hypotheses), b, hypotheses);
                 }
             }
             return false;
@@ -1090,7 +1166,7 @@ fn congruence_deep(a: &Term, b: &Term, hypotheses: &[NatCmp]) -> bool {
         (_, Term::Fold { .. }) if !matches!(a, Term::Fold { .. }) => {
             if nonempty(b) {
                 if let Some((_prefix, unfolded)) = crate::logic::unfold_step_once(b) {
-                    return terms_congruent_under(a, &unfolded, hypotheses);
+                    return terms_congruent_core(a, &prepare_unfolded(&unfolded, hypotheses), hypotheses);
                 }
             }
             return false;
@@ -1119,12 +1195,12 @@ fn congruence_deep(a: &Term, b: &Term, hypotheses: &[NatCmp]) -> bool {
     };
     if !matches!(b, Term::Trunc(_, x) if matches!(x.as_ref(), Term::Fold { .. })) {
         if let Some(unfolded) = trunc_fold_unfold(a) {
-            return terms_congruent_under(&unfolded, b, hypotheses);
+            return terms_congruent_core(&prepare_unfolded(&unfolded, hypotheses), b, hypotheses);
         }
     }
     if !matches!(a, Term::Trunc(_, x) if matches!(x.as_ref(), Term::Fold { .. })) {
         if let Some(unfolded) = trunc_fold_unfold(b) {
-            return terms_congruent_under(a, &unfolded, hypotheses);
+            return terms_congruent_core(a, &prepare_unfolded(&unfolded, hypotheses), hypotheses);
         }
     }
     if a.sort() == Sort::Nat && b.sort() == Sort::Nat {
@@ -1134,21 +1210,21 @@ fn congruence_deep(a: &Term, b: &Term, hypotheses: &[NatCmp]) -> bool {
         );
     }
     match (a, b) {
-        (Term::Zext(s1, x), Term::Zext(s2, y)) => s1 == s2 && terms_congruent_under(x, y, hypotheses),
-        (Term::Trunc(s1, x), Term::Trunc(s2, y)) => s1 == s2 && terms_congruent_under(x, y, hypotheses),
-        (Term::NatToBv(s1, x), Term::NatToBv(s2, y)) => s1 == s2 && terms_congruent_under(x, y, hypotheses),
+        (Term::Zext(s1, x), Term::Zext(s2, y)) => s1 == s2 && terms_congruent_core(x, y, hypotheses),
+        (Term::Trunc(s1, x), Term::Trunc(s2, y)) => s1 == s2 && terms_congruent_core(x, y, hypotheses),
+        (Term::NatToBv(s1, x), Term::NatToBv(s2, y)) => s1 == s2 && terms_congruent_core(x, y, hypotheses),
         (Term::BvAdd(x1, y1), Term::BvAdd(x2, y2))
         | (Term::BvSub(x1, y1), Term::BvSub(x2, y2))
         | (Term::BvXor(x1, y1), Term::BvXor(x2, y2))
         | (Term::BvAnd(x1, y1), Term::BvAnd(x2, y2)) => {
-            terms_congruent_under(x1, x2, hypotheses) && terms_congruent_under(y1, y2, hypotheses)
+            terms_congruent_core(x1, x2, hypotheses) && terms_congruent_core(y1, y2, hypotheses)
         }
         (Term::BvShr(x, k1), Term::BvShr(y, k2)) => {
-            k1 == k2 && terms_congruent_under(x, y, hypotheses)
+            k1 == k2 && terms_congruent_core(x, y, hypotheses)
         }
-        (Term::BvToNat(x), Term::BvToNat(y)) => terms_congruent_under(x, y, hypotheses),
+        (Term::BvToNat(x), Term::BvToNat(y)) => terms_congruent_core(x, y, hypotheses),
         (Term::Load8(m1, x), Term::Load8(m2, y)) => {
-            m1 == m2 && terms_congruent_under(x, y, hypotheses)
+            m1 == m2 && terms_congruent_core(x, y, hypotheses)
         }
         (
             Term::Fold {
@@ -1176,9 +1252,9 @@ fn congruence_deep(a: &Term, b: &Term, hypotheses: &[NatCmp]) -> bool {
                 && m1 == m2
                 && sv1 == sv2
                 && av1 == av2
-                && terms_congruent_under(l1, l2, hypotheses)
-                && terms_congruent_under(h1, h2, hypotheses)
-                && terms_congruent_under(i1, i2, hypotheses)
+                && terms_congruent_core(l1, l2, hypotheses)
+                && terms_congruent_core(h1, h2, hypotheses)
+                && terms_congruent_core(i1, i2, hypotheses)
                 // The step is compared up to congruence, not raw syntax:
                 // lane(i) and lane(i-bpp) read the same edge positions once
                 // their division arithmetic is joined, even though the
@@ -1186,7 +1262,7 @@ fn congruence_deep(a: &Term, b: &Term, hypotheses: &[NatCmp]) -> bool {
                 // binder names were just required to match, so comparing
                 // the step bodies as open terms is exactly the lexical
                 // meaning of the two recurrences.
-                && terms_congruent_under(st1, st2, hypotheses)
+                && terms_congruent_core(st1, st2, hypotheses)
         }
         _ => false,
     }

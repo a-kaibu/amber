@@ -45,6 +45,13 @@ pub struct AccessObligation {
     pub address: Term,
     pub length: Term,
     pub write: bool,
+    /// For a read, the exact load-resolution proof established that the
+    /// byte comes from memory this execution previously wrote (directly,
+    /// or inductively through a copy/map summary).  Such a read observes
+    /// no uninitialized input state; it may be checked as write-before-read
+    /// inside a writable region.  Reads falling through to initial memory
+    /// leave this false and keep the ordinary initialized-region rule.
+    pub proven_written: bool,
     /// Hypotheses in scope at the access point (loop-invariant bounds).
     pub hypotheses: Vec<NatCmp>,
     pub at: usize,
@@ -471,6 +478,30 @@ fn simplify_once_rc(term: &Rc<Term>) -> Rc<Term> {
                 let ch = pass(inner, memo);
                 if Rc::ptr_eq(&ch, inner) { term.clone() } else { Rc::new(Term::NatDiv(*k, ch)) }
             }
+            Term::Load8(memory, index) => {
+                let ch = pass(index, memo);
+                if Rc::ptr_eq(&ch, index) { term.clone() } else { Rc::new(Term::Load8(memory, ch)) }
+            }
+            Term::Fold { recurrence, memory, low, high, init, step_var, acc_var, step } => {
+                let sl = pass(low, memo);
+                let sh = pass(high, memo);
+                let si = pass(init, memo);
+                let ss = pass(step, memo);
+                if Rc::ptr_eq(&sl, low) && Rc::ptr_eq(&sh, high) && Rc::ptr_eq(&si, init) && Rc::ptr_eq(&ss, step) {
+                    term.clone()
+                } else {
+                    Rc::new(Term::Fold {
+                        recurrence,
+                        memory,
+                        low: sl,
+                        high: sh,
+                        init: si,
+                        step_var,
+                        acc_var,
+                        step: ss,
+                    })
+                }
+            }
             _ => term.clone(),
         };
         let rewritten = order_commutative(&simplify_local(&rebuilt));
@@ -619,7 +650,40 @@ fn simplify_shallow(term: &Term) -> Term {
 
 fn simplify_local(term: &Term) -> Term {
     match term {
+        // Literal natural arithmetic evaluates exactly.  Subtraction is
+        // partial in this logic, so it folds only when the mathematical
+        // difference exists; a negative literal subtraction remains the
+        // same partial term rather than silently becoming saturation.
+        Term::NatAdd(a, b) => {
+            if let (Term::NatLit(x), Term::NatLit(y)) = (a.as_ref(), b.as_ref()) {
+                if let Some(sum) = x.checked_add(*y) {
+                    return Term::NatLit(sum);
+                }
+            }
+            term.clone()
+        }
+        Term::NatSub(a, b) => {
+            if let (Term::NatLit(x), Term::NatLit(y)) = (a.as_ref(), b.as_ref()) {
+                if x >= y {
+                    return Term::NatLit(x - y);
+                }
+            }
+            term.clone()
+        }
+        Term::NatScale(k, inner) => {
+            if let Term::NatLit(x) = inner.as_ref() {
+                if let Some(product) = k.checked_mul(*x) {
+                    return Term::NatLit(product);
+                }
+            }
+            term.clone()
+        }
         Term::NatDiv(stride, inner) => {
+            if let Term::NatLit(x) = inner.as_ref() {
+                if *stride > 0 {
+                    return Term::NatLit(x / stride);
+                }
+            }
             // floor((x - stride*c)/stride) = floor(x/stride) - c, exact
             // even with truncating natural subtraction (exhaustively
             // verified for small strides and offsets): when x < stride*c
@@ -888,15 +952,16 @@ impl State {
                 let address = self.nats[*base as usize].clone().unwrap_or_else(|| {
                     simplify(&Term::BvToNat(Rc::new(self.regs[*base as usize].clone())))
                 });
+                let (byte, proven_written) = self.read_byte_provenance(&address, hypotheses)?;
                 self.accesses.push(AccessObligation {
                     memory: self.memory,
                     address: address.clone(),
                     length: Term::NatLit(1),
                     write: false,
+                    proven_written,
                     hypotheses: hypotheses.to_vec(),
                     at,
                 });
-                let byte = self.read_byte(&address, hypotheses)?;
                 let widened = simplify(&zext64_32(Term::Zext(Sort::Bv32, Rc::new(byte.clone()))));
                 self.write32(*dst32, widened);
                 // A zero-extended byte is its own exact natural value.
@@ -1059,6 +1124,7 @@ impl State {
                     address: address.clone(),
                     length: Term::NatLit(1),
                     write: true,
+                    proven_written: false,
                     hypotheses: hypotheses.to_vec(),
                     at,
                 });
@@ -1142,6 +1208,7 @@ impl State {
                         address: nat_of(*base_reg),
                         length: nat_of(*len_reg),
                         write,
+                        proven_written: false,
                         hypotheses: hypotheses.to_vec(),
                         at,
                     });
@@ -1408,13 +1475,21 @@ impl State {
     /// memory object.  Undecidable aliasing is unsupported — fail-closed,
     /// never a guess.
     fn read_byte(&self, address: &Term, hypotheses: &[NatCmp]) -> Result<Term, String> {
+        Ok(self.read_byte_provenance(address, hypotheses)?.0)
+    }
+
+    /// Load resolution together with initialization provenance.  The
+    /// boolean is true exactly when the returned byte is justified by the
+    /// current execution's own writes or by an inductive write summary -
+    /// never for a fallthrough read of initial memory.
+    fn read_byte_provenance(&self, address: &Term, hypotheses: &[NatCmp]) -> Result<(Term, bool), String> {
         for write in self.writes.iter().rev() {
             let equality = NatCmp::Eq(write.address.clone(), address.clone())
                 .decide_under(hypotheses)?;
             match equality {
                 // Newest-first: the first exact match is the newest write
                 // to this address — exact forwarding.
-                Decision::True => return Ok(write.value.clone()),
+                Decision::True => return Ok((write.value.clone(), true)),
                 Decision::False => continue,
                 // A newer write that MIGHT alias shadows everything older:
                 // forwarding any past it could return a stale value, and
@@ -1444,7 +1519,7 @@ impl State {
                         Rc::new(prefix.dst.clone()),
                     )),
                 );
-                return Ok(Term::Load8(self.memory, Rc::new(shifted)));
+                return Ok((Term::Load8(self.memory, Rc::new(shifted)), true));
             }
         }
         // Map-prefix forwarding: an address provably inside a summarized
@@ -1472,7 +1547,7 @@ impl State {
                 // fail; the guarded linear normalization computes the same
                 // position once, at the boundary.
                 let position = crate::logic::normalize_nat_under(&raw_position, hypotheses);
-                return Ok(prefix.expr.substitute(prefix.var, crate::logic::Sort::Nat, &position));
+                return Ok((prefix.expr.substitute(prefix.var, crate::logic::Sort::Nat, &position), true));
             }
         }
         // Shadowed extents are opaque: a read provably inside one (and not
@@ -1498,7 +1573,7 @@ impl State {
                 "load at {address} has undecidable overlap with a call footprint — unsupported"
             ));
         }
-        Ok(Term::Load8(self.memory, Rc::new(address.clone())))
+        Ok((Term::Load8(self.memory, Rc::new(address.clone())), false))
     }
 
     /// Decide whether ZF is set, using the natural interpretation when one
@@ -1993,4 +2068,46 @@ stored: {stored:?}
 expected: {expected:?}"
         );
     }
+
+    #[test]
+    fn literal_natural_arithmetic_folds_only_when_defined() {
+        let lit = Term::NatLit;
+        assert_eq!(
+            simplify(&Term::NatAdd(Rc::new(lit(2)), Rc::new(lit(3)))),
+            lit(5)
+        );
+        assert_eq!(
+            simplify(&Term::NatSub(Rc::new(lit(4)), Rc::new(lit(1)))),
+            lit(3)
+        );
+        let undefined = Term::NatSub(Rc::new(lit(1)), Rc::new(lit(4)));
+        assert_eq!(
+            simplify(&undefined),
+            undefined,
+            "negative natural subtraction is partial and must not saturate silently"
+        );
+        assert_eq!(simplify(&Term::NatDiv(4, Rc::new(lit(3)))), lit(0));
+    }
+
+    #[test]
+    fn load_access_records_write_before_read_provenance() {
+        let mut state = State::entry("mem0");
+        state
+            .step(&Insn::Store8 { base: 7, disp: 0, src8: 0 }, 0, &[])
+            .unwrap();
+        state
+            .step(&Insn::MovzxLoad8 { dst32: 8, base: 7 }, 2, &[])
+            .unwrap();
+        assert!(state.accesses[0].write);
+        assert!(state.accesses[1].proven_written,
+            "a load forwarded from the execution's own write is write-before-read");
+
+        let mut fresh = State::entry("mem0");
+        fresh
+            .step(&Insn::MovzxLoad8 { dst32: 8, base: 7 }, 0, &[])
+            .unwrap();
+        assert!(!fresh.accesses[0].proven_written,
+            "a fallthrough initial-memory load must keep initialized-region discipline");
+    }
+
 }

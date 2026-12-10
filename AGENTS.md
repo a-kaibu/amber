@@ -55,6 +55,7 @@ Stage-3 composition gates (call composition, memory chaining, loop-carried calls
 "$PY" tests/certgen_custom.py --tool target/release/amber-machine.exe --prover target/release/amber-prover.exe --node "$NODE" --out target/certgen-custom-check
 "$PY" tests/byte_sum_inductive.py --tool target/release/amber-machine.exe --prover target/release/amber-prover.exe --node "$NODE" --out target/bsi-check
 "$PY" tests/sum32_bounded.py --tool target/release/amber-machine.exe --prover target/release/amber-prover.exe --node "$NODE" --out target/s32b-check
+"$PY" tests/sub4_filter_certgen.py --tool target/release/amber-machine.exe --prover target/release/amber-prover.exe --node "$NODE" --out target/sub4-check
 ```
 
 Stage-4/5/6 workspace gate (custom entries composed across modules, common-CLI

@@ -675,6 +675,150 @@ pub fn normalize_nat_under(term: &Term, hypotheses: &[NatCmp]) -> Term {
     }
 }
 
+/// Deep hypothesis-directed natural normalization: normalize every
+/// natural-sorted position bottom-up.  Each individual replacement is
+/// adopted only when `normalize_nat_under` proves the exact equality under
+/// the hypotheses, so contextual replacement is sound.  Fold step binders
+/// are different variables from same-named outer parameters; hypotheses
+/// mentioning the bound natural variable are therefore excluded while
+/// normalizing that step body.  This hygiene costs no power in the
+/// generated proofs (loop hypotheses are over entry parameters and the
+/// iteration variable, never over the fold index binder) and prevents a
+/// lexically captured hypothesis from rewriting a bound recurrence index.
+pub fn normalize_nats_under(term: &Term, hypotheses: &[NatCmp]) -> Term {
+    fn mentions_nat_var(hypothesis: &NatCmp, name: &str) -> bool {
+        let (a, b) = match hypothesis {
+            NatCmp::Le(a, b) | NatCmp::Lt(a, b) | NatCmp::Eq(a, b) => (a, b),
+        };
+        a.free_vars().iter().any(|(v, s)| *v == name && *s == Sort::Nat)
+            || b.free_vars().iter().any(|(v, s)| *v == name && *s == Sort::Nat)
+    }
+    fn deep_rc(
+        term: &Rc<Term>,
+        hypotheses: &[NatCmp],
+        memo: &mut std::collections::HashMap<*const Term, Rc<Term>>,
+    ) -> Rc<Term> {
+        let key = Rc::as_ptr(term);
+        if let Some(hit) = memo.get(&key) {
+            return hit.clone();
+        }
+        let rebuilt: Rc<Term> = match term.as_ref() {
+            Term::NatAdd(a, b) => {
+                let ar = deep_rc(a, hypotheses, memo);
+                let br = deep_rc(b, hypotheses, memo);
+                if Rc::ptr_eq(&ar, a) && Rc::ptr_eq(&br, b) { term.clone() } else { Rc::new(Term::NatAdd(ar, br)) }
+            }
+            Term::NatSub(a, b) => {
+                let ar = deep_rc(a, hypotheses, memo);
+                let br = deep_rc(b, hypotheses, memo);
+                if Rc::ptr_eq(&ar, a) && Rc::ptr_eq(&br, b) { term.clone() } else { Rc::new(Term::NatSub(ar, br)) }
+            }
+            Term::NatScale(k, inner) => {
+                let ir = deep_rc(inner, hypotheses, memo);
+                if Rc::ptr_eq(&ir, inner) { term.clone() } else { Rc::new(Term::NatScale(*k, ir)) }
+            }
+            Term::NatDiv(k, inner) => {
+                let ir = deep_rc(inner, hypotheses, memo);
+                if Rc::ptr_eq(&ir, inner) { term.clone() } else { Rc::new(Term::NatDiv(*k, ir)) }
+            }
+            Term::Zext(sort, inner) => {
+                let ir = deep_rc(inner, hypotheses, memo);
+                if Rc::ptr_eq(&ir, inner) { term.clone() } else { Rc::new(Term::Zext(*sort, ir)) }
+            }
+            Term::Trunc(sort, inner) => {
+                let ir = deep_rc(inner, hypotheses, memo);
+                if Rc::ptr_eq(&ir, inner) { term.clone() } else { Rc::new(Term::Trunc(*sort, ir)) }
+            }
+            Term::NatToBv(sort, inner) => {
+                let ir = deep_rc(inner, hypotheses, memo);
+                if Rc::ptr_eq(&ir, inner) { term.clone() } else { Rc::new(Term::NatToBv(*sort, ir)) }
+            }
+            Term::BvToNat(inner) => {
+                let ir = deep_rc(inner, hypotheses, memo);
+                if Rc::ptr_eq(&ir, inner) { term.clone() } else { Rc::new(Term::BvToNat(ir)) }
+            }
+            Term::BvAdd(a, b) => {
+                let ar = deep_rc(a, hypotheses, memo);
+                let br = deep_rc(b, hypotheses, memo);
+                if Rc::ptr_eq(&ar, a) && Rc::ptr_eq(&br, b) { term.clone() } else { Rc::new(Term::BvAdd(ar, br)) }
+            }
+            Term::BvSub(a, b) => {
+                let ar = deep_rc(a, hypotheses, memo);
+                let br = deep_rc(b, hypotheses, memo);
+                if Rc::ptr_eq(&ar, a) && Rc::ptr_eq(&br, b) { term.clone() } else { Rc::new(Term::BvSub(ar, br)) }
+            }
+            Term::BvXor(a, b) => {
+                let ar = deep_rc(a, hypotheses, memo);
+                let br = deep_rc(b, hypotheses, memo);
+                if Rc::ptr_eq(&ar, a) && Rc::ptr_eq(&br, b) { term.clone() } else { Rc::new(Term::BvXor(ar, br)) }
+            }
+            Term::BvAnd(a, b) => {
+                let ar = deep_rc(a, hypotheses, memo);
+                let br = deep_rc(b, hypotheses, memo);
+                if Rc::ptr_eq(&ar, a) && Rc::ptr_eq(&br, b) { term.clone() } else { Rc::new(Term::BvAnd(ar, br)) }
+            }
+            Term::BvShr(inner, k) => {
+                let ir = deep_rc(inner, hypotheses, memo);
+                if Rc::ptr_eq(&ir, inner) { term.clone() } else { Rc::new(Term::BvShr(ir, *k)) }
+            }
+            Term::Load8(memory, index) => {
+                let ir = deep_rc(index, hypotheses, memo);
+                if Rc::ptr_eq(&ir, index) { term.clone() } else { Rc::new(Term::Load8(memory, ir)) }
+            }
+            Term::Fold { recurrence, memory, low, high, init, step_var, acc_var, step } => {
+                let lr = deep_rc(low, hypotheses, memo);
+                let hr = deep_rc(high, hypotheses, memo);
+                let ir = deep_rc(init, hypotheses, memo);
+                let step_hypotheses: Vec<NatCmp> = hypotheses
+                    .iter()
+                    .filter(|hypothesis| !mentions_nat_var(hypothesis, step_var))
+                    .cloned()
+                    .collect();
+                // Memoization is context-sensitive: hypotheses captured by a
+                // fold binder must not justify rewrites inside that binder.
+                // When filtering changes the context, use a fresh memo for
+                // the step; when it does not, the same memo is exact.
+                let sr = if step_hypotheses.len() == hypotheses.len() {
+                    deep_rc(step, hypotheses, memo)
+                } else {
+                    let mut step_memo = std::collections::HashMap::new();
+                    deep_rc(step, &step_hypotheses, &mut step_memo)
+                };
+                if Rc::ptr_eq(&lr, low) && Rc::ptr_eq(&hr, high) && Rc::ptr_eq(&ir, init) && Rc::ptr_eq(&sr, step) {
+                    term.clone()
+                } else {
+                    Rc::new(Term::Fold {
+                        recurrence,
+                        memory,
+                        low: lr,
+                        high: hr,
+                        init: ir,
+                        step_var,
+                        acc_var,
+                        step: sr,
+                    })
+                }
+            }
+            _ => term.clone(),
+        };
+        let normalized = if rebuilt.sort() == Sort::Nat {
+            let candidate = normalize_nat_under(rebuilt.as_ref(), hypotheses);
+            if candidate == *rebuilt.as_ref() { rebuilt } else { Rc::new(candidate) }
+        } else {
+            rebuilt
+        };
+        memo.insert(key, normalized.clone());
+        normalized
+    }
+    // The input graph outlives this call, so pointer keys cannot be reused
+    // while their memo entries are observed.  Besides preserving sharing,
+    // this changes DAG normalization from tree recursion (potentially
+    // exponential on the unrolled bitwise chains) to one visit per node.
+    let root = Rc::new(term.clone());
+    let mut memo = std::collections::HashMap::new();
+    deep_rc(&root, hypotheses, &mut memo).as_ref().clone()
+}
+
 /// A comparison over naturals, the shape of bounds, measure decrease and
 /// index-legality obligations.
 #[derive(Debug, Clone, Eq, PartialEq)]
@@ -1891,4 +2035,28 @@ mod tests {
             "edge(i+4) = edge(i) decides from the addition floor-shift"
         );
     }
+
+    #[test]
+    fn deep_natural_normalization_enables_division_shift() {
+        let i = nat_var("i");
+        let raw_inner = Term::NatSub(
+            Rc::new(Term::NatAdd(
+                Rc::new(Term::NatAdd(Rc::new(i.clone()), Rc::new(Term::NatLit(1)))),
+                Rc::new(Term::NatLit(4)),
+            )),
+            Rc::new(Term::NatLit(1)),
+        );
+        let raw = Term::NatDiv(4, Rc::new(raw_inner));
+        let normalized = normalize_nats_under(&raw, &[]);
+        let simplified = crate::symexec::simplify(&normalized);
+        let expected = Term::NatAdd(
+            Rc::new(Term::NatDiv(4, Rc::new(i))),
+            Rc::new(Term::NatLit(1)),
+        );
+        assert_eq!(
+            simplified, expected,
+            "linear position noise must canonicalize before the floor-shift rewrite"
+        );
+    }
+
 }

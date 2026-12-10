@@ -1,0 +1,333 @@
+{
+ "evidence": {
+  "head": 18446744073709551615,
+  "iter": "i",
+  "bounds": [
+   {
+    "Le": [
+     {
+      "NatLit": 0
+     },
+     {
+      "Var": [
+       "i",
+       "Nat"
+      ]
+     }
+    ]
+   },
+   {
+    "Lt": [
+     {
+      "Var": [
+       "i",
+       "Nat"
+      ]
+     },
+     {
+      "NatSub": [
+       {
+        "Var": [
+         "n",
+         "Nat"
+        ]
+       },
+       {
+        "NatLit": 4
+       }
+      ]
+     }
+    ]
+   }
+  ],
+  "nats": [
+   {
+    "reg": 1,
+    "value": {
+     "NatSub": [
+      {
+       "Var": [
+        "n",
+        "Nat"
+       ]
+      },
+      {
+       "NatAdd": [
+        {
+         "Var": [
+          "i",
+          "Nat"
+         ]
+        },
+        {
+         "NatLit": 4
+        }
+       ]
+      }
+     ]
+    }
+   },
+   {
+    "reg": 2,
+    "value": {
+     "NatAdd": [
+      {
+       "Var": [
+        "dst",
+        "Nat"
+       ]
+      },
+      {
+       "Var": [
+        "i",
+        "Nat"
+       ]
+      }
+     ]
+    }
+   },
+   {
+    "reg": 6,
+    "value": {
+     "NatAdd": [
+      {
+       "Var": [
+        "src",
+        "Nat"
+       ]
+      },
+      {
+       "NatAdd": [
+        {
+         "Var": [
+          "i",
+          "Nat"
+         ]
+        },
+        {
+         "NatLit": 4
+        }
+       ]
+      }
+     ]
+    }
+   },
+   {
+    "reg": 7,
+    "value": {
+     "NatAdd": [
+      {
+       "Var": [
+        "dst",
+        "Nat"
+       ]
+      },
+      {
+       "NatAdd": [
+        {
+         "Var": [
+          "i",
+          "Nat"
+         ]
+        },
+        {
+         "NatLit": 4
+        }
+       ]
+      }
+     ]
+    }
+   }
+  ],
+  "bvs": [],
+  "memory": [],
+  "maps": [
+   {
+    "dst": {
+     "Var": [
+      "dst",
+      "Nat"
+     ]
+    },
+    "len": {
+     "NatAdd": [
+      {
+       "Var": [
+        "i",
+        "Nat"
+       ]
+      },
+      {
+       "NatLit": 4
+      }
+     ]
+    },
+    "var": "k",
+    "expr": {
+     "Trunc": [
+      "Bv8",
+      {
+       "Fold": {
+        "recurrence": "lane32",
+        "memory": "mem0",
+        "low": {
+         "NatLit": 0
+        },
+        "high": {
+         "NatAdd": [
+          {
+           "NatDiv": [
+            4,
+            {
+             "Var": [
+              "k",
+              "Nat"
+             ]
+            }
+           ]
+          },
+          {
+           "NatLit": 1
+          }
+         ]
+        },
+        "init": {
+         "BvLit": [
+          "Bv32",
+          0
+         ]
+        },
+        "step_var": "m",
+        "acc_var": "acc",
+        "step": {
+         "BvAdd": [
+          {
+           "Var": [
+            "acc",
+            "Bv32"
+           ]
+          },
+          {
+           "Zext": [
+            "Bv32",
+            {
+             "Load8": [
+              "mem0",
+              {
+               "NatAdd": [
+                {
+                 "NatAdd": [
+                  {
+                   "Var": [
+                    "src",
+                    "Nat"
+                   ]
+                  },
+                  {
+                   "NatSub": [
+                    {
+                     "Var": [
+                      "k",
+                      "Nat"
+                     ]
+                    },
+                    {
+                     "NatScale": [
+                      4,
+                      {
+                       "NatDiv": [
+                        4,
+                        {
+                         "Var": [
+                          "k",
+                          "Nat"
+                         ]
+                        }
+                       ]
+                      }
+                     ]
+                    }
+                   ]
+                  }
+                 ]
+                },
+                {
+                 "NatScale": [
+                  4,
+                  {
+                   "Var": [
+                    "m",
+                    "Nat"
+                   ]
+                  }
+                 ]
+                }
+               ]
+              }
+             ]
+            }
+           ]
+          }
+         ]
+        }
+       }
+      }
+     ]
+    }
+   }
+  ],
+  "measure": {
+   "NatSub": [
+    {
+     "Var": [
+      "n",
+      "Nat"
+     ]
+    },
+    {
+     "NatAdd": [
+      {
+       "Var": [
+        "i",
+        "Nat"
+       ]
+      },
+      {
+       "NatLit": 4
+      }
+     ]
+    }
+   ]
+  },
+  "measure_lower": {
+   "Le": [
+    {
+     "NatLit": 0
+    },
+    {
+     "NatSub": [
+      {
+       "Var": [
+        "n",
+        "Nat"
+       ]
+      },
+      {
+       "NatAdd": [
+        {
+         "Var": [
+          "i",
+          "Nat"
+         ]
+        },
+        {
+         "NatLit": 4
+        }
+       ]
+      }
+     ]
+    }
+   ]
+  }
+ }
+}

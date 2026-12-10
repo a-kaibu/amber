@@ -1,0 +1,51 @@
+package amber-sub4
+
+contract sub4.bytes.v1 = spec {
+  length 4..=64
+  abi output-input-len
+  def lane = fold(m, 0, k / 4 + 1, const32(0), add32(acc, zext32(input(k - (k / 4) * 4 + m * 4))))
+  output[0..len] = map(k, trunc8(lane))
+}
+
+require_target x86-64-linux
+
+implementation x86-64-linux sub4 implements sub4.bytes.v1 {
+  mov rcx, rdx @ 4889d1
+  mov rdx, rdi @ 4889fa
+  movzx eax, byte [rsi] @ 0fb606
+  inc rsi @ 48ffc6
+  movzx r8d, byte [rsi] @ 440fb606
+  inc rsi @ 48ffc6
+  movzx r9d, byte [rsi] @ 440fb60e
+  inc rsi @ 48ffc6
+  movzx r10d, byte [rsi] @ 440fb616
+  inc rsi @ 48ffc6
+  mov byte [rdi], al @ 8807
+  inc rdi @ 48ffc7
+  mov eax, r8d @ 4489c0
+  mov byte [rdi], al @ 8807
+  inc rdi @ 48ffc7
+  mov eax, r9d @ 4489c8
+  mov byte [rdi], al @ 8807
+  inc rdi @ 48ffc7
+  mov eax, r10d @ 4489d0
+  mov byte [rdi], al @ 8807
+  inc rdi @ 48ffc7
+  dec rcx @ 48ffc9
+  dec rcx @ 48ffc9
+  dec rcx @ 48ffc9
+  dec rcx @ 48ffc9
+  jz done
+again:
+  movzx eax, byte [rsi] @ 0fb606
+  movzx r9d, byte [rdx] @ 440fb60a
+  add eax, r9d @ 4401c8
+  mov byte [rdi], al @ 8807
+  inc rsi @ 48ffc6
+  inc rdx @ 48ffc2
+  inc rdi @ 48ffc7
+  dec rcx @ 48ffc9
+  jnz again
+done:
+  ret @ c3
+}

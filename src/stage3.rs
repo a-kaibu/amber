@@ -489,12 +489,17 @@ pub fn audit(entry: &EntryAudit) -> AuditReport {
             memory: access.memory,
             base: access.address.clone(),
             length: access.length.clone(),
-            required: if access.write {
+            // A read proven to resolve through this execution's own writes
+            // observes no uninitialized pre-existing memory.  Writable
+            // ownership is therefore sufficient: it is write-before-read,
+            // not permission to inspect arbitrary output memory.  Every
+            // other read requires ordinary read permission.
+            required: if access.write || access.proven_written {
                 Permissions::WRITE
             } else {
                 Permissions::READ
             },
-            must_be_initialized: !access.write,
+            must_be_initialized: !access.write && !access.proven_written,
         };
         match footprint.check_access_under(&request, &access.hypotheses) {
             Ok(Decision::True) => {}
@@ -995,12 +1000,12 @@ fn audit_compositional(
                 memory: access.memory,
                 base: access.address.clone(),
                 length: access.length.clone(),
-                required: if access.write {
+                required: if access.write || access.proven_written {
                     Permissions::WRITE
                 } else {
                     Permissions::READ
                 },
-                must_be_initialized: !access.write,
+                must_be_initialized: !access.write && !access.proven_written,
             };
             match footprint.check_access_under(&request, &access.hypotheses) {
                 Ok(Decision::True) => {}
