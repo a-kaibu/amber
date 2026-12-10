@@ -460,7 +460,8 @@ pub fn audit(entry: &EntryAudit) -> AuditReport {
                 if !hypotheses_infeasible(&arrival) {
                     all_accesses.extend(tail.accesses.clone());
                     all_arith.extend(tail.arith.clone());
-                    exit_states.push((tail, arrival));
+                    let bridge_nats = evidence.instantiate_nats(&iter);
+                    exit_states.push((tail, arrival, bridge_nats));
                 }
             }
             SequentialPathKind::Bypass => {
@@ -472,7 +473,12 @@ pub fn audit(entry: &EntryAudit) -> AuditReport {
                 if !hypotheses_infeasible(&arrival) {
                     all_accesses.extend(state.accesses.clone());
                     all_arith.extend(state.arith.clone());
-                    exit_states.push((state, arrival));
+                    let bridge_nats: Vec<NatFact> = entry
+                        .bindings
+                        .iter()
+                        .map(|(reg, value)| NatFact { reg: *reg, value: value.clone() })
+                        .collect();
+                    exit_states.push((state, arrival, bridge_nats));
                 }
             }
         }
@@ -574,8 +580,8 @@ pub fn audit(entry: &EntryAudit) -> AuditReport {
             "no output requirements: neither byte-level postcondition nor memory prefixes —              there is nothing to verify against the contract",
         );
     }
-    for (state, arrival) in &exit_states {
-        if let Some(report) = check_exit_goals(entry, state, arrival) {
+    for (state, arrival, bridge_nats) in &exit_states {
+        if let Some(report) = check_exit_goals(entry, state, arrival, bridge_nats) {
             return report;
         }
     }
@@ -593,6 +599,7 @@ fn check_exit_goals(
     entry: &EntryAudit,
     state: &State,
     arrival: &[NatCmp],
+    bridge_nats: &[NatFact],
 ) -> Option<AuditReport> {
     if let Some(expected_bytes) = &entry.postcondition {
         for (offset, expected) in expected_bytes {
@@ -631,8 +638,15 @@ fn check_exit_goals(
                         // holds on this path.
                         let value = crate::proof::rewrite_with_equalities(&write.value, arrival);
                         let value = crate::proof::collapse_trunc_zext(&value);
+                        // Exit states are seeded from the loop invariant:
+                        // carried chains reference the loop-head entry_rN
+                        // variables, whose values the seed correspondences
+                        // pin exactly - the same bridge as invariant
+                        // validation, sound for the same reason.
+                        let value = crate::proof::rewrite_head_leaf_bridges(&value, bridge_nats);
                         let expected = crate::proof::rewrite_with_equalities(expected, arrival);
                         let expected = crate::proof::collapse_trunc_zext(&expected);
+                        let expected = crate::proof::rewrite_head_leaf_bridges(&expected, bridge_nats);
                         if !terms_congruent_under(&value, &expected, arrival) {
                             return Some(fail(
                                 Verdict::Unproved,
@@ -1087,7 +1101,12 @@ fn audit_compositional(
         // requirements and copy-prefix provenance.  A loop-free entry is
         // not exempt from the contract it claims to satisfy.
         if matches!(kind, PathKind::Bypass | PathKind::LoopExit) {
-            if let Some(report) = check_exit_goals(entry, &state, &arrival) {
+            let bridge_nats: Vec<NatFact> = entry
+                .bindings
+                .iter()
+                .map(|(reg, value)| NatFact { reg: *reg, value: value.clone() })
+                .collect();
+            if let Some(report) = check_exit_goals(entry, &state, &arrival, &bridge_nats) {
                 return report;
             }
             if !entry.memory_postcondition.is_empty()
