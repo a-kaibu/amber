@@ -950,6 +950,26 @@ pub fn terms_congruent(a: &Term, b: &Term) -> bool {
 /// bottom-up.  Exact whenever the emptiness decision is exact — the
 /// equality of low and high makes the fold range empty by definition.
 pub fn rewrite_empty_folds(term: &Term, hypotheses: &[NatCmp]) -> Term {
+    // Memoized by input pointer, cleared alongside the congruence pair
+    // cache at every terms_congruent_under entry.  The function is only
+    // invoked from the congruence recursion, so hypotheses are fixed for
+    // the lifetime of every entry.  The stored output keeps itself alive;
+    // a shallow clone of the input joins the same owners vector so the
+    // key pointer can neither dangle nor be reused.  Without this the
+    // chain congruence is quadratic in the wrong way: the recursion
+    // descends into rewritten children, so memoized inputs turn the
+    // per-level rewrite into constant work along the spine.
+    let key = term as *const Term as usize;
+    if let Some(hit) = REWRITE_CACHE.with(|cache| cache.borrow().get(&key).cloned()) {
+        return hit;
+    }
+    let result = rewrite_empty_folds_uncached(term, hypotheses);
+    CONG_OWNERS.with(|owners| owners.borrow_mut().push((term.clone(), result.clone())));
+    REWRITE_CACHE.with(|cache| cache.borrow_mut().insert(key, result.clone()));
+    result
+}
+
+fn rewrite_empty_folds_uncached(term: &Term, hypotheses: &[NatCmp]) -> Term {
     // Bottom-up: rewrite children first, then test this node.
     let rewritten = match term {
         Term::Zext(s, inner) => Term::Zext(*s, Rc::new(rewrite_empty_folds(inner, hypotheses))),
@@ -1193,6 +1213,7 @@ pub fn terms_congruent_under(a: &Term, b: &Term, hypotheses: &[NatCmp]) -> bool 
     CONG_FUEL.with(|fuel| fuel.set(budget));
     CONG_CACHE.with(|cache| cache.borrow_mut().clear());
     CONG_OWNERS.with(|owners| owners.borrow_mut().clear());
+    REWRITE_CACHE.with(|cache| cache.borrow_mut().clear());
     // Raw structural equality first: machine-matching shapes produce
     // literally identical terms, and the check is linear in the term size
     // with no rewriting or simplification cost at all.  This ordering is
@@ -1262,6 +1283,8 @@ thread_local! {
         std::cell::RefCell::new(std::collections::HashMap::new());
     static CONG_OWNERS: std::cell::RefCell<Vec<(Term, Term)>> =
         std::cell::RefCell::new(Vec::new());
+    static REWRITE_CACHE: std::cell::RefCell<std::collections::HashMap<usize, Term>> =
+        std::cell::RefCell::new(std::collections::HashMap::new());
 }
 
 /// Congruence is a positive-only proof device: `false` never means
