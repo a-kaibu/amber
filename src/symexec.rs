@@ -1070,6 +1070,16 @@ impl State {
                 self.sf = Some(value.clone());
                 self.zf = Some(ZfSource { bv: value, nat: None });
             }
+            Insn::Sub32 { dst, src } => {
+                let left = low32(&self.regs[*dst as usize]);
+                let right = low32(&self.regs[*src as usize]);
+                let value = simplify(&Term::BvSub(Rc::new(left.clone()), Rc::new(right.clone())));
+                self.cf_clear = Some(Term::BvUle(Rc::new(right), Rc::new(left)));
+                self.sf = Some(value.clone());
+                self.zf = Some(ZfSource { bv: value.clone(), nat: None });
+                self.write32(*dst, value);
+                self.nats[*dst as usize] = None;
+            }
             Insn::Cmov32 { condition, dst, src } => {
                 let condition_term = match condition {
                     CmovCondition::Nonzero => self
@@ -1098,10 +1108,17 @@ impl State {
                 self.write64(*dst, selected);
                 self.nats[*dst as usize] = None;
             }
-            Insn::MovzxLoad8 { dst32, base } => {
-                let address = self.nats[*base as usize].clone().unwrap_or_else(|| {
+            Insn::MovzxLoad8 { dst32, base, disp } => {
+                let base_address = self.nats[*base as usize].clone().unwrap_or_else(|| {
                     simplify(&Term::BvToNat(Rc::new(self.regs[*base as usize].clone())))
                 });
+                let address = if *disp == 0 {
+                    base_address
+                } else if *disp > 0 {
+                    Term::NatAdd(Rc::new(base_address), Rc::new(Term::NatLit(*disp as u64)))
+                } else {
+                    Term::NatSub(Rc::new(base_address), Rc::new(Term::NatLit((-*disp) as u64)))
+                };
                 let (byte, proven_written) = self.read_byte_provenance(&address, hypotheses)?;
                 self.accesses.push(AccessObligation {
                     memory: self.memory,
@@ -1224,6 +1241,15 @@ impl State {
                     bv: Term::Zext(Sort::Bv64, Rc::new(value)),
                     nat: None,
                 });
+            }
+            Insn::Not32 { reg } => {
+                let value = simplify(&Term::BvXor(
+                    Rc::new(low32(&self.regs[*reg as usize])),
+                    Rc::new(Term::BvLit(Sort::Bv32, 0xffff_ffff)),
+                ));
+                self.write32(*reg, value);
+                self.nats[*reg as usize] = None;
+                // not writes no flags.
             }
             Insn::Shr32 { reg, imm } => {
                 let value = simplify(&Term::BvShr(
@@ -1990,7 +2016,7 @@ mod tests {
             )
             .unwrap();
         state
-            .step(&Insn::MovzxLoad8 { dst32: 8, base: 7 }, 2, &[])
+            .step(&Insn::MovzxLoad8 { dst32: 8, base: 7, disp: 0 }, 2, &[])
             .unwrap();
         // r8's value is zext64(zext32(trunc8(rax))) — the stored byte.
         let rendered = format!("{}", state.regs[8]);
@@ -2144,7 +2170,7 @@ mod tests {
             .step(&Insn::Mov64Imm32 { reg: 6, imm: 200 }, 9, &[])
             .unwrap();
         state
-            .step(&Insn::MovzxLoad8 { dst32: 8, base: 6 }, 16, &[])
+            .step(&Insn::MovzxLoad8 { dst32: 8, base: 6, disp: 0 }, 16, &[])
             .unwrap();
         let rendered = format!("{}", state.regs[8]);
         assert!(
@@ -2405,7 +2431,7 @@ expected: {expected:?}"
             .step(&Insn::Store8 { base: 7, disp: 0, src8: 0 }, 0, &[])
             .unwrap();
         state
-            .step(&Insn::MovzxLoad8 { dst32: 8, base: 7 }, 2, &[])
+            .step(&Insn::MovzxLoad8 { dst32: 8, base: 7, disp: 0 }, 2, &[])
             .unwrap();
         assert!(state.accesses[0].write);
         assert!(state.accesses[1].proven_written,
@@ -2413,7 +2439,7 @@ expected: {expected:?}"
 
         let mut fresh = State::entry("mem0");
         fresh
-            .step(&Insn::MovzxLoad8 { dst32: 8, base: 7 }, 0, &[])
+            .step(&Insn::MovzxLoad8 { dst32: 8, base: 7, disp: 0 }, 0, &[])
             .unwrap();
         assert!(!fresh.accesses[0].proven_written,
             "a fallthrough initial-memory load must keep initialized-region discipline");

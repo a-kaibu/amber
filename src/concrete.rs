@@ -134,6 +134,14 @@ impl Concrete {
                     self.set_szc(u64::from(value), 32, leftv < rightv);
                     pc += placed_insn.length;
                 }
+                Insn::Sub32 { dst, src } => {
+                    let left = self.regs[*dst as usize] as u32;
+                    let right = self.regs[*src as usize] as u32;
+                    let value = left.wrapping_sub(right);
+                    self.regs[*dst as usize] = u64::from(value);
+                    self.set_szc(u64::from(value), 32, left < right);
+                    pc += placed_insn.length;
+                }
                 Insn::Cmov32 { condition, dst, src } => {
                     let fire = match condition {
                         CmovCondition::AboveEqual => !self.cf,
@@ -157,6 +165,10 @@ impl Concrete {
                     self.set_szc(u64::from(value), 32, (self.regs[*reg as usize] as u32) != 0);
                     pc += placed_insn.length;
                 }
+                Insn::Not32 { reg } => {
+                    self.regs[*reg as usize] = u64::from(!(self.regs[*reg as usize] as u32));
+                    pc += placed_insn.length;
+                }
                 Insn::Mov32 { dst, src } => {
                     self.regs[*dst as usize] = u64::from(self.regs[*src as usize] as u32);
                     pc += placed_insn.length;
@@ -165,8 +177,8 @@ impl Concrete {
                     self.regs[*reg as usize] = u64::from(*imm);
                     pc += placed_insn.length;
                 }
-                Insn::MovzxLoad8 { dst32, base } => {
-                    let address = self.regs[*base as usize];
+                Insn::MovzxLoad8 { dst32, base, disp } => {
+                    let address = (self.regs[*base as usize] as i64 + i64::from(*disp)) as u64;
                     match self.read8(address) {
                         Ok(byte) => {
                             self.regs[*dst32 as usize] = u64::from(byte);

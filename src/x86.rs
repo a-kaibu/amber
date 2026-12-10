@@ -38,11 +38,13 @@ pub enum Insn {
     Test32 { a: u8, b: u8 },
     /// cmp r32, r32 — flags of the 32-bit difference, no destination write.
     Cmp32 { left: u8, right: u8 },
+    /// sub r32, r32 — wrapping difference, destination write, exact flags.
+    Sub32 { dst: u8, src: u8 },
     /// cmovcc r32, r32 — conditional dataflow choice, no flag writes.
     Cmov32 { condition: CmovCondition, dst: u8, src: u8 },
     /// movzx r32, byte [r64] — load one byte, zero-extended to 32 bits
     /// (and the upper 32 zeroed by the 32-bit write rule).
-    MovzxLoad8 { dst32: u8, base: u8 },
+    MovzxLoad8 { dst32: u8, base: u8, disp: i8 },
     /// add r32, r32 — wrapping, writes all arithmetic flags.
     Add32 { dst: u8, src: u8 },
     /// inc/dec r64 — writes ZF/SF/OF/PF but NOT CF (exact ISA behavior).
@@ -68,6 +70,8 @@ pub enum Insn {
     /// and(neg(x & 1), poly) is the all-ones-or-zero selector this exists
     /// for.
     Neg32 { reg: u8 },
+    /// not r32 — bitwise complement; importantly writes no flags.
+    Not32 { reg: u8 },
     /// mov r32, r32 - copy the low 32 bits; the 32-bit write rule
     /// zero-extends into the upper half, exactly as every width-32 write.
     Mov32 { dst: u8, src: u8 },
@@ -124,6 +128,7 @@ impl fmt::Display for Insn {
             Self::Test64 { a, b } => write!(f, "test {}, {}", Self::reg64(*a), Self::reg64(*b)),
             Self::Test32 { a, b } => write!(f, "test {}, {}", Self::reg32(*a), Self::reg32(*b)),
             Self::Cmp32 { left, right } => write!(f, "cmp {}, {}", Self::reg32(*left), Self::reg32(*right)),
+            Self::Sub32 { dst, src } => write!(f, "sub {}, {}", Self::reg32(*dst), Self::reg32(*src)),
             Self::Cmov32 { condition, dst, src } => {
                 let mnemonic = match condition {
                     CmovCondition::AboveEqual => "cmovae",
@@ -132,8 +137,12 @@ impl fmt::Display for Insn {
                 };
                 write!(f, "{} {}, {}", mnemonic, Self::reg32(*dst), Self::reg32(*src))
             }
-            Self::MovzxLoad8 { dst32, base } => {
-                write!(f, "movzx {}, byte [{}]", Self::reg32(*dst32), Self::reg64(*base))
+            Self::MovzxLoad8 { dst32, base, disp } => {
+                if *disp == 0 {
+                    write!(f, "movzx {}, byte [{}]", Self::reg32(*dst32), Self::reg64(*base))
+                } else {
+                    write!(f, "movzx {}, byte [{}+{}]", Self::reg32(*dst32), Self::reg64(*base), disp)
+                }
             }
             Self::Mov64 { dst, src } => write!(f, "mov {}, {}", Self::reg64(*dst), Self::reg64(*src)),
             Self::Add64 { dst, src } => write!(f, "add {}, {}", Self::reg64(*dst), Self::reg64(*src)),
@@ -142,6 +151,7 @@ impl fmt::Display for Insn {
             Self::Dec64 { reg } => write!(f, "dec {}", Self::reg64(*reg)),
             Self::And32Imm { reg, imm } => write!(f, "and {}, {}", Self::reg32(*reg), imm),
             Self::Neg32 { reg } => write!(f, "neg {}", Self::reg32(*reg)),
+            Self::Not32 { reg } => write!(f, "not {}", Self::reg32(*reg)),
             Self::Mov32 { dst, src } => write!(f, "mov {}, {}", Self::reg32(*dst), Self::reg32(*src)),
             Self::Mov32Imm { reg, imm } => write!(f, "mov {}, {}", Self::reg32(*reg), imm),
             Self::Shr32 { reg, imm } => write!(f, "shr {}, {}", Self::reg32(*reg), imm),
@@ -272,6 +282,16 @@ pub fn decode_one(at: usize, bytes: &[u8]) -> Result<(Insn, usize), Unsupported>
         }
         return fail("cmp with memory operand is outside the vocabulary");
     }
+    // sub r32, r32 — 29 /r (no REX.W), same operand layout as cmp.
+    if !w && op == 0x29 {
+        if rest.len() < 2 { return fail("truncated sub32"); }
+        if let Some((reg, rm)) = modrm_direct(rest[1]) {
+            let dst = rm | if b { 8 } else { 0 };
+            let src = reg | if r { 8 } else { 0 };
+            return Ok((Insn::Sub32 { dst, src }, rex_len + 2));
+        }
+        return fail("sub32 with memory operand is outside the vocabulary");
+    }
     // test r32, r32 — 85 /r (no REX.W).
     if !w && op == 0x85 {
         if rest.len() < 2 { return fail("truncated test32"); }
@@ -388,10 +408,15 @@ pub fn decode_one(at: usize, bytes: &[u8]) -> Result<(Insn, usize), Unsupported>
     // rip-relative in this vocabulary).
     if !w && op == 0x0f && rest.len() >= 3 && rest[1] == 0xb6 {
         let modrm = rest[2];
-        if modrm & 0xc0 == 0 && modrm & 7 != 4 && modrm & 7 != 5 {
+        if modrm & 7 != 4 && (modrm & 0xc0 == 0 && modrm & 7 != 5 || modrm & 0xc0 == 0x40) {
             let base = (modrm & 7) | if b { 8 } else { 0 };
             let dst32 = ((modrm >> 3) & 7) | if r { 8 } else { 0 };
-            return Ok((Insn::MovzxLoad8 { dst32, base }, rex_len + 3));
+            let disp = if modrm & 0xc0 == 0x40 {
+                if rest.len() < 4 { return fail("truncated movzx displacement"); }
+                rest[3] as i8
+            } else { 0 };
+            let len = rex_len + if modrm & 0xc0 == 0x40 { 4 } else { 3 };
+            return Ok((Insn::MovzxLoad8 { dst32, base, disp }, len));
         }
         return fail("movzx addressing form is outside the vocabulary");
     }
@@ -420,7 +445,11 @@ pub fn decode_one(at: usize, bytes: &[u8]) -> Result<(Insn, usize), Unsupported>
             let reg = rm | if b { 8 } else { 0 };
             return Ok((Insn::Neg32 { reg }, rex_len + 2));
         }
-        return fail("f7-group other than neg is outside the vocabulary");
+        if let Some((2, rm)) = modrm_direct(rest[1]) {
+            let reg = rm | if b { 8 } else { 0 };
+            return Ok((Insn::Not32 { reg }, rex_len + 2));
+        }
+        return fail("f7-group other than neg/not is outside the vocabulary");
     }
     // and r32, imm8 - 83 /4 ib, the short form real assemblers prefer
     // when the immediate fits a byte.  The immediate sign-extends to 32
@@ -868,8 +897,8 @@ mod tests {
         let placed = decode_all(&[0x41, 0xf7, 0xd8, 0xc3]).expect("neg r8d decodes");
         assert!(matches!(placed[0].insn, Insn::Neg32 { reg: 8 }));
         assert_eq!(placed[0].length, 3);
-        // not eax (f7 /2) and the memory operand form stay fail-closed.
-        assert!(decode_all(&[0xf7, 0xd0, 0xc3]).is_err());
+        let placed = decode_all(&[0xf7, 0xd0, 0xc3]).expect("not eax decodes");
+        assert!(matches!(placed[0].insn, Insn::Not32 { reg: 0 }));
         assert!(decode_all(&[0xf7, 0x18, 0xc3]).is_err());
     }
 
@@ -919,6 +948,19 @@ mod tests {
     }
 
     #[test]
+    fn decodes_rows2_arithmetic_and_displaced_loads() {
+        let placed = decode_all(&[
+            0x44, 0x29, 0xc1, // sub ecx, r8d
+            0xf7, 0xd0, // not eax
+            0x44, 0x0f, 0xb6, 0x56, 0x01, // movzx r10d, byte [rsi+1]
+            0xc3,
+        ]).expect("rows2 fragment decodes");
+        assert!(matches!(placed[0].insn, Insn::Sub32 { dst: 1, src: 8 }));
+        assert!(matches!(placed[1].insn, Insn::Not32 { reg: 0 }));
+        assert!(matches!(placed[2].insn, Insn::MovzxLoad8 { dst32: 10, base: 6, disp: 1 }));
+    }
+
+    #[test]
     fn decodes_conditional_move_fragment() {
         let bytes = [
             0x39, 0xd9, // cmp ecx, ebx
@@ -945,7 +987,7 @@ mod tests {
         assert!(matches!(placed[2].insn, Insn::Jz { target: 22 }));
         assert!(matches!(
             placed[3].insn,
-            Insn::MovzxLoad8 { dst32: 8, base: 6 }
+            Insn::MovzxLoad8 { dst32: 8, base: 6, disp: 0 }
         ));
         assert!(matches!(placed[4].insn, Insn::Add32 { dst: 0, src: 8 }));
         assert!(matches!(placed[5].insn, Insn::Inc64 { reg: 6 }));

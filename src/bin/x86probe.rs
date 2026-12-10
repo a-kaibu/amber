@@ -13,7 +13,7 @@
 use amber_machine_poc::native;
 use amber_machine_poc::registry::{self, CustomEntry, CustomPackage};
 use amber_machine_poc::spec::parse_spec;
-use amber_machine_poc::x86::{decode_one, Insn};
+use amber_machine_poc::x86::{decode_all, decode_one, Insn};
 use amber_machine_poc::common::{Role, Target};
 use std::io::{BufRead, BufWriter, Write};
 
@@ -21,7 +21,7 @@ fn shape(insn: &Insn) -> String {
     match insn {
         Insn::Xor32 { dst, src } => format!("xor32 dst={dst} src={src}"),
         Insn::Test64 { a, b } => format!("test64 a={a} b={b}"),
-        Insn::MovzxLoad8 { dst32, base } => format!("movzxload8 dst={dst32} base={base}"),
+        Insn::MovzxLoad8 { dst32, base, disp } => format!("movzxload8 dst={dst32} base={base} disp={disp}"),
         Insn::Add32 { dst, src } => format!("add32 dst={dst} src={src}"),
         Insn::Inc64 { reg } => format!("inc64 reg={reg}"),
         Insn::Dec64 { reg } => format!("dec64 reg={reg}"),
@@ -83,6 +83,14 @@ fn main() {
                     writeln!(out, "partial ops={}", code.len()).unwrap();
                 }
                 Err(_) => writeln!(out, "unsupported").unwrap(),
+            }
+            continue;
+        }
+        if let Some(rest) = trimmed.strip_prefix('a') {
+            let bytes = hexbytes(rest.trim());
+            match decode_all(&bytes) {
+                Ok(placed) => writeln!(out, "all count={}", placed.len()).unwrap(),
+                Err(err) => writeln!(out, "err {err:?}").unwrap(),
             }
             continue;
         }

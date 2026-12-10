@@ -207,7 +207,7 @@ mod tests {
     #[test]
     fn movzxload8_result_matches_isa_semantics() {
         let mut state = State::entry("mem0");
-        state.step(&Insn::MovzxLoad8 { dst32: 0, base: 1 }, 0, &[]).expect("step");
+        state.step(&Insn::MovzxLoad8 { dst32: 0, base: 1, disp: 0 }, 0, &[]).expect("step");
         let post = state.regs[0].clone();
         let mut bv = Bvx::new();
         let sym = term_to_bv(&mut bv, &post).expect("translatable");
