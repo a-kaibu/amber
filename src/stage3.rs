@@ -13,8 +13,9 @@
 use std::rc::Rc;
 use crate::logic::{Decision, NatCmp, Sort, Term};
 use crate::proof::{
-    assume_invariant, enumerate_paths, execute_path, invariant_holds, terms_congruent_under,
-    BvFact, LoopEvidence, MemoryFact, NatFact, PathKind, Verdict,
+    assume_invariant, classify_sequential_path, enumerate_paths, execute_path, invariant_holds,
+    resolve_loop_evidences, terms_congruent_under, BvFact, LoopEvidence, MemoryFact, NatFact,
+    PathKind, SequentialPathKind, Verdict,
 };
 use crate::region::{Access, Permissions, Region, RegionSet};
 use crate::symexec::State;
@@ -294,74 +295,38 @@ pub fn audit(entry: &EntryAudit) -> AuditReport {
     if cfg.loops.is_empty() {
         return audit_compositional(entry, &cfg, &decoded);
     }
-    if cfg.loops.len() != 1 {
-        return fail(
-            Verdict::Unsupported,
-            format!(
-                "expected exactly one natural loop, found {}",
-                cfg.loops.len()
-            ),
-        );
-    }
-    let mut evidence = entry.evidence.clone();
-    evidence.head = cfg.loops[0].head;
+    let ordered_evidence = vec![entry.evidence.clone()];
+    let evidences = match resolve_loop_evidences(&cfg, &ordered_evidence) {
+        Ok(evidences) => evidences,
+        Err(reason) => return fail(Verdict::InvalidEvidence, reason),
+    };
     let paths = enumerate_paths(&cfg);
-    for required in [
-        PathKind::Initialization,
-        PathKind::Preservation,
-        PathKind::LoopExit,
-        PathKind::Bypass,
-    ] {
-        if !paths.iter().any(|(k, _)| *k == required) {
-            return fail(
-                Verdict::Unsupported,
-                format!("missing {required:?} path — control flow shape is not covered"),
-            );
+    let classified: Vec<_> = paths.iter()
+        .map(|(_, path)| (classify_sequential_path(&cfg, path), path.clone()))
+        .collect();
+
+    for &head in evidences.keys() {
+        let preservation = classified.iter().any(|(k, _)| matches!(k, SequentialPathKind::Preservation { head: h } if *h == head));
+        let incoming = classified.iter().any(|(k, _)| match k {
+            SequentialPathKind::Initialization { head: h } => *h == head,
+            SequentialPathKind::Transition { to, .. } => *to == head,
+            _ => false,
+        });
+        let outgoing = classified.iter().any(|(k, _)| match k {
+            SequentialPathKind::LoopExit { head: h } => *h == head,
+            SequentialPathKind::Transition { from, .. } => *from == head,
+            _ => false,
+        });
+        if !preservation || !incoming || !outgoing {
+            return fail(Verdict::Unsupported, format!("loop head {head} is not fully covered by initialization/transition, preservation, and exit paths"));
         }
     }
 
-    // Every obligation applies to EVERY path of its kind — taking the
-    // first matching path would leave parallel exits and alternative
-    // preheaders unexamined, and skipping goals on bypasses would let
-    // early-exit shapes escape the contract entirely.
-    let init_paths: Vec<_> = paths
-        .iter()
-        .filter(|(k, _)| *k == PathKind::Initialization)
-        .cloned()
-        .collect();
-    let preservation_paths: Vec<_> = paths
-        .iter()
-        .filter(|(k, _)| *k == PathKind::Preservation)
-        .cloned()
-        .collect();
-    let exit_paths: Vec<_> = paths
-        .iter()
-        .filter(|(k, _)| *k == PathKind::LoopExit)
-        .cloned()
-        .collect();
-    let bypass_paths: Vec<_> = paths
-        .iter()
-        .filter(|(k, _)| *k == PathKind::Bypass)
-        .cloned()
-        .collect();
-
-    let iter = Term::var(evidence.iter, Sort::Nat);
-    let base_hypotheses = entry
-        .length_domain
-        .as_ref()
-        .map(|domain| domain.hypotheses())
-        .unwrap_or_default();
-    let mut hypotheses = base_hypotheses.clone();
-    hypotheses.extend(evidence.hypotheses(&iter));
-    let next = Term::NatAdd(Rc::new(iter.clone()), Rc::new(Term::NatLit(1)));
-    let footprint = RegionSet {
-        regions: entry.regions.clone(),
-    };
+    let base_hypotheses = entry.length_domain.as_ref().map(|d| d.hypotheses()).unwrap_or_default();
+    let footprint = RegionSet { regions: entry.regions.clone() };
     let mut all_accesses = Vec::new();
     let mut all_arith = Vec::new();
-
-    // Calls inside loop bodies compose exactly as in straight-line code:
-    // the same contract table, the same strict provenance discipline.
+    let mut exit_states = Vec::new();
     let loop_contracts = match install_contracts(entry, &decoded) {
         Ok(contracts) => contracts,
         Err(reason) => return fail(Verdict::InvalidEvidence, reason),
@@ -377,109 +342,111 @@ pub fn audit(entry: &EntryAudit) -> AuditReport {
         state
     };
 
-    // --- Initialization: every entry-to-head path establishes the
-    // invariant at zero, under the arrival hypotheses of THAT path.
-    for (_, init_path) in &init_paths {
-        let mut state = fresh_entry_state(entry);
-        let arrival = match execute_path(&cfg, init_path, &mut state, &base_hypotheses) {
-            Ok(h) => h,
-            Err(reason) => {
-                return fail(Verdict::Unsupported, format!("initialization execution: {reason}"))
-            }
-        };
-        match invariant_holds(&state, &evidence, &Term::NatLit(0), &arrival) {
-            Ok(Decision::True) => {}
-            Ok(Decision::False) => {
-                return fail(
-                    Verdict::InvariantNotInductive,
-                    "the invariant does not hold at iteration zero after the preheader",
-                )
-            }
-            Ok(Decision::Unknown) => {
-                return fail(
-                    Verdict::Unproved,
-                    "initialization obligation is undecided — strengthen the evidence",
-                )
-            }
-            Err(reason) => return fail(Verdict::Unsupported, reason),
+    for evidence in evidences.values() {
+        let iter = Term::var(evidence.iter, Sort::Nat);
+        let mut hypotheses = base_hypotheses.clone();
+        hypotheses.extend(evidence.hypotheses(&iter));
+        let next = Term::NatAdd(Rc::new(iter.clone()), Rc::new(Term::NatLit(1)));
+        let now = evidence.measure.substitute(evidence.iter, Sort::Nat, &iter);
+        let later = evidence.measure.substitute(evidence.iter, Sort::Nat, &next);
+        if !matches!(NatCmp::Lt(later, now).decide_under(&hypotheses), Ok(Decision::True)) {
+            return fail(Verdict::Unproved, format!("the termination measure for loop head {} does not strictly decrease", evidence.head));
         }
-        all_accesses.extend(state.accesses.clone());
-        all_arith.extend(state.arith.clone());
     }
 
-    // --- Preservation: every head-to-head iteration re-establishes the
-    // invariant at i+1, with the back-edge arrival hypotheses in scope.
-    for (_, preservation) in &preservation_paths {
-        let mut body = assume_invariant("mem0", &evidence, &iter);
-        body.calls = loop_contracts.clone();
-        body.strict_provenance = loop_strict;
-        let arrival = match execute_path(&cfg, preservation, &mut body, &hypotheses) {
-            Ok(h) => h,
-            Err(reason) => {
-                return fail(Verdict::Unsupported, format!("preservation execution: {reason}"))
+    for (kind, path) in &classified {
+        match *kind {
+            SequentialPathKind::Initialization { head } => {
+                let evidence = &evidences[&head];
+                let mut state = fresh_entry_state(entry);
+                let arrival = match execute_path(&cfg, path, &mut state, &base_hypotheses) {
+                    Ok(h) => h,
+                    Err(reason) => return fail(Verdict::Unsupported, format!("initialization execution: {reason}")),
+                };
+                match invariant_holds(&state, evidence, &Term::NatLit(0), &arrival) {
+                    Ok(Decision::True) => {}
+                    Ok(Decision::False) => return fail(Verdict::InvariantNotInductive, "the invariant does not hold at iteration zero"),
+                    Ok(Decision::Unknown) => return fail(Verdict::Unproved, "initialization obligation is undecided — strengthen the evidence"),
+                    Err(reason) => return fail(Verdict::Unsupported, reason),
+                }
+                all_accesses.extend(state.accesses.clone());
+                all_arith.extend(state.arith.clone());
             }
-        };
-        match invariant_holds(&body, &evidence, &next, &arrival) {
-            Ok(Decision::True) => {}
-            Ok(Decision::False) => {
-                return fail(
-                    Verdict::InvariantNotInductive,
-                    "the invariant is not preserved across one iteration; note this is a strengthening problem unless the state is reachable",
-                )
+            SequentialPathKind::Preservation { head } => {
+                let evidence = &evidences[&head];
+                let iter = Term::var(evidence.iter, Sort::Nat);
+                let mut hypotheses = base_hypotheses.clone();
+                hypotheses.extend(evidence.hypotheses(&iter));
+                let next = Term::NatAdd(Rc::new(iter.clone()), Rc::new(Term::NatLit(1)));
+                let mut body = assume_invariant("mem0", evidence, &iter);
+                body.calls = loop_contracts.clone();
+                body.strict_provenance = loop_strict;
+                let arrival = match execute_path(&cfg, path, &mut body, &hypotheses) {
+                    Ok(h) => h,
+                    Err(reason) => return fail(Verdict::Unsupported, format!("preservation execution: {reason}")),
+                };
+                match invariant_holds(&body, evidence, &next, &arrival) {
+                    Ok(Decision::True) => {}
+                    Ok(Decision::False) => return fail(Verdict::InvariantNotInductive, "the invariant is not preserved across one iteration"),
+                    Ok(Decision::Unknown) => return fail(Verdict::Unproved, "preservation obligation is undecided"),
+                    Err(reason) => return fail(Verdict::Unsupported, reason),
+                }
+                all_accesses.extend(body.accesses.clone());
+                all_arith.extend(body.arith.clone());
             }
-            Ok(Decision::Unknown) => {
-                return fail(Verdict::Unproved, "preservation obligation is undecided")
+            SequentialPathKind::Transition { from, to } => {
+                let source = &evidences[&from];
+                let destination = &evidences[&to];
+                let iter = Term::var(source.iter, Sort::Nat);
+                let mut hypotheses = base_hypotheses.clone();
+                hypotheses.extend(source.hypotheses(&iter));
+                let mut state = assume_invariant("mem0", source, &iter);
+                state.calls = loop_contracts.clone();
+                state.strict_provenance = loop_strict;
+                let arrival = match execute_path(&cfg, path, &mut state, &hypotheses) {
+                    Ok(h) => h,
+                    Err(reason) => return fail(Verdict::Unsupported, format!("transition execution: {reason}")),
+                };
+                match invariant_holds(&state, destination, &Term::NatLit(0), &arrival) {
+                    Ok(Decision::True) => {}
+                    Ok(Decision::False) => return fail(Verdict::InvariantNotInductive, "a loop transition does not initialize the destination invariant"),
+                    Ok(Decision::Unknown) => return fail(Verdict::Unproved, "loop transition initialization is undecided"),
+                    Err(reason) => return fail(Verdict::Unsupported, reason),
+                }
+                all_accesses.extend(state.accesses.clone());
+                all_arith.extend(state.arith.clone());
             }
-            Err(reason) => return fail(Verdict::Unsupported, reason),
+            SequentialPathKind::LoopExit { head } => {
+                let evidence = &evidences[&head];
+                let iter = Term::var(evidence.iter, Sort::Nat);
+                let mut hypotheses = base_hypotheses.clone();
+                hypotheses.extend(evidence.hypotheses(&iter));
+                let mut tail = assume_invariant("mem0", evidence, &iter);
+                tail.calls = loop_contracts.clone();
+                tail.strict_provenance = loop_strict;
+                let arrival = match execute_path(&cfg, path, &mut tail, &hypotheses) {
+                    Ok(h) => h,
+                    Err(reason) => return fail(Verdict::Unsupported, format!("exit execution: {reason}")),
+              
+                };
+                all_accesses.extend(tail.accesses.clone());
+                all_arith.extend(tail.arith.clone());
+                exit_states.push((tail, arrival));
+            }
+            SequentialPathKind::Bypass => {
+                let mut state = fresh_entry_state(entry);
+                let arrival = match execute_path(&cfg, path, &mut state, &base_hypotheses) {
+                    Ok(h) => h,
+                    Err(reason) => return fail(Verdict::Unsupported, format!("bypass execution: {reason}")),
+                };
+                all_accesses.extend(state.accesses.clone());
+                all_arith.extend(state.arith.clone());
+                exit_states.push((state, arrival));
+            }
         }
-        all_accesses.extend(body.accesses.clone());
-        all_arith.extend(body.arith.clone());
     }
-
-    // --- Termination: the measure strictly decreases; the lower bound
-    // is an invariant obligation re-proven at every arrival (inside
-    // invariant_holds), not a free assumption.
-    let measure_now = evidence.measure.substitute(evidence.iter, Sort::Nat, &iter);
-    let measure_next = evidence.measure.substitute(evidence.iter, Sort::Nat, &next);
-    if !matches!(
-        NatCmp::Lt(measure_next, measure_now).decide_under(&hypotheses),
-        Ok(Decision::True)
-    ) {
-        return fail(
-            Verdict::Unproved,
-            "the termination measure does not strictly decrease",
-        );
-    }
-
-    // --- Loop exits and bypasses: every reachable exit state faces the
-    // same contract — memory obligations AND output goals — regardless
-    // of which branch delivered control there.
-    let mut exit_states = Vec::new();
-    for (_, exit_path) in &exit_paths {
-        let mut tail = assume_invariant("mem0", &evidence, &iter);
-        tail.calls = loop_contracts.clone();
-        tail.strict_provenance = loop_strict;
-        let arrival = match execute_path(&cfg, exit_path, &mut tail, &hypotheses) {
-            Ok(h) => h,
-            Err(reason) => {
-                return fail(Verdict::Unsupported, format!("exit execution: {reason}"))
-            }
-        };
-        all_accesses.extend(tail.accesses.clone());
-        all_arith.extend(tail.arith.clone());
-        exit_states.push((tail, arrival));
-    }
-    for (_, bypass) in &bypass_paths {
-        let mut state = fresh_entry_state(entry);
-        let arrival = match execute_path(&cfg, bypass, &mut state, &base_hypotheses) {
-            Ok(h) => h,
-            Err(reason) => {
-                return fail(Verdict::Unsupported, format!("bypass execution: {reason}"))
-            }
-        };
-        all_accesses.extend(state.accesses.clone());
-        all_arith.extend(state.arith.clone());
-        exit_states.push((state, arrival));
+    if exit_states.is_empty() {
+        return fail(Verdict::Unsupported, "no reachable final exit state");
     }
 
     // --- Memory safety: every access in every executed path, each under

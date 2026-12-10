@@ -1292,7 +1292,16 @@ binding rule is now fixed as well: an ordered evidence bundle corresponds
 to loop heads in program order, `usize::MAX` resolves to the head at that
 position, and any concrete head must match exactly.  Resolution returns a
 head-keyed map, so a transition can select source and destination
-invariants without order guessing.
+invariants without order guessing.  The audit driver is now organized
+around that map: every loop-cut path is classified endpoint-exactly,
+preservation and termination are checked per loop, entry initialization
+uses a fresh entry state, and a transition executes from the source
+invariant then must establish the destination invariant at iteration
+zero.  Final exits and bypasses share the same contract-goal checks as
+before.  The current evidence plumbing still supplies one bundle, so
+multi-loop certificates are the next step; the single-loop behavior is a
+special case of the generalized driver and the representative certgen
+harnesses remain green.
 
 ## Write-chain map extension: peeled initialization (implemented)
 
