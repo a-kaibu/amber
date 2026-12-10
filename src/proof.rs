@@ -104,6 +104,52 @@ pub struct EntryBindings {
     pub nats: Vec<NatFact>,
 }
 
+/// Inverse-direction leaf bridge: rewrite `Trunc(Bv32, entry_rN)` head
+/// variables into `NatToBv32` of the invariant's own nat correspondence for
+/// that register.  Exact because the correspondence pins the full register
+/// value to the natural, and nat2bv is inherently modular - truncating to
+/// 32 bits is precisely reduction mod 2^32.  Machine cmov chains reference
+/// head-register values through truncation while spec arithmetic phrases
+/// the same quantities as nat2bv arithmetic; this is the join.  Keyed on
+/// the invariant's correspondences rather than live register state because
+/// transition execution may have since modified the live register.
+pub fn rewrite_head_leaf_bridges(term: &Term, nats: &[NatFact]) -> Term {
+    match term {
+        Term::Trunc(Sort::Bv32, inner) => {
+            if let Term::Var(name, Sort::Bv64) = inner.as_ref() {
+                if let Some(reg) = name.strip_prefix("entry_r").and_then(|rest| rest.parse::<u8>().ok()) {
+                    if let Some(fact) = nats.iter().find(|f| f.reg == reg) {
+                        return Term::NatToBv(Sort::Bv32, Rc::new(fact.value.clone()));
+                    }
+                }
+            }
+            Term::Trunc(Sort::Bv32, Rc::new(rewrite_head_leaf_bridges(inner, nats)))
+        }
+        Term::Trunc(srt, inner) => Term::Trunc(*srt, Rc::new(rewrite_head_leaf_bridges(inner, nats))),
+        Term::Zext(srt, inner) => Term::Zext(*srt, Rc::new(rewrite_head_leaf_bridges(inner, nats))),
+        Term::NatToBv(srt, inner) => Term::NatToBv(*srt, Rc::new(rewrite_head_leaf_bridges(inner, nats))),
+        Term::BvToNat(inner) => Term::BvToNat(Rc::new(rewrite_head_leaf_bridges(inner, nats))),
+        Term::BvAdd(a, b) => Term::BvAdd(Rc::new(rewrite_head_leaf_bridges(a, nats)), Rc::new(rewrite_head_leaf_bridges(b, nats))),
+        Term::BvSub(a, b) => Term::BvSub(Rc::new(rewrite_head_leaf_bridges(a, nats)), Rc::new(rewrite_head_leaf_bridges(b, nats))),
+        Term::BvXor(a, b) => Term::BvXor(Rc::new(rewrite_head_leaf_bridges(a, nats)), Rc::new(rewrite_head_leaf_bridges(b, nats))),
+        Term::BvAnd(a, b) => Term::BvAnd(Rc::new(rewrite_head_leaf_bridges(a, nats)), Rc::new(rewrite_head_leaf_bridges(b, nats))),
+        Term::BvUlt(a, b) => Term::BvUlt(Rc::new(rewrite_head_leaf_bridges(a, nats)), Rc::new(rewrite_head_leaf_bridges(b, nats))),
+        Term::BvUle(a, b) => Term::BvUle(Rc::new(rewrite_head_leaf_bridges(a, nats)), Rc::new(rewrite_head_leaf_bridges(b, nats))),
+        Term::BvSelect(c, t, e) => Term::BvSelect(
+            Rc::new(rewrite_head_leaf_bridges(c, nats)),
+            Rc::new(rewrite_head_leaf_bridges(t, nats)),
+            Rc::new(rewrite_head_leaf_bridges(e, nats)),
+        ),
+        Term::BvShr(inner, k) => Term::BvShr(Rc::new(rewrite_head_leaf_bridges(inner, nats)), *k),
+        Term::NatAdd(a, b) => Term::NatAdd(Rc::new(rewrite_head_leaf_bridges(a, nats)), Rc::new(rewrite_head_leaf_bridges(b, nats))),
+        Term::NatSub(a, b) => Term::NatSub(Rc::new(rewrite_head_leaf_bridges(a, nats)), Rc::new(rewrite_head_leaf_bridges(b, nats))),
+        Term::NatScale(k, inner) => Term::NatScale(*k, Rc::new(rewrite_head_leaf_bridges(inner, nats))),
+        Term::NatDiv(k, inner) => Term::NatDiv(*k, Rc::new(rewrite_head_leaf_bridges(inner, nats))),
+        Term::Load8(memory, address) => Term::Load8(memory, Rc::new(rewrite_head_leaf_bridges(address, nats))),
+        _ => term.clone(),
+    }
+}
+
 /// Rewrite `BvToNat` applications using exact natural interpretations: if
 /// the bitvector term inside is exactly a register value with a natural
 /// correspondence, the readback is that natural.  This is the single place
@@ -591,8 +637,10 @@ pub fn invariant_holds(
             Rc::new(state.regs[fact.reg as usize].clone()),
         ));
         let rewritten = rewrite_readbacks(&actual, &state.nats, &state.regs);
-        let simplified = simplify(&rewritten);
-        let expected = simplify(&fact.value);
+        let nats = evidence.instantiate_nats(iter);
+        let bridged = rewrite_head_leaf_bridges(&rewritten, &nats);
+        let simplified = simplify(&bridged);
+        let expected = simplify(&rewrite_head_leaf_bridges(&fact.value, &nats));
         let debug = std::env::var("AMBER_DEBUG_PROOF").is_ok();
         if std::env::var("AMBER_DUMP_CHAINS").is_ok() && fact.reg == 11 {
             eprintln!("CHAIN-ACTUAL-BEGIN");
