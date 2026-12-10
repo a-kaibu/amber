@@ -1280,6 +1280,37 @@ fn contains_natdiv(term: &Term) -> bool {
 /// behind, so the commutative fallback cannot corrupt itself.  The
 /// recursion is template-guided, so termination is exact in the template
 /// depth regardless of how large the matched term is.
+/// Depth-limited constructor skeleton for mismatch diagnostics.
+fn skeleton(term: &Term, depth: u32) -> String {
+    if depth == 0 {
+        return "...".to_string();
+    }
+    let sub = |t: &Rc<Term>| skeleton(t, depth - 1);
+    match term {
+        Term::BvXor(a, b) => format!("xor({}, {})", sub(a), sub(b)),
+        Term::BvAdd(a, b) => format!("badd({}, {})", sub(a), sub(b)),
+        Term::BvSub(a, b) => format!("bsub({}, {})", sub(a), sub(b)),
+        Term::BvAnd(a, b) => format!("and({}, {})", sub(a), sub(b)),
+        Term::BvShr(a, k) => format!("shr({}, {k})", sub(a)),
+        Term::NatAdd(a, b) => format!("nadd({}, {})", sub(a), sub(b)),
+        Term::NatSub(a, b) => format!("nsub({}, {})", sub(a), sub(b)),
+        Term::Zext(_, a) => format!("zext({})", sub(a)),
+        Term::Trunc(_, a) => format!("trunc({})", sub(a)),
+        Term::NatToBv(_, a) => format!("n2bv({})", sub(a)),
+        Term::Load8(m, a) => format!("load{m}({})", sub(a)),
+        Term::Var(n, _) => format!("v:{n}"),
+        Term::BvLit(_, v) => format!("blit{v}"),
+        Term::NatLit(v) => format!("nlit{v}"),
+        Term::BvSelect(c, t, e) => format!("sel({}, {}, {})", sub(c), sub(t), sub(e)),
+        Term::BvUlt(a, b) => format!("ult({}, {})", sub(a), sub(b)),
+        Term::BvUle(a, b) => format!("ule({}, {})", sub(a), sub(b)),
+        Term::NatScale(k, a) => format!("scale{k}({})", sub(a)),
+        Term::NatDiv(k, a) => format!("div{k}({})", sub(a)),
+        Term::BvToNat(a) => format!("b2n({})", sub(a)),
+        Term::Fold { recurrence, .. } => format!("fold:{recurrence}"),
+    }
+}
+
 fn match_step_template(
     template: &Term,
     term: &Term,
@@ -1293,6 +1324,40 @@ fn match_step_template(
             RefCell::new(HashMap::new());
         static MATCH_OWNERS: RefCell<Vec<(Term, Term)>> = RefCell::new(Vec::new());
         static MATCH_CALLS: RefCell<u64> = RefCell::new(0);
+        static MISS_DEPTH: RefCell<u32> = const { RefCell::new(0) };
+    }
+    if std::env::var("AMBER_DEBUG_MISS").is_ok() {
+        // probe: log constructor pairs down the leftmost template spine
+        // against the same-position machine spine - exposes exactly where
+        // the arrangements diverge, in one line per depth.
+        let mut t = template.clone();
+        let mut m = term.clone();
+        for depth in 0..24u32 {
+            let tc = skeleton(&t, 1);
+            let mc = skeleton(&m, 1);
+            if tc != mc {
+                eprintln!("MISS@{depth}: template {tc} vs machine {mc}");
+                break;
+            }
+            let descend = |x: &Term| -> Option<Term> {
+                match x {
+                    Term::BvXor(a, _) | Term::BvAnd(a, _) | Term::BvAdd(a, _) => Some((**a).clone()),
+                    Term::BvSub(a, _) => Some((**a).clone()),
+                    Term::BvShr(a, _) => Some((**a).clone()),
+                    Term::Zext(_, a) | Term::Trunc(_, a) => Some((**a).clone()),
+                    _ => None,
+                }
+            };
+            let (Some(nt), Some(nm)) = (descend(&t), descend(&m)) else {
+                eprintln!("MISS@{depth}: spine ends template {} machine {}", skeleton(&t,2), skeleton(&m,2));
+                break;
+            };
+            t = nt;
+            m = nm;
+            if depth == 23 {
+                eprintln!("MISS: spines agree to depth 24");
+            }
+        }
     }
     // The template tree expands the round skeleton twice per round, so an
     // unmemoized match is exponential in the round count while the pair
@@ -1687,12 +1752,33 @@ pub fn refold_step_applications(term: &Term) -> Term {
         };
         // Try to refold the rebuilt node against each recurrence template.
         for (recurrence, template) in templates {
-            let Some((acc_out, idx_out)) = match_step_template(
+            let attempt = match_step_template(
                 &template.step,
                 &rebuilt,
                 &template.acc_var,
                 &template.step_var,
-            ) else {
+            );
+            if attempt.is_none() && std::env::var("AMBER_DEBUG_REFOLD").is_ok() {
+                use std::sync::atomic::{AtomicUsize, Ordering};
+                static LOGGED: AtomicUsize = AtomicUsize::new(0);
+                if matches!(&rebuilt, Term::BvXor(_, _))
+                    && LOGGED.fetch_add(1, Ordering::Relaxed) < 2
+                {
+                    eprintln!("REFOLD-MISS template: {}", skeleton(&template.step, 7));
+                    eprintln!("REFOLD-MISS term    : {}", skeleton(&rebuilt, 7));
+                }
+            }
+            if attempt.is_some() && std::env::var("AMBER_DEBUG_MATCH").is_ok() {
+                if let Some((Some(ac), ix)) = &attempt {
+                    eprintln!(
+                        "MATCHOK node {} acc {} idx {}",
+                        skeleton(&rebuilt, 2),
+                        skeleton(ac, 2),
+                        ix.as_ref().map(|i| skeleton(i, 2)).unwrap_or_else(|| "-".into())
+                    );
+                }
+            }
+            let Some((acc_out, idx_out)) = attempt else {
                 continue;
             };
             let (Some(acc), Some(idx)) = (acc_out, idx_out) else {
@@ -1716,6 +1802,16 @@ pub fn refold_step_applications(term: &Term) -> Term {
                 };
                 eprintln!("refold check: acc ctor {ctor}");
             }
+            // Nested residues capture a still-uncollapsed round chain as
+            // the accumulator: step k+1's application matched around step
+            // k's output.  Refold the capture itself first - the recursive
+            // walk is memoized, so the shared suffix collapses once and
+            // every enclosing level above it sees the extended fold.
+            let acc = if matches!(acc, Term::Fold { .. }) {
+                acc
+            } else {
+                walk(&acc, templates, memo)
+            };
             if let Term::Fold {
                 recurrence: acc_rec,
                 memory,
@@ -2741,11 +2837,15 @@ mod tests {
             )
         };
         let j = Term::var("j", Sort::Nat);
+        let rounds: u32 = std::env::var("AMBER_TEST_ROUNDS")
+            .ok()
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(8);
         let mut step_body = Term::BvXor(
             Rc::new(Term::Var("acc", Sort::Bv32)),
             Rc::new(byte_at(j.clone())),
         );
-        for _ in 0..8 {
+        for _ in 0..rounds {
             step_body = round(step_body);
         }
         let step_rc = Rc::new(step_body);
@@ -2761,7 +2861,7 @@ mod tests {
         };
         let apply_step = |acc: Term, idx: Term| {
             let mut v = Term::BvXor(Rc::new(acc), Rc::new(byte_at(idx)));
-            for _ in 0..8 {
+            for _ in 0..rounds {
                 v = round(v);
             }
             v
