@@ -1665,3 +1665,50 @@ substitution (c -> n-41) is correct, and whether prepare_unfolded
 scrambles the step structure.  Both fixes are additive proof power;
 neither weakens any check.
 
+
+## Session frontier 2025-12-10 (late): exit-goal cost structure precisely characterized
+
+State: ALL loop obligations pass. Only the final contract check (output byte 0)
+is open. Chain analysis after the seed-side bridge wiring:
+
+- Both sides now share the variable basis (42+c / 57+a, both semantically n at
+  the respective exit edges) - the basis mismatch is RESOLVED.
+- The machine chain (287k chars) embeds bitwise-unrolled crc rounds: the rows2
+  epilogue validates the trailer by advancing the crc state over the 4 trailer
+  bytes (classic residue validation), i.e. 4 byte steps x 8 rounds = 32 nested
+  rounds around the seed fold.
+- The expected chain (9.8k chars) carries dcrc_fin32 folds. During congruence
+  the fold side unfolds step-by-step, so the join is a round-chain-vs-round-chain
+  descent - semantically sound (proven by focused tests) but expensive.
+
+Cost measurements (release):
+- 1 byte step join: 1.67 s. 4 nested byte steps: 36 s. Scaling ~n^2.4, NOT
+  exponential - the proof is within reach, the cost is the only blocker.
+- Root causes identified: (a) per-node full simplification of both subtrees in
+  terms_congruent_core_uncached, (b) raw and simplified phases explore
+  overlapping pointer-distinct pair spaces, (c) unfold-generated spec terms are
+  fresh pointers so memoization does not dedupe across nesting levels.
+
+Mitigations now committed:
+- Congruence cache retention across an exit state's byte comparisons (the
+  arrival basis is fixed for all bytes - resetting per byte rederived every
+  checksum join from scratch). Soundness discipline documented on
+  terms_congruent_within_fixed_hypotheses.
+- Proof tests 25/25 green including the residue-scale nested join test.
+
+Promising next-step designs, in priority order:
+1. REFOLDING: after canonical simplification both the machine rounds and the
+   evidence step body should be structurally identical modulo the accumulator.
+   Detect step-body-shaped applications around a fold and collapse them to the
+   extended fold - the join then reduces to nat arithmetic, linear cost. This
+   is the inverse of unfold_step_once and eliminates the descent entirely.
+2. If refolding is hard, dedupe congruence pairs STRUCTURALLY (hash-consed keys)
+   rather than by pointer, collapsing the raw/simplified/unfolded pair spaces.
+3. Verify whether simplify-per-node can be hoisted: simplify both chains once
+   at the top level; recursion then operates on canonical forms (the comments
+   claim raw-phase is needed for trunc-width alignment - check whether that
+   still holds with the current canonicalization rules).
+
+A certgen run with the cache-retention build was in progress at session end
+(much longer than the 2-minute default-fuel failure - deeper progress). Check
+target/filter2-cert.json / target/f2cn.err for the outcome.
