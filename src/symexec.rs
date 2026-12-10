@@ -1076,9 +1076,36 @@ impl State {
                 let value = simplify(&Term::BvSub(Rc::new(left.clone()), Rc::new(right.clone())));
                 self.cf_clear = Some(Term::BvUle(Rc::new(right), Rc::new(left)));
                 self.sf = Some(value.clone());
-                self.zf = Some(ZfSource { bv: value.clone(), nat: None });
+                let nat = match (self.nats[*dst as usize].clone(), self.nats[*src as usize].clone()) {
+                    (Some(left_nat), Some(right_nat)) => {
+                        // A 32-bit subtraction observes only the low halves.
+                        // The exact natural reading is therefore conditional
+                        // on both operands fitting 32 bits and on the subtraction
+                        // being non-negative; all three are proof obligations,
+                        // never assumptions.
+                        let guards = [
+                            NatCmp::Le(left_nat.clone(), Term::NatLit(0xffff_ffff)),
+                            NatCmp::Le(right_nat.clone(), Term::NatLit(0xffff_ffff)),
+                            NatCmp::Le(right_nat.clone(), left_nat.clone()),
+                        ];
+                        let mut exact = true;
+                        for condition in guards {
+                            if condition.decide_under(hypotheses)? != Decision::True {
+                                exact = false;
+                                break;
+                            }
+                        }
+                        if exact {
+                            Some(Term::NatSub(Rc::new(left_nat), Rc::new(right_nat)))
+                        } else {
+                            None
+                        }
+                    }
+                    _ => None,
+                };
+                self.zf = Some(ZfSource { bv: value.clone(), nat: nat.clone() });
                 self.write32(*dst, value);
-                self.nats[*dst as usize] = None;
+                self.nats[*dst as usize] = nat;
             }
             Insn::Cmov32 { condition, dst, src } => {
                 let condition_term = match condition {
@@ -1136,17 +1163,27 @@ impl State {
                 // movzx does not write flags.
             }
             Insn::Add32 { dst, src } => {
+                let prior_dst = self.nats[*dst as usize].clone();
+                let prior_src = self.nats[*src as usize].clone();
                 let value = simplify(&Term::BvAdd(
                     Rc::new(low32(&self.regs[*dst as usize])),
                     Rc::new(low32(&self.regs[*src as usize])),
                 ));
                 self.write32(*dst, value.clone());
-                // The sum may wrap — the natural interpretation is dropped
-                // unless both operands are exact naturals and the no-wrap
-                // side condition is decidable.  For the fold-shaped loops
-                // the invariant carries the correspondence instead, so
-                // dropping is sound and sufficient.
-                self.nats[*dst as usize] = None;
+                let nat = match (prior_dst, prior_src) {
+                    (Some(left_nat), Some(right_nat)) => {
+                        let sum = Term::NatAdd(Rc::new(left_nat), Rc::new(right_nat));
+                        if NatCmp::Le(sum.clone(), Term::NatLit(0xffff_ffff))
+                            .decide_under(hypotheses)? == Decision::True
+                        {
+                            Some(sum)
+                        } else {
+                            None
+                        }
+                    }
+                    _ => None,
+                };
+                self.nats[*dst as usize] = nat;
                 self.sf = Some(value.clone());
                 self.cf_clear = None;
                 self.zf = Some(ZfSource {
@@ -1214,11 +1251,24 @@ impl State {
                 });
             }
             Insn::Mov32 { dst, src } => {
+                let prior_src = self.nats[*src as usize].clone();
                 let value = low32(&self.regs[*src as usize]);
                 self.write32(*dst, value);
-                // The exact natural correspondence carries over unchanged,
-                // as for the width-64 copy.
-                self.nats[*dst as usize] = self.nats[*src as usize].clone();
+                // A 32-bit move truncates before zero-extending.  Carrying
+                // the exact natural correspondence is sound only when the
+                // source value already fits the low word; record that range
+                // fact as an obligation instead of assuming it.
+                if let Some(nat) = prior_src {
+                    self.nats[*dst as usize] = if NatCmp::Le(nat.clone(), Term::NatLit(0xffff_ffff))
+                        .decide_under(hypotheses)? == Decision::True
+                    {
+                        Some(nat)
+                    } else {
+                        None
+                    };
+                } else {
+                    self.nats[*dst as usize] = None;
+                }
                 // mov writes no flags.
             }
             Insn::Mov32Imm { reg, imm } => {
@@ -1252,16 +1302,29 @@ impl State {
                 // not writes no flags.
             }
             Insn::Shr32 { reg, imm } => {
+                let prior = self.nats[*reg as usize].clone();
                 let value = simplify(&Term::BvShr(
                     Rc::new(low32(&self.regs[*reg as usize])),
                     u32::from(*imm),
                 ));
                 self.write32(*reg, value.clone());
+                let nat = if let Some(nat) = prior {
+                    if NatCmp::Le(nat.clone(), Term::NatLit(0xffff_ffff))
+                        .decide_under(hypotheses)? == Decision::True
+                    {
+                        Some(Term::NatDiv(1u64 << u32::from(*imm), Rc::new(nat)))
+                    } else {
+                        None
+                    }
+                } else {
+                    None
+                };
+                self.nats[*reg as usize] = nat.clone();
                 self.sf = Some(value.clone());
                 self.cf_clear = None;
                 self.zf = Some(ZfSource {
                     bv: Term::Zext(Sort::Bv64, Rc::new(value)),
-                    nat: None,
+                    nat,
                 });
             }
             Insn::Shr64 { reg, imm } => {
@@ -2422,6 +2485,35 @@ expected: {expected:?}"
             Rc::new(Term::BvLit(Sort::Bv64, 0)),
         );
         assert!(bad.check().is_err(), "select branches must share one width");
+    }
+
+    #[test]
+    fn arithmetic32_natural_correspondences_are_obligation_conditional() {
+        let mut state = State::entry("mem0");
+        state.nats[1] = Some(Term::var("x", Sort::Nat));
+        state.regs[1] = Term::var("xbv", Sort::Bv64);
+        state
+            .step(&Insn::Sub32 { dst: 1, src: 2 }, 0, &[])
+            .unwrap();
+        assert!(state.nats[1].is_none(), "unknown right operand cannot produce a nat");
+        state.nats[1] = Some(Term::var("x", Sort::Nat));
+        state.nats[2] = Some(Term::NatLit(4));
+        state
+            .step(&Insn::Sub32 { dst: 1, src: 2 }, 2, &[])
+            .unwrap();
+        assert!(state.nats[1].is_none(), "an undecided width guard drops the nat without blocking data arithmetic");
+        state.nats[1] = Some(Term::NatLit(9));
+        state
+            .step(&Insn::Sub32 { dst: 1, src: 2 }, 4, &[])
+            .unwrap();
+        assert_eq!(state.nats[1], Some(Term::NatSub(Rc::new(Term::NatLit(9)), Rc::new(Term::NatLit(4)))), "decidable small subtraction is exact");
+
+        let mut shifted = State::entry("mem0");
+        shifted.nats[1] = Some(Term::NatLit(9));
+        shifted
+            .step(&Insn::Shr32 { reg: 1, imm: 1 }, 0, &[])
+            .unwrap();
+        assert_eq!(shifted.nats[1], Some(Term::NatDiv(2, Rc::new(Term::NatLit(9)))));
     }
 
     #[test]

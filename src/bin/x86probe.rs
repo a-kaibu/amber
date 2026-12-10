@@ -13,7 +13,7 @@
 use amber_machine_poc::native;
 use amber_machine_poc::registry::{self, CustomEntry, CustomPackage};
 use amber_machine_poc::spec::parse_spec;
-use amber_machine_poc::x86::{decode_all, decode_one, Insn};
+use amber_machine_poc::x86::{build_cfg, decode_all, decode_one, Insn};
 use amber_machine_poc::common::{Role, Target};
 use std::io::{BufRead, BufWriter, Write};
 
@@ -90,6 +90,39 @@ fn main() {
             let bytes = hexbytes(rest.trim());
             match decode_all(&bytes) {
                 Ok(placed) => writeln!(out, "all count={}", placed.len()).unwrap(),
+                Err(err) => writeln!(out, "err {err:?}").unwrap(),
+            }
+            continue;
+        }
+        if let Some(rest) = trimmed.strip_prefix('d') {
+            let bytes = hexbytes(rest.trim());
+            match decode_all(&bytes) {
+                Ok(placed) => {
+                    for p in placed {
+                        writeln!(out, "{}: {}", p.offset, p.insn).unwrap();
+                    }
+                }
+                Err(err) => writeln!(out, "err {err:?}").unwrap(),
+            }
+            continue;
+        }
+        if let Some(rest) = trimmed.strip_prefix('c') {
+            let bytes = hexbytes(rest.trim());
+            match decode_all(&bytes) {
+                Ok(placed) => {
+                    let total = placed.iter().map(|p| p.offset + p.length).max().unwrap_or(0);
+                    match build_cfg(&placed, total) {
+                        Ok(cfg) => {
+                            writeln!(out, "cfg blocks={} loops={}", cfg.blocks.len(), cfg.loops.len()).unwrap();
+                            for natural in &cfg.loops {
+                                writeln!(out, "loop head={} headoff={} latch={} latchoff={}",
+                                    natural.head, cfg.blocks[natural.head].start,
+                                    natural.latch, cfg.blocks[natural.latch].start).unwrap();
+                            }
+                        }
+                        Err(err) => writeln!(out, "cfgerr {err}").unwrap(),
+                    }
+                }
                 Err(err) => writeln!(out, "err {err:?}").unwrap(),
             }
             continue;
