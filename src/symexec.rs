@@ -15,7 +15,7 @@
 
 use std::rc::Rc;
 use crate::logic::{Decision, NatCmp, Sort, Term};
-use crate::x86::Insn;
+use crate::x86::{CmovCondition, Insn};
 
 /// The zero-flag state: ZF holds iff this bitvector term is zero.  Every
 /// flag-writing instruction in the vocabulary sets ZF from its result, so
@@ -344,6 +344,11 @@ pub struct State {
     /// register's unsigned value is exactly the natural `t`.
     pub nats: [Option<Term>; 16],
     pub zf: Option<ZfSource>,
+    /// SF provenance: the result term whose most significant bit is exactly SF.
+    pub sf: Option<Term>,
+    /// CF-clear provenance: a bitvector term nonzero exactly when CF=0.
+    /// None means unknown; conditional moves depending on it fail closed.
+    pub cf_clear: Option<Term>,
     /// Ordered write log, newest last.
     pub writes: Vec<Write>,
     /// Copy-prefix summaries in scope (from assumed invariants).
@@ -454,6 +459,22 @@ fn simplify_once_rc(term: &Rc<Term>) -> Rc<Term> {
                 let (sa, sb) = (pass(a, memo), pass(b, memo));
                 if Rc::ptr_eq(&sa, a) && Rc::ptr_eq(&sb, b) { term.clone() } else { Rc::new(Term::BvAnd(sa, sb)) }
             }
+            Term::BvUlt(a, b) => {
+                let (sa, sb) = (pass(a, memo), pass(b, memo));
+                if Rc::ptr_eq(&sa, a) && Rc::ptr_eq(&sb, b) { term.clone() } else { Rc::new(Term::BvUlt(sa, sb)) }
+            }
+            Term::BvUle(a, b) => {
+                let (sa, sb) = (pass(a, memo), pass(b, memo));
+                if Rc::ptr_eq(&sa, a) && Rc::ptr_eq(&sb, b) { term.clone() } else { Rc::new(Term::BvUle(sa, sb)) }
+            }
+            Term::BvSelect(condition, then, otherwise) => {
+                let (sc, st, se) = (pass(condition, memo), pass(then, memo), pass(otherwise, memo));
+                if Rc::ptr_eq(&sc, condition) && Rc::ptr_eq(&st, then) && Rc::ptr_eq(&se, otherwise) {
+                    term.clone()
+                } else {
+                    Rc::new(Term::BvSelect(sc, st, se))
+                }
+            }
             Term::BvShr(inner, k) => {
                 let ch = pass(inner, memo);
                 if Rc::ptr_eq(&ch, inner) { term.clone() } else { Rc::new(Term::BvShr(ch, *k)) }
@@ -545,10 +566,13 @@ fn constructor_rank(term: &Term) -> u8 {
         Term::BvSub(_, _) => 11,
         Term::BvXor(_, _) => 12,
         Term::BvAnd(_, _) => 13,
-        Term::BvToNat(_) => 14,
-        Term::BvShr(_, _) => 15,
-        Term::Load8(_, _) => 16,
-        Term::Fold { .. } => 17,
+        Term::BvUlt(_, _) => 14,
+        Term::BvUle(_, _) => 15,
+        Term::BvSelect(..) => 16,
+        Term::BvToNat(_) => 17,
+        Term::BvShr(_, _) => 18,
+        Term::Load8(_, _) => 19,
+        Term::Fold { .. } => 20,
     }
 }
 
@@ -615,7 +639,13 @@ fn order_key(term: &Term) -> (u8, u64) {
             | Term::BvAdd(a, b)
             | Term::BvSub(a, b)
             | Term::BvXor(a, b)
-            | Term::BvAnd(a, b) => combine(combine(base, walk(a, memo)), walk(b, memo)),
+            | Term::BvAnd(a, b)
+            | Term::BvUlt(a, b)
+            | Term::BvUle(a, b) => combine(combine(base, walk(a, memo)), walk(b, memo)),
+            Term::BvSelect(c, t, e) => combine(
+                combine(combine(base, walk(c, memo)), walk(t, memo)),
+                walk(e, memo),
+            ),
             Term::Var(name, _) => {
                 let mut h2 = base;
                 for byte in name.bytes() {
@@ -800,6 +830,40 @@ fn simplify_local(term: &Term) -> Term {
             }
             term.clone()
         }
+        Term::BvUlt(a, b) => {
+            if let (Term::BvLit(s, x), Term::BvLit(_, y)) = (a.as_ref(), b.as_ref()) {
+                let mask = width_mask(s.bv_width().unwrap_or(64));
+                return Term::BvLit(*s, u64::from((x & mask) < (y & mask)));
+            }
+            if a == b {
+                return Term::BvLit(a.sort(), 0);
+            }
+            term.clone()
+        }
+        Term::BvUle(a, b) => {
+            if let (Term::BvLit(s, x), Term::BvLit(_, y)) = (a.as_ref(), b.as_ref()) {
+                let mask = width_mask(s.bv_width().unwrap_or(64));
+                return Term::BvLit(*s, u64::from((x & mask) <= (y & mask)));
+            }
+            if a == b {
+                return Term::BvLit(a.sort(), 1);
+            }
+            term.clone()
+        }
+        Term::BvSelect(condition, then, otherwise) => {
+            if let Term::BvLit(sort, value) = condition.as_ref() {
+                let mask = width_mask(sort.bv_width().unwrap_or(64));
+                return if value & mask != 0 {
+                    then.as_ref().clone()
+                } else {
+                    otherwise.as_ref().clone()
+                };
+            }
+            if then == otherwise {
+                return then.as_ref().clone();
+            }
+            term.clone()
+        }
         Term::Trunc(sort, inner) => {
             if let Term::BvLit(_, value) = inner.as_ref() {
                 return Term::BvLit(*sort, value & width_mask(sort.bv_width().unwrap_or(64)));
@@ -875,6 +939,11 @@ fn simplify_local(term: &Term) -> Term {
             term.clone()
         }
         Term::BvShr(inner, amount) => {
+            if let Term::BvLit(sort, value) = inner.as_ref() {
+                let width = sort.bv_width().unwrap_or(64);
+                let mask = width_mask(width);
+                return Term::BvLit(*sort, (value & mask) >> amount);
+            }
             // shr(shr(x, a), b) = shr(x, a + b) for logical right shifts
             // within width — exact.
             if let Term::BvShr(x, inner_amount) = inner.as_ref() {
@@ -918,6 +987,8 @@ impl State {
             regs: regs.try_into().expect("16 registers"),
             nats: [const { None }; 16],
             zf: None,
+            sf: None,
+            cf_clear: None,
             writes: Vec::new(),
             prefixes: Vec::new(),
             map_prefixes: Vec::new(),
@@ -953,6 +1024,8 @@ impl State {
                     Rc::new(low32(&self.regs[*src as usize])),
                 ));
                 self.write32(*dst, value.clone());
+                self.sf = Some(value.clone());
+                self.cf_clear = Some(Term::BvLit(Sort::Bv32, 1));
                 self.zf = Some(ZfSource {
                     bv: value.clone(),
                     nat: if matches!(value, Term::BvLit(_, 0)) {
@@ -976,7 +1049,54 @@ impl State {
                 } else {
                     None
                 };
+                self.sf = Some(value.clone());
+                self.cf_clear = Some(Term::BvLit(Sort::Bv64, 1));
                 self.zf = Some(ZfSource { bv: value, nat });
+            }
+            Insn::Test32 { a, b } => {
+                let value = simplify(&Term::BvAnd(
+                    Rc::new(low32(&self.regs[*a as usize])),
+                    Rc::new(low32(&self.regs[*b as usize])),
+                ));
+                self.sf = Some(value.clone());
+                self.cf_clear = Some(Term::BvLit(Sort::Bv32, 1));
+                self.zf = Some(ZfSource { bv: value, nat: None });
+            }
+            Insn::Cmp32 { left, right } => {
+                let leftv = low32(&self.regs[*left as usize]);
+                let rightv = low32(&self.regs[*right as usize]);
+                let value = simplify(&Term::BvSub(Rc::new(leftv.clone()), Rc::new(rightv.clone())));
+                self.cf_clear = Some(Term::BvUle(Rc::new(rightv), Rc::new(leftv)));
+                self.sf = Some(value.clone());
+                self.zf = Some(ZfSource { bv: value, nat: None });
+            }
+            Insn::Cmov32 { condition, dst, src } => {
+                let condition_term = match condition {
+                    CmovCondition::Nonzero => self
+                        .zf
+                        .as_ref()
+                        .map(|zf| zf.bv.clone())
+                        .ok_or("cmovnz reads an unwritten zero flag")?,
+                    CmovCondition::AboveEqual => self
+                        .cf_clear
+                        .clone()
+                        .ok_or("cmovae reads an unknown carry flag")?,
+                    CmovCondition::Sign => {
+                        let source = self
+                            .sf
+                            .clone()
+                            .ok_or("cmovs reads an unwritten sign flag")?;
+                        let width = source.sort().bv_width().ok_or("sign-flag source is not a bitvector")?;
+                        Term::BvShr(Rc::new(source), width - 1)
+                    }
+                };
+                let selected = Term::BvSelect(
+                    Rc::new(condition_term),
+                    Rc::new(zext64_32(low32(&self.regs[*src as usize]))),
+                    Rc::new(self.regs[*dst as usize].clone()),
+                );
+                self.write64(*dst, selected);
+                self.nats[*dst as usize] = None;
             }
             Insn::MovzxLoad8 { dst32, base } => {
                 let address = self.nats[*base as usize].clone().unwrap_or_else(|| {
@@ -1010,6 +1130,8 @@ impl State {
                 // the invariant carries the correspondence instead, so
                 // dropping is sound and sufficient.
                 self.nats[*dst as usize] = None;
+                self.sf = Some(value.clone());
+                self.cf_clear = None;
                 self.zf = Some(ZfSource {
                     bv: Term::Zext(Sort::Bv64, Rc::new(value)),
                     nat: None,
@@ -1054,6 +1176,7 @@ impl State {
                         Term::NatSub(Rc::new(nat), Rc::new(Term::NatLit(1)))
                     });
                 }
+                self.sf = Some(value.clone());
                 self.zf = Some(ZfSource {
                     bv: value,
                     nat: self.nats[*reg as usize].clone(),
@@ -1066,6 +1189,8 @@ impl State {
                 ));
                 self.write32(*reg, value.clone());
                 self.nats[*reg as usize] = None;
+                self.sf = Some(value.clone());
+                self.cf_clear = Some(Term::BvLit(Sort::Bv32, 1));
                 self.zf = Some(ZfSource {
                     bv: Term::Zext(Sort::Bv64, Rc::new(value)),
                     nat: None,
@@ -1093,6 +1218,8 @@ impl State {
                 ));
                 self.write32(*reg, value.clone());
                 self.nats[*reg as usize] = None;
+                self.sf = Some(value.clone());
+                self.cf_clear = None;
                 self.zf = Some(ZfSource {
                     bv: Term::Zext(Sort::Bv64, Rc::new(value)),
                     nat: None,
@@ -1104,6 +1231,8 @@ impl State {
                     u32::from(*imm),
                 ));
                 self.write32(*reg, value.clone());
+                self.sf = Some(value.clone());
+                self.cf_clear = None;
                 self.zf = Some(ZfSource {
                     bv: Term::Zext(Sort::Bv64, Rc::new(value)),
                     nat: None,
@@ -1127,6 +1256,8 @@ impl State {
                         Rc::new(nat),
                     ));
                 }
+                self.sf = Some(value.clone());
+                self.cf_clear = None;
                 self.zf = Some(ZfSource {
                     bv: value,
                     nat: self.nats[*reg as usize].clone(),
@@ -1213,6 +1344,8 @@ impl State {
                     }
                     _ => None,
                 };
+                self.sf = Some(value.clone());
+                self.cf_clear = None;
                 self.zf = Some(ZfSource { bv: value, nat: self.nats[*dst as usize].clone() });
             }
             Insn::Call { target } => {
@@ -1488,6 +1621,8 @@ impl State {
                     self.nats[*reg as usize] = None;
                 }
                 self.zf = None;
+                self.sf = None;
+                self.cf_clear = None;
             }
             Insn::Jz { .. } | Insn::Jnz { .. } | Insn::Jmp { .. } | Insn::Ret => {
                 return Err(
@@ -2202,6 +2337,65 @@ expected: {expected:?}"
             "negative natural subtraction is partial and must not saturate silently"
         );
         assert_eq!(simplify(&Term::NatDiv(4, Rc::new(lit(3)))), lit(0));
+    }
+
+    #[test]
+    fn cmovae_preserves_or_zero_extends_exactly() {
+        let mut state = State::entry("mem0");
+        state.regs[0] = Term::BvLit(Sort::Bv64, 0xffff_ffff_0000_0007);
+        state.regs[1] = Term::BvLit(Sort::Bv64, 0xffff_ffff_0000_0003);
+        // cmp ecx, eax computes 3 - 7: borrow, so cmovae must not fire and
+        // even the high half of the old destination is preserved.
+        state.step(&Insn::Cmp32 { left: 1, right: 0 }, 0, &[]).unwrap();
+        state
+            .step(&Insn::Cmov32 { condition: CmovCondition::AboveEqual, dst: 0, src: 1 }, 2, &[])
+            .unwrap();
+        assert_eq!(state.regs[0], Term::BvLit(Sort::Bv64, 0xffff_ffff_0000_0007));
+
+        // Reverse the comparison: no borrow.  The true move sees only the
+        // low 32 bits of the source and zero-extends them.
+        state.step(&Insn::Cmp32 { left: 0, right: 1 }, 4, &[]).unwrap();
+        state
+            .step(&Insn::Cmov32 { condition: CmovCondition::AboveEqual, dst: 0, src: 1 }, 6, &[])
+            .unwrap();
+        assert_eq!(state.regs[0], Term::BvLit(Sort::Bv64, 3));
+    }
+
+    #[test]
+    fn test32_cmovnz_and_cmp32_cmovs_are_exact() {
+        let mut state = State::entry("mem0");
+        state.regs[0] = Term::BvLit(Sort::Bv64, 0);
+        state.regs[1] = Term::BvLit(Sort::Bv64, 5);
+        state.step(&Insn::Test32 { a: 1, b: 1 }, 0, &[]).unwrap();
+        state
+            .step(&Insn::Cmov32 { condition: CmovCondition::Nonzero, dst: 0, src: 1 }, 2, &[])
+            .unwrap();
+        assert_eq!(state.regs[0], Term::BvLit(Sort::Bv64, 5));
+
+        state.regs[0] = Term::BvLit(Sort::Bv64, 0);
+        state.regs[1] = Term::BvLit(Sort::Bv64, 3);
+        state.regs[2] = Term::BvLit(Sort::Bv64, 7);
+        state.step(&Insn::Cmp32 { left: 1, right: 2 }, 4, &[]).unwrap();
+        state
+            .step(&Insn::Cmov32 { condition: CmovCondition::Sign, dst: 0, src: 1 }, 6, &[])
+            .unwrap();
+        assert_eq!(state.regs[0], Term::BvLit(Sort::Bv64, 3));
+    }
+
+    #[test]
+    fn unknown_carry_fails_closed_and_malformed_select_is_rejected() {
+        let mut state = State::entry("mem0");
+        let err = state
+            .step(&Insn::Cmov32 { condition: CmovCondition::AboveEqual, dst: 0, src: 1 }, 0, &[])
+            .unwrap_err();
+        assert!(err.contains("unknown carry"), "{err}");
+
+        let bad = Term::BvSelect(
+            Rc::new(Term::BvLit(Sort::Bv32, 1)),
+            Rc::new(Term::BvLit(Sort::Bv32, 1)),
+            Rc::new(Term::BvLit(Sort::Bv64, 0)),
+        );
+        assert!(bad.check().is_err(), "select branches must share one width");
     }
 
     #[test]

@@ -9,7 +9,7 @@
 //! contracted region fault, mirroring the guard pages of the real engine,
 //! so a one-byte overrun is a fault here exactly as it is a crash there.
 
-use crate::x86::{Insn, decode_all};
+use crate::x86::{CmovCondition, Insn, decode_all};
 
 /// A memory region: `[base, base + len)` with contents and writability.
 #[derive(Debug, Clone)]
@@ -34,6 +34,8 @@ pub enum Outcome {
 pub struct Concrete {
     regs: [u64; 16],
     zf: bool,
+    sf: bool,
+    cf: bool,
     ret_stack: Vec<usize>,
     pub regions: Vec<ConcreteRegion>,
 }
@@ -48,9 +50,24 @@ impl Concrete {
         Self {
             regs,
             zf: false,
+            sf: false,
+            cf: false,
             ret_stack: Vec::new(),
             regions,
         }
+    }
+
+    fn set_szc(&mut self, value: u64, width: u32, cf: bool) {
+        let mask = if width == 64 { u64::MAX } else { (1u64 << width) - 1 };
+        let value = value & mask;
+        self.zf = value == 0;
+        self.sf = (value >> (width - 1)) & 1 != 0;
+        self.cf = cf;
+    }
+
+    fn set_sz_keep_cf(&mut self, value: u64, width: u32) {
+        let cf = self.cf;
+        self.set_szc(value, width, cf);
     }
 
     fn read8(&self, address: u64) -> Result<u8, String> {
@@ -97,23 +114,47 @@ impl Concrete {
                 Insn::Xor32 { dst, src } => {
                     let value = (self.regs[*dst as usize] as u32) ^ (self.regs[*src as usize] as u32);
                     self.regs[*dst as usize] = u64::from(value);
-                    self.zf = value == 0;
+                    self.set_szc(u64::from(value), 32, false);
                     pc += placed_insn.length;
                 }
                 Insn::Test64 { a, b } => {
-                    self.zf = (self.regs[*a as usize] & self.regs[*b as usize]) == 0;
+                    let value = self.regs[*a as usize] & self.regs[*b as usize];
+                    self.set_szc(value, 64, false);
+                    pc += placed_insn.length;
+                }
+                Insn::Test32 { a, b } => {
+                    let value = (self.regs[*a as usize] as u32) & (self.regs[*b as usize] as u32);
+                    self.set_szc(u64::from(value), 32, false);
+                    pc += placed_insn.length;
+                }
+                Insn::Cmp32 { left, right } => {
+                    let leftv = self.regs[*left as usize] as u32;
+                    let rightv = self.regs[*right as usize] as u32;
+                    let value = leftv.wrapping_sub(rightv);
+                    self.set_szc(u64::from(value), 32, leftv < rightv);
+                    pc += placed_insn.length;
+                }
+                Insn::Cmov32 { condition, dst, src } => {
+                    let fire = match condition {
+                        CmovCondition::AboveEqual => !self.cf,
+                        CmovCondition::Nonzero => !self.zf,
+                        CmovCondition::Sign => self.sf,
+                    };
+                    if fire {
+                        self.regs[*dst as usize] = u64::from(self.regs[*src as usize] as u32);
+                    }
                     pc += placed_insn.length;
                 }
                 Insn::And32Imm { reg, imm } => {
                     let value = (self.regs[*reg as usize] as u32) & imm;
                     self.regs[*reg as usize] = u64::from(value);
-                    self.zf = value == 0;
+                    self.set_szc(u64::from(value), 32, false);
                     pc += placed_insn.length;
                 }
                 Insn::Neg32 { reg } => {
                     let value = (self.regs[*reg as usize] as u32).wrapping_neg();
                     self.regs[*reg as usize] = u64::from(value);
-                    self.zf = value == 0;
+                    self.set_szc(u64::from(value), 32, (self.regs[*reg as usize] as u32) != 0);
                     pc += placed_insn.length;
                 }
                 Insn::Mov32 { dst, src } => {
@@ -137,32 +178,37 @@ impl Concrete {
                 Insn::Add32 { dst, src } => {
                     let value = (self.regs[*dst as usize] as u32)
                         .wrapping_add(self.regs[*src as usize] as u32);
+                    let cf = u64::from(value) < u64::from(self.regs[*dst as usize] as u32);
                     self.regs[*dst as usize] = u64::from(value);
-                    self.zf = value == 0;
+                    self.set_szc(u64::from(value), 32, cf);
                     pc += placed_insn.length;
                 }
                 Insn::Inc64 { reg } => {
                     let value = self.regs[*reg as usize].wrapping_add(1);
                     self.regs[*reg as usize] = value;
-                    self.zf = value == 0;
+                    self.set_sz_keep_cf(value, 64);
                     pc += placed_insn.length;
                 }
                 Insn::Dec64 { reg } => {
                     let value = self.regs[*reg as usize].wrapping_sub(1);
                     self.regs[*reg as usize] = value;
-                    self.zf = value == 0;
+                    self.set_sz_keep_cf(value, 64);
                     pc += placed_insn.length;
                 }
                 Insn::Shr32 { reg, imm } => {
                     let value = (self.regs[*reg as usize] as u32) >> imm;
+                    let original = self.regs[*reg as usize] as u32;
+                    let cf = *imm > 0 && ((original >> (*imm - 1)) & 1) != 0;
                     self.regs[*reg as usize] = u64::from(value);
-                    self.zf = value == 0;
+                    self.set_szc(u64::from(value), 32, cf);
                     pc += placed_insn.length;
                 }
                 Insn::Shr64 { reg, imm } => {
                     let value = self.regs[*reg as usize] >> imm;
+                    let original = self.regs[*reg as usize];
+                    let cf = *imm > 0 && ((original >> (*imm - 1)) & 1) != 0;
                     self.regs[*reg as usize] = value;
-                    self.zf = value == 0;
+                    self.set_szc(value, 64, cf);
                     pc += placed_insn.length;
                 }
                 Insn::Store8 { base, disp, src8 } => {
@@ -179,8 +225,9 @@ impl Concrete {
                 }
                 Insn::Add64 { dst, src } => {
                     let value = self.regs[*dst as usize].wrapping_add(self.regs[*src as usize]);
+                    let cf = value < self.regs[*dst as usize];
                     self.regs[*dst as usize] = value;
-                    self.zf = value == 0;
+                    self.set_szc(value, 64, cf);
                     pc += placed_insn.length;
                 }
                 Insn::Mov64Imm32 { reg, imm } => {

@@ -94,6 +94,17 @@ pub enum Term {
     BvXor(Rc<Term>, Rc<Term>),
     /// Bitvector and.
     BvAnd(Rc<Term>, Rc<Term>),
+    /// Unsigned bitvector less-than, materialized as numeric zero/one at
+    /// the operand width.  This is the exact comparison primitive the
+    /// surface `ult32` shares with unsigned flag reasoning.
+    BvUlt(Rc<Term>, Rc<Term>),
+    /// Unsigned bitvector less-than-or-equal, numeric zero/one at the
+    /// operand width.
+    BvUle(Rc<Term>, Rc<Term>),
+    /// Dataflow choice: the second operand when the first is nonzero,
+    /// otherwise the third.  The condition is a bitvector of any width;
+    /// branches must share one bitvector sort.
+    BvSelect(Rc<Term>, Rc<Term>, Rc<Term>),
     /// The unsigned value of a bitvector as a mathematical natural: the
     /// canonical machine/integer correspondence.  Always exact; inverse of
     /// NatToBv on values provably in range.
@@ -140,7 +151,9 @@ impl Term {
             Self::BvLit(sort, _) => *sort,
             Self::Var(_, sort) => *sort,
             Self::Zext(sort, _) | Self::Trunc(sort, _) | Self::NatToBv(sort, _) => *sort,
-            Self::BvAdd(a, _) | Self::BvSub(a, _) | Self::BvXor(a, _) | Self::BvAnd(a, _) => a.sort(),
+            Self::BvAdd(a, _) | Self::BvSub(a, _) | Self::BvXor(a, _) | Self::BvAnd(a, _)
+            | Self::BvUlt(a, _) | Self::BvUle(a, _) => a.sort(),
+            Self::BvSelect(_, then, _) => then.sort(),
             Self::BvToNat(_) => Sort::Nat,
             Self::BvShr(inner, _) => inner.sort(),
             Self::Load8(..) => Sort::Bv8,
@@ -224,6 +237,25 @@ impl Term {
                 }
                 Ok(())
             }
+            Self::BvUlt(a, b) | Self::BvUle(a, b) => {
+                binary(a, b, "unsigned bitvector comparison")?;
+                if a.sort().bv_width().is_none() {
+                    return Err("unsigned comparison on naturals".into());
+                }
+                Ok(())
+            }
+            Self::BvSelect(condition, then, otherwise) => {
+                condition.check()?;
+                then.check()?;
+                otherwise.check()?;
+                if condition.sort().bv_width().is_none() {
+                    return Err("select condition is not a bitvector".into());
+                }
+                if then.sort() != otherwise.sort() || then.sort().bv_width().is_none() {
+                    return Err("select branches must share one bitvector sort".into());
+                }
+                Ok(())
+            }
             Self::BvToNat(inner) => {
                 inner.check()?;
                 if inner.sort().bv_width().is_none() {
@@ -298,9 +330,16 @@ impl Term {
             | Self::BvAdd(a, b)
             | Self::BvSub(a, b)
             | Self::BvXor(a, b)
-            | Self::BvAnd(a, b) => {
+            | Self::BvAnd(a, b)
+            | Self::BvUlt(a, b)
+            | Self::BvUle(a, b) => {
                 a.collect_free(out);
                 b.collect_free(out);
+            }
+            Self::BvSelect(condition, then, otherwise) => {
+                condition.collect_free(out);
+                then.collect_free(out);
+                otherwise.collect_free(out);
             }
             Self::NatScale(_, inner)
             | Self::NatDiv(_, inner)
@@ -424,6 +463,19 @@ impl Term {
             Self::BvAnd(a, b) => Self::BvAnd(
                 Rc::new(a.substitute(name, sort, value)),
                 Rc::new(b.substitute(name, sort, value)),
+            ),
+            Self::BvUlt(a, b) => Self::BvUlt(
+                Rc::new(a.substitute(name, sort, value)),
+                Rc::new(b.substitute(name, sort, value)),
+            ),
+            Self::BvUle(a, b) => Self::BvUle(
+                Rc::new(a.substitute(name, sort, value)),
+                Rc::new(b.substitute(name, sort, value)),
+            ),
+            Self::BvSelect(condition, then, otherwise) => Self::BvSelect(
+                Rc::new(condition.substitute(name, sort, value)),
+                Rc::new(then.substitute(name, sort, value)),
+                Rc::new(otherwise.substitute(name, sort, value)),
             ),
             Self::BvToNat(inner) => Self::BvToNat(Rc::new(inner.substitute(name, sort, value))),
             Self::BvShr(inner, amount) => {
@@ -899,6 +951,19 @@ fn replace_term(term: &Term, target: &Term, replacement: &Term) -> Term {
             Rc::new(replace_term(a, target, replacement)),
             Rc::new(replace_term(b, target, replacement)),
         ),
+        Term::BvUlt(a, b) => Term::BvUlt(
+            Rc::new(replace_term(a, target, replacement)),
+            Rc::new(replace_term(b, target, replacement)),
+        ),
+        Term::BvUle(a, b) => Term::BvUle(
+            Rc::new(replace_term(a, target, replacement)),
+            Rc::new(replace_term(b, target, replacement)),
+        ),
+        Term::BvSelect(condition, then, otherwise) => Term::BvSelect(
+            Rc::new(replace_term(condition, target, replacement)),
+            Rc::new(replace_term(then, target, replacement)),
+            Rc::new(replace_term(otherwise, target, replacement)),
+        ),
         Term::BvToNat(inner) => unary(inner, &|t| Term::BvToNat(t)),
         Term::BvShr(inner, amount) => {
             let inner = replace_term(inner, target, replacement);
@@ -933,9 +998,16 @@ fn collect_nat_subtractions(term: &Term, out: &mut Vec<(Term, Term)>) {
         | Term::BvAdd(a, b)
         | Term::BvSub(a, b)
         | Term::BvXor(a, b)
-        | Term::BvAnd(a, b) => {
+        | Term::BvAnd(a, b)
+        | Term::BvUlt(a, b)
+        | Term::BvUle(a, b) => {
             collect_nat_subtractions(a, out);
             collect_nat_subtractions(b, out);
+        }
+        Term::BvSelect(condition, then, otherwise) => {
+            collect_nat_subtractions(condition, out);
+            collect_nat_subtractions(then, out);
+            collect_nat_subtractions(otherwise, out);
         }
         Term::NatScale(_, inner)
         | Term::NatDiv(_, inner)
@@ -1637,6 +1709,9 @@ impl fmt::Display for Term {
             Self::BvSub(a, b) => write!(f, "({a} -bv {b})"),
             Self::BvXor(a, b) => write!(f, "({a} ^bv {b})"),
             Self::BvAnd(a, b) => write!(f, "({a} &bv {b})"),
+            Self::BvUlt(a, b) => write!(f, "({a} <ubv {b})"),
+            Self::BvUle(a, b) => write!(f, "({a} <=ubv {b})"),
+            Self::BvSelect(c, t, e) => write!(f, "select({c}, {t}, {e})"),
             Self::BvToNat(inner) => write!(f, "bv2nat({inner})"),
             Self::BvShr(inner, amount) => write!(f, "({inner} >> {amount})"),
             Self::Load8(memory, index) => write!(f, "{memory}[{index}]"),

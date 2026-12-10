@@ -157,6 +157,19 @@ pub fn rewrite_readbacks(term: &Term, nats: &[Option<Term>; 16], regs: &[Term; 1
             Rc::new(rewrite_readbacks(a, nats, regs)),
             Rc::new(rewrite_readbacks(b, nats, regs)),
         ),
+        Term::BvUlt(a, b) => Term::BvUlt(
+            Rc::new(rewrite_readbacks(a, nats, regs)),
+            Rc::new(rewrite_readbacks(b, nats, regs)),
+        ),
+        Term::BvUle(a, b) => Term::BvUle(
+            Rc::new(rewrite_readbacks(a, nats, regs)),
+            Rc::new(rewrite_readbacks(b, nats, regs)),
+        ),
+        Term::BvSelect(c, t, e) => Term::BvSelect(
+            Rc::new(rewrite_readbacks(c, nats, regs)),
+            Rc::new(rewrite_readbacks(t, nats, regs)),
+            Rc::new(rewrite_readbacks(e, nats, regs)),
+        ),
         Term::BvShr(inner, amount) => {
             Term::BvShr(Rc::new(rewrite_readbacks(inner, nats, regs)), *amount)
         }
@@ -929,6 +942,19 @@ pub fn rewrite_empty_folds(term: &Term, hypotheses: &[NatCmp]) -> Term {
             Rc::new(rewrite_empty_folds(a, hypotheses)),
             Rc::new(rewrite_empty_folds(b, hypotheses)),
         ),
+        Term::BvUlt(a, b) => Term::BvUlt(
+            Rc::new(rewrite_empty_folds(a, hypotheses)),
+            Rc::new(rewrite_empty_folds(b, hypotheses)),
+        ),
+        Term::BvUle(a, b) => Term::BvUle(
+            Rc::new(rewrite_empty_folds(a, hypotheses)),
+            Rc::new(rewrite_empty_folds(b, hypotheses)),
+        ),
+        Term::BvSelect(c, t, e) => Term::BvSelect(
+            Rc::new(rewrite_empty_folds(c, hypotheses)),
+            Rc::new(rewrite_empty_folds(t, hypotheses)),
+            Rc::new(rewrite_empty_folds(e, hypotheses)),
+        ),
         Term::BvShr(inner, k) => Term::BvShr(Rc::new(rewrite_empty_folds(inner, hypotheses)), *k),
         Term::NatAdd(a, b) => Term::NatAdd(
             Rc::new(rewrite_empty_folds(a, hypotheses)),
@@ -1086,6 +1112,13 @@ pub fn collapse_trunc_zext(term: &Term) -> Term {
         Term::BvSub(a, b) => Term::BvSub(Rc::new(collapse_trunc_zext(a)), Rc::new(collapse_trunc_zext(b))),
         Term::BvXor(a, b) => Term::BvXor(Rc::new(collapse_trunc_zext(a)), Rc::new(collapse_trunc_zext(b))),
         Term::BvAnd(a, b) => Term::BvAnd(Rc::new(collapse_trunc_zext(a)), Rc::new(collapse_trunc_zext(b))),
+        Term::BvUlt(a, b) => Term::BvUlt(Rc::new(collapse_trunc_zext(a)), Rc::new(collapse_trunc_zext(b))),
+        Term::BvUle(a, b) => Term::BvUle(Rc::new(collapse_trunc_zext(a)), Rc::new(collapse_trunc_zext(b))),
+        Term::BvSelect(c, t, e) => Term::BvSelect(
+            Rc::new(collapse_trunc_zext(c)),
+            Rc::new(collapse_trunc_zext(t)),
+            Rc::new(collapse_trunc_zext(e)),
+        ),
         Term::BvShr(x, k) => Term::BvShr(Rc::new(collapse_trunc_zext(x)), *k),
         other => other.clone(),
     }
@@ -1105,9 +1138,11 @@ fn contains_natdiv(term: &Term) -> bool {
         match term {
             Term::NatDiv(..) => true,
             Term::NatAdd(a, b) | Term::NatSub(a, b) | Term::BvAdd(a, b)
-            | Term::BvSub(a, b) | Term::BvXor(a, b) | Term::BvAnd(a, b) => {
+            | Term::BvSub(a, b) | Term::BvXor(a, b) | Term::BvAnd(a, b)
+            | Term::BvUlt(a, b) | Term::BvUle(a, b) => {
                 scan(a, seen) || scan(b, seen)
             }
+            Term::BvSelect(c, t, e) => scan(c, seen) || scan(t, seen) || scan(e, seen),
             Term::NatScale(_, x) | Term::Zext(_, x) | Term::Trunc(_, x)
             | Term::NatToBv(_, x) | Term::BvToNat(x) | Term::BvShr(x, _) => scan(x, seen),
             Term::Load8(_, x) => scan(x, seen),
@@ -1351,6 +1386,15 @@ fn congruence_deep(a: &Term, b: &Term, hypotheses: &[NatCmp]) -> bool {
             } else {
                 direct() || crossed()
             }
+        }
+        (Term::BvUlt(x1, y1), Term::BvUlt(x2, y2))
+        | (Term::BvUle(x1, y1), Term::BvUle(x2, y2)) => {
+            terms_congruent_core(x1, x2, hypotheses) && terms_congruent_core(y1, y2, hypotheses)
+        }
+        (Term::BvSelect(c1, t1, e1), Term::BvSelect(c2, t2, e2)) => {
+            terms_congruent_core(c1, c2, hypotheses)
+                && terms_congruent_core(t1, t2, hypotheses)
+                && terms_congruent_core(e1, e2, hypotheses)
         }
         (Term::BvShr(x, k1), Term::BvShr(y, k2)) => {
             k1 == k2 && terms_congruent_core(x, y, hypotheses)

@@ -283,9 +283,15 @@ fn expr_term(
         Expr::Absdiff32(..) => {
             return Err("absolute differences are outside the first translation slice".into())
         }
-        Expr::Ult32(..) | Expr::Ule32(..) | Expr::Select32(..) | Expr::Signbit32(_)
-        | Expr::Nonzero32(_) => {
-            return Err("conditional expressions are outside the first translation slice".into())
+        Expr::Ult32(left, right) => Term::BvUlt(Rc::new(recur(left)?), Rc::new(recur(right)?)),
+        Expr::Ule32(left, right) => Term::BvUle(Rc::new(recur(left)?), Rc::new(recur(right)?)),
+        Expr::Select32(condition, then, otherwise) => Term::BvSelect(
+            Rc::new(recur(condition)?),
+            Rc::new(recur(then)?),
+            Rc::new(recur(otherwise)?),
+        ),
+        Expr::Signbit32(_) | Expr::Nonzero32(_) => {
+            return Err("sign/nonzero boolean materialization is outside the first translation slice".into())
         }
         Expr::Repeat32(count, init, body) => {
             // Fixed-count iteration on a pure value unrolls at translation
@@ -1358,6 +1364,21 @@ output[1..64] = preserve
         assert!(step_debug.contains("NatScale(4, Var(\"m\""), "the forward stride survives, got {step_debug}");
         let high_debug = format!("{high:?}");
         assert!(!high_debug.contains("src"), "count domain unshifted, got {high_debug}");
+    }
+
+    #[test]
+    fn unsigned_select_derivation_enters_audit_terms() {
+        let spec = crate::spec::parse_spec(
+            "length 1..=1
+             abi output-input-len
+             output[0] = trunc8(select32(ule32(zext32(input(0)), const32(7)), const32(1), const32(0)))",
+        )
+        .expect("spec parses");
+        let derived = derive(&spec).expect("unsigned select derives");
+        let bytes = derived.postcondition.expect("byte postcondition");
+        let debug = format!("{:?}", bytes[0].1);
+        assert!(debug.contains("BvSelect"), "{debug}");
+        assert!(debug.contains("BvUle"), "{debug}");
     }
 
     #[test]

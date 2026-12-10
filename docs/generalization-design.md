@@ -1048,6 +1048,32 @@ architectural, not incremental:
    and their interaction with the linear fragment are trusted-base
    work with focused positive and negative tests.
 
+   Conditional fragment implementation (2026-12-11): the audit logic now
+   carries width-checked `BvUlt`, `BvUle`, and `BvSelect` terms.  The
+   comparisons materialize numeric zero/one at the operand width; select
+   branches share one bitvector width while its condition is nonzero at
+   any bitvector width.  The terms are wired through substitution, free
+   variables, display, wire encoding, simplification, congruence,
+   normalization, empty-fold rewriting, and the bitvector bridge.  The
+   spec-surface `ult32`, `ule32`, and `select32` forms translate into
+   those exact terms; `signbit32` and `nonzero32` remain precise
+   rejections.  This is an additive wire-variant extension inside format
+   v4 rather than a format bump: old format-v4 certificates are unchanged,
+   and an old checker rejects a certificate using the new variants as
+   unknown certificate data instead of silently changing its meaning.
+
+   The stage-3 x86 vocabulary now decodes register-direct `cmp r32,r32`,
+   `test r32,r32`, `cmovae`, `cmovnz`, and `cmovs`.  Symbolic state tracks
+   ZF as before plus SF result provenance and a CF-clear bitvector term.
+   `cmp` constructs CF-clear as exactly `right <=u left`; `test` clears CF;
+   arithmetic writers either update the provenance exactly or fail closed
+   by making it unknown, and inc/dec preserve CF per the ISA.  A true
+   32-bit cmov zero-extends its source, while a false cmov preserves the
+   whole 64-bit destination; the symbolic result is therefore
+   `select(cond, zext32(src), old_dst64)`.  Focused tests cover the three
+   conditions, high-half preservation, unknown-carry rejection, malformed
+   select widths, spec translation, and exact decode.
+
 5. **Row-structure lane arithmetic.**  Two scanline rows compose the
    filter lanes across the row boundary: the vertical (up) and lane
    (sub/avg) recurrences telescope into strided folds over a flat

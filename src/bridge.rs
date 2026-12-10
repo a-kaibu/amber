@@ -68,6 +68,31 @@ pub fn term_to_bv(bv: &mut Bvx, term: &Term) -> Result<Ref, String> {
             let br = term_to_bv(bv, b)?;
             Ok(bv.and(ar, br))
         }
+        Term::BvUlt(a, b) => {
+            let ar = term_to_bv(bv, a)?;
+            let br = term_to_bv(bv, b)?;
+            let width = bv.width(ar);
+            let bit = bv.ult(ar, br);
+            Ok(bv.zext(bit, width - 1))
+        }
+        Term::BvUle(a, b) => {
+            // a <= b is exactly the negation of b < a at the same width.
+            let ar = term_to_bv(bv, a)?;
+            let br = term_to_bv(bv, b)?;
+            let width = bv.width(ar);
+            let greater = bv.ult(br, ar);
+            let bit = bv.not(greater);
+            Ok(bv.zext(bit, width - 1))
+        }
+        Term::BvSelect(condition, then, otherwise) => {
+            let cr = term_to_bv(bv, condition)?;
+            let tr = term_to_bv(bv, then)?;
+            let er = term_to_bv(bv, otherwise)?;
+            let zero = bv.constant(bv.width(cr), 0);
+            let is_zero = bv.eq(cr, zero);
+            let nonzero = bv.not(is_zero);
+            Ok(bv.ite(nonzero, tr, er))
+        }
         Term::BvShr(inner, amount) => {
             let ir = term_to_bv(bv, inner)?;
             let width = bv.width(ir);

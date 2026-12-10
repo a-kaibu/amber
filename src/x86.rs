@@ -15,6 +15,14 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
+/// The exact flag condition a 32-bit conditional move reads.
+#[derive(Debug, Clone, Copy, Eq, PartialEq, Hash)]
+pub enum CmovCondition {
+    AboveEqual,
+    Nonzero,
+    Sign,
+}
+
 /// A decoded instruction.  Branch targets are absolute byte offsets within
 /// the decoded slice, resolved at decode time — the relative encoding is
 /// part of the byte-level exactness the decoder checks.
@@ -26,6 +34,12 @@ pub enum Insn {
     Xor32 { dst: u8, src: u8 },
     /// test r64, r64 — ZF/SF/PF from the bitwise and, CF/OF cleared.
     Test64 { a: u8, b: u8 },
+    /// test r32, r32 — same flag semantics at width 32.
+    Test32 { a: u8, b: u8 },
+    /// cmp r32, r32 — flags of the 32-bit difference, no destination write.
+    Cmp32 { left: u8, right: u8 },
+    /// cmovcc r32, r32 — conditional dataflow choice, no flag writes.
+    Cmov32 { condition: CmovCondition, dst: u8, src: u8 },
     /// movzx r32, byte [r64] — load one byte, zero-extended to 32 bits
     /// (and the upper 32 zeroed by the 32-bit write rule).
     MovzxLoad8 { dst32: u8, base: u8 },
@@ -108,6 +122,16 @@ impl fmt::Display for Insn {
         match self {
             Self::Xor32 { dst, src } => write!(f, "xor {}, {}", Self::reg32(*dst), Self::reg32(*src)),
             Self::Test64 { a, b } => write!(f, "test {}, {}", Self::reg64(*a), Self::reg64(*b)),
+            Self::Test32 { a, b } => write!(f, "test {}, {}", Self::reg32(*a), Self::reg32(*b)),
+            Self::Cmp32 { left, right } => write!(f, "cmp {}, {}", Self::reg32(*left), Self::reg32(*right)),
+            Self::Cmov32 { condition, dst, src } => {
+                let mnemonic = match condition {
+                    CmovCondition::AboveEqual => "cmovae",
+                    CmovCondition::Nonzero => "cmovnz",
+                    CmovCondition::Sign => "cmovs",
+                };
+                write!(f, "{} {}, {}", mnemonic, Self::reg32(*dst), Self::reg32(*src))
+            }
             Self::MovzxLoad8 { dst32, base } => {
                 write!(f, "movzx {}, byte [{}]", Self::reg32(*dst32), Self::reg64(*base))
             }
@@ -237,6 +261,43 @@ pub fn decode_one(at: usize, bytes: &[u8]) -> Result<(Insn, usize), Unsupported>
             return Ok((Insn::Xor32 { dst, src }, rex_len + 2));
         }
         return fail("xor with memory operand is outside the vocabulary");
+    }
+    // cmp r32, r32 — 39 /r (no REX.W).  The first text operand is rm.
+    if !w && op == 0x39 {
+        if rest.len() < 2 { return fail("truncated cmp"); }
+        if let Some((reg, rm)) = modrm_direct(rest[1]) {
+            let left = rm | if b { 8 } else { 0 };
+            let right = reg | if r { 8 } else { 0 };
+            return Ok((Insn::Cmp32 { left, right }, rex_len + 2));
+        }
+        return fail("cmp with memory operand is outside the vocabulary");
+    }
+    // test r32, r32 — 85 /r (no REX.W).
+    if !w && op == 0x85 {
+        if rest.len() < 2 { return fail("truncated test32"); }
+        if let Some((reg, rm)) = modrm_direct(rest[1]) {
+            let a = rm | if b { 8 } else { 0 };
+            let bb = reg | if r { 8 } else { 0 };
+            return Ok((Insn::Test32 { a, b: bb }, rex_len + 2));
+        }
+        return fail("test32 with memory operand is outside the vocabulary");
+    }
+    // cmovcc r32, r32 — 0f 43/45/48 /r, register-direct only.  The modrm
+    // reg field is the destination, rm the source.
+    if !w && op == 0x0f && matches!(rest.get(1), Some(0x43 | 0x45 | 0x48)) {
+        if rest.len() < 3 { return fail("truncated cmov"); }
+        let condition = match rest[1] {
+            0x43 => CmovCondition::AboveEqual,
+            0x45 => CmovCondition::Nonzero,
+            0x48 => CmovCondition::Sign,
+            _ => unreachable!(),
+        };
+        if let Some((reg, rm)) = modrm_direct(rest[2]) {
+            let dst = reg | if r { 8 } else { 0 };
+            let src = rm | if b { 8 } else { 0 };
+            return Ok((Insn::Cmov32 { condition, dst, src }, rex_len + 3));
+        }
+        return fail("cmov with memory operand is outside the vocabulary");
     }
     // test r64, r64 — REX.W 85 /r
     if w && op == 0x85 {
@@ -855,6 +916,23 @@ mod tests {
             0x88, 0x07, // mov byte [rdi], al
             0xc3, // ret
         ]
+    }
+
+    #[test]
+    fn decodes_conditional_move_fragment() {
+        let bytes = [
+            0x39, 0xd9, // cmp ecx, ebx
+            0x85, 0xc9, // test ecx, ecx
+            0x0f, 0x43, 0xc1, // cmovae eax, ecx
+            0x45, 0x0f, 0x45, 0xca, // cmovnz r9d, r10d
+            0x41, 0x0f, 0x48, 0xc1, // cmovs eax, r9d
+        ];
+        let placed = decode_all(&bytes).expect("conditional fragment decodes");
+        assert!(matches!(placed[0].insn, Insn::Cmp32 { left: 1, right: 3 }));
+        assert!(matches!(placed[1].insn, Insn::Test32 { a: 1, b: 1 }));
+        assert!(matches!(placed[2].insn, Insn::Cmov32 { condition: CmovCondition::AboveEqual, dst: 0, src: 1 }));
+        assert!(matches!(placed[3].insn, Insn::Cmov32 { condition: CmovCondition::Nonzero, dst: 9, src: 10 }));
+        assert!(matches!(placed[4].insn, Insn::Cmov32 { condition: CmovCondition::Sign, dst: 0, src: 9 }));
     }
 
     #[test]
