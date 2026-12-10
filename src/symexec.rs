@@ -851,6 +851,15 @@ fn simplify_local(term: &Term) -> Term {
             term.clone()
         }
         Term::BvSelect(condition, then, otherwise) => {
+            // unsigned comparison complement, exact at every width:
+            // select(a <=u b, x, y) is select(b <u a, y, x).  The
+            if let Term::BvUle(a, b) = condition.as_ref() {
+                return Term::BvSelect(
+                    Rc::new(Term::BvUlt(b.clone(), a.clone())),
+                    Rc::new(otherwise.as_ref().clone()),
+                    Rc::new(then.as_ref().clone()),
+                );
+            }
             if let Term::BvLit(sort, value) = condition.as_ref() {
                 let mask = width_mask(sort.bv_width().unwrap_or(64));
                 return if value & mask != 0 {
@@ -2514,6 +2523,25 @@ expected: {expected:?}"
             .step(&Insn::Shr32 { reg: 1, imm: 1 }, 0, &[])
             .unwrap();
         assert_eq!(shifted.nats[1], Some(Term::NatDiv(2, Rc::new(Term::NatLit(9)))));
+    }
+
+    #[test]
+    fn select_unsigned_comparison_complement_canonicalizes() {
+        let x = Term::var("x", Sort::Bv32);
+        let w = Term::var("w", Sort::Bv32);
+        let then = Term::var("then", Sort::Bv32);
+        let otherwise = Term::var("otherwise", Sort::Bv32);
+        let machine = Term::BvSelect(
+            Rc::new(Term::BvUle(Rc::new(w.clone()), Rc::new(x.clone()))),
+            Rc::new(otherwise.clone()),
+            Rc::new(then.clone()),
+        );
+        let spec = Term::BvSelect(
+            Rc::new(Term::BvUlt(Rc::new(x), Rc::new(w))),
+            Rc::new(then),
+            Rc::new(otherwise),
+        );
+        assert_eq!(simplify(&machine), simplify(&spec));
     }
 
     #[test]
