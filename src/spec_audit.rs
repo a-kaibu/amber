@@ -19,11 +19,12 @@
 //! - Every unsupported form is a precise error; the hand-written custom
 //!   evidence input remains the escape hatch.
 
-use std::rc::Rc;
 use crate::logic::{Sort, Term};
 use crate::proof::MemoryFact;
 use crate::region::{Permissions, Region};
 use crate::spec::{Abi, Expr, Index, OutputRule, Spec};
+use std::collections::HashMap;
+use std::rc::Rc;
 
 /// The audit-contract pieces derivable from a spec: everything except the
 /// loop evidence, which stays user-written in this slice.
@@ -93,7 +94,9 @@ fn index_term(
     Ok(match index {
         Index::Const(value) => {
             if *value < 0 {
-                return Err(format!("negative index {value} is outside the audit fragment"));
+                return Err(format!(
+                    "negative index {value} is outside the audit fragment"
+                ));
             }
             Term::NatLit(*value as u64)
         }
@@ -161,7 +164,10 @@ fn input_address(
             return Ok(Term::var("j", Sort::Nat));
         }
     }
-    Ok(nat_add(src(), index_term(index, fold_variable, outer_variables)?))
+    Ok(nat_add(
+        src(),
+        index_term(index, fold_variable, outer_variables)?,
+    ))
 }
 
 /// Width of a fold accumulator in bits, inferred from its initial
@@ -199,39 +205,68 @@ fn expr_term(
     fold_variable: Option<&str>,
     outer_variables: &[String],
     depth: usize,
+    memo: &mut HashMap<String, Term>,
 ) -> Result<Term, String> {
-    if depth > 32 {
+    if depth > 128 {
         return Err("definition expansion exceeds the depth bound".into());
     }
-    let recur = |inner: &Expr| expr_term(inner, spec, fold_variable, outer_variables, depth);
+    let mut recur =
+        |inner: &Expr| expr_term(inner, spec, fold_variable, outer_variables, depth, memo);
     Ok(match expr {
         Expr::Const32(value) => Term::BvLit(Sort::Bv32, *value as u64),
         Expr::Const8(value) => Term::BvLit(Sort::Bv8, *value as u64),
         Expr::Len32 => Term::NatToBv(Sort::Bv32, Rc::new(n())),
-        Expr::Input(index) => {
-            Term::Load8("mem0", Rc::new(input_address(index, fold_variable, outer_variables)?))
-        }
+        Expr::Input(index) => Term::Load8(
+            "mem0",
+            Rc::new(input_address(index, fold_variable, outer_variables)?),
+        ),
         Expr::Zext32(inner) => Term::Zext(Sort::Bv32, Rc::new(recur(inner)?)),
         Expr::Trunc8(inner) => Term::Trunc(Sort::Bv8, Rc::new(recur(inner)?)),
         Expr::Shr32(inner, count) => Term::BvShr(Rc::new(recur(inner)?), *count),
         Expr::Add32(left, right) => Term::BvAdd(Rc::new(recur(left)?), Rc::new(recur(right)?)),
         Expr::Sub32(left, right) => Term::BvSub(Rc::new(recur(left)?), Rc::new(recur(right)?)),
         Expr::Xor32(left, right) => Term::BvXor(Rc::new(recur(left)?), Rc::new(recur(right)?)),
-        Expr::And32(inner, mask) => {
-            Term::BvAnd(Rc::new(recur(inner)?), Rc::new(Term::BvLit(Sort::Bv32, *mask as u64)))
-        }
+        Expr::And32(inner, mask) => Term::BvAnd(
+            Rc::new(recur(inner)?),
+            Rc::new(Term::BvLit(Sort::Bv32, *mask as u64)),
+        ),
         Expr::Acc => Term::Var("acc", Sort::Bv32),
         Expr::Ref(name) => {
             let body = spec
                 .definition(name)
                 .ok_or_else(|| format!("unknown definition reference {name}"))?;
+            // Definition references at top level are context-independent:
+            // translating the same reference again must produce the same
+            // term, so share it rather than duplicating the whole DAG.
+            // Inside fold/map binders the translation depends on the binder
+            // context (`input(i)` and loop-variable arithmetic change
+            // meaning), so those expansions deliberately bypass the cache.
+            let cacheable = fold_variable.is_none() && outer_variables.is_empty();
+            if cacheable {
+                if let Some(shared) = memo.get(name) {
+                    return Ok(shared.clone());
+                }
+            }
             // A reference to a fold carries the recurrence key derived from
             // the definition name and accumulator width; other references
             // expand transparently.
-            if let Expr::Fold { .. } = body {
-                return fold_term(body, spec, Some(name.as_str()), fold_variable, outer_variables, depth + 1);
+            let expanded = if let Expr::Fold { .. } = body {
+                fold_term(
+                    body,
+                    spec,
+                    Some(name.as_str()),
+                    fold_variable,
+                    outer_variables,
+                    depth + 1,
+                    memo,
+                )?
+            } else {
+                expr_term(body, spec, fold_variable, outer_variables, depth + 1, memo)?
+            };
+            if cacheable {
+                memo.insert(name.clone(), expanded.clone());
             }
-            expr_term(body, spec, fold_variable, outer_variables, depth + 1)?
+            expanded
         }
         Expr::Fold { .. } => {
             // An anonymous fold has no definition name to key the recurrence
@@ -240,12 +275,11 @@ fn expr_term(
             return Err(
                 "folds must be named through a `def` reference to carry their recurrence key"
                     .into(),
-            )
+            );
         }
         Expr::Iter32 => {
             return Err(
-                "bare iteration-variable values are outside the audit translation fragment"
-                    .into(),
+                "bare iteration-variable values are outside the audit translation fragment".into(),
             )
         }
         Expr::Previous(index) => {
@@ -269,17 +303,13 @@ fn expr_term(
         Expr::InitialOutput(_) => {
             return Err("initial-output reads are outside the first translation slice".into())
         }
-        Expr::State(_) => {
-            return Err("state fields are outside the first translation slice".into())
-        }
+        Expr::State(_) => return Err("state fields are outside the first translation slice".into()),
         Expr::Shr32One(inner) => {
             // The one-bit shift is exactly the constant shift at count 1:
             // same logical-right-shift semantics, same Term form.
             Term::BvShr(Rc::new(recur(inner)?), 1)
         }
-        Expr::Shl32(..) => {
-            return Err("left shifts are outside the first translation slice".into())
-        }
+        Expr::Shl32(..) => return Err("left shifts are outside the first translation slice".into()),
         Expr::Absdiff32(..) => {
             return Err("absolute differences are outside the first translation slice".into())
         }
@@ -291,7 +321,10 @@ fn expr_term(
             Rc::new(recur(otherwise)?),
         ),
         Expr::Signbit32(_) | Expr::Nonzero32(_) => {
-            return Err("sign/nonzero boolean materialization is outside the first translation slice".into())
+            return Err(
+                "sign/nonzero boolean materialization is outside the first translation slice"
+                    .into(),
+            )
         }
         Expr::Repeat32(count, init, body) => {
             // Fixed-count iteration on a pure value unrolls at translation
@@ -309,17 +342,30 @@ fn expr_term(
             fn contains_fold(expr: &Expr) -> bool {
                 match expr {
                     Expr::Fold { .. } => true,
-                    Expr::Const8(_) | Expr::Const32(_) | Expr::Len32 | Expr::Iter32
-                    | Expr::Acc | Expr::Input(_) | Expr::Previous(_)
-                    | Expr::InitialOutput(_) | Expr::State(_) => false,
+                    Expr::Const8(_)
+                    | Expr::Const32(_)
+                    | Expr::Len32
+                    | Expr::Iter32
+                    | Expr::Acc
+                    | Expr::Input(_)
+                    | Expr::Previous(_)
+                    | Expr::InitialOutput(_)
+                    | Expr::State(_) => false,
                     Expr::Ref(_) => false,
-                    Expr::Zext32(inner) | Expr::Trunc8(inner) | Expr::Shr32(inner, _)
-                    | Expr::Shr32One(inner) | Expr::And32(inner, _) | Expr::Shl32(inner, _)
-                    | Expr::Signbit32(inner) | Expr::Nonzero32(inner) => contains_fold(inner),
-                    Expr::Add32(a, b) | Expr::Sub32(a, b) | Expr::Xor32(a, b)
-                    | Expr::Absdiff32(a, b) | Expr::Ult32(a, b) | Expr::Ule32(a, b) => {
-                        contains_fold(a) || contains_fold(b)
-                    }
+                    Expr::Zext32(inner)
+                    | Expr::Trunc8(inner)
+                    | Expr::Shr32(inner, _)
+                    | Expr::Shr32One(inner)
+                    | Expr::And32(inner, _)
+                    | Expr::Shl32(inner, _)
+                    | Expr::Signbit32(inner)
+                    | Expr::Nonzero32(inner) => contains_fold(inner),
+                    Expr::Add32(a, b)
+                    | Expr::Sub32(a, b)
+                    | Expr::Xor32(a, b)
+                    | Expr::Absdiff32(a, b)
+                    | Expr::Ult32(a, b)
+                    | Expr::Ule32(a, b) => contains_fold(a) || contains_fold(b),
                     Expr::Select32(a, b, c) => {
                         contains_fold(a) || contains_fold(b) || contains_fold(c)
                     }
@@ -333,7 +379,7 @@ fn expr_term(
             }
             let mut value = recur(init)?;
             for _ in 0..*count {
-                let round = expr_term(body, spec, fold_variable, outer_variables, depth + 1)?;
+                let round = expr_term(body, spec, fold_variable, outer_variables, depth + 1, memo)?;
                 value = round.substitute("acc", Sort::Bv32, &value);
             }
             value
@@ -347,7 +393,7 @@ fn expr_term(
 /// whose variable never touches memory keeps its spec name - the rowsum
 /// outer fold iterates rows, a logical unit with no src shift.
 fn step_reads_memory_at(expr: &Expr, spec: &Spec, variable: &str, depth: usize) -> bool {
-    if depth > 32 {
+    if depth > 128 {
         return false;
     }
     // Memory-indexing means the variable IS a byte position: it appears as
@@ -426,6 +472,7 @@ fn fold_term(
     enclosing: Option<&str>,
     outer_variables: &[String],
     depth: usize,
+    memo: &mut HashMap<String, Term>,
 ) -> Result<Term, String> {
     let Expr::Fold {
         variable,
@@ -457,10 +504,16 @@ fn fold_term(
     // input.  A non-memory fold iterates logical units (rows), and its
     // range is already in those units - rowsum's outer fold runs 0..len
     // rows with no shift, matching the proven audit machinery.
-    let shift = |term: Term| if memory_indexing { nat_add(src(), term) } else { term };
+    let shift = |term: Term| {
+        if memory_indexing {
+            nat_add(src(), term)
+        } else {
+            term
+        }
+    };
     let low_term = shift(index_term(low, enclosing, outer_variables)?);
     let high_term = shift(index_term(high, enclosing, outer_variables)?);
-    let init_term = expr_term(init, spec, enclosing, outer_variables, depth)?;
+    let init_term = expr_term(init, spec, enclosing, outer_variables, depth, memo)?;
     let (step_var, step_memory, step_outer) = if memory_indexing {
         // The memory-indexing fold rebinds the innermost scope: inside its
         // step the shifted address is `j`, and any enclosing memory fold
@@ -469,8 +522,7 @@ fn fold_term(
         // distinct shifted addresses.
         if enclosing.is_some() {
             return Err(
-                "nested memory-indexing folds are outside the audit translation fragment"
-                    .into(),
+                "nested memory-indexing folds are outside the audit translation fragment".into(),
             );
         }
         ("j", Some(variable.as_str()), outer_variables.to_vec())
@@ -480,7 +532,7 @@ fn fold_term(
         outer.push(variable.clone());
         (leaked, enclosing, outer)
     };
-    let step_term = expr_term(step, spec, step_memory, &step_outer, depth)?;
+    let step_term = expr_term(step, spec, step_memory, &step_outer, depth, memo)?;
     Ok(Term::Fold {
         recurrence,
         memory: "mem0",
@@ -526,9 +578,7 @@ fn map_shape(spec: &Spec) -> Result<Option<(String, Expr)>, String> {
                     return Err("copy and map rules do not mix in this slice".into())
                 }
                 OutputRule::Expr(..) => {
-                    return Err(
-                        "per-byte equations and map rules do not mix in this slice".into(),
-                    )
+                    return Err("per-byte equations and map rules do not mix in this slice".into())
                 }
                 OutputRule::Map(..) | OutputRule::Zero(..) | OutputRule::Preserve(..) => {}
             }
@@ -560,7 +610,7 @@ fn copy_shape(spec: &Spec, prefix: u64) -> Result<bool, String> {
                 // Map rules are the map_shape detection's business and are
                 // mutually exclusive with copy shapes; their presence here
                 // means the contract is not copy-shaped.
-                return Ok(false)
+                return Ok(false);
             }
         }
     }
@@ -570,8 +620,7 @@ fn copy_shape(spec: &Spec, prefix: u64) -> Result<bool, String> {
         }
         if expr_rules > 0 {
             return Err(
-                "copy ranges mixed with output equations are outside the first audit slice"
-                    .into(),
+                "copy ranges mixed with output equations are outside the first audit slice".into(),
             );
         }
         return Ok(true);
@@ -611,9 +660,7 @@ fn write_prefix(spec: &Spec) -> Result<u64, String> {
                     match index {
                         Index::Len => true,
                         Index::Loop(_) => true,
-                        Index::Add(l, r) | Index::Sub(l, r) => {
-                            mentions_len(l) || mentions_len(r)
-                        }
+                        Index::Add(l, r) | Index::Sub(l, r) => mentions_len(l) || mentions_len(r),
                         Index::Mul(base, _) | Index::Div(base, _) => mentions_len(base),
                         Index::Const(_) => false,
                     }
@@ -691,15 +738,30 @@ pub fn derive(spec: &Spec) -> Result<DerivedContract, String> {
         let scratch_len = index_term(scratch_index, None, &[])?;
         let scratch_base = nat_add(src(), n());
         regions.push(
-            Region::new("mem0", scratch_base, scratch_len, Permissions::READ_WRITE, true)
-                .map_err(|e| format!("scratch region: {e}"))?,
+            Region::new(
+                "mem0",
+                scratch_base,
+                scratch_len,
+                Permissions::READ_WRITE,
+                true,
+            )
+            .map_err(|e| format!("scratch region: {e}"))?,
         );
     }
+    // Top-level definitions form a finite acyclic specification graph in
+    // every accepted spec.  Sharing their translated terms is essential for
+    // rows2: the validity chain is a deep DAG reused by every output byte,
+    // and tree expansion duplicates it exponentially.  The cache is local
+    // to one derivation and only consulted outside binder-dependent scopes.
+    let mut definition_memo = HashMap::new();
     let register_postcondition = if integer_result {
         let expr = spec
             .result_expr()
             .expect("input-len specs carry a result declaration");
-        vec![(0u8, expr_term(expr, spec, None, &[], 0)?)]
+        vec![(
+            0u8,
+            expr_term(expr, spec, None, &[], 0, &mut definition_memo)?,
+        )]
     } else {
         Vec::new()
     };
@@ -729,7 +791,14 @@ pub fn derive(spec: &Spec) -> Result<DerivedContract, String> {
         // plain byte position - input(k) translates to src+k, previous(k)
         // to prev+k - never the shifted memory-indexing j.
         let leaked: &'static str = Box::leak(variable.clone().into_boxed_str());
-        let term = expr_term(map_expr, spec, None, &[variable.clone()], 0)?;
+        let term = expr_term(
+            map_expr,
+            spec,
+            None,
+            &[variable.clone()],
+            0,
+            &mut definition_memo,
+        )?;
         let fact = crate::proof::MapFact {
             dst: dst(),
             len: n(),
@@ -760,7 +829,10 @@ pub fn derive(spec: &Spec) -> Result<DerivedContract, String> {
         for rule in spec.output_rules() {
             match rule {
                 OutputRule::Expr(Index::Const(at), expr) if *at >= 0 => {
-                    bytes.push((*at as u64, expr_term(expr, spec, None, &[], 0)?));
+                    bytes.push((
+                        *at as u64,
+                        expr_term(expr, spec, None, &[], 0, &mut definition_memo)?,
+                    ));
                 }
                 OutputRule::Expr(..) => {
                     return Err(
@@ -777,8 +849,7 @@ pub fn derive(spec: &Spec) -> Result<DerivedContract, String> {
                 }
                 OutputRule::Map(..) => {
                     return Err(
-                        "ranged-map output rules await the map-fact memory generalization"
-                            .into(),
+                        "ranged-map output rules await the map-fact memory generalization".into(),
                     )
                 }
                 OutputRule::Zero(..) | OutputRule::Preserve(..) => {}
@@ -793,7 +864,11 @@ pub fn derive(spec: &Spec) -> Result<DerivedContract, String> {
         regions,
         map_postcondition: Vec::new(),
         postcondition,
-        output_base: if integer_result { Term::NatLit(0) } else { dst() },
+        output_base: if integer_result {
+            Term::NatLit(0)
+        } else {
+            dst()
+        },
         memory_postcondition,
         register_postcondition,
     })
@@ -812,6 +887,84 @@ mod tests {
     /// postcondition terms with the fold domain shift applied, same output
     /// base.  This is the one-contract acceptance pin: a user changing the
     /// spec changes both verification paths without touching contract JSON.
+    /// rows2 is the scalability pin for definition sharing: its validity
+    /// chain is deep and reused by every output byte.  Derivation must
+    /// complete as a small shared DAG, not as a tree-expanded copy per use.
+    #[test]
+    fn rows2_derivation_is_deep_but_shared() {
+        fn dag_nodes(roots: &[&Term]) -> usize {
+            fn visit(term: &Term, seen: &mut std::collections::HashSet<*const Term>) {
+                if !seen.insert(term as *const Term) {
+                    return;
+                }
+                match term {
+                    Term::NatLit(_) | Term::BvLit(_, _) | Term::Var(_, _) => {}
+                    Term::NatAdd(a, b)
+                    | Term::NatSub(a, b)
+                    | Term::BvAdd(a, b)
+                    | Term::BvSub(a, b)
+                    | Term::BvXor(a, b)
+                    | Term::BvAnd(a, b)
+                    | Term::BvUlt(a, b)
+                    | Term::BvUle(a, b) => {
+                        visit(a, seen);
+                        visit(b, seen);
+                    }
+                    Term::NatScale(_, a)
+                    | Term::NatDiv(_, a)
+                    | Term::Zext(_, a)
+                    | Term::Trunc(_, a)
+                    | Term::NatToBv(_, a)
+                    | Term::BvToNat(a)
+                    | Term::BvShr(a, _)
+                    | Term::Load8(_, a) => visit(a, seen),
+                    Term::BvSelect(c, t, e) => {
+                        visit(c, seen);
+                        visit(t, seen);
+                        visit(e, seen);
+                    }
+                    Term::Fold {
+                        low,
+                        high,
+                        init,
+                        step,
+                        ..
+                    } => {
+                        visit(low, seen);
+                        visit(high, seen);
+                        visit(init, seen);
+                        visit(step, seen);
+                    }
+                }
+            }
+            let mut seen = std::collections::HashSet::new();
+            for root in roots {
+                visit(root, &mut seen);
+            }
+            seen.len()
+        }
+
+        let path = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/examples/filter2-rows2-stream.amber"
+        );
+        let source = std::fs::read_to_string(path).expect("rows2 source reads");
+        crate::source::parse(&source).expect("rows2 source parses");
+        let registered = crate::registry::entry("filter2_rows2_stream").expect("rows2 entry");
+        let derived = derive(&registered.spec).expect("rows2 spec derives");
+        let bytes = derived
+            .postcondition
+            .as_ref()
+            .expect("byte-shaped rows2 outputs");
+        assert_eq!(bytes.len(), 17);
+        let roots: Vec<&Term> = bytes.iter().map(|(_, term)| term).collect();
+        let nodes = dag_nodes(&roots);
+        assert!(
+            nodes < 10_000,
+            "rows2 output terms must stay a shared DAG, got {nodes} nodes"
+        );
+    }
+
     #[test]
     fn byte_sum_derivation_matches_the_committed_contract() {
         let spec = spec_of(
@@ -925,10 +1078,7 @@ mod tests {
                 Rc::new(Term::BvAnd(
                     Rc::new(Term::BvSub(
                         Rc::new(Term::BvLit(Sort::Bv32, 0)),
-                        Rc::new(Term::BvAnd(
-                            Rc::new(x),
-                            Rc::new(Term::BvLit(Sort::Bv32, 1)),
-                        )),
+                        Rc::new(Term::BvAnd(Rc::new(x), Rc::new(Term::BvLit(Sort::Bv32, 1)))),
                     )),
                     Rc::new(poly()),
                 )),
@@ -982,8 +1132,14 @@ mod tests {
              output[1..64] = zero",
         );
         let derived = derive(&spec).expect("crc spec derives");
-        let positions = derived.postcondition.as_ref().expect("positional postcondition");
-        let (at, term) = positions.iter().find(|(at, _)| *at == 0).expect("position 0");
+        let positions = derived
+            .postcondition
+            .as_ref()
+            .expect("positional postcondition");
+        let (at, term) = positions
+            .iter()
+            .find(|(at, _)| *at == 0)
+            .expect("position 0");
         assert_eq!(*at, 0);
         let Term::Trunc(Sort::Bv8, inner) = term else {
             panic!("position 0 is a truncated width-32 value");
@@ -1001,7 +1157,7 @@ mod tests {
 
     /// Diagnostic: how expensive are the core operations on the unrolled
     /// CRC step shape, and where does the cost concentrate?
-    
+
     fn avg_filter_derivation_produces_the_shifted_lane_fold() {
         // Single-row grayscale avg: output[k] = input[k] + floor(output[k-1]/2)
         // mod 256.  The lane byte is extracted with and32 before halving -
@@ -1034,9 +1190,15 @@ mod tests {
             )),
         );
         let Term::Trunc(_, inner) = &fact.expr else {
-            panic!("positional content must be trunc8 of the lane fold: {:?}", fact.expr)
+            panic!(
+                "positional content must be trunc8 of the lane fold: {:?}",
+                fact.expr
+            )
         };
-        let Term::Fold { step, recurrence, .. } = inner.as_ref() else {
+        let Term::Fold {
+            step, recurrence, ..
+        } = inner.as_ref()
+        else {
             panic!("content must be a fold: {inner:?}")
         };
         assert_eq!(*recurrence, "lane32");
@@ -1073,7 +1235,9 @@ mod tests {
              output[0] = trunc8(input(0))\n\
              output[len] = trunc8(const32(0))\n",
         );
-        let error = derive(&spec).err().expect("length-dependent prefix rejected");
+        let error = derive(&spec)
+            .err()
+            .expect("length-dependent prefix rejected");
         assert!(error.contains("write prefix"), "{error}");
     }
 
@@ -1090,10 +1254,7 @@ mod tests {
 ",
         );
         let derived = derive(&spec).expect("input-len spec derives");
-        assert_eq!(
-            derived.bindings,
-            vec![(6u8, n()), (7u8, src())]
-        );
+        assert_eq!(derived.bindings, vec![(6u8, n()), (7u8, src())]);
         assert_eq!(derived.regions.len(), 1);
         assert!(derived.regions[0]
             .permissions
@@ -1118,9 +1279,7 @@ mod tests {
     /// regions as the enumeration shape, with no per-byte equations.
     #[test]
     fn copy_range_derives_memory_prefix_facts() {
-        let spec = spec_of(
-            "length 0..=64\nabi output-input-len\noutput[0..len] = input\n",
-        );
+        let spec = spec_of("length 0..=64\nabi output-input-len\noutput[0..len] = input\n");
         let derived = derive(&spec).expect("copy-range spec derives");
         assert_eq!(derived.postcondition, None);
         assert_eq!(
@@ -1135,9 +1294,7 @@ mod tests {
     /// Non-canonical copy ranges are precise errors, never approximations.
     #[test]
     fn offset_copy_range_is_a_precise_error() {
-        let spec = spec_of(
-            "length 0..=64\nabi output-input-len\noutput[4..len] = input\n",
-        );
+        let spec = spec_of("length 0..=64\nabi output-input-len\noutput[4..len] = input\n");
         let error = derive(&spec).err().expect("offset copy rejected");
         assert!(error.contains("output[0..len]"), "{error}");
     }
@@ -1230,9 +1387,15 @@ output[1..64] = preserve
         // bindings: rcx=n, rdx=prev, rsi=src, rdi=dst
         assert_eq!(derived.bindings.len(), 4);
         assert!(derived.bindings.contains(&(1u8, Term::var("n", Sort::Nat))));
-        assert!(derived.bindings.contains(&(2u8, Term::var("prev", Sort::Nat))));
-        assert!(derived.bindings.contains(&(6u8, Term::var("src", Sort::Nat))));
-        assert!(derived.bindings.contains(&(7u8, Term::var("dst", Sort::Nat))));
+        assert!(derived
+            .bindings
+            .contains(&(2u8, Term::var("prev", Sort::Nat))));
+        assert!(derived
+            .bindings
+            .contains(&(6u8, Term::var("src", Sort::Nat))));
+        assert!(derived
+            .bindings
+            .contains(&(7u8, Term::var("dst", Sort::Nat))));
         // regions: input, previous (read-only, length n), output
         assert_eq!(derived.regions.len(), 3, "input+previous+output regions");
         let previous_region = &derived.regions[1];
@@ -1285,9 +1448,19 @@ output[1..64] = preserve
         let derived = crate::spec_audit::derive(&spec).expect("strided lane derives");
         let fact = derived.map_postcondition.first().expect("a map fact");
         let Term::Trunc(_, lane) = &fact.expr else {
-            panic!("strided lane content must be the truncated lane fold, got {:?}", fact.expr);
+            panic!(
+                "strided lane content must be the truncated lane fold, got {:?}",
+                fact.expr
+            );
         };
-        let Term::Fold { low, high, step_var, step, .. } = lane.as_ref() else {
+        let Term::Fold {
+            low,
+            high,
+            step_var,
+            step,
+            ..
+        } = lane.as_ref()
+        else {
             panic!("lane must be a fold, got {lane:?}");
         };
         // The stride count is a logical unit: the fold range stays in the
@@ -1298,12 +1471,21 @@ output[1..64] = preserve
         assert_eq!(low.as_ref(), &Term::NatLit(0), "count-domain lower bound");
         assert_eq!(*step_var, "m", "logical count keeps its spec name");
         let high_debug = format!("{high:?}");
-        assert!(high_debug.contains("NatDiv"), "high bound carries the stride count, got {high_debug}");
-        assert!(!high_debug.contains("src"), "high bound must NOT be src-shifted, got {high_debug}");
+        assert!(
+            high_debug.contains("NatDiv"),
+            "high bound carries the stride count, got {high_debug}"
+        );
+        assert!(
+            !high_debug.contains("src"),
+            "high bound must NOT be src-shifted, got {high_debug}"
+        );
         // The memory read sits at src + (k - 4*m) with m the unshifted
         // count - the exact strided telescoping position.
         let step_debug = format!("{step:?}");
-        assert!(step_debug.contains("NatScale(4, Var(\"m\""), "scaled count in the read index, got {step_debug}");
+        assert!(
+            step_debug.contains("NatScale(4, Var(\"m\""),
+            "scaled count in the read index, got {step_debug}"
+        );
         assert!(step_debug.contains("Load8"), "the step reads input memory");
     }
 
@@ -1315,8 +1497,17 @@ output[1..64] = preserve
              result u32 = a";
         let spec = crate::spec::parse_spec(spec_text).expect("parse");
         let derived = crate::spec_audit::derive(&spec).expect("affine fold derives");
-        let (_, term) = derived.register_postcondition.first().expect("a register fact");
-        let Term::Fold { low, step_var, step, .. } = term else {
+        let (_, term) = derived
+            .register_postcondition
+            .first()
+            .expect("a register fact");
+        let Term::Fold {
+            low,
+            step_var,
+            step,
+            ..
+        } = term
+        else {
             panic!("result must be the fold, got {term:?}");
         };
         // A fold whose variable reaches memory only inside composite
@@ -1328,9 +1519,15 @@ output[1..64] = preserve
         assert_eq!(low.as_ref(), &Term::NatLit(0), "unshifted count domain");
         assert_eq!(*step_var, "i", "logical variable keeps its spec name");
         let step_debug = format!("{step:?}");
-        assert!(step_debug.contains("NatLit(7"), "the +7 offset survives, got {step_debug}");
+        assert!(
+            step_debug.contains("NatLit(7"),
+            "the +7 offset survives, got {step_debug}"
+        );
         let src_count = step_debug.matches("src").count();
-        assert_eq!(src_count, 1, "exactly one src in the honest address, got {step_debug}");
+        assert_eq!(
+            src_count, 1,
+            "exactly one src in the honest address, got {step_debug}"
+        );
     }
 
     #[test]
@@ -1360,10 +1557,19 @@ output[1..64] = preserve
         // output[k-4].  The backward-indexed shape would unfold at the
         // edge end instead, forcing re-association through the sum.
         let step_debug = format!("{step:?}");
-        assert!(step_debug.contains("NatDiv(4, Var(\"k\""), "the edge computation survives, got {step_debug}");
-        assert!(step_debug.contains("NatScale(4, Var(\"m\""), "the forward stride survives, got {step_debug}");
+        assert!(
+            step_debug.contains("NatDiv(4, Var(\"k\""),
+            "the edge computation survives, got {step_debug}"
+        );
+        assert!(
+            step_debug.contains("NatScale(4, Var(\"m\""),
+            "the forward stride survives, got {step_debug}"
+        );
         let high_debug = format!("{high:?}");
-        assert!(!high_debug.contains("src"), "count domain unshifted, got {high_debug}");
+        assert!(
+            !high_debug.contains("src"),
+            "count domain unshifted, got {high_debug}"
+        );
     }
 
     #[test]
@@ -1391,7 +1597,9 @@ output[1..64] = preserve
         )
         .expect("spec parses");
         let derived = derive(&spec).expect("strided lane derives");
-        let domain = derived.length_domain.expect("peeled lane domain is contract data");
+        let domain = derived
+            .length_domain
+            .expect("peeled lane domain is contract data");
         assert_eq!(domain.min_len, 4);
         assert_eq!(domain.max_len, 64);
         assert_eq!(domain.len_step, 1);

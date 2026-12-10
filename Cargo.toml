@@ -21,6 +21,10 @@ name = "x86probe"
 path = "src/bin/x86probe.rs"
 
 [[bin]]
+name = "contractprobe"
+path = "src/bin/contractprobe.rs"
+
+[[bin]]
 name = "isa_probe"
 path = "src/bin/isa_probe.rs"
 
