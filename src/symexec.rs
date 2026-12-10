@@ -486,8 +486,15 @@ fn simplify_once_rc(term: &Rc<Term>) -> Rc<Term> {
                 let sl = pass(low, memo);
                 let sh = pass(high, memo);
                 let si = pass(init, memo);
-                let ss = pass(step, memo);
-                if Rc::ptr_eq(&sl, low) && Rc::ptr_eq(&sh, high) && Rc::ptr_eq(&si, init) && Rc::ptr_eq(&ss, step) {
+                // Do not simplify the step body while it remains under the
+                // fold binder.  Evidence and machine code are deliberately
+                // written in machine-matching raw form; canonicalizing the
+                // body here destroys that fast alignment without adding
+                // power.  Once a fold is unfolded, the exposed step body is
+                // simplified as an ordinary term.  Congruence can still
+                // normalize open step bodies explicitly when it compares
+                // two folds.
+                if Rc::ptr_eq(&sl, low) && Rc::ptr_eq(&sh, high) && Rc::ptr_eq(&si, init) {
                     term.clone()
                 } else {
                     Rc::new(Term::Fold {
@@ -498,7 +505,7 @@ fn simplify_once_rc(term: &Rc<Term>) -> Rc<Term> {
                         init: si,
                         step_var,
                         acc_var,
-                        step: ss,
+                        step: step.clone(),
                     })
                 }
             }
@@ -522,7 +529,30 @@ fn simplify_once(term: &Term) -> Term {
 /// identical terms, and any total order suffices for canonicalization -
 /// the mathematics does not depend on which order is chosen, only that
 /// every comparison chooses the same one.
-fn order_key(term: &Term) -> u64 {
+fn constructor_rank(term: &Term) -> u8 {
+    match term {
+        Term::NatLit(_) => 0,
+        Term::BvLit(_, _) => 1,
+        Term::Var(_, _) => 2,
+        Term::NatAdd(_, _) => 3,
+        Term::NatSub(_, _) => 4,
+        Term::NatScale(_, _) => 5,
+        Term::NatDiv(_, _) => 6,
+        Term::Zext(_, _) => 7,
+        Term::Trunc(_, _) => 8,
+        Term::NatToBv(_, _) => 9,
+        Term::BvAdd(_, _) => 10,
+        Term::BvSub(_, _) => 11,
+        Term::BvXor(_, _) => 12,
+        Term::BvAnd(_, _) => 13,
+        Term::BvToNat(_) => 14,
+        Term::BvShr(_, _) => 15,
+        Term::Load8(_, _) => 16,
+        Term::Fold { .. } => 17,
+    }
+}
+
+fn order_key(term: &Term) -> (u8, u64) {
     // A structural hash, memoized on pointer identity so shared dag
     // positions hash once rather than once per tree occurrence.  The hash
     // is a pure function of the term structure, so canonicalization is
@@ -605,7 +635,7 @@ fn order_key(term: &Term) -> u64 {
     }
     let mut memo = HashMap::new();
     let root = Rc::new(term.clone());
-    walk(&root, &mut memo)
+    (constructor_rank(term), walk(&root, &mut memo))
 }
 
 /// Canonicalize the operand order of the commutative bitvector operators.
@@ -2067,6 +2097,54 @@ wide: {wide:?}"
 stored: {stored:?}
 expected: {expected:?}"
         );
+    }
+
+    #[test]
+    fn commutative_constructor_order_is_stable_for_shift_mask_rounds() {
+        // CRC-style rounds always pair a shifted accumulator with a mask.
+        // Constructor rank must dominate the content hash: otherwise the
+        // canonical operand order can alternate from round to round as the
+        // mask contents grow, destroying the fixed machine/evidence shape.
+        let x = Term::var("x", Sort::Bv32);
+        let shifted = Term::BvShr(Rc::new(x.clone()), 1);
+        let mask = Term::BvAnd(
+            Rc::new(x),
+            Rc::new(Term::BvLit(Sort::Bv32, 3988292384)),
+        );
+        let forward = simplify(&Term::BvXor(Rc::new(shifted.clone()), Rc::new(mask.clone())));
+        let backward = simplify(&Term::BvXor(Rc::new(mask), Rc::new(shifted)));
+        assert_eq!(forward, backward, "constructor-stable canonical order");
+        assert!(
+            matches!(forward, Term::BvXor(ref a, ref b)
+                if matches!(a.as_ref(), Term::BvAnd(..)) && matches!(b.as_ref(), Term::BvShr(..))),
+            "the canonical order is fixed by constructor rank before content: {forward:?}"
+        );
+    }
+
+    #[test]
+    fn fold_step_raw_shape_is_preserved_while_bounds_simplify() {
+        // Fold evidence is written in machine-matching form.  Simplifying
+        // the still-bound step would canonicalize it away from that shape;
+        // once unfolded, the exposed body is simplified as an ordinary term.
+        let a = Term::var("a", Sort::Bv32);
+        let b = Term::var("b", Sort::Bv32);
+        let step = Term::BvXor(Rc::new(a), Rc::new(b));
+        let fold = Term::Fold {
+            recurrence: "probe",
+            memory: "mem0",
+            low: Rc::new(Term::NatAdd(Rc::new(Term::NatLit(0)), Rc::new(Term::NatLit(0)))),
+            high: Rc::new(Term::var("n", Sort::Nat)),
+            init: Rc::new(Term::BvLit(Sort::Bv32, 0)),
+            step_var: "j",
+            acc_var: "acc",
+            step: Rc::new(step.clone()),
+        };
+        let simplified = simplify(&fold);
+        let Term::Fold { low, step: simplified_step, .. } = &simplified else {
+            panic!("fold shape must survive simplification");
+        };
+        assert_eq!(**low, Term::NatLit(0), "fold bounds still simplify");
+        assert_eq!(simplified_step.as_ref(), &step, "bound step body keeps its raw machine-matching shape");
     }
 
     #[test]

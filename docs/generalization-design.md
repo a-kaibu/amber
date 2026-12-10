@@ -1348,35 +1348,36 @@ semantically dead but uninitialized output read, and refusal of a
 corrupted certificate by the independent checker.  The harness is wired
 into the CI byte-family leg.
 
-## CRC32 standalone verification: in progress (2026-12-10, exact state)
+## Machine-matching canonicalization repair (2026-12-10)
 
-Pieces landed and building green, NOT yet regression-committed:
-- Mov32 (89 /r non-W) + Mov32Imm (b8+rd) across x86 decode/symexec/concrete;
-  Mov32Imm plants exact NatLit correspondence.
-- and 83 /4 ib short-form decode with exact sign-extension semantics.
-- raw-equality-first in terms_congruent_under: structural equality checked
-  before any rewriting/simplification - sound (equality implies congruence)
-  and essential for wide bitwise chains.
+The first bpp=4 implementation exposed a CRC32 performance regression.
+Two exactness-preserving canonicalization rules now keep the wide bitwise
+fast path intact:
 
-CRC artifacts: examples/crc32.amber assembles and self-verifies (mov eax/
-r9d 0xffffffff init, xor-fold byte loop with 8 unrolled bit rounds using
-mov ecx,eax / and 1 / neg / and poly / shr 1 / xor, rel32 near branches -
-the loop body exceeds rel8 range, final xor + 4 displaced byte stores).
-examples/crc32-evidence.json generated programmatically (934KB, unrolled
-step ~4k nodes).  Derivation confirmed: fixed-position outputs carry the
-crc32 fold with unrolled polynomial step.
+1. Simplification descends into fold bounds and initial values, but not
+   into a still-bound fold step body.  Evidence and machine code are
+   deliberately written in machine-matching raw form; canonicalizing the
+   body under the binder destroys that alignment without adding power.
+   Once the recurrence is unfolded, the exposed step body is simplified
+   as an ordinary term.  Congruence can still compare open fold steps
+   explicitly when comparing two recurrences.
+2. Commutative operand ordering is constructor-first, with the structural
+   hash only as a same-constructor tiebreak.  CRC rounds pair a shift with
+   a mask; content-dependent ordering allowed that pair to alternate
+   `(Shr, And)` and `(And, Shr)` from round to round as the mask DAG grew.
+   Constructor rank gives one stable order while reordering remains
+   semantics-preserving because the operators are commutative.  Focused
+   tests pin both the stable shift/mask order and preservation of the raw
+   bound fold step.
 
-COST DIAGNOSIS (probe_crc_cost_profile test in spec_audit.rs): term debug
-length 41601 chars, simplify once 14ms stable after one pass.  certgen
-without the fast path hung >10min.  With raw-equality-first the certgen
-run was in progress at context exhaustion - check target/crc32-certificate.json
-and re-run: `timeout 300 target/release/amber-certgen.exe custom crc32
-examples/crc32.amber examples/crc32-evidence.json target/crc32-certificate.json
-target/crc32-contract.json target/crc32-text.bin`.  Machine-vs-spec shapes
-are designed bit-identical (machine-matching: xor operand order, and-mask
-order, neg=BvSub(0,x) all align), so congruence should hit the fast path;
-if still slow, the per-node rewrite cost in the congruence recursion is
-the next target (recursion pays rewrite_empty_folds+simplify per level,
-O(N^2) for 4k nodes).  The probe test probe_crc_cost_profile is temporary;
-the crc spec in it uses fold(j,...) - variable naming must be consistent
-(input(j) inside fold(j), not input(i)).
+With those rules the CRC32 certificate again generates and audits, but
+the remaining 113-second generation cost exposed the final orientation
+gap: congruence itself now understands that addition, xor and conjunction
+are commutative.  It may try both operand pairings, preferring the one
+whose immediate constructors already agree so positive machine-matching
+searches do not pay for the doomed orientation.  Subtraction remains
+ordered.  This is exact - bitvector addition/xor/and are commutative in
+every width - and a focused test pins both the nested CRC shift/mask join
+and rejection of the wrong polynomial.  CRC32 generation drops to 31
+seconds and independent audit to 29 seconds on the Windows development
+host.

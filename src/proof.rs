@@ -465,13 +465,28 @@ pub fn invariant_holds(
         let rewritten = rewrite_readbacks(&actual, &state.nats, &state.regs);
         let simplified = simplify(&rewritten);
         let expected = simplify(&fact.value);
-        if terms_congruent(&simplified, &expected) {
+        let debug = std::env::var("AMBER_DEBUG_PROOF").is_ok();
+        if debug {
+            eprintln!("bv fact reg{}: raw congruence start", fact.reg);
+        }
+        let raw_congruent = terms_congruent(&simplified, &expected);
+        if debug {
+            eprintln!("bv fact reg{}: raw congruence => {raw_congruent}", fact.reg);
+        }
+        if raw_congruent {
             continue;
         }
         // Structural mismatch: try the fold-unfold congruence — the one
         // step expansion at the upper end, which is the shape preservation
         // obligations take.
-        if fold_congruent(&simplified, &expected, hypotheses) {
+        if debug {
+            eprintln!("bv fact reg{}: fold congruence start", fact.reg);
+        }
+        let fold_matches = fold_congruent(&simplified, &expected, hypotheses);
+        if debug {
+            eprintln!("bv fact reg{}: fold congruence => {fold_matches}", fact.reg);
+        }
+        if fold_matches {
             continue;
         }
         if std::env::var("AMBER_DEBUG_PROOF").is_ok() {
@@ -1213,11 +1228,37 @@ fn congruence_deep(a: &Term, b: &Term, hypotheses: &[NatCmp]) -> bool {
         (Term::Zext(s1, x), Term::Zext(s2, y)) => s1 == s2 && terms_congruent_core(x, y, hypotheses),
         (Term::Trunc(s1, x), Term::Trunc(s2, y)) => s1 == s2 && terms_congruent_core(x, y, hypotheses),
         (Term::NatToBv(s1, x), Term::NatToBv(s2, y)) => s1 == s2 && terms_congruent_core(x, y, hypotheses),
+        (Term::BvSub(x1, y1), Term::BvSub(x2, y2)) => {
+            terms_congruent_core(x1, x2, hypotheses) && terms_congruent_core(y1, y2, hypotheses)
+        }
         (Term::BvAdd(x1, y1), Term::BvAdd(x2, y2))
-        | (Term::BvSub(x1, y1), Term::BvSub(x2, y2))
         | (Term::BvXor(x1, y1), Term::BvXor(x2, y2))
         | (Term::BvAnd(x1, y1), Term::BvAnd(x2, y2)) => {
-            terms_congruent_core(x1, x2, hypotheses) && terms_congruent_core(y1, y2, hypotheses)
+            // These operators are commutative at every width, so both
+            // operand orientations are sound to try.  Orientation matters
+            // for performance, not just completion: CRC rounds pair a
+            // shift with a mask, and machine/evidence terms can carry
+            // them in opposite written orders.  Prefer the pairing whose
+            // immediate constructors already agree; the wrong orientation
+            // then never pays for a deep doomed search in the positive
+            // case.  This is only a search-order heuristic — a positive
+            // answer still requires the full recursive congruence.
+            let same_head = |a: &Term, b: &Term| {
+                std::mem::discriminant(a) == std::mem::discriminant(b)
+            };
+            let direct_heads = usize::from(same_head(x1, x2)) + usize::from(same_head(y1, y2));
+            let crossed_heads = usize::from(same_head(x1, y2)) + usize::from(same_head(y1, x2));
+            let direct = || {
+                terms_congruent_core(x1, x2, hypotheses) && terms_congruent_core(y1, y2, hypotheses)
+            };
+            let crossed = || {
+                terms_congruent_core(x1, y2, hypotheses) && terms_congruent_core(y1, x2, hypotheses)
+            };
+            if crossed_heads > direct_heads {
+                crossed() || direct()
+            } else {
+                direct() || crossed()
+            }
         }
         (Term::BvShr(x, k1), Term::BvShr(y, k2)) => {
             k1 == k2 && terms_congruent_core(x, y, hypotheses)
@@ -2065,6 +2106,61 @@ mod tests {
             Term::NatLit(4),
         )];
         assert_eq!(rewrite_with_equalities(&term, &nonunit), term);
+    }
+
+    #[test]
+    fn commutative_congruence_joins_crc_shift_mask_orientations() {
+        // The same CRC bit round written in either xor operand order is
+        // semantically identical.  Nest it twice so congruence must choose
+        // the orientation at every round rather than succeeding by a
+        // single shallow coincidence.
+        let poly = 3988292384;
+        let round = |x: Term, swap: bool| {
+            let shifted = Term::BvShr(Rc::new(x.clone()), 1);
+            let mask = Term::BvAnd(
+                Rc::new(Term::BvSub(
+                    Rc::new(Term::BvLit(Sort::Bv32, 0)),
+                    Rc::new(Term::BvAnd(
+                        Rc::new(x),
+                        Rc::new(Term::BvLit(Sort::Bv32, 1)),
+                    )),
+                )),
+                Rc::new(Term::BvLit(Sort::Bv32, poly)),
+            );
+            if swap {
+                Term::BvXor(Rc::new(mask), Rc::new(shifted))
+            } else {
+                Term::BvXor(Rc::new(shifted), Rc::new(mask))
+            }
+        };
+        let x = Term::var("x", Sort::Bv32);
+        let forward = round(round(x.clone(), false), false);
+        let backward = round(round(x, true), true);
+        assert!(
+            terms_congruent_under(&forward, &backward, &[]),
+            "opposite written orders of a commutative round chain must congrue"
+        );
+
+        // A different polynomial is not the same recurrence: commutativity
+        // must never become an approximation of bitwise content.
+        let wrong_mask = Term::BvAnd(
+            Rc::new(Term::BvSub(
+                Rc::new(Term::BvLit(Sort::Bv32, 0)),
+                Rc::new(Term::BvAnd(
+                    Rc::new(Term::var("x", Sort::Bv32)),
+                    Rc::new(Term::BvLit(Sort::Bv32, 1)),
+                )),
+            )),
+            Rc::new(Term::BvLit(Sort::Bv32, 2197175160)),
+        );
+        let wrong = Term::BvXor(
+            Rc::new(Term::BvShr(Rc::new(Term::var("x", Sort::Bv32)), 1)),
+            Rc::new(wrong_mask),
+        );
+        assert!(
+            !terms_congruent_under(&wrong, &round(Term::var("x", Sort::Bv32), true), &[]),
+            "a wrong polynomial must not congrue under operand permutation"
+        );
     }
 
     #[test]
