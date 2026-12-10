@@ -781,7 +781,7 @@ pub struct Certificate {
     pub composition: Option<WireComposition>,
 }
 
-fn evidence_to_wire(evidence: &LoopEvidence) -> WireLoopEvidence {
+pub fn evidence_to_wire(evidence: &LoopEvidence) -> WireLoopEvidence {
     WireLoopEvidence {
         head: evidence.head,
         iter: evidence.iter.to_string(),

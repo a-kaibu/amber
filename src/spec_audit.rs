@@ -689,6 +689,23 @@ fn write_prefix(spec: &Spec) -> Result<u64, String> {
 /// Derive the audit-contract pieces from a spec.  This is the mechanical
 /// translation the design documents: one contract drives both the bounded
 /// evidence pipeline and the inductive audit.
+/// Translate one top-level spec definition in the empty binder context.
+/// This is evidence-construction infrastructure: the audit still treats the
+/// resulting term as untrusted evidence and independently checks every use.
+/// Sharing the existing translator is what keeps machine evidence and the
+/// derived contract structurally comparable instead of paraphrased.
+pub fn definition_term(spec: &Spec, name: &str) -> Result<Term, String> {
+    let body = spec
+        .definition(name)
+        .ok_or_else(|| format!("unknown definition reference {name}"))?;
+    let mut memo = HashMap::new();
+    if let Expr::Fold { .. } = body {
+        fold_term(body, spec, Some(name), None, &[], 0, &mut memo)
+    } else {
+        expr_term(body, spec, None, &[], 0, &mut memo)
+    }
+}
+
 pub fn derive(spec: &Spec) -> Result<DerivedContract, String> {
     let integer_result = spec.abi == Abi::InputLen;
     let bindings = match spec.abi {

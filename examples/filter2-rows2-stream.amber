@@ -176,7 +176,7 @@ implementation x86-64-linux filter2_rows2_stream implements png.image-gray8-up-r
   sub ecx, r8d
   mov r8, rcx
   mov r11d, 1
-  mov rcx, r8
+  mov rcx, rdx
   and ecx, 1
   xor r11d, ecx
   mov eax, 4294967295
