@@ -1571,10 +1571,14 @@ fn congruence_deep(a: &Term, b: &Term, hypotheses: &[NatCmp]) -> bool {
         }
     }
     if a.sort() == Sort::Nat && b.sort() == Sort::Nat {
-        return matches!(
+        let decided = matches!(
             NatCmp::Eq(a.clone(), b.clone()).decide_under(hypotheses),
             Ok(crate::logic::Decision::True)
         );
+        if !decided && std::env::var("AMBER_DEBUG_CONG").is_ok() {
+            eprintln!("CONG-FAIL nat: {a} || {b}");
+        }
+        return decided;
     }
     match (a, b) {
         (Term::Zext(s1, x), Term::Zext(s2, y)) => s1 == s2 && terms_congruent_core(x, y, hypotheses),
@@ -1662,7 +1666,16 @@ fn congruence_deep(a: &Term, b: &Term, hypotheses: &[NatCmp]) -> bool {
                 && terms_congruent_core(i1, i2, hypotheses)
                 && terms_congruent_core(&st1_alpha, &st2_alpha, hypotheses)
         }
-        _ => false,
+        _ => {
+            if std::env::var("AMBER_DEBUG_CONG").is_ok() {
+                let render = |t: &Term| {
+                    let r = format!("{t}");
+                    if r.len() > 160 { format!("{}...", &r[..160]) } else { r }
+                };
+                eprintln!("CONG-FAIL ctor: {} || {}", render(a), render(b));
+            }
+            false
+        }
     }
 }
 
@@ -2115,6 +2128,86 @@ mod tests {
         assert!(
             terms_congruent_under(&machine, &spec, &hypotheses),
             "step_c(fold(0..c)) must join fold(0..n-41) under the exit hypothesis"
+        );
+    }
+    /// Residue-scale nesting: four consecutive byte steps applied around the
+    /// seed fold must still join the extended fold.  This mirrors the crc
+    /// residue validation in the rows2 epilogue, where the machine advances
+    /// the crc state over the four trailer bytes after the fold completes.
+    #[test]
+    fn nested_crc_steps_over_fold_join_extended_fold() {
+        let c = Term::var("c", Sort::Nat);
+        let poly = || Term::BvLit(Sort::Bv32, 3988292384);
+        let zero = || Term::BvLit(Sort::Bv32, 0);
+        let one = || Term::BvLit(Sort::Bv32, 1);
+        let round = |x: Term| {
+            Term::BvXor(
+                Rc::new(Term::BvShr(Rc::new(x.clone()), 1)),
+                Rc::new(Term::BvAnd(
+                    Rc::new(Term::BvSub(
+                        Rc::new(zero()),
+                        Rc::new(Term::BvAnd(Rc::new(x), Rc::new(one()))),
+                    )),
+                    Rc::new(poly()),
+                )),
+            )
+        };
+        let byte_at = |idx: Term| {
+            Term::Zext(
+                Sort::Bv32,
+                Rc::new(Term::Load8(
+                    "mem0",
+                    Rc::new(Term::NatAdd(
+                        Rc::new(Term::var("src", Sort::Nat)),
+                        Rc::new(idx),
+                    )),
+                )),
+            )
+        };
+        let j = Term::var("j", Sort::Nat);
+        let mut step_body = Term::BvXor(
+            Rc::new(Term::Var("acc", Sort::Bv32)),
+            Rc::new(byte_at(j.clone())),
+        );
+        for _ in 0..8 {
+            step_body = round(step_body);
+        }
+        let step_rc = Rc::new(step_body);
+        let fold = |low: Term, high: Term| Term::Fold {
+            recurrence: "dcrc_fin32",
+            memory: "mem0",
+            low: Rc::new(low),
+            high: Rc::new(high),
+            init: Rc::new(Term::BvLit(Sort::Bv32, 4294967295)),
+            step_var: "j",
+            acc_var: "acc",
+            step: step_rc.clone(),
+        };
+        let apply_step = |acc: Term, idx: Term| {
+            let mut v = Term::BvXor(Rc::new(acc), Rc::new(byte_at(idx)));
+            for _ in 0..8 {
+                v = round(v);
+            }
+            v
+        };
+        // machine: four byte steps applied around fold(0..c), indices c, c+1, c+2, c+3
+        let mut machine = fold(Term::NatLit(0), c.clone());
+        for k in 0..4u64 {
+            let idx = if k == 0 {
+                c.clone()
+            } else {
+                Term::NatAdd(Rc::new(c.clone()), Rc::new(Term::NatLit(k)))
+            };
+            machine = apply_step(machine, idx);
+        }
+        // spec: the extended fold covering four more steps
+        let spec = fold(
+            Term::NatLit(0),
+            Term::NatAdd(Rc::new(c.clone()), Rc::new(Term::NatLit(4))),
+        );
+        assert!(
+            terms_congruent_under(&machine, &spec, &[]),
+            "four nested byte steps around fold(0..c) must join fold(0..c+4)"
         );
     }
 
