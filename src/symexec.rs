@@ -34,6 +34,11 @@ pub struct ZfSource {
 pub struct Write {
     pub address: Term,
     pub value: Term,
+    /// Which contract region extent this write is provably inside,
+    /// decided once at store time.  Hypotheses only grow along a path,
+    /// so a positive decision at store time stays valid at every later
+    /// read on that path; None means undecided (conservative).
+    pub region: Option<usize>,
 }
 
 /// A memory access obligation emitted during execution: the driver
@@ -379,6 +384,14 @@ pub struct State {
     /// Name of the initial memory object: reads not forwarded from the
     /// write log read this object.
     pub memory: &'static str,
+    /// Contract region extents `(base, len)` in this memory object.
+    /// Distinct contract regions are disjoint allocations — the ambient
+    /// domain condition the compositional driver already relies on for
+    /// copy-source provenance.  The write-log aliasing test uses the same
+    /// separation: a write provably inside one region cannot alias a read
+    /// provably inside another.  Empty means no separation reasoning,
+    /// which is conservative.
+    pub separation: Vec<(Term, Term)>,
 }
 
 fn bv64_lit(value: u64) -> Term {
@@ -396,6 +409,14 @@ fn zext64_32(term: Term) -> Term {
 /// Tiny exact simplifier: only identities that are exact bitvector
 /// equalities — no approximations.
 pub fn simplify(term: &Term) -> Term {
+    SIMP_CALLS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let started = std::time::Instant::now();
+    let out = simplify_inner(term);
+    SIMP_NANOS.fetch_add(started.elapsed().as_nanos() as u64, std::sync::atomic::Ordering::Relaxed);
+    out
+}
+
+fn simplify_inner(term: &Term) -> Term {
     // Iterate the bottom-up pass to a fixpoint: a local rewrite can
     // expose a further reduction at the same node (trunc(zext(x))
     // collapsing exposes the addition underneath to distribution, and
@@ -406,7 +427,12 @@ pub fn simplify(term: &Term) -> Term {
     let mut current = simplify_once_rc(&root);
     for _ in 0..32 {
         let next = simplify_once_rc(&current);
-        if next == current {
+        // Pointer equality first: an unchanged pass returns the identical
+        // Rc at every node (children reuse `term.clone()`), so a fixpoint
+        // is exactly pointer-stable at the root — the deep structural
+        // comparison on a dag-shaped chain is only the fallback.
+        if Rc::ptr_eq(&next, &current) || next == current {
+            current = next;
             break;
         }
         current = next;
@@ -421,54 +447,75 @@ pub fn simplify(term: &Term) -> Term {
 /// the difference between linear-in-dag and exponential-in-depth work.
 /// Memoization is transparent: the rewrite at each node is a pure
 /// function of the node, so a hit is always the term the walk would
-/// have produced.  Pointer keys are valid for the pass because the
-/// inputs outlive it; the memo is dropped with the pass.
+/// have produced.
+///
+/// The memo is process-wide rather than per-pass: terms are immutable
+/// and share structure across thousands of symbolic-execution steps (the
+/// accumulating validation chain is the load-bearing shape), so a result
+/// computed at one step is exactly the result at every later step.  The
+/// cache stores an owning clone of every key next to its value, so a key
+/// pointer can never dangle or be reused by a different term — the
+/// pointer-indexed lookup is exact, not a guess.  Growth is bounded by
+/// the distinct nodes the audit actually constructs.
+pub static SIMP_HITS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+pub static SIMP_MISSES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+pub static SIMP_CALLS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+pub static SIMP_NANOS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
 fn simplify_once_rc(term: &Rc<Term>) -> Rc<Term> {
     use std::collections::HashMap;
-    fn pass(term: &Rc<Term>, memo: &mut HashMap<*const Term, Rc<Term>>) -> Rc<Term> {
+    use std::cell::RefCell;
+    thread_local! {
+        static MEMO: RefCell<HashMap<*const Term, (Rc<Term>, Rc<Term>)>> =
+            RefCell::new(HashMap::new());
+    }
+    fn pass(term: &Rc<Term>) -> Rc<Term> {
         let key = Rc::as_ptr(term);
-        if let Some(hit) = memo.get(&key) {
-            return hit.clone();
+        if let Some(hit) = MEMO.with(|m| m.borrow().get(&key).map(|(_, v)| v.clone())) {
+            SIMP_HITS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            return hit;
         }
+        SIMP_MISSES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        // recursion happens below; memo insertion after the rebuild.
         let rebuilt = match term.as_ref() {
             Term::Zext(s, inner) => {
-                let ch = pass(inner, memo);
+                let ch = pass(inner);
                 if Rc::ptr_eq(&ch, inner) { term.clone() } else { Rc::new(Term::Zext(*s, ch)) }
             }
             Term::Trunc(s, inner) => {
-                let ch = pass(inner, memo);
+                let ch = pass(inner);
                 if Rc::ptr_eq(&ch, inner) { term.clone() } else { Rc::new(Term::Trunc(*s, ch)) }
             }
             Term::NatToBv(s, inner) => {
-                let ch = pass(inner, memo);
+                let ch = pass(inner);
                 if Rc::ptr_eq(&ch, inner) { term.clone() } else { Rc::new(Term::NatToBv(*s, ch)) }
             }
             Term::BvAdd(a, b) => {
-                let (sa, sb) = (pass(a, memo), pass(b, memo));
+                let (sa, sb) = (pass(a), pass(b));
                 if Rc::ptr_eq(&sa, a) && Rc::ptr_eq(&sb, b) { term.clone() } else { Rc::new(Term::BvAdd(sa, sb)) }
             }
             Term::BvSub(a, b) => {
-                let (sa, sb) = (pass(a, memo), pass(b, memo));
+                let (sa, sb) = (pass(a), pass(b));
                 if Rc::ptr_eq(&sa, a) && Rc::ptr_eq(&sb, b) { term.clone() } else { Rc::new(Term::BvSub(sa, sb)) }
             }
             Term::BvXor(a, b) => {
-                let (sa, sb) = (pass(a, memo), pass(b, memo));
+                let (sa, sb) = (pass(a), pass(b));
                 if Rc::ptr_eq(&sa, a) && Rc::ptr_eq(&sb, b) { term.clone() } else { Rc::new(Term::BvXor(sa, sb)) }
             }
             Term::BvAnd(a, b) => {
-                let (sa, sb) = (pass(a, memo), pass(b, memo));
+                let (sa, sb) = (pass(a), pass(b));
                 if Rc::ptr_eq(&sa, a) && Rc::ptr_eq(&sb, b) { term.clone() } else { Rc::new(Term::BvAnd(sa, sb)) }
             }
             Term::BvUlt(a, b) => {
-                let (sa, sb) = (pass(a, memo), pass(b, memo));
+                let (sa, sb) = (pass(a), pass(b));
                 if Rc::ptr_eq(&sa, a) && Rc::ptr_eq(&sb, b) { term.clone() } else { Rc::new(Term::BvUlt(sa, sb)) }
             }
             Term::BvUle(a, b) => {
-                let (sa, sb) = (pass(a, memo), pass(b, memo));
+                let (sa, sb) = (pass(a), pass(b));
                 if Rc::ptr_eq(&sa, a) && Rc::ptr_eq(&sb, b) { term.clone() } else { Rc::new(Term::BvUle(sa, sb)) }
             }
             Term::BvSelect(condition, then, otherwise) => {
-                let (sc, st, se) = (pass(condition, memo), pass(then, memo), pass(otherwise, memo));
+                let (sc, st, se) = (pass(condition), pass(then), pass(otherwise));
                 if Rc::ptr_eq(&sc, condition) && Rc::ptr_eq(&st, then) && Rc::ptr_eq(&se, otherwise) {
                     term.clone()
                 } else {
@@ -476,37 +523,37 @@ fn simplify_once_rc(term: &Rc<Term>) -> Rc<Term> {
                 }
             }
             Term::BvShr(inner, k) => {
-                let ch = pass(inner, memo);
+                let ch = pass(inner);
                 if Rc::ptr_eq(&ch, inner) { term.clone() } else { Rc::new(Term::BvShr(ch, *k)) }
             }
             Term::BvToNat(inner) => {
-                let ch = pass(inner, memo);
+                let ch = pass(inner);
                 if Rc::ptr_eq(&ch, inner) { term.clone() } else { Rc::new(Term::BvToNat(ch)) }
             }
             Term::NatAdd(a, b) => {
-                let (sa, sb) = (pass(a, memo), pass(b, memo));
+                let (sa, sb) = (pass(a), pass(b));
                 if Rc::ptr_eq(&sa, a) && Rc::ptr_eq(&sb, b) { term.clone() } else { Rc::new(Term::NatAdd(sa, sb)) }
             }
             Term::NatSub(a, b) => {
-                let (sa, sb) = (pass(a, memo), pass(b, memo));
+                let (sa, sb) = (pass(a), pass(b));
                 if Rc::ptr_eq(&sa, a) && Rc::ptr_eq(&sb, b) { term.clone() } else { Rc::new(Term::NatSub(sa, sb)) }
             }
             Term::NatScale(k, inner) => {
-                let ch = pass(inner, memo);
+                let ch = pass(inner);
                 if Rc::ptr_eq(&ch, inner) { term.clone() } else { Rc::new(Term::NatScale(*k, ch)) }
             }
             Term::NatDiv(k, inner) => {
-                let ch = pass(inner, memo);
+                let ch = pass(inner);
                 if Rc::ptr_eq(&ch, inner) { term.clone() } else { Rc::new(Term::NatDiv(*k, ch)) }
             }
             Term::Load8(memory, index) => {
-                let ch = pass(index, memo);
+                let ch = pass(index);
                 if Rc::ptr_eq(&ch, index) { term.clone() } else { Rc::new(Term::Load8(memory, ch)) }
             }
             Term::Fold { recurrence, memory, low, high, init, step_var, acc_var, step } => {
-                let sl = pass(low, memo);
-                let sh = pass(high, memo);
-                let si = pass(init, memo);
+                let sl = pass(low);
+                let sh = pass(high);
+                let si = pass(init);
                 // Do not simplify the step body while it remains under the
                 // fold binder.  Evidence and machine code are deliberately
                 // written in machine-matching raw form; canonicalizing the
@@ -534,11 +581,12 @@ fn simplify_once_rc(term: &Rc<Term>) -> Rc<Term> {
         };
         let rewritten = order_commutative(&simplify_local(&rebuilt));
         let out = Rc::new(rewritten);
-        memo.insert(key, out.clone());
+        MEMO.with(|m| {
+            m.borrow_mut().insert(key, (term.clone(), out.clone()));
+        });
         out
     }
-    let mut memo = HashMap::new();
-    pass(term, &mut memo)
+    pass(term)
 }
 
 fn simplify_once(term: &Term) -> Term {
@@ -795,7 +843,7 @@ fn simplify_local(term: &Term) -> Term {
             }
             term.clone()
         }
-        Term::BvXor(a, b) if a == b => {
+        Term::BvXor(a, b) if Rc::ptr_eq(a, b) || a == b => {
             let width = a.sort().bv_width().unwrap_or(64);
             Term::BvLit(
                 match width {
@@ -806,7 +854,7 @@ fn simplify_local(term: &Term) -> Term {
                 0,
             )
         }
-        Term::BvAnd(a, b) if a == b => (**a).clone(),
+        Term::BvAnd(a, b) if Rc::ptr_eq(a, b) || a == b => (**a).clone(),
         Term::BvAdd(a, b) => {
             if let (Term::BvLit(s, x), Term::BvLit(_, y)) = (a.as_ref(), b.as_ref()) {
                 let mask = width_mask(s.bv_width().unwrap_or(64));
@@ -865,6 +913,37 @@ fn simplify_local(term: &Term) -> Term {
                     );
                 }
             }
+            // A comparison already is the numeric zero/one bit.  Using it
+            // as a select condition with literal one/zero branches is an
+            // exact identity, and the swapped literals are the exact Boolean
+            // complement at the same width.  These rewrites must precede the
+            // select-condition complement canonicalization: cmov equality
+            // chains build precisely these coercion nodes around cmp bits.
+            if let (Term::BvLit(ts, tv), Term::BvLit(es, ev)) = (then.as_ref(), otherwise.as_ref()) {
+                if ts == es && condition.sort() == *ts {
+                    if let Some(width) = ts.bv_width() {
+                        let mask = width_mask(width);
+                        let then_one = tv & mask == 1;
+                        let then_zero = tv & mask == 0;
+                        let else_one = ev & mask == 1;
+                        let else_zero = ev & mask == 0;
+                        if then_one && else_zero && matches!(condition.as_ref(), Term::BvUlt(..) | Term::BvUle(..)) {
+                            return condition.as_ref().clone();
+                        }
+                        if then_zero && else_one {
+                            match condition.as_ref() {
+                                Term::BvUlt(a, b) => {
+                                    return Term::BvUle(b.clone(), a.clone());
+                                }
+                                Term::BvUle(a, b) => {
+                                    return Term::BvUlt(b.clone(), a.clone());
+                                }
+                                _ => {}
+                            }
+                        }
+                    }
+                }
+            }
             // unsigned comparison complement, exact at every width:
             // select(a <=u b, x, y) is select(b <u a, y, x).  The
             // machine's cmp/cmovae shape and the spec's ult-first shape
@@ -921,6 +1000,36 @@ fn simplify_local(term: &Term) -> Term {
                 let width_of = |t: &Term| t.sort().bv_width().unwrap_or(64);
                 if width_of(&na) <= target_width && width_of(&nb) <= target_width {
                     return op(Rc::new(na), Rc::new(nb));
+                }
+            }
+            // Truncation distributes over select exactly: the choice is
+            // made on the untruncated condition, so truncating the result
+            // is the same as selecting among the truncated branches.
+            // This is the chain-collapse rewrite for conditional-validity
+            // accumulation: machine cmovs build width-64 selects whose
+            // low32 projection is the spec's width-32 chain, and only this
+            // homomorphism exposes it.  The same narrowing discipline as
+            // the ring operations applies — fire only when both branches
+            // narrow cleanly, never oscillate.
+            if let Term::BvSelect(condition, then, otherwise) = inner.as_ref() {
+                let narrow = |t: &Term| simplify_shallow(&Term::Trunc(*sort, Rc::new(t.clone())));
+                let nt = narrow(then);
+                let ne = narrow(otherwise);
+                if !matches!(nt, Term::Trunc(..)) && !matches!(ne, Term::Trunc(..)) {
+                    return Term::BvSelect(
+                        condition.clone(),
+                        Rc::new(nt),
+                        Rc::new(ne),
+                    );
+                }
+                let target_width = sort.bv_width().unwrap_or(64);
+                let width_of = |t: &Term| t.sort().bv_width().unwrap_or(64);
+                if width_of(&nt) <= target_width && width_of(&ne) <= target_width {
+                    return Term::BvSelect(
+                        condition.clone(),
+                        Rc::new(nt),
+                        Rc::new(ne),
+                    );
                 }
             }
             // trunc(zext(x)) collapses exactly: when the truncation width
@@ -1023,6 +1132,7 @@ impl State {
             shadows: Vec::new(),
             calls: std::collections::BTreeMap::new(),
             memory,
+            separation: Vec::new(),
         }
     }
 
@@ -1079,10 +1189,20 @@ impl State {
                 self.zf = Some(ZfSource { bv: value, nat });
             }
             Insn::Test32 { a, b } => {
-                let value = simplify(&Term::BvAnd(
-                    Rc::new(low32(&self.regs[*a as usize])),
-                    Rc::new(low32(&self.regs[*b as usize])),
-                ));
+                // x & x = x exactly, in every width.  Beyond semantics this
+                // matters structurally: the validation chains test the
+                // accumulating validity register against itself, and an
+                // uncollapsed conjunction would embed the whole chain twice
+                // per link — a fanout-two dag whose tree expansion doubles
+                // every link.
+                let value = if a == b {
+                    simplify(&low32(&self.regs[*a as usize]))
+                } else {
+                    simplify(&Term::BvAnd(
+                        Rc::new(low32(&self.regs[*a as usize])),
+                        Rc::new(low32(&self.regs[*b as usize])),
+                    ))
+                };
                 self.sf = Some(value.clone());
                 self.cf_clear = Some(Term::BvLit(Sort::Bv32, 1));
                 self.zf = Some(ZfSource { bv: value, nat: None });
@@ -1413,7 +1533,8 @@ impl State {
                     &Term::NatLit(1),
                     hypotheses,
                 );
-                self.writes.push(Write { address, value });
+                let region = self.extent_index(&address, hypotheses)?;
+                self.writes.push(Write { address, value, region });
                 // Stores do not write flags.
             }
             Insn::Mov64Imm32 { reg, imm } => {
@@ -1786,8 +1907,36 @@ impl State {
     /// boolean is true exactly when the returned byte is justified by the
     /// current execution's own writes or by an inductive write summary -
     /// never for a fallthrough read of initial memory.
+    /// Which separation extent a byte address is provably inside, if any.
+    /// Membership is the length-one containment test under the hypotheses
+    /// in scope; undecided is None, never a guess.
+    fn extent_index(&self, address: &Term, hypotheses: &[NatCmp]) -> Result<Option<usize>, String> {
+        for (idx, (base, len)) in self.separation.iter().enumerate() {
+            let lower = NatCmp::Le(base.clone(), address.clone()).decide_under(hypotheses)?;
+            if lower != Decision::True {
+                continue;
+            }
+            let end = Term::NatAdd(Rc::new(base.clone()), Rc::new(len.clone()));
+            if NatCmp::Lt(address.clone(), end).decide_under(hypotheses)? == Decision::True {
+                return Ok(Some(idx));
+            }
+        }
+        Ok(None)
+    }
+
     fn read_byte_provenance(&self, address: &Term, hypotheses: &[NatCmp]) -> Result<(Term, bool), String> {
+        // The read's own region is decided once per load, not once per
+        // write in the scan.  A write provably inside a DIFFERENT contract
+        // region cannot alias at all — distinct regions are disjoint
+        // allocations (the ambient domain condition copy provenance
+        // already relies on) — so those writes skip with no arithmetic.
+        let read_region = self.extent_index(address, hypotheses)?;
         for write in self.writes.iter().rev() {
+            if let (Some(read), Some(written)) = (read_region, write.region) {
+                if read != written {
+                    continue;
+                }
+            }
             let equality = NatCmp::Eq(write.address.clone(), address.clone())
                 .decide_under(hypotheses)?;
             match equality {
@@ -1795,14 +1944,21 @@ impl State {
                 // to this address — exact forwarding.
                 Decision::True => return Ok((write.value.clone(), true)),
                 Decision::False => continue,
-                // A newer write that MIGHT alias shadows everything older:
-                // forwarding any past it could return a stale value, and
-                // falling through to the initial memory could too.  There
-                // is no sound answer — this shape is unsupported.
+                // A newer write that MIGHT alias shadows everything older —
+                // unless allocation separation settles it: distinct contract
+                // regions are disjoint allocations (the same ambient domain
+                // condition copy-source provenance already relies on), so a
+                // write provably inside one region cannot equal a read
+                // provably inside another.  Containment must decide True
+                // under the hypotheses in scope; anything less stays
+                // unsupported rather than guessing.
                 Decision::Unknown => {
+                    // Same-region or region-unknown writes cannot be
+                    // skipped by allocation separation: the undecidable
+                    // overlap is genuinely unsupported.
                     return Err(format!(
                         "load at {address} has undecidable aliasing with a newer store — unsupported"
-                    ))
+                    ));
                 }
             }
         }

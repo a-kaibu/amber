@@ -1059,6 +1059,9 @@ enum EqTarget {
     Atom(Term),
 }
 
+pub static NATCMP_CALLS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+pub static NATCMP_NANOS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
 impl NatCmp {
     /// Solver-less decision in the linear fragment.  Equality is exact.
     /// Inequalities additionally exploit the non-negativity of every
@@ -1081,6 +1084,14 @@ impl NatCmp {
     /// but incomplete.  This is a deliberate fragment — never a wrong
     /// answer, only `Unknown` when the shape is not covered.
     pub fn decide_under(&self, hypotheses: &[NatCmp]) -> Result<Decision, String> {
+        NATCMP_CALLS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let started = std::time::Instant::now();
+        let out = self.decide_under_timed(hypotheses);
+        NATCMP_NANOS.fetch_add(started.elapsed().as_nanos() as u64, std::sync::atomic::Ordering::Relaxed);
+        out
+    }
+
+    fn decide_under_timed(&self, hypotheses: &[NatCmp]) -> Result<Decision, String> {
         // Natural subtraction is partial: x-y denotes the mathematical
         // difference only when y <= x.  Linear normalization treats the
         // subtraction as integer subtraction, so before ANY answer of the

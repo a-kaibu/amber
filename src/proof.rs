@@ -442,16 +442,39 @@ pub fn execute_path(
     // edge the path takes contributes its exact zero-test condition, in
     // scope for everything downstream.
     let mut accumulated: Vec<NatCmp> = hypotheses.to_vec();
+    let started = std::time::Instant::now();
     for position in 0..path.blocks.len() {
         let block = path.blocks[position];
         let is_trailing_head =
             path.blocks.len() > 1 && position + 1 == path.blocks.len() && heads.contains(&block);
         let instructions = &cfg.blocks[block].instructions;
         if !is_trailing_head {
+            let debug = std::env::var("AMBER_DEBUG_PROOF").is_ok();
+            let mut count = 0usize;
             for placed in instructions {
                 match &placed.insn {
                     Insn::Jz { .. } | Insn::Jnz { .. } | Insn::Jmp { .. } | Insn::Ret => {}
-                    other => state.step(other, placed.offset, &accumulated)?,
+                    other => {
+                        count += 1;
+                        if debug && count % 50 == 0 {
+                            use std::sync::atomic::Ordering::Relaxed;
+                            eprintln!(
+                                "  exec block {block} instruction {count} at {:#x} elapsed {:?} simp_calls={} hits={} misses={} simp_ms={}",
+                                placed.offset,
+                                started.elapsed(),
+                                crate::symexec::SIMP_CALLS.load(Relaxed),
+                                crate::symexec::SIMP_HITS.load(Relaxed),
+                                crate::symexec::SIMP_MISSES.load(Relaxed),
+                                crate::symexec::SIMP_NANOS.load(Relaxed) / 1_000_000,
+                            );
+                            eprintln!(
+                                "    natcmp_calls={} natcmp_ms={}",
+                                crate::logic::NATCMP_CALLS.load(Relaxed),
+                                crate::logic::NATCMP_NANOS.load(Relaxed) / 1_000_000,
+                            );
+                        }
+                        state.step(other, placed.offset, &accumulated)?;
+                    }
                 }
             }
         }
@@ -571,6 +594,13 @@ pub fn invariant_holds(
         let simplified = simplify(&rewritten);
         let expected = simplify(&fact.value);
         let debug = std::env::var("AMBER_DEBUG_PROOF").is_ok();
+        if std::env::var("AMBER_DUMP_CHAINS").is_ok() && fact.reg == 11 {
+            eprintln!("CHAIN-ACTUAL-BEGIN");
+            eprintln!("{simplified}");
+            eprintln!("CHAIN-EXPECTED-BEGIN");
+            eprintln!("{expected}");
+            eprintln!("CHAIN-END");
+        }
         if debug {
             eprintln!("bv fact reg{}: raw congruence start", fact.reg);
         }
@@ -1156,6 +1186,11 @@ fn contains_natdiv(term: &Term) -> bool {
 }
 
 pub fn terms_congruent_under(a: &Term, b: &Term, hypotheses: &[NatCmp]) -> bool {
+    let budget = std::env::var("AMBER_CONG_FUEL")
+        .ok()
+        .and_then(|v| v.parse::<u64>().ok())
+        .unwrap_or(2_000_000);
+    CONG_FUEL.with(|fuel| fuel.set(budget));
     // Raw structural equality first: machine-matching shapes produce
     // literally identical terms, and the check is linear in the term size
     // with no rewriting or simplification cost at all.  This ordering is
@@ -1208,9 +1243,34 @@ fn prepare_unfolded(term: &Term, hypotheses: &[NatCmp]) -> Term {
 /// width-collapsed lane arithmetic and was already affordable once the
 /// much larger equality/deep-normalization traversals moved to the
 /// boundary.
+thread_local! {
+    static CONG_FUEL: std::cell::Cell<u64> = std::cell::Cell::new(0);
+}
+
+/// Congruence is a positive-only proof device: `false` never means
+/// "not equal", only "not shown equal".  Bounding the recursion is
+/// therefore sound — exhaustion is inconclusive, exactly like any other
+/// unhandled shape.  The bound keeps a deep structural mismatch from
+/// paying quadratic normalization along the whole chain spine before
+/// reporting the actual divergence.
+fn congruence_fuel_exhausted() -> bool {
+    CONG_FUEL.with(|fuel| {
+        let left = fuel.get();
+        if left == 0 {
+            true
+        } else {
+            fuel.set(left - 1);
+            false
+        }
+    })
+}
+
 fn terms_congruent_core(a: &Term, b: &Term, hypotheses: &[NatCmp]) -> bool {
     if a == b {
         return true;
+    }
+    if congruence_fuel_exhausted() {
+        return false;
     }
     // Raw-phase deep matching: constructor-matched recursion on the
     // un-simplified forms.  Machine-matching widths align exactly here —
@@ -1246,6 +1306,43 @@ fn terms_congruent_core(a: &Term, b: &Term, hypotheses: &[NatCmp]) -> bool {
     // un-collapsed forms structurally and miss every width-collapsed
     // alignment.
     congruence_deep(&a_simplified, &b_simplified, hypotheses)
+}
+
+/// Alpha-normalize two fold step bodies into one shared binder namespace.
+/// Binders are lexical names, not part of the mathematical recurrence.  The
+/// fresh variables are verified absent from both bodies, so nested folds
+/// cannot capture them; crucially both sides use the SAME fresh names.
+fn alpha_normalized_step_pair(
+    left: &Term,
+    left_step: &'static str,
+    left_acc: &'static str,
+    right: &Term,
+    right_step: &'static str,
+    right_acc: &'static str,
+) -> (Term, Term) {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static FRESH: AtomicU64 = AtomicU64::new(0);
+    loop {
+        let id = FRESH.fetch_add(1, Ordering::Relaxed);
+        let fresh_step: &'static str = Box::leak(format!("$foldi{id}").into_boxed_str());
+        let fresh_acc: &'static str = Box::leak(format!("$folda{id}").into_boxed_str());
+        let collision = |term: &Term| {
+            term.free_vars()
+                .iter()
+                .any(|(name, _)| *name == fresh_step || *name == fresh_acc)
+        };
+        if collision(left) || collision(right) {
+            continue;
+        }
+        let normalize = |term: &Term, step_var: &'static str, acc_var: &'static str| {
+            term.substitute(step_var, Sort::Nat, &Term::var(fresh_step, Sort::Nat))
+                .substitute(acc_var, term.sort(), &Term::var(fresh_acc, term.sort()))
+        };
+        return (
+            normalize(left, left_step, left_acc),
+            normalize(right, right_step, right_acc),
+        );
+    }
 }
 
 /// The constructor-matched congruence recursion, sound on any input pair —
@@ -1425,21 +1522,17 @@ fn congruence_deep(a: &Term, b: &Term, hypotheses: &[NatCmp]) -> bool {
                 step: st2,
             },
         ) => {
-            r1 == r2
-                && m1 == m2
-                && sv1 == sv2
-                && av1 == av2
+            // The recurrence key and binder spellings are not semantic
+            // content: the low/high/init/step fields fully determine the
+            // fold.  Compare steps up to alpha-equivalence so two named
+            // definitions of the same recurrence (the Adler prefix shape is
+            // the load-bearing case) are the same mathematical object.
+            let (st1_alpha, st2_alpha) = alpha_normalized_step_pair(st1, sv1, av1, st2, sv2, av2);
+            m1 == m2
                 && terms_congruent_core(l1, l2, hypotheses)
                 && terms_congruent_core(h1, h2, hypotheses)
                 && terms_congruent_core(i1, i2, hypotheses)
-                // The step is compared up to congruence, not raw syntax:
-                // lane(i) and lane(i-bpp) read the same edge positions once
-                // their division arithmetic is joined, even though the
-                // substituted position terms differ syntactically.  The
-                // binder names were just required to match, so comparing
-                // the step bodies as open terms is exactly the lexical
-                // meaning of the two recurrences.
-                && terms_congruent_core(st1, st2, hypotheses)
+                && terms_congruent_core(&st1_alpha, &st2_alpha, hypotheses)
         }
         _ => false,
     }
@@ -1466,6 +1559,9 @@ pub fn fold_congruent(actual: &Term, expected: &Term, hypotheses: &[NatCmp]) -> 
             return false;
         }
         if let Some((_prefix, unfolded)) = crate::logic::unfold_step_once(expected) {
+            if std::env::var("AMBER_DEBUG_PROOF").is_ok() {
+                eprintln!("fold unfolded = {unfolded}");
+            }
             return terms_congruent(actual, &unfolded);
         }
     }
@@ -1520,6 +1616,7 @@ mod tests {
                         Rc::new(Term::NatLit(position as u64)),
                     )),
                     value: crate::symexec::simplify(&content),
+                    region: None,
                 });
             }
             state

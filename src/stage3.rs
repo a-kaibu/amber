@@ -341,6 +341,7 @@ pub fn audit(entry: &EntryAudit) -> AuditReport {
         let mut state = State::entry("mem0");
         state.calls = loop_contracts.clone();
         state.strict_provenance = loop_strict;
+        state.separation = separation_extents(entry);
         for (reg, value) in &entry.bindings {
             state.nats[*reg as usize] = Some(value.clone());
         }
@@ -360,6 +361,9 @@ pub fn audit(entry: &EntryAudit) -> AuditReport {
     }
 
     for (kind, path) in &classified {
+        if std::env::var("AMBER_DEBUG_PROOF").is_ok() {
+            eprintln!("path kind {kind:?} start");
+        }
         match *kind {
             SequentialPathKind::Initialization { head } => {
                 let evidence = &evidences[&head];
@@ -389,6 +393,7 @@ pub fn audit(entry: &EntryAudit) -> AuditReport {
                 let mut body = assume_invariant("mem0", evidence, &iter);
                 body.calls = loop_contracts.clone();
                 body.strict_provenance = loop_strict;
+                body.separation = separation_extents(entry);
                 let arrival = match execute_path(&cfg, path, &mut body, &hypotheses) {
                     Ok(h) => h,
                     Err(reason) => return fail(Verdict::Unsupported, format!("preservation execution: {reason}")),
@@ -414,6 +419,7 @@ pub fn audit(entry: &EntryAudit) -> AuditReport {
                 let mut state = assume_invariant("mem0", source, &iter);
                 state.calls = loop_contracts.clone();
                 state.strict_provenance = loop_strict;
+                state.separation = separation_extents(entry);
                 let arrival = match execute_path(&cfg, path, &mut state, &hypotheses) {
                     Ok(h) => h,
                     Err(reason) => return fail(Verdict::Unsupported, format!("transition execution: {reason}")),
@@ -436,6 +442,7 @@ pub fn audit(entry: &EntryAudit) -> AuditReport {
                 let mut hypotheses = base_hypotheses.clone();
                 hypotheses.extend(evidence.hypotheses(&iter));
                 let mut tail = assume_invariant("mem0", evidence, &iter);
+                tail.separation = separation_extents(entry);
                 tail.calls = loop_contracts.clone();
                 tail.strict_provenance = loop_strict;
                 let arrival = match execute_path(&cfg, path, &mut tail, &hypotheses) {
@@ -582,6 +589,9 @@ fn check_exit_goals(
 ) -> Option<AuditReport> {
     if let Some(expected_bytes) = &entry.postcondition {
         for (offset, expected) in expected_bytes {
+            if std::env::var("AMBER_DEBUG_PROOF").is_ok() {
+                eprintln!("exit goal byte {offset} start");
+            }
             let address = Term::NatAdd(
                 Rc::new(entry.output_base.clone()),
                 Rc::new(Term::NatLit(*offset)),
@@ -899,6 +909,15 @@ fn install_contracts(
 
 /// Whether the entry composes over read-write regions: strict provenance
 /// then applies in both drivers.
+fn separation_extents(entry: &EntryAudit) -> Vec<(crate::logic::Term, crate::logic::Term)> {
+    entry
+        .regions
+        .iter()
+        .filter(|region| region.memory == "mem0")
+        .map(|region| (region.base.clone(), region.length.clone()))
+        .collect()
+}
+
 fn strict_provenance(entry: &EntryAudit) -> bool {
     !entry.callee_spans.is_empty()
         && entry
@@ -969,6 +988,7 @@ fn audit_compositional(
         let mut state = State::entry("mem0");
         state.strict_provenance = strict;
         state.calls = contracts.clone();
+        state.separation = separation_extents(entry);
         for (reg, value) in &entry.bindings {
             state.nats[*reg as usize] = Some(value.clone());
         }
