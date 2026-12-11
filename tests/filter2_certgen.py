@@ -16,8 +16,10 @@ Guards against:
     never yield a certificate),
   * the independent checker drifting from generation-time validation.
 
-Generation and audit are the real cost of this artifact - tens of
-minutes each on a fast host.  The timeouts reflect that honestly.
+Generation and audit are the real cost of this artifact - minutes each
+on a fast host, plausibly past the 25-minute CI leg budget on a shared
+runner.  The gate is therefore a local acceptance gate, not a CI leg;
+the timeouts reflect the honest cost.
 """
 import copy
 import json
