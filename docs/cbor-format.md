@@ -1,0 +1,231 @@
+# Amber CBOR certificate format (design)
+
+This document specifies the migration of the certificate family — the
+certificate, the audit contract, and the evidence input — from tree-shaped
+JSON to deterministic CBOR over a hash-consed term DAG, and fixes the
+integer assignments the persistent format depends on.  It is the
+specification: when the implementation and this document disagree, the
+implementation is wrong.
+
+## Motivation
+
+The certificate family carries bitvectors, naturals, node identifiers,
+digests, and proof evidence in bulk.  JSON costs it three ways:
+
+- **Tree duplication.**  The same subterm is serialized at every use —
+  the crc32 evidence input is 1.79 MB mostly of repeated substructure.
+  A per-term DAG encoding already exists as an escape hatch, but it
+  deduplicates by pointer identity within one term, never structurally
+  and never across terms.
+- **Textual redundancy.**  Variant names, field names, hex-encoded
+  digests, and decimal integers dominate the byte count.
+- **No canonical form.**  JSON object order, whitespace, and number
+  spelling are all free; byte-identity of a certificate currently holds
+  only because the generator happens to be deterministic.
+
+CBOR (RFC 8949) carries 64-bit integers, byte strings, and arbitrary
+precision integers natively, and section 4.2.1 defines deterministic
+encoding as a standard rather than a local convention.  Hash-consing the
+term DAG removes duplication structurally — the encoding cannot then
+reintroduce it.  The two improvements are independent and both are
+required: CBOR without the DAG keeps the exponential duplication, the
+DAG without CBOR keeps the textual redundancy.
+
+## Separation of concerns
+
+- Certificates, audit contracts, evidence inputs, compiler caches and
+  proven-lemma stores are **internal** data: deterministic CBOR.
+- CLI diagnostics, LLM-facing feedback, and debug rendering are
+  **human** data: JSON or text, produced on demand by `amber-machine
+  inspect FILE`.  JSON is never a parsing input to verification.
+
+## Deterministic encoding rules
+
+The encoding is RFC 8949 section 4.2.1 core deterministic encoding,
+fixed further where the RFC leaves freedom:
+
+1. integers in shortest form; no indefinite-length items; no floats;
+   no tags except where this document assigns one;
+2. map keys sorted in the bytewise lexicographic order of their encoded
+   forms, no duplicate keys;
+3. the DAG node numbering is fixed by first-use order (see below) — the
+   encoding of a logical value is unique, not merely canonical at the
+   byte level;
+4. decoders MUST reject anything else: non-shortest integers, indefinite
+   lengths, unsorted or duplicate map keys, trailing bytes, unknown
+   tags, breaks, floats, simple values beyond false/true/null.
+
+## Versioning, separated
+
+- **format version** — the container schema in this document, an integer
+  in the artifact itself.  The CBOR epoch restarts at 1; JSON-era
+  versions never collide because the encodings do not parse as each
+  other.
+- **model version** — the instruction semantics and proof rules, bound
+  by the `model_sha256` digest exactly as before.  The decoder, the
+  symbolic semantics, and the proof rules together form the model.
+- **proof-rule / ISA evolution** — never a silent schema drift: a
+  semantic change changes the model identity, and stale certificates
+  are rejected by digest mismatch.
+
+The persistent format is specified by the integer assignments in this
+document.  Rust struct or enum declaration order is never the format.
+
+## CDDL schema (RFC 8610)
+
+```cddl
+; ---- shared primitives ----
+
+sort = 0 / 1 / 2 / 3        ; 0=Nat 1=Bv8 2=Bv32 3=Bv64  (fixed assignment)
+sym  = uint                 ; index into the symbols table
+node = uint                 ; index into the terms table
+
+; ---- term DAG ----
+; Every node is a flat array whose first element is the operation
+; identifier — a fixed integer, assigned here, never the Rust order.
+; Children are node indices strictly smaller than the node's own index
+; (topological order); structurally identical nodes MUST NOT repeat
+; (hash-consing is part of the format, not an implementation choice).
+
+term-node = [
+  op: uint, *operand
+]
+operand = uint              ; immediate or child index, per the op table
+
+; op assignment:
+;   0 natlit      [0, value:uint]
+;   1 bvlit       [1, sort, value:uint]
+;   2 var         [2, name:sym, sort]
+;   3 natscale    [3, k:uint, a:node]
+;   4 natdiv      [4, k:uint, a:node]
+;   5 zext        [5, sort, a:node]
+;   6 trunc       [6, sort, a:node]
+;   7 nat-to-bv   [7, sort, a:node]
+;   8 bv-to-nat   [8, a:node]
+;   9 bvshr       [9, a:node, k:uint]
+;  10 load8       [10, memory:sym, index:node]
+;  11 natadd      [11, a:node, b:node]
+;  12 natsub      [12, a:node, b:node]
+;  13 bvadd       [13, a:node, b:node]
+;  14 bvsub       [14, a:node, b:node]
+;  15 bvxor       [15, a:node, b:node]
+;  16 bvand       [16, a:node, b:node]
+;  17 bvult       [17, a:node, b:node]
+;  18 bvule       [18, a:node, b:node]
+;  19 bvselect    [19, c:node, t:node, e:node]
+;  20 fold        [20, recurrence:sym, memory:sym, low:node, high:node,
+;                  init:node, step-var:sym, acc-var:sym, step:node]
+
+natcmp = [cmpop: uint, a: node, b: node]
+; cmpop: 0 = le, 1 = lt, 2 = eq
+
+; ---- evidence ----
+
+loop-evidence = {
+  1: uint,                    ; head block index
+  2: sym,                     ; iteration variable
+  3: [* natcmp],              ; bounds
+  4: [* reg-fact],            ; nat facts
+  5: [* reg-fact],            ; bv facts
+  6: [* memory-fact],         ; memory facts
+  7: [* map-fact],            ; positional map facts
+  8: node,                    ; measure
+  9: natcmp,                  ; measure lower bound
+}
+
+reg-fact    = [reg: uint, value: node]
+memory-fact = [dst: node, src: node, len: node]
+map-fact    = [dst: node, len: node, var: sym, expr: node]
+
+; ---- the certificate ----
+
+certificate = {
+  1: uint,                    ; format version — 1 in the CBOR epoch
+  2: bstr .size 32,           ; artifact sha256, raw bytes
+  3: bstr .size 32,           ; contract sha256, raw bytes
+  4: bstr .size 32,           ; model sha256, raw bytes
+  5: sym,                     ; entry name
+  6: symbols,                 ; symbol table — first-use order
+  7: terms,                   ; term DAG — topological, hash-consed
+  8: loop-evidence,           ; primary loop
+  9: [* loop-evidence],       ; further loops in program order
+  ? 10: composition,          ; call-composition bundle
+}
+
+symbols = [* text]
+terms   = [* term-node]
+
+composition = {
+  1: span,                    ; caller entry span
+  2: [* callee],
+}
+span   = [start: uint, end: uint]
+callee = {
+  1: text,                    ; entry name — informational; binding is by digest
+  2: span,
+  3: bstr,                    ; the callee certificate bytes — audited recursively
+  4: bstr,                    ; the exact contract bytes the callee binds
+}
+
+; ---- the audit contract ----
+
+audit-contract = {
+  1: uint,                    ; contract format version — 1 in the CBOR epoch
+  2: sym,                     ; entry
+  3: symbols,
+  4: terms,
+  5: [* [reg: uint, value: node]],        ; abi bindings
+  ? 6: length-domain,
+  7: [* region],
+  8: node,                              ; output base
+  ? 9: [* [offset: uint, value: node]],   ; byte-exact outputs
+  10: [* memory-fact],                    ; copy prefixes
+  ? 11: [* map-fact],                     ; positional outputs
+  ? 12: [* [reg: uint, value: node]],     ; register results
+}
+
+length-domain = {
+  1: uint,                    ; min len
+  2: uint,                    ; max len
+  3: uint,                    ; len step
+  4: node,                    ; length term
+}
+
+region = {
+  1: sym,                     ; memory
+  2: node,                    ; base
+  3: node,                    ; length
+  4: bool,                    ; readable
+  5: bool,                    ; writable
+  6: bool,                    ; initialized
+}
+```
+
+## Numbering rules — the determinism core
+
+1. **Symbols** are numbered in first-use order over a canonical traversal
+   of the document: certificate structure before evidence, each evidence
+   fact in its stored order, terms depth-first post-order within the
+   arena assembly.  Generation is deterministic, so the table is unique.
+2. **Term nodes** are emitted children-first: a node's index always
+   exceeds every child index it references.  Assembly is structural
+   hash-consing — the first occurrence of a distinct shape wins the
+   smaller index — so identical subterms across ALL facts of the whole
+   document share one node, and the table itself is unique.
+3. **Decoders validate canonicity**: child indices in bounds and
+   strictly below the containing node; no duplicate structural node;
+   no unreachable garbage nodes; symbol indices in bounds.  A document
+   failing canonicity is not a certificate at all — it never reaches
+   the proof logic.
+
+## What this migration deliberately does not do
+
+- The in-memory `Term` type is unchanged in this step.  Hash-consing at
+  rest is the persistence foundation; migrating the prover's internal
+  representation onto the same arena discipline is a follow-on change
+  with its own correctness surface.
+- The pipeline proof format (proof v19, with its own `bitvectors`
+  table) is a separate format family; its migration follows the same
+  integer-assignment discipline but is out of scope here.
+- Human-authored Amber source, contract sets, corpora, and receipts
+  stay textual.
