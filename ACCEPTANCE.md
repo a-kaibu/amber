@@ -24,6 +24,7 @@ python3 tests/png_zlib.py --tool "$D/amber-machine" --prover "$D/amber-prover" -
 python3 tests/wasi_stdout.py --tool "$D/amber-machine" --prover "$D/amber-prover" --node "$(command -v node)" --out "$O/wasi-stdout"
 python3 tests/attestation.py --tool "$D/amber-machine" --prover "$D/amber-prover" --out "$O/attestation"
 python3 tests/certgen_custom.py --tool "$D/amber-machine" --prover "$D/amber-prover" --node "$(command -v node)" --out "$O/certgen-custom"
+python3 tests/filter2_certgen.py --tool "$D/amber-machine" --prover "$D/amber-prover" --node "$(command -v node)" --out "$O/filter2-certgen"
 python3 tests/byte_sum_inductive.py --tool "$D/amber-machine" --prover "$D/amber-prover" --node "$(command -v node)" --out "$O/byte-sum-inductive"
 python3 tests/sum32_bounded.py --tool "$D/amber-machine" --prover "$D/amber-prover" --node "$(command -v node)" --out "$O/sum32-bounded"
 ```

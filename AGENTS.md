@@ -59,6 +59,15 @@ Stage-3 composition gates (call composition, memory chaining, loop-carried calls
 "$PY" tests/sub4_filter_certgen.py --tool target/release/amber-machine.exe --prover target/release/amber-prover.exe --node "$NODE" --out target/sub4-check
 ```
 
+The filter2 rows2 certificate gate (the design's largest solverless audit -
+five interleaved loops; generation and the independent audit each take tens
+of minutes, so treat this as a slow acceptance gate rather than a quick
+regression):
+
+```sh
+"$PY" tests/filter2_certgen.py --tool target/release/amber-machine.exe --prover target/release/amber-prover.exe --node "$NODE" --out target/filter2-certgen-check
+```
+
 Stage-4/5/6 workspace gate (custom entries composed across modules, common-CLI
 tests, verified C component libraries with header generation; slow - several
 bounded verifications):

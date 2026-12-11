@@ -1749,3 +1749,40 @@ direction: memoize collapse results (not just rebuilds), or make the
 hit path re-attempt the collapse on the memoized rebuilt node.  Once
 nested collapse fires, certgen's byte-0 residue join reduces to natural
 arithmetic and the certificate should follow.
+
+## Resolution: the certificate is emitted (2026-12-11)
+
+The frontier closed.  In order:
+
+1. **Nested collapse blocker - dangling-pointer cache keys.**  The match
+   cache keyed on raw pointers while its keep-alive owners held Term
+   copies, not the keyed allocations; ephemeral walk nodes were dropped,
+   their memory reused, and stale negative entries poisoned later
+   matches.  Clearing the cache per top-level match restored nested
+   collapse: the one-round two-step regression passes in milliseconds.
+2. **Template collection blowup.**  `collect_fold_templates` recurred
+   without a visited set, tree-exploring the DAG exponentially; a
+   pointer-keyed visited set made it linear (100s -> 9ms at three
+   steps), and memoized structural equality fixed the same tree
+   expansion in the simplifier fixpoint convergence check (321s ->
+   119ms on the nested four-step chain).
+3. **The crc2-binder exit state was never a congruence problem.**  It is
+   the zero-count bypass of the trailer loop: the machine reaches the
+   `jz adler_done` edge with the scanline count as a chain of unit
+   decrements, and the taken branch pins the chain to zero - n = 56,
+   contradicting the length domain 60 <= n.  The path is unreachable,
+   but the linear arithmetic's equality decision only recognised
+   nonzero constant differences, so the state survived pruning and its
+   109MB composed output terms drowned the search.  Integer trichotomy
+   (a != b iff a < b or b < a, both directions through the
+   hypothesis-combining inequality machinery, exact once subtraction
+   guards are discharged) plus sign analysis for the slack-rewritten
+   forms refutes the bypass before generation.  The state never reaches
+   congruence at all.
+4. **Certificate.**  `amber-certgen custom filter2_rows2_stream`
+   validates the evidence and emits the certificate; the independent
+   `amber-machine audit-cert` re-derives every obligation from the
+   extracted body bytes and re-audits solverlessly.  The regression
+   harness `tests/filter2_certgen.py` covers the positive audit, the
+   fast measure-corruption negative, and the corrupted-certificate
+   negative.
