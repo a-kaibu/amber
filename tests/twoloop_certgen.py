@@ -9,6 +9,12 @@ loop's invariant at iteration zero.  Correlated bypass/entry branch
 combinations that are impossible are skipped only when their hypotheses
 are exactly contradictory in the solverless linear fragment.
 
+Certificates, contracts, and evidence inputs are deterministic CBOR over
+the hash-consed term arena (docs/cbor-format.md); this harness mutates
+the logical document structure through tests/certdoc.py and re-encodes,
+so the negative cases exercise semantic corruption rather than text
+corruption.
+
 Guards against:
   * ordered additional evidence being dropped from the wire format,
   * loop transitions losing source-loop frame facts,
@@ -25,6 +31,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from p0 import ROOT, cli
 from harness_common import parse_args
+import certdoc
 
 EXAMPLES = ROOT / "examples"
 
@@ -43,14 +50,14 @@ def run_certgen(binary, *args):
     )
 
 
-def try_bad_evidence(gen, out, evidence, name):
-    evidence_file = out / f"{name}-evidence.json"
-    evidence_file.write_bytes((json.dumps(evidence, indent=1) + "\n").encode())
-    cert_file = out / f"{name}-certificate.json"
+def try_bad_evidence(gen, out, doc, name):
+    evidence_file = out / f"{name}-evidence.cbor"
+    evidence_file.write_bytes(certdoc.encode_evidence_input(doc))
+    cert_file = out / f"{name}-certificate.cbor"
     cert_file.unlink(missing_ok=True)
     result = run_certgen(
         gen, "custom", "twoloop", "examples/twoloop.amber",
-        str(evidence_file), str(cert_file), out / f"{name}-contract.json",
+        str(evidence_file), str(cert_file), out / f"{name}-contract.cbor",
     )
     assert result.returncode != 0, f"{name} was certified"
     assert not cert_file.exists(), f"certificate emitted for {name}"
@@ -64,23 +71,24 @@ def main():
     gen = certgen(tool)
 
     # --- Positive: ordered two-loop evidence certifies the package. ---
-    cert_file = out / "twoloop-certificate.json"
-    contract_file = out / "twoloop-contract.json"
+    cert_file = out / "twoloop-certificate.cbor"
+    contract_file = out / "twoloop-contract.cbor"
     body_file = out / "twoloop-text.bin"
     result = run_certgen(
         gen, "custom", "twoloop", "examples/twoloop.amber",
-        "examples/twoloop-evidence.json", str(cert_file), str(contract_file), str(body_file),
+        "examples/twoloop-evidence.cbor", str(cert_file), str(contract_file), str(body_file),
     )
     assert result.returncode == 0, f"twoloop certgen failed: {result.stderr.strip()[:500]}"
     assert cert_file.exists(), "no certificate emitted for valid evidence"
-    cert = json.loads(cert_file.read_bytes())
-    assert cert["format_version"] == 5, "multi-loop certificate must use format 5"
-    assert len(cert.get("additional_evidence", [])) == 1, "second loop evidence missing from wire"
+    cert = certdoc.decode_any(cert_file.read_bytes())
+    assert cert["kind"] == "certificate" and cert["version"] == 1
+    assert len(cert.get("additional_evidence", [])) == 1, "second loop evidence missing from the document"
     assert [cert["evidence"]["iter"], cert["additional_evidence"][0]["iter"]] == ["i", "j"]
     print("twoloop: certificate emitted with ordered loop evidence")
 
-    contract = json.loads(contract_file.read_bytes())
-    assert contract.get("register_results") == [[0, {"BvLit": ["Bv32", 0]}]], (
+    contract = certdoc.decode_any(contract_file.read_bytes())
+    assert contract["kind"] == "contract"
+    assert contract.get("register_results") == [(0, ("bvlit", "Bv32", 0))], (
         "derived zero-result contract missing"
     )
 
@@ -89,34 +97,34 @@ def main():
     assert audit["proof"] == "verified", f"twoloop certificate did not audit: {audit}"
     print("twoloop: independent audit verified")
 
-    evidence = json.loads((EXAMPLES / "twoloop-evidence.json").read_bytes())
+    evidence_doc = certdoc.decode_any((EXAMPLES / "twoloop-evidence.cbor").read_bytes())
 
     # --- Negative: the source loop must frame the length register used
     # by the intervening preheader to initialize the destination loop. ---
-    bad = copy.deepcopy(evidence)
+    bad = copy.deepcopy(evidence_doc)
     bad["evidence"]["nats"] = [
-        fact for fact in bad["evidence"]["nats"] if fact["reg"] != 6
+        fact for fact in bad["evidence"]["nats"] if fact[0] != 6
     ]
     try_bad_evidence(gen, out, bad, "missing-frame")
     print("twoloop: missing cross-loop frame refused at generation")
 
     # --- Negative: dropping the second bundle leaves the second natural
     # loop without positional evidence. ---
-    bad = copy.deepcopy(evidence)
-    bad.pop("additional_evidence")
+    bad = copy.deepcopy(evidence_doc)
+    bad["additional_evidence"] = []
     try_bad_evidence(gen, out, bad, "missing-second-evidence")
     print("twoloop: missing second loop evidence refused at generation")
 
     # --- Negative: a concrete head annotation must match the CFG head
     # selected by program order.  A bogus head is not silently rebound. ---
-    bad = copy.deepcopy(evidence)
+    bad = copy.deepcopy(evidence_doc)
     bad["additional_evidence"][0]["head"] = 123456
     try_bad_evidence(gen, out, bad, "wrong-second-head")
     print("twoloop: wrong concrete loop head refused at generation")
 
     # --- Negative: every loop measure must independently decrease. ---
-    bad = copy.deepcopy(evidence)
-    bad["additional_evidence"][0]["measure"] = {"Var": ["j", "Nat"]}
+    bad = copy.deepcopy(evidence_doc)
+    bad["additional_evidence"][0]["measure"] = ("var", "j", "Nat")
     try_bad_evidence(gen, out, bad, "nondecreasing-second-measure")
     print("twoloop: non-decreasing second measure refused at generation")
 
@@ -124,7 +132,7 @@ def main():
     raw = cert_file.read_bytes()
     flipped = bytearray(raw)
     flipped[len(flipped) // 2] ^= 0x01
-    corrupt_file = out / "corrupt-certificate.json"
+    corrupt_file = out / "corrupt-certificate.cbor"
     corrupt_file.write_bytes(bytes(flipped))
     result = subprocess.run(
         [str(tool), "audit-cert", str(body_file), str(contract_file), str(corrupt_file)],
