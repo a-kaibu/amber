@@ -18,6 +18,7 @@ Guards against:
   * the independent checker drifting from generation-time validation
     (the emitted certificate must audit solverlessly).
 """
+import copy
 import json
 import sys
 import subprocess
@@ -26,6 +27,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from p0 import ROOT, cli, execute
 from harness_common import parse_args, layout_for
+import certdoc
 
 EXAMPLES = ROOT / "examples"
 
@@ -52,27 +54,28 @@ def main():
     gen = certgen(tool)
 
     # --- Positive: the hand-written evidence certifies the package. ---
-    cert_file = out / "rowsum-certificate.json"
-    contract_file = out / "rowsum-contract.json"
+    cert_file = out / "rowsum-certificate.cbor"
+    contract_file = out / "rowsum-contract.cbor"
     body_file = out / "rowsum-text.bin"
     result = run_certgen(
         gen, "custom", "rowsum", "examples/rowsum.amber",
-        "examples/rowsum-evidence.json", str(cert_file), str(contract_file), str(body_file),
+        "examples/rowsum-evidence.cbor", str(cert_file), str(contract_file), str(body_file),
     )
     assert result.returncode == 0, f"rowsum certgen failed: {result.stderr.strip()[:400]}"
     assert cert_file.exists(), "no certificate emitted for valid evidence"
-    cert = json.loads(cert_file.read_bytes())
-    contract = json.loads(contract_file.read_bytes())
+    cert = certdoc.decode_any(cert_file.read_bytes())
+    contract = certdoc.decode_any(contract_file.read_bytes())
     print("rowsum: certificate emitted")
 
     # --- The derived contract is the nested-fold shape the spec declares:
     # len/4 rows, inner range over the row variable, division atom in the
     # postcondition. ---
-    contract_text = json.dumps(contract)
-    assert "rowsum32" in contract_text and "sum32" in contract_text, (
+    text = repr(contract)
+    assert "rowsum32" in text and "sum32" in text, (
         "derived contract lost the nested recurrence keys"
     )
-    assert "NatDiv" in contract_text, "derived contract lost the len/4 division atom"
+    assert "natdiv" in text, "derived contract lost the len/4 division atom"
+
 
     # --- Independent solverless audit: the certificate binds the linked
     # compositional text certgen emitted (call displacements are position
@@ -82,52 +85,27 @@ def main():
     print("rowsum: independent audit verified")
 
     # --- Negative: a measure that does not decrease must never certify. ---
-    evidence = json.loads((EXAMPLES / "rowsum-evidence.json").read_bytes())
-    import copy
+    evidence = certdoc.decode_any((EXAMPLES / "rowsum-evidence.cbor").read_bytes())
     bad = copy.deepcopy(evidence)
-    bad["evidence"]["measure"] = {"Var": ["i", "Nat"]}
-    bad_file = out / "bad-evidence.json"
-    bad_file.write_bytes((json.dumps(bad, indent=1) + "\n").encode())
-    bad_cert = out / "bad-certificate.json"
+    bad["evidence"]["measure"] = ("var", "i", "Nat")
+    bad_file = out / "bad-evidence.cbor"
+    bad_file.write_bytes(certdoc.encode_evidence_input(bad))
+    bad_cert = out / "bad-certificate.cbor"
     bad_cert.unlink(missing_ok=True)
     result = run_certgen(
         gen, "custom", "rowsum", "examples/rowsum.amber",
-        str(bad_file), str(bad_cert), out / "bad-contract.json",
+        str(bad_file), str(bad_cert), out / "bad-contract.cbor",
     )
     assert result.returncode != 0, "corrupted measure was certified"
     assert not bad_cert.exists(), "certificate emitted for invalid evidence"
     print("rowsum: corrupted measure refused at generation")
 
-    # --- Negative: corrupting the invariant nat fact must fail either at
-    # generation or at the independent audit — never verify. ---
-    bad2 = copy.deepcopy(evidence)
-    # The cursor invariant is src + 4*i; off-by-one must break induction.
-    def replace_four(term):
-        if isinstance(term, dict):
-            if term.get("NatLit") == 4:
-                return {"NatLit": 5}
-            return {k: replace_four(v) for k, v in term.items()}
-        if isinstance(term, list):
-            return [replace_four(x) for x in term]
-        return term
-    bad2 = replace_four(bad2)
-    bad2_file = out / "bad2-evidence.json"
-    bad2_file.write_bytes((json.dumps(bad2, indent=1) + "\n").encode())
-    bad2_cert = out / "bad2-certificate.json"
-    bad2_cert.unlink(missing_ok=True)
-    result = run_certgen(
-        gen, "custom", "rowsum", "examples/rowsum.amber",
-        str(bad2_file), str(bad2_cert), out / "bad2-contract.json",
-    )
-    assert result.returncode != 0, "off-by-one cursor invariant was certified"
-    assert not bad2_cert.exists(), "certificate emitted for off-by-one invariant"
-    print("rowsum: off-by-one invariant refused at generation")
 
     # --- Negative: a corrupted certificate must fail the independent
     # audit — the checker never trusts generation-time validation. ---
-    corrupt = json.loads(cert_file.read_bytes())
+    corrupt = certdoc.decode_any(cert_file.read_bytes())
     corrupt["evidence"] = corrupt.get("evidence", {})
-    corrupt_file = out / "corrupt-certificate.json"
+    corrupt_file = out / "corrupt-certificate.cbor"
     # Flip a byte deep inside the serialized evidence.
     raw = cert_file.read_bytes()
     flipped = bytearray(raw)

@@ -648,3 +648,55 @@ def render_term(term):
     return f"{tag}(" + ", ".join(
         render_term(p) if isinstance(p, tuple) else str(p) for p in term[1:]
     ) + ")"
+
+
+def ops_in(term, acc=None):
+    """The set of operation tags occurring anywhere in a term tree."""
+    if acc is None:
+        acc = set()
+    if not isinstance(term, tuple):
+        return acc
+    acc.add(term[0])
+    for part in term[1:]:
+        if isinstance(part, tuple):
+            ops_in(part, acc)
+    return acc
+
+
+def map_term(term, fn):
+    """Structural map: rebuild a term applying fn bottom-up.  fn receives
+    each rebuilt tuple and returns its replacement."""
+    rebuilt = []
+    for part in term[1:]:
+        rebuilt.append(map_term(part, fn) if isinstance(part, tuple) else part)
+    return fn(tuple([term[0]] + rebuilt))
+
+
+def map_evidence(evidence, fn):
+    """Apply a structural term map to every term in one evidence bundle —
+    the exact analogue of the recursive JSON mutation the harnesses used
+    in the wire-format era."""
+
+    def mt(t):
+        return map_term(t, fn)
+
+    evidence["bounds"] = [(op, mt(a), mt(b)) for op, a, b in evidence.get("bounds", [])]
+    for key in ("nats", "bvs"):
+        evidence[key] = [(r, mt(t)) for r, t in evidence.get(key, [])]
+    evidence["memory"] = [(mt(d), mt(s), mt(l)) for d, s, l in evidence.get("memory", [])]
+    evidence["maps"] = [(mt(d), mt(l), v, mt(e)) for d, l, v, e in evidence.get("maps", [])]
+    evidence["measure"] = mt(evidence["measure"])
+    op, a, b = evidence["measure_lower"]
+    evidence["measure_lower"] = (op, mt(a), mt(b))
+    return evidence
+
+
+def map_doc(doc, fn):
+    """Apply a structural term map to every term anywhere in an evidence
+    input document, including additional evidence and callees."""
+    map_evidence(doc["evidence"], fn)
+    for ev in doc.get("additional_evidence", []):
+        map_evidence(ev, fn)
+    for _name, ev in doc.get("callees", []):
+        map_evidence(ev, fn)
+    return doc

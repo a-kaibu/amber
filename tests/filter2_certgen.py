@@ -30,6 +30,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from p0 import ROOT, cli
 from harness_common import parse_args
+import certdoc
 
 EXAMPLES = ROOT / "examples"
 CERTGEN_TIMEOUT = 7200
@@ -66,7 +67,7 @@ def main():
     evidence_gen = evidencegen(tool)
 
     # --- Evidence is untrusted generation input: regenerate it. ---
-    evidence_file = out / "filter2-evidence.json"
+    evidence_file = out / "filter2-evidence.cbor"
     result = run(
         evidence_gen, "examples/filter2-rows2-stream.amber", str(evidence_file),
         timeout=120,
@@ -75,8 +76,8 @@ def main():
     assert evidence_file.exists(), "no evidence input generated"
 
     # --- Positive: the evidence certifies the package. ---
-    cert_file = out / "filter2-certificate.json"
-    contract_file = out / "filter2-contract.json"
+    cert_file = out / "filter2-certificate.cbor"
+    contract_file = out / "filter2-contract.cbor"
     body_file = out / "filter2-text.bin"
     result = run(
         gen, "custom", "filter2_rows2_stream", "examples/filter2-rows2-stream.amber",
@@ -95,16 +96,16 @@ def main():
     # --- Negative: a non-decreasing measure must never certify.  The
     # measure corruption fails inside loop verification, long before the
     # expensive exit-goal search - this is the cheap honest negative. ---
-    evidence = json.loads(evidence_file.read_bytes())
+    evidence = certdoc.decode_any(evidence_file.read_bytes())
     bad = copy.deepcopy(evidence)
-    bad["evidence"]["measure"] = {"Var": ["i", "Nat"]}
-    bad_file = out / "bad-evidence.json"
-    bad_file.write_bytes((json.dumps(bad, indent=1) + "\n").encode())
-    bad_cert = out / "bad-certificate.json"
+    bad["evidence"]["measure"] = ("var", "i", "Nat")
+    bad_file = out / "bad-evidence.cbor"
+    bad_file.write_bytes(certdoc.encode_evidence_input(bad))
+    bad_cert = out / "bad-certificate.cbor"
     bad_cert.unlink(missing_ok=True)
     result = run(
         gen, "custom", "filter2_rows2_stream", "examples/filter2-rows2-stream.amber",
-        str(bad_file), str(bad_cert), out / "bad-contract.json",
+        str(bad_file), str(bad_cert), out / "bad-contract.cbor",
         timeout=CERTGEN_TIMEOUT,
     )
     assert result.returncode != 0, "corrupted measure was certified"
@@ -116,7 +117,7 @@ def main():
     raw = cert_file.read_bytes()
     flipped = bytearray(raw)
     flipped[len(flipped) // 2] ^= 0x01
-    corrupt_file = out / "corrupt-certificate.json"
+    corrupt_file = out / "corrupt-certificate.cbor"
     corrupt_file.write_bytes(bytes(flipped))
     result = subprocess.run(
         [str(tool), "audit-cert", str(body_file), str(contract_file), str(corrupt_file)],

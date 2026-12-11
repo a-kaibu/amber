@@ -30,6 +30,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from p0 import ROOT, cli
 from harness_common import parse_args
+import certdoc
 
 EXAMPLES = ROOT / "examples"
 
@@ -56,12 +57,12 @@ def main():
     gen = certgen(tool)
 
     # --- Positive: the hand-written evidence certifies the package. ---
-    cert_file = out / "crc32-certificate.json"
-    contract_file = out / "crc32-contract.json"
+    cert_file = out / "crc32-certificate.cbor"
+    contract_file = out / "crc32-contract.cbor"
     body_file = out / "crc32-text.bin"
     result = run_certgen(
         gen, "custom", "crc32", "examples/crc32.amber",
-        "examples/crc32-evidence.json", str(cert_file), str(contract_file), str(body_file),
+        "examples/crc32-evidence.cbor", str(cert_file), str(contract_file), str(body_file),
     )
     assert result.returncode == 0, f"crc32 certgen failed: {result.stderr.strip()[:400]}"
     assert cert_file.exists(), "no certificate emitted for valid evidence"
@@ -73,16 +74,16 @@ def main():
     print("crc32: independent audit verified")
 
     # --- Negative: a non-decreasing measure must never certify. ---
-    evidence = json.loads((EXAMPLES / "crc32-evidence.json").read_bytes())
+    evidence = certdoc.decode_any((EXAMPLES / "crc32-evidence.cbor").read_bytes())
     bad = copy.deepcopy(evidence)
-    bad["evidence"]["measure"] = {"Var": ["i", "Nat"]}
-    bad_file = out / "bad-evidence.json"
-    bad_file.write_bytes((json.dumps(bad, indent=1) + "\n").encode())
-    bad_cert = out / "bad-certificate.json"
+    bad["evidence"]["measure"] = ("var", "i", "Nat")
+    bad_file = out / "bad-evidence.cbor"
+    bad_file.write_bytes(certdoc.encode_evidence_input(bad))
+    bad_cert = out / "bad-certificate.cbor"
     bad_cert.unlink(missing_ok=True)
     result = run_certgen(
         gen, "custom", "crc32", "examples/crc32.amber",
-        str(bad_file), str(bad_cert), out / "bad-contract.json",
+        str(bad_file), str(bad_cert), out / "bad-contract.cbor",
     )
     assert result.returncode != 0, "corrupted measure was certified"
     assert not bad_cert.exists(), "certificate emitted for invalid evidence"
@@ -92,38 +93,31 @@ def main():
     # The bitwise round content is verified, never shape-checked: the
     # reflected-CRC polynomial 3988292384 replaced by the CRC-32C value
     # 2197175160 must never certify against this machine. ---
-    bad2 = copy.deepcopy(evidence)
-
     def wrong_poly(term):
-        if isinstance(term, dict):
-            if "BvLit" in term:
-                width, value = term["BvLit"]
-                if value == 3988292384:
-                    return {"BvLit": [width, 2197175160]}
-            return {k: wrong_poly(v) for k, v in term.items()}
-        if isinstance(term, list):
-            return [wrong_poly(x) for x in term]
+        if term[0] == "bvlit" and term[2] == 3988292384:
+            return ("bvlit", term[1], 2197175160)
         return term
 
-    bad2 = wrong_poly(bad2)
-    bad2_file = out / "bad2-evidence.json"
-    bad2_file.write_bytes((json.dumps(bad2, indent=1) + "\n").encode())
-    bad2_cert = out / "bad2-certificate.json"
+    bad2 = certdoc.map_doc(copy.deepcopy(evidence), wrong_poly)
+    bad2_file = out / "bad2-evidence.cbor"
+    bad2_file.write_bytes(certdoc.encode_evidence_input(bad2))
+    bad2_cert = out / "bad2-certificate.cbor"
     bad2_cert.unlink(missing_ok=True)
     result = run_certgen(
         gen, "custom", "crc32", "examples/crc32.amber",
-        str(bad2_file), str(bad2_cert), out / "bad2-contract.json",
+        str(bad2_file), str(bad2_cert), out / "bad2-contract.cbor",
     )
     assert result.returncode != 0, "wrong polynomial was certified for the crc loop"
     assert not bad2_cert.exists(), "certificate emitted for wrong bitwise content"
     print("crc32: wrong polynomial refused at generation")
+
 
     # --- Negative: a corrupted certificate must fail the independent
     # audit - the checker never trusts generation-time validation. ---
     raw = cert_file.read_bytes()
     flipped = bytearray(raw)
     flipped[len(flipped) // 2] ^= 0x01
-    corrupt_file = out / "corrupt-certificate.json"
+    corrupt_file = out / "corrupt-certificate.cbor"
     corrupt_file.write_bytes(bytes(flipped))
     result = subprocess.run(
         [str(tool), "audit-cert", str(body_file), str(contract_file), str(corrupt_file)],
