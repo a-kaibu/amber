@@ -201,6 +201,60 @@ region = {
 }
 ```
 
+## The evidence input document
+
+The generation-side input a third party writes for `amber-certgen
+custom` is a third document type in the same family:
+
+```cddl
+evidence-input = {
+  1: uint,                    ; format version — 1
+  2: symbols,
+  3: terms,
+  4: loop-evidence,           ; primary loop
+  5: [* loop-evidence],       ; further loops in program order
+  ? 6: [* [reg: uint, value: node]],       ; hand-written abi bindings
+  ? 7: [* region],                         ; hand-written regions
+  ? 8: [* [offset: uint, value: node]],    ; byte-exact postcondition
+  ? 9: node,                               ; output base
+  ? 10: [* memory-fact],                   ; memory postcondition
+  ? 11: [* [text, loop-evidence]],         ; compositional callees,
+                                           ; sorted by entry name
+}
+```
+
+The optional contract fields are all-or-nothing by certgen policy (not
+by schema): either bindings, regions and output_base are all present —
+the fully hand-written escape hatch — or all absent, in which case the
+audit contract derives from the source spec.  Callee entries are arrays
+of `[name, evidence]` pairs in strictly increasing name order, so a
+permutation is a different, rejected encoding.
+
+## Measured reality (migration completed)
+
+Sizes on this repository's checked-in artifacts, legacy JSON vs the
+hash-consed deterministic-CBOR encoding, exact bytes:
+
+| artifact                              | legacy JSON |  CBOR | reduction |
+|---------------------------------------|------------:|------:|----------:|
+| crc32 evidence input                  |   1,789,565 |   370 |   4,836x  |
+| filter2 evidence input (regenerated)  |     ~294,000| 4,101 |     ~72x  |
+| byte-sum audit contract               |       8,465 |   184 |       46x |
+| rowsum evidence input                 |       6,798 |   275 |       25x |
+| byte-sum certificate                  |       3,733 |   266 |       14x |
+| copy2-chunked certificate             |       7,650 |   575 |       13x |
+| twoloop evidence input                |       3,646 |   134 |       27x |
+
+The dominant factor is hash-consing, exactly as the format analysis
+predicted: the crc32 evidence has only 57 structurally distinct
+subterms — the 1.79 MB JSON was almost entirely duplication of a
+handful of shared subexpressions.  The migration validated faithfulness
+mechanically: structurally-distinct-subterm counts in the input equal
+arena node counts exactly, and the python encoder and Rust decoder
+cross-validate end-to-end (python-encoded evidence is audited and
+certified; Rust-encoded evidence is decoded and mutated in the
+harnesses).
+
 ## Numbering rules — the determinism core
 
 1. **Symbols** are numbered in first-use order over a canonical traversal

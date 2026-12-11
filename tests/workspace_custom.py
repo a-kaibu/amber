@@ -14,6 +14,7 @@ Guards against:
     (corrupted callee evidence must never yield a certificate),
   * module visibility being unenforced across package boundaries.
 """
+import copy
 import json
 import platform
 import subprocess
@@ -23,6 +24,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from p0 import ROOT, cli
 from harness_common import parse_args, layout_for
+import certdoc
 from certgen_custom import certgen, run_certgen
 
 EXAMPLES = ROOT / "examples"
@@ -73,16 +75,16 @@ def main():
     # --- Compositional verification through the workspace module system:
     # certgen validates the evidence against workspace-linked bytes, then
     # the independent audit verifies the workspace-built artifact. ---
-    evidence = out / "sumxor-input.json"
-    evidence.write_bytes((EXAMPLES / "sumxor-evidence.json").read_bytes())
-    cert = out / "sumxor-certificate.json"
-    contract = out / "sumxor-contract.json"
+    evidence = out / "sumxor-input.cbor"
+    evidence.write_bytes((EXAMPLES / "sumxor-evidence.cbor").read_bytes())
+    cert = out / "sumxor-certificate.cbor"
+    contract = out / "sumxor-contract.cbor"
     result = run_certgen(
         gen, "custom", "sumxor", str(MANIFEST),
         str(evidence), str(cert), str(contract),
     )
     assert result.returncode == 0, f"workspace certgen failed: {result.stderr.strip()}"
-    certificate = json.loads(cert.read_bytes())
+    certificate = certdoc.decode_any(cert.read_bytes())
     assert len(certificate["composition"]["callees"]) == 2, "both callees nested"
     start = min(s for s, _ in entries.values())
     end = max(e for _, e in entries.values())
@@ -94,18 +96,27 @@ def main():
 
     # --- Negative: corrupted callee evidence is refused at generation time
     # through the workspace path exactly as through the flat path. ---
-    bad = json.loads(evidence.read_bytes())
-    fold = bad["callees"]["xor32"]["evidence"]["bvs"][0]["value"]["Fold"]
-    fold["high"] = {"NatSub": [
-        {"NatAdd": [{"Var": ["src", "Nat"]}, {"Var": ["i", "Nat"]}]},
-        {"NatLit": 1},
-    ]}
-    bad_file = out / "bad-input.json"
-    bad_file.write_text(json.dumps(bad))
-    bad_cert = out / "bad-certificate.json"
+    comp_doc = certdoc.decode_any(evidence.read_bytes())
+    bad = copy.deepcopy(comp_doc)
+    for idx, (name, cev) in enumerate(bad["callees"]):
+        if name == "xor32":
+            cev = copy.deepcopy(cev)
+            fold = cev["bvs"][0][1]
+            assert fold[0] == "fold", "xor32 invariant must be fold-shaped"
+            mutated = (
+                "fold", fold[1], fold[2], fold[3],
+                ("natsub", ("natadd", ("var", "src", "Nat"), ("var", "i", "Nat")), ("natlit", 1)),
+                fold[5], fold[6], fold[7], fold[8],
+            )
+            cev["bvs"] = [(cev["bvs"][0][0], mutated)]
+            bad["callees"][idx] = (name, cev)
+    bad_file = out / "bad-input.cbor"
+    bad_file.write_bytes(certdoc.encode_evidence_input(bad))
+    bad_cert = out / "bad-certificate.cbor"
+    
     result = run_certgen(
         gen, "custom", "sumxor", str(MANIFEST),
-        str(bad_file), str(bad_cert), out / "bad-contract.json",
+        str(bad_file), str(bad_cert), out / "bad-contract.cbor",
     )
     assert result.returncode != 0, "invalid callee evidence was certified"
     assert "xor32" in result.stderr, f"refusal should name the callee: {result.stderr}"

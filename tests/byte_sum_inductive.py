@@ -30,8 +30,8 @@ def main():
         entry="byte_sum",
         package="amber-byte-sum",
         source=EXAMPLES / "byte-sum.amber",
-        lock=EXAMPLES / "byte-sum-audit-contract.json",
-        certificate=EXAMPLES / "byte-sum-certificate.json",
+        lock=EXAMPLES / "byte-sum-audit-contract.cbor",
+        certificate=EXAMPLES / "byte-sum-certificate.cbor",
         oracle_output=oracle_output,
         output_size=lambda length: 64,
     )

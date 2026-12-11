@@ -56,8 +56,8 @@ def main():
     # --- Audit leg: solver-less chained certificate check. ---
     audit = cli(
         tool, "audit-cert", text_file,
-        EXAMPLES / "copy2-chunked-audit-contract.json",
-        EXAMPLES / "copy2-chunked-certificate.json",
+        EXAMPLES / "copy2-chunked-audit-contract.cbor",
+        EXAMPLES / "copy2-chunked-certificate.cbor",
     )
     assert audit["detail"]["verdict"] == "Verified", audit
     print(f"certificate audit: chained composition verified ({len(text)} text bytes, 2 entries)")
@@ -69,8 +69,8 @@ def main():
     corrupt_file.write_bytes(bytes(corrupt))
     negative = cli(
         tool, "audit-cert", corrupt_file,
-        EXAMPLES / "copy2-chunked-audit-contract.json",
-        EXAMPLES / "copy2-chunked-certificate.json",
+        EXAMPLES / "copy2-chunked-audit-contract.cbor",
+        EXAMPLES / "copy2-chunked-certificate.cbor",
     )
     assert negative["detail"]["verdict"] == "InvalidCertificate", negative
     print("negative audit: one corrupted callee byte is invalid_certificate")

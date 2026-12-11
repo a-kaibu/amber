@@ -33,8 +33,8 @@ def main():
         entry="copy_disjoint",
         package="amber-copy-disjoint",
         source=EXAMPLES / "copy-disjoint.amber",
-        lock=EXAMPLES / "copy-disjoint-audit-contract.json",
-        certificate=EXAMPLES / "copy-disjoint-certificate.json",
+        lock=EXAMPLES / "copy-disjoint-audit-contract.cbor",
+        certificate=EXAMPLES / "copy-disjoint-certificate.cbor",
         oracle_output=oracle_output,
         output_size=lambda length: length + SLACK,
     )

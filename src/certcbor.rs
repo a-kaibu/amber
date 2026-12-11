@@ -2096,3 +2096,248 @@ mod tests {
             .expect("join");
     }
 }
+
+// ---------------------------------------------------------------------------
+// Debug inspection rendering (`amber inspect`).
+//
+// The rendering is deliberately table-preserving: terms are emitted as
+// numbered one-line nodes with child references (%n), never tree-expanded —
+// tree expansion is exactly the blowup the arena exists to avoid.  This is
+// a human/LLM-facing diagnostic notation, not a parseable format.
+// ---------------------------------------------------------------------------
+
+fn render_node(node: &[u64], symbols: &[String]) -> String {
+    let op = node[0];
+    let name = match op {
+        OP_NATLIT => return format!("natlit {}", node[1]),
+        OP_BVLIT => {
+            let sort = sort_from_id(node[1]).map(|s| format!("{s:?}")).unwrap_or_else(|_| "?".into());
+            return format!("bvlit {sort} {}", node[2]);
+        }
+        OP_VAR => {
+            return format!("var {}:{}", symbols[node[1] as usize], sort_name(node[2]));
+        }
+        OP_NATSCALE => return format!("natscale {} %{}", node[1], node[2]),
+        OP_NATDIV => return format!("natdiv {} %{}", node[1], node[2]),
+        OP_ZEXT => return format!("zext{} %{}", sort_bits(node[1]), node[2]),
+        OP_TRUNC => return format!("trunc{} %{}", sort_bits(node[1]), node[2]),
+        OP_NATTOBV => return format!("nat2bv{} %{}", sort_bits(node[1]), node[2]),
+        OP_BVTONAT => return format!("bv2nat %{}", node[1]),
+        OP_BVSHR => return format!("bvshr %{} {}", node[1], node[2]),
+        OP_LOAD8 => return format!("load8 {} %{}", symbols[node[1] as usize], node[2]),
+        OP_NATADD => "natadd",
+        OP_NATSUB => "natsub",
+        OP_BVADD => "bvadd",
+        OP_BVSUB => "bvsub",
+        OP_BVXOR => "bvxor",
+        OP_BVAND => "bvand",
+        OP_BVULT => "bvult",
+        OP_BVULE => "bvule",
+        OP_BVSELECT => "bvselect",
+        OP_FOLD => {
+            return format!(
+                "fold {}/{} %{} %{} %{} {}/{} %{}",
+                symbols[node[1] as usize],
+                symbols[node[2] as usize],
+                node[3],
+                node[4],
+                node[5],
+                symbols[node[6] as usize],
+                symbols[node[7] as usize],
+                node[8]
+            );
+        }
+        other => return format!("<unknown op {other}>"),
+    };
+    let children: Vec<String> = node[1..].iter().map(|c| format!("%{c}")).collect();
+    format!("{name} {}", children.join(" "))
+}
+
+fn sort_name(id: u64) -> String {
+    sort_from_id(id).map(|s| format!("{s:?}")).unwrap_or_else(|_| "?".into())
+}
+
+fn sort_bits(id: u64) -> &'static str {
+    match id {
+        1 => "8",
+        2 => "32",
+        3 => "64",
+        _ => "?",
+    }
+}
+
+fn render_tables(symbols: &[String], nodes: &[Vec<u64>]) -> serde_json::Value {
+    serde_json::json!({
+        "symbols": symbols,
+        "terms": nodes.iter().enumerate().map(|(i, node)| {
+            format!("%{i} = {}", render_node(node, symbols))
+        }).collect::<Vec<_>>(),
+    })
+}
+
+fn cmp_json(cmpop: u64, a: u64, b: u64) -> serde_json::Value {
+    let op = match cmpop {
+        CMP_LE => "le",
+        CMP_LT => "lt",
+        CMP_EQ => "eq",
+        _ => "?",
+    };
+    serde_json::json!([op, format!("%{a}"), format!("%{b}")])
+}
+
+fn facts_json(facts: &[serde_json::Value]) -> serde_json::Value {
+    serde_json::Value::Array(facts.to_vec())
+}
+
+fn render_evidence_idx(idx: &EvidenceIdx) -> serde_json::Value {
+    let cmp_of = |item: &(u64, u64, u64)| cmp_json(item.0, item.1, item.2);
+    serde_json::json!({
+        "head": idx.head,
+        "iter": format!("sym#{}", idx.iter),
+        "bounds": idx.bounds.iter().map(cmp_of).collect::<Vec<_>>(),
+        "nats": idx.nats.iter().map(|(reg, node)| serde_json::json!({"reg": reg, "value": format!("%{node}")})).collect::<Vec<_>>(),
+        "bvs": idx.bvs.iter().map(|(reg, node)| serde_json::json!({"reg": reg, "value": format!("%{node}")})).collect::<Vec<_>>(),
+        "memory": idx.memory.iter().map(|(d, s, l)| serde_json::json!([format!("%{d}"), format!("%{s}"), format!("%{l}")])).collect::<Vec<_>>(),
+        "maps": idx.maps.iter().map(|(d, l, v, e)| serde_json::json!({"dst": format!("%{d}"), "len": format!("%{l}"), "var": format!("sym#{v}"), "expr": format!("%{e}")})).collect::<Vec<_>>(),
+        "measure": format!("%{}", idx.measure),
+        "measure_lower": cmp_of(&idx.measure_lower),
+    })
+}
+
+/// Render any certificate-family document as table-preserving JSON for
+/// `amber inspect`.  The renderer is purely syntactic: it walks the raw
+/// document, so inspection never depends on semantic validation — a
+/// malformed document renders as far as it parses, which is exactly what
+/// debugging needs.  Discriminates certificate / contract / evidence
+/// input by shape.
+pub fn inspect_json(bytes: &[u8]) -> Result<serde_json::Value, String> {
+    let value = crate::cbor::decode(bytes).map_err(|e| format!("not canonical CBOR: {e}"))?;
+    let symbols = match find_symbols(&value) {
+        Some(symbols) => symbols,
+        None => return Err("document has no symbol table at the expected key".into()),
+    };
+    let nodes = match find_nodes(&value) {
+        Some(nodes) => nodes,
+        None => return Err("document has no term table at the expected key".into()),
+    };
+    let tables = render_tables(&symbols, &nodes);
+    let kind = if matches!(value.get(2), Some(Value::Bytes(_))) {
+        "certificate"
+    } else if matches!(value.get(2), Some(Value::Uint(_))) {
+        "contract"
+    } else {
+        "evidence-input"
+    };
+    let mut out = serde_json::json!({
+        "kind": kind,
+        "node_count": nodes.len(),
+        "document_bytes": bytes.len(),
+        "tables": tables,
+        "encoding_note": "terms are table nodes referenced as %n; symbols as table entries",
+    });
+    // Symbolic entry name where the schema carries one.
+    if kind == "certificate" {
+        if let Some(Value::Uint(entry)) = value.get(5) {
+            out["entry"] = serde_json::json!(symbols.get(*entry as usize));
+        }
+        for (key, name) in [(2u64, "artifact_sha256"), (3, "contract_sha256"), (4, "model_sha256")] {
+            if let Some(Value::Bytes(digest)) = value.get(key) {
+                out[name] = serde_json::json!(digest.iter().map(|b| format!("{b:02x}")).collect::<String>());
+            }
+        }
+        if let Some(Value::Map(comp)) = value.get(10) {
+            let get = |k: u64| comp.iter().find_map(|(key, v)| (*key == Value::Uint(k)).then_some(v.clone()));
+            let mut callees = Vec::new();
+            if let Some(Value::Array(list)) = get(2) {
+                for callee in list {
+                    if let Value::Map(entries) = callee {
+                        let cget = |k: u64| entries.iter().find_map(|(key, v)| (*key == Value::Uint(k)).then_some(v.clone()));
+                        callees.push(serde_json::json!({
+                            "entry": cget(1).as_ref().map(json_of),
+                            "span": cget(2).as_ref().map(json_of),
+                            "certificate_bytes": cget(3).and_then(|v| v.as_bytes().map(|b| b.len())),
+                            "contract_bytes": cget(4).and_then(|v| v.as_bytes().map(|b| b.len())),
+                        }));
+                    }
+                }
+            }
+            out["composition"] = serde_json::json!({
+                "entry_span": get(1).as_ref().map(json_of),
+                "callees": callees,
+            });
+        }
+    }
+    if kind == "contract" {
+        if let Some(Value::Uint(entry)) = value.get(2) {
+            out["entry"] = serde_json::json!(symbols.get(*entry as usize));
+        }
+    }
+    Ok(out)
+}
+
+fn json_of(value: &Value) -> serde_json::Value {
+    match value {
+        Value::Uint(n) => serde_json::json!(n),
+        Value::Nint(n) => serde_json::json!(n),
+        Value::Bytes(bytes) => serde_json::json!(bytes.iter().map(|b| format!("{b:02x}")).collect::<String>()),
+        Value::Text(text) => serde_json::json!(text),
+        Value::Bool(b) => serde_json::json!(b),
+        Value::Array(items) => serde_json::Value::Array(items.iter().map(json_of).collect()),
+        Value::Map(entries) => {
+            let mut map = serde_json::Map::new();
+            for (key, item) in entries {
+                let key_text = match key {
+                    Value::Uint(n) => n.to_string(),
+                    other => json_of(other).to_string(),
+                };
+                map.insert(key_text, json_of(item));
+            }
+            serde_json::Value::Object(map)
+        }
+        Value::Null => serde_json::Value::Null,
+    }
+}
+
+fn find_symbols(value: &Value) -> Option<Vec<String>> {
+    // Certificate: key 6; contract: key 3; evidence input: key 2.
+    for key in [6u64, 3, 2] {
+        if let Some(Value::Array(items)) = value.get(key) {
+            let symbols: Option<Vec<String>> = items
+                .iter()
+                .map(|item| item.as_text().map(str::to_string))
+                .collect();
+            if let Some(symbols) = symbols {
+                if !symbols.is_empty() || !items.is_empty() {
+                    return Some(symbols);
+                }
+                return Some(symbols);
+            }
+        }
+    }
+    None
+}
+
+fn find_nodes(value: &Value) -> Option<Vec<Vec<u64>>> {
+    // Certificate: key 7; contract: key 4; evidence input: key 3.
+    for key in [7u64, 4, 3] {
+        if let Some(Value::Array(items)) = value.get(key) {
+            let nodes: Option<Vec<Vec<u64>>> = items
+                .iter()
+                .map(|item| {
+                    item.as_array().and_then(|operands| {
+                        operands
+                            .iter()
+                            .map(|operand| operand.as_uint())
+                            .collect::<Option<Vec<u64>>>()
+                    })
+                })
+                .collect();
+            if let Some(nodes) = nodes {
+                if nodes.iter().all(|node| !node.is_empty()) {
+                    return Some(nodes);
+                }
+            }
+        }
+    }
+    None
+}

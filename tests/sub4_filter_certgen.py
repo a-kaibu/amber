@@ -85,8 +85,6 @@ def main():
     assert audit["proof"] == "verified", f"sub4 certificate did not audit: {audit}"
     print("sub4: independent audit verified")
 
-    evidence = json.loads((EXAMPLES / "sub4-evidence.json").read_bytes())
-
     # --- Negative: a non-decreasing measure must never certify. ---
     evidence = certdoc.decode_any((EXAMPLES / "sub4-evidence.cbor").read_bytes())
     bad = copy.deepcopy(evidence)
