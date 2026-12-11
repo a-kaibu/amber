@@ -58,7 +58,11 @@ impl Concrete {
     }
 
     fn set_szc(&mut self, value: u64, width: u32, cf: bool) {
-        let mask = if width == 64 { u64::MAX } else { (1u64 << width) - 1 };
+        let mask = if width == 64 {
+            u64::MAX
+        } else {
+            (1u64 << width) - 1
+        };
         let value = value & mask;
         self.zf = value == 0;
         self.sf = (value >> (width - 1)) & 1 != 0;
@@ -112,7 +116,8 @@ impl Concrete {
             steps += 1;
             match &placed_insn.insn {
                 Insn::Xor32 { dst, src } => {
-                    let value = (self.regs[*dst as usize] as u32) ^ (self.regs[*src as usize] as u32);
+                    let value =
+                        (self.regs[*dst as usize] as u32) ^ (self.regs[*src as usize] as u32);
                     self.regs[*dst as usize] = u64::from(value);
                     self.set_szc(u64::from(value), 32, false);
                     pc += placed_insn.length;
@@ -142,15 +147,25 @@ impl Concrete {
                     self.set_szc(u64::from(value), 32, left < right);
                     pc += placed_insn.length;
                 }
-                Insn::Cmov32 { condition, dst, src } => {
+                Insn::Cmov32 {
+                    condition,
+                    dst,
+                    src,
+                } => {
                     let fire = match condition {
                         CmovCondition::AboveEqual => !self.cf,
                         CmovCondition::Nonzero => !self.zf,
                         CmovCondition::Sign => self.sf,
                     };
-                    if fire {
-                        self.regs[*dst as usize] = u64::from(self.regs[*src as usize] as u32);
-                    }
+                    // The upper half of the destination is zeroed whether
+                    // or not the move fires: IA-32e mode treats the 32-bit
+                    // operand write as zero-extending in both arms.
+                    let kept = if fire {
+                        self.regs[*src as usize]
+                    } else {
+                        self.regs[*dst as usize]
+                    };
+                    self.regs[*dst as usize] = u64::from(kept as u32);
                     pc += placed_insn.length;
                 }
                 Insn::And32Imm { reg, imm } => {
@@ -255,10 +270,18 @@ impl Concrete {
                     pc += placed_insn.length;
                 }
                 Insn::Jz { target } => {
-                    pc = if self.zf { *target } else { pc + placed_insn.length };
+                    pc = if self.zf {
+                        *target
+                    } else {
+                        pc + placed_insn.length
+                    };
                 }
                 Insn::Jnz { target } => {
-                    pc = if self.zf { pc + placed_insn.length } else { *target };
+                    pc = if self.zf {
+                        pc + placed_insn.length
+                    } else {
+                        *target
+                    };
                 }
                 Insn::Jmp { target } => pc = *target,
                 Insn::Call { target } => {
@@ -284,10 +307,49 @@ mod tests {
 
     fn byte_sum_body() -> Vec<u8> {
         vec![
-            0x31, 0xc0, 0x48, 0x85, 0xd2, 0x74, 15, 0x44, 0x0f, 0xb6, 0x06, 0x44, 0x01, 0xc0,
-            0x48, 0xff, 0xc6, 0x48, 0xff, 0xca, 0x75, (-15i8) as u8, 0x88, 0x07, 0xc1, 0xe8,
-            0x08, 0x88, 0x47, 0x01, 0xc1, 0xe8, 0x08, 0x88, 0x47, 0x02, 0xc1, 0xe8, 0x08,
-            0x88, 0x47, 0x03, 0xc3,
+            0x31,
+            0xc0,
+            0x48,
+            0x85,
+            0xd2,
+            0x74,
+            15,
+            0x44,
+            0x0f,
+            0xb6,
+            0x06,
+            0x44,
+            0x01,
+            0xc0,
+            0x48,
+            0xff,
+            0xc6,
+            0x48,
+            0xff,
+            0xca,
+            0x75,
+            (-15i8) as u8,
+            0x88,
+            0x07,
+            0xc1,
+            0xe8,
+            0x08,
+            0x88,
+            0x47,
+            0x01,
+            0xc1,
+            0xe8,
+            0x08,
+            0x88,
+            0x47,
+            0x02,
+            0xc1,
+            0xe8,
+            0x08,
+            0x88,
+            0x47,
+            0x03,
+            0xc3,
         ]
     }
 
@@ -322,7 +384,10 @@ mod tests {
             let total: u32 = source.iter().map(|b| u32::from(*b)).sum();
             let want = total.to_le_bytes();
             assert_eq!(&output[..4], &want, "len {len}");
-            assert!(output[4..].iter().all(|b| *b == 0x93), "len {len} preserves output tail");
+            assert!(
+                output[4..].iter().all(|b| *b == 0x93),
+                "len {len} preserves output tail"
+            );
         }
     }
 
@@ -350,8 +415,28 @@ mod tests {
         //   ret
         // callee (offset 42): copy loop as in the artifact.
         let callee: &[u8] = &[
-            0x48, 0x85, 0xd2, 0x74, 16, 0x0f, 0xb6, 0x06, 0x88, 0x07, 0x48, 0xff, 0xc6, 0x48,
-            0xff, 0xc7, 0x48, 0xff, 0xca, 0x75, (-16i8) as u8, 0xc3,
+            0x48,
+            0x85,
+            0xd2,
+            0x74,
+            16,
+            0x0f,
+            0xb6,
+            0x06,
+            0x88,
+            0x07,
+            0x48,
+            0xff,
+            0xc6,
+            0x48,
+            0xff,
+            0xc7,
+            0x48,
+            0xff,
+            0xca,
+            0x75,
+            (-16i8) as u8,
+            0xc3,
         ];
         // caller body, hand-assembled with correct displacements:
         //   4c 89 c7  mov rdi, r8    -- wait: masters must be set before use;
@@ -390,13 +475,25 @@ mod tests {
 
         let source: Vec<u8> = (0..10u8).collect();
         let regions = vec![
-            ConcreteRegion { base: 0, writable: true, bytes: vec![0x93; 32] },
-            ConcreteRegion { base: 4096, writable: false, bytes: source.clone() },
+            ConcreteRegion {
+                base: 0,
+                writable: true,
+                bytes: vec![0x93; 32],
+            },
+            ConcreteRegion {
+                base: 4096,
+                writable: false,
+                bytes: source.clone(),
+            },
         ];
         let mut machine = Concrete::entry(0, 4096, 5, regions);
         let outcome = machine.run(&text, 1_000_000);
         assert!(matches!(outcome, Outcome::Returned { .. }), "{outcome:?}");
-        assert_eq!(&machine.regions[0].bytes[..10], &source[..], "two adjacent 5-byte copies");
+        assert_eq!(
+            &machine.regions[0].bytes[..10],
+            &source[..],
+            "two adjacent 5-byte copies"
+        );
         assert!(machine.regions[0].bytes[10..].iter().all(|b| *b == 0x93));
     }
 

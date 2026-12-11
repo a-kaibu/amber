@@ -14,14 +14,16 @@
 //! generation side may produce these terms however it likes, but acceptance
 //! is decided purely by the rules in this module and its clients.
 
-use std::rc::Rc;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::fmt;
+use std::rc::Rc;
 
 /// The sorts of the logic.  `Nat` is the mathematical natural numbers used
 /// for lengths, indices and termination measures.  `Bv8/32/64` are machine
 /// bitvectors with wrapping arithmetic at exactly their width.
-#[derive(Debug, Clone, Copy, Eq, PartialEq, Ord, PartialOrd, Hash, serde::Serialize, serde::Deserialize)]
+#[derive(
+    Debug, Clone, Copy, Eq, PartialEq, Ord, PartialOrd, Hash, serde::Serialize, serde::Deserialize,
+)]
 pub enum Sort {
     Nat,
     Bv8,
@@ -133,6 +135,43 @@ pub enum Term {
 }
 
 impl Term {
+    /// The immediate children in a fixed order — the single enumeration
+    /// every structural recursion is built on.  Adding a variant without
+    /// extending this list is impossible because the match is exhaustive
+    /// by construction.  Fold contributes its range bounds, initial value
+    /// and step body; how a consumer treats the step's binders — the
+    /// scoped variables — is the consumer's own semantics, not the
+    /// enumeration's.
+    pub fn children(&self) -> Vec<&Rc<Term>> {
+        match self {
+            Term::NatLit(_) | Term::BvLit(_, _) | Term::Var(_, _) => Vec::new(),
+            Term::NatScale(_, x)
+            | Term::NatDiv(_, x)
+            | Term::Zext(_, x)
+            | Term::Trunc(_, x)
+            | Term::NatToBv(_, x)
+            | Term::BvToNat(x)
+            | Term::BvShr(x, _)
+            | Term::Load8(_, x) => vec![x],
+            Term::NatAdd(a, b)
+            | Term::NatSub(a, b)
+            | Term::BvAdd(a, b)
+            | Term::BvSub(a, b)
+            | Term::BvXor(a, b)
+            | Term::BvAnd(a, b)
+            | Term::BvUlt(a, b)
+            | Term::BvUle(a, b) => vec![a, b],
+            Term::BvSelect(c, t, e) => vec![c, t, e],
+            Term::Fold {
+                low,
+                high,
+                init,
+                step,
+                ..
+            } => vec![low, high, init, step],
+        }
+    }
+
     pub fn nat(value: u64) -> Self {
         Self::NatLit(value)
     }
@@ -145,14 +184,20 @@ impl Term {
     /// terms, which `check` rejects at construction boundaries.
     pub fn sort(&self) -> Sort {
         match self {
-            Self::NatLit(_) | Self::NatAdd(..) | Self::NatSub(..) | Self::NatScale(..) | Self::NatDiv(..) => {
-            Sort::Nat
-        }
+            Self::NatLit(_)
+            | Self::NatAdd(..)
+            | Self::NatSub(..)
+            | Self::NatScale(..)
+            | Self::NatDiv(..) => Sort::Nat,
             Self::BvLit(sort, _) => *sort,
             Self::Var(_, sort) => *sort,
             Self::Zext(sort, _) | Self::Trunc(sort, _) | Self::NatToBv(sort, _) => *sort,
-            Self::BvAdd(a, _) | Self::BvSub(a, _) | Self::BvXor(a, _) | Self::BvAnd(a, _)
-            | Self::BvUlt(a, _) | Self::BvUle(a, _) => a.sort(),
+            Self::BvAdd(a, _)
+            | Self::BvSub(a, _)
+            | Self::BvXor(a, _)
+            | Self::BvAnd(a, _)
+            | Self::BvUlt(a, _)
+            | Self::BvUle(a, _) => a.sort(),
             Self::BvSelect(_, then, _) => then.sort(),
             Self::BvToNat(_) => Sort::Nat,
             Self::BvShr(inner, _) => inner.sort(),
@@ -267,7 +312,9 @@ impl Term {
                 inner.check()?;
                 let width = inner.sort().bv_width().ok_or("shift of a non-bitvector")?;
                 if amount >= &width {
-                    return Err(format!("shift amount {amount} meets or exceeds width {width}"));
+                    return Err(format!(
+                        "shift amount {amount} meets or exceeds width {width}"
+                    ));
                 }
                 Ok(())
             }
@@ -278,7 +325,13 @@ impl Term {
                 }
                 Ok(())
             }
-            Self::Fold { low, high, init, step, .. } => {
+            Self::Fold {
+                low,
+                high,
+                init,
+                step,
+                ..
+            } => {
                 low.check()?;
                 high.check()?;
                 init.check()?;
@@ -360,132 +413,271 @@ impl Term {
     /// a different sort does not shadow.  Binders colliding with a free
     /// variable of `value` are renamed fresh before descending — capture
     /// would silently change the meaning of the substituted expression.
+    /// Substitution is memoized on node identity within one invocation:
+    /// evidence terms arrive as DAGs (the wire format shares common
+    /// subterms), and a naive structural recursion re-expands that sharing
+    /// into a tree on every instantiation - loop evidence concretization
+    /// would pay exponential cost on deep shared chains.  The cache key is
+    /// the input node's address, valid because the input graph is immutable
+    /// for the duration of the call, and the parameters (name, sort, value)
+    /// are fixed for the whole memo lifetime.  Nodes whose children all
+    /// survive unchanged return the ORIGINAL Rc, so untouched shared
+    /// subgraphs keep their identity instead of being re-allocated.
     pub fn substitute(&self, name: &'static str, sort: Sort, value: &Term) -> Term {
-        match self {
-            Self::Var(var, var_sort) if *var == name && *var_sort == sort => value.clone(),
-            Self::Fold {
-                recurrence,
-                memory,
-                low,
-                high,
-                init,
-                step_var,
-                acc_var,
-                step,
-            } => {
-                let shadowed = *step_var == name || *acc_var == name;
-                if shadowed {
-                    return Self::Fold {
-                        recurrence,
-                        memory,
-                        low: Rc::new(low.substitute(name, sort, value)),
-                        high: Rc::new(high.substitute(name, sort, value)),
-                        init: Rc::new(init.substitute(name, sort, value)),
-                        step_var,
-                        acc_var,
-                        step: step.clone(),
-                    };
+        fn subst_rc(
+            node: &Rc<Term>,
+            name: &'static str,
+            sort: Sort,
+            value: &Term,
+            memo: &mut HashMap<*const Term, (Rc<Term>, Rc<Term>)>,
+        ) -> Rc<Term> {
+            let key = Rc::as_ptr(node);
+            if let Some((_, hit)) = memo.get(&key) {
+                return hit.clone();
+            }
+            let result: Rc<Term> = match node.as_ref() {
+                Term::Var(var, var_sort) if *var == name && *var_sort == sort => {
+                    Rc::new(value.clone())
                 }
-                // Renaming for capture avoidance: any binder occurring free
-                // in the substituted value must not bind the occurrences
-                // the substitution brings in.
-                use std::sync::atomic::{AtomicU64, Ordering};
-                static FRESH: AtomicU64 = AtomicU64::new(0);
-                let free: Vec<(&'static str, Sort)> = value.free_vars();
-                let mut step_var = *step_var;
-                let mut acc_var = *acc_var;
-                let step_binder_sorts = [(step_var, Sort::Nat), (acc_var, step.sort())];
-                let mut step_owned: Term = (**step).clone();
-                let mut renamed: Vec<(&'static str, &'static str, Sort)> = Vec::new();
-                for (binder, binder_sort) in step_binder_sorts {
-                    if free.iter().any(|(v, s)| *v == binder && *s == binder_sort) {
-                        let fresh: &'static str = Box::leak(
-                            format!("{binder}$f{}", FRESH.fetch_add(1, Ordering::Relaxed))
-                                .into_boxed_str(),
-                        );
-                        renamed.push((binder, fresh, binder_sort));
-                        if binder == step_var {
-                            step_var = fresh;
-                        } else {
-                            acc_var = fresh;
-                        }
-                    }
-                }
-                for (binder, fresh, binder_sort) in renamed {
-                    step_owned = step_owned.substitute(
-                        binder,
-                        binder_sort,
-                        &Term::var(fresh, binder_sort),
-                    );
-                }
-                Self::Fold {
+                Term::Fold {
                     recurrence,
                     memory,
-                    low: Rc::new(low.substitute(name, sort, value)),
-                    high: Rc::new(high.substitute(name, sort, value)),
-                    init: Rc::new(init.substitute(name, sort, value)),
+                    low,
+                    high,
+                    init,
                     step_var,
                     acc_var,
-                    step: Rc::new(step_owned.substitute(name, sort, value)),
+                    step,
+                } => {
+                    let shadowed = *step_var == name || *acc_var == name;
+                    let low_s = subst_rc(low, name, sort, value, memo);
+                    let high_s = subst_rc(high, name, sort, value, memo);
+                    let init_s = subst_rc(init, name, sort, value, memo);
+                    if shadowed {
+                        if Rc::ptr_eq(&low_s, low)
+                            && Rc::ptr_eq(&high_s, high)
+                            && Rc::ptr_eq(&init_s, init)
+                        {
+                            memo.insert(key, (node.clone(), node.clone()));
+                            return node.clone();
+                        }
+                        Rc::new(Term::Fold {
+                            recurrence,
+                            memory,
+                            low: low_s,
+                            high: high_s,
+                            init: init_s,
+                            step_var,
+                            acc_var,
+                            step: step.clone(),
+                        })
+                    } else {
+                        // Renaming for capture avoidance: any binder
+                        // occurring free in the substituted value must not
+                        // bind the occurrences the substitution brings in.
+                        use std::sync::atomic::{AtomicU64, Ordering};
+                        static FRESH: AtomicU64 = AtomicU64::new(0);
+                        let free: Vec<(&'static str, Sort)> = value.free_vars();
+                        let mut step_var = *step_var;
+                        let mut acc_var = *acc_var;
+                        let step_binder_sorts = [(step_var, Sort::Nat), (acc_var, step.sort())];
+                        let mut step_owned: Term = (**step).clone();
+                        let mut renamed: Vec<(&'static str, &'static str, Sort)> = Vec::new();
+                        for (binder, binder_sort) in step_binder_sorts {
+                            if free.iter().any(|(v, s)| *v == binder && *s == binder_sort) {
+                                let fresh: &'static str = Box::leak(
+                                    format!("{binder}$f{}", FRESH.fetch_add(1, Ordering::Relaxed))
+                                        .into_boxed_str(),
+                                );
+                                renamed.push((binder, fresh, binder_sort));
+                                if binder == step_var {
+                                    step_var = fresh;
+                                } else {
+                                    acc_var = fresh;
+                                }
+                            }
+                        }
+                        for (binder, fresh, binder_sort) in renamed {
+                            // The renaming substitution has different
+                            // parameters - it must not consult this call's
+                            // memo, which is keyed for (name, sort, value).
+                            step_owned = step_owned.substitute(
+                                binder,
+                                binder_sort,
+                                &Term::var(fresh, binder_sort),
+                            );
+                        }
+                        let step_s = subst_rc(&Rc::new(step_owned), name, sort, value, memo);
+                        Rc::new(Term::Fold {
+                            recurrence,
+                            memory,
+                            low: low_s,
+                            high: high_s,
+                            init: init_s,
+                            step_var,
+                            acc_var,
+                            step: step_s,
+                        })
+                    }
                 }
-            }
-            Self::NatAdd(a, b) => Self::NatAdd(
-                Rc::new(a.substitute(name, sort, value)),
-                Rc::new(b.substitute(name, sort, value)),
-            ),
-            Self::NatSub(a, b) => Self::NatSub(
-                Rc::new(a.substitute(name, sort, value)),
-                Rc::new(b.substitute(name, sort, value)),
-            ),
-            Self::NatScale(k, inner) => {
-                Self::NatScale(*k, Rc::new(inner.substitute(name, sort, value)))
-            }
-            Self::NatDiv(k, inner) => {
-                Self::NatDiv(*k, Rc::new(inner.substitute(name, sort, value)))
-            }
-            Self::Zext(s, inner) => Self::Zext(*s, Rc::new(inner.substitute(name, sort, value))),
-            Self::Trunc(s, inner) => Self::Trunc(*s, Rc::new(inner.substitute(name, sort, value))),
-            Self::NatToBv(s, inner) => {
-                Self::NatToBv(*s, Rc::new(inner.substitute(name, sort, value)))
-            }
-            Self::BvAdd(a, b) => Self::BvAdd(
-                Rc::new(a.substitute(name, sort, value)),
-                Rc::new(b.substitute(name, sort, value)),
-            ),
-            Self::BvSub(a, b) => Self::BvSub(
-                Rc::new(a.substitute(name, sort, value)),
-                Rc::new(b.substitute(name, sort, value)),
-            ),
-            Self::BvXor(a, b) => Self::BvXor(
-                Rc::new(a.substitute(name, sort, value)),
-                Rc::new(b.substitute(name, sort, value)),
-            ),
-            Self::BvAnd(a, b) => Self::BvAnd(
-                Rc::new(a.substitute(name, sort, value)),
-                Rc::new(b.substitute(name, sort, value)),
-            ),
-            Self::BvUlt(a, b) => Self::BvUlt(
-                Rc::new(a.substitute(name, sort, value)),
-                Rc::new(b.substitute(name, sort, value)),
-            ),
-            Self::BvUle(a, b) => Self::BvUle(
-                Rc::new(a.substitute(name, sort, value)),
-                Rc::new(b.substitute(name, sort, value)),
-            ),
-            Self::BvSelect(condition, then, otherwise) => Self::BvSelect(
-                Rc::new(condition.substitute(name, sort, value)),
-                Rc::new(then.substitute(name, sort, value)),
-                Rc::new(otherwise.substitute(name, sort, value)),
-            ),
-            Self::BvToNat(inner) => Self::BvToNat(Rc::new(inner.substitute(name, sort, value))),
-            Self::BvShr(inner, amount) => {
-                Self::BvShr(Rc::new(inner.substitute(name, sort, value)), *amount)
-            }
-            Self::Load8(memory, index) => {
-                Self::Load8(memory, Rc::new(index.substitute(name, sort, value)))
-            }
-            other => other.clone(),
+                Term::NatAdd(a, b) => {
+                    let sa = subst_rc(a, name, sort, value, memo);
+                    let sb = subst_rc(b, name, sort, value, memo);
+                    if Rc::ptr_eq(&sa, a) && Rc::ptr_eq(&sb, b) {
+                        node.clone()
+                    } else {
+                        Rc::new(Term::NatAdd(sa, sb))
+                    }
+                }
+                Term::NatSub(a, b) => {
+                    let sa = subst_rc(a, name, sort, value, memo);
+                    let sb = subst_rc(b, name, sort, value, memo);
+                    if Rc::ptr_eq(&sa, a) && Rc::ptr_eq(&sb, b) {
+                        node.clone()
+                    } else {
+                        Rc::new(Term::NatSub(sa, sb))
+                    }
+                }
+                Term::BvAdd(a, b) => {
+                    let sa = subst_rc(a, name, sort, value, memo);
+                    let sb = subst_rc(b, name, sort, value, memo);
+                    if Rc::ptr_eq(&sa, a) && Rc::ptr_eq(&sb, b) {
+                        node.clone()
+                    } else {
+                        Rc::new(Term::BvAdd(sa, sb))
+                    }
+                }
+                Term::BvSub(a, b) => {
+                    let sa = subst_rc(a, name, sort, value, memo);
+                    let sb = subst_rc(b, name, sort, value, memo);
+                    if Rc::ptr_eq(&sa, a) && Rc::ptr_eq(&sb, b) {
+                        node.clone()
+                    } else {
+                        Rc::new(Term::BvSub(sa, sb))
+                    }
+                }
+                Term::BvXor(a, b) => {
+                    let sa = subst_rc(a, name, sort, value, memo);
+                    let sb = subst_rc(b, name, sort, value, memo);
+                    if Rc::ptr_eq(&sa, a) && Rc::ptr_eq(&sb, b) {
+                        node.clone()
+                    } else {
+                        Rc::new(Term::BvXor(sa, sb))
+                    }
+                }
+                Term::BvAnd(a, b) => {
+                    let sa = subst_rc(a, name, sort, value, memo);
+                    let sb = subst_rc(b, name, sort, value, memo);
+                    if Rc::ptr_eq(&sa, a) && Rc::ptr_eq(&sb, b) {
+                        node.clone()
+                    } else {
+                        Rc::new(Term::BvAnd(sa, sb))
+                    }
+                }
+                Term::BvUlt(a, b) => {
+                    let sa = subst_rc(a, name, sort, value, memo);
+                    let sb = subst_rc(b, name, sort, value, memo);
+                    if Rc::ptr_eq(&sa, a) && Rc::ptr_eq(&sb, b) {
+                        node.clone()
+                    } else {
+                        Rc::new(Term::BvUlt(sa, sb))
+                    }
+                }
+                Term::BvUle(a, b) => {
+                    let sa = subst_rc(a, name, sort, value, memo);
+                    let sb = subst_rc(b, name, sort, value, memo);
+                    if Rc::ptr_eq(&sa, a) && Rc::ptr_eq(&sb, b) {
+                        node.clone()
+                    } else {
+                        Rc::new(Term::BvUle(sa, sb))
+                    }
+                }
+                Term::NatScale(k, inner) => {
+                    let si = subst_rc(inner, name, sort, value, memo);
+                    if Rc::ptr_eq(&si, inner) {
+                        node.clone()
+                    } else {
+                        Rc::new(Term::NatScale(*k, si))
+                    }
+                }
+                Term::NatDiv(k, inner) => {
+                    let si = subst_rc(inner, name, sort, value, memo);
+                    if Rc::ptr_eq(&si, inner) {
+                        node.clone()
+                    } else {
+                        Rc::new(Term::NatDiv(*k, si))
+                    }
+                }
+                Term::Zext(s, inner) => {
+                    let si = subst_rc(inner, name, sort, value, memo);
+                    if Rc::ptr_eq(&si, inner) {
+                        node.clone()
+                    } else {
+                        Rc::new(Term::Zext(*s, si))
+                    }
+                }
+                Term::Trunc(s, inner) => {
+                    let si = subst_rc(inner, name, sort, value, memo);
+                    if Rc::ptr_eq(&si, inner) {
+                        node.clone()
+                    } else {
+                        Rc::new(Term::Trunc(*s, si))
+                    }
+                }
+                Term::NatToBv(s, inner) => {
+                    let si = subst_rc(inner, name, sort, value, memo);
+                    if Rc::ptr_eq(&si, inner) {
+                        node.clone()
+                    } else {
+                        Rc::new(Term::NatToBv(*s, si))
+                    }
+                }
+                Term::BvSelect(condition, then, otherwise) => {
+                    let sc = subst_rc(condition, name, sort, value, memo);
+                    let st = subst_rc(then, name, sort, value, memo);
+                    let se = subst_rc(otherwise, name, sort, value, memo);
+                    if Rc::ptr_eq(&sc, condition)
+                        && Rc::ptr_eq(&st, then)
+                        && Rc::ptr_eq(&se, otherwise)
+                    {
+                        node.clone()
+                    } else {
+                        Rc::new(Term::BvSelect(sc, st, se))
+                    }
+                }
+                Term::BvToNat(inner) => {
+                    let si = subst_rc(inner, name, sort, value, memo);
+                    if Rc::ptr_eq(&si, inner) {
+                        node.clone()
+                    } else {
+                        Rc::new(Term::BvToNat(si))
+                    }
+                }
+                Term::BvShr(inner, amount) => {
+                    let si = subst_rc(inner, name, sort, value, memo);
+                    if Rc::ptr_eq(&si, inner) {
+                        node.clone()
+                    } else {
+                        Rc::new(Term::BvShr(si, *amount))
+                    }
+                }
+                Term::Load8(memory, index) => {
+                    let si = subst_rc(index, name, sort, value, memo);
+                    if Rc::ptr_eq(&si, index) {
+                        node.clone()
+                    } else {
+                        Rc::new(Term::Load8(memory, si))
+                    }
+                }
+                _ => node.clone(),
+            };
+            memo.insert(key, (node.clone(), result.clone()));
+            result
         }
+        let mut memo = HashMap::new();
+        subst_rc(&Rc::new(self.clone()), name, sort, value, &mut memo)
+            .as_ref()
+            .clone()
     }
 }
 
@@ -571,7 +763,10 @@ impl LinearForm {
     /// (e.g. folds, loads, conversions) becomes an atom.
     pub fn of(term: &Term) -> Result<LinearForm, String> {
         if term.sort() != Sort::Nat {
-            return Err(format!("linear form of a non-natural (sort {})", term.sort()));
+            return Err(format!(
+                "linear form of a non-natural (sort {})",
+                term.sort()
+            ));
         }
         Ok(match term {
             Term::NatLit(value) => LinearForm {
@@ -692,10 +887,7 @@ fn rebuild_linear_form(form: &LinearForm, atoms: &BTreeMap<String, Term>) -> Opt
             Some(Term::NatSub(Rc::new(positive), Rc::new(negative)))
         }
         (Some(positive), None) => Some(positive),
-        (None, Some(negative)) => Some(Term::NatSub(
-            Rc::new(Term::NatLit(0)),
-            Rc::new(negative),
-        )),
+        (None, Some(negative)) => Some(Term::NatSub(Rc::new(Term::NatLit(0)), Rc::new(negative))),
         (None, None) => Some(Term::NatLit(0)),
     }
 }
@@ -739,11 +931,17 @@ pub fn normalize_nat_under(term: &Term, hypotheses: &[NatCmp]) -> Term {
 /// lexically captured hypothesis from rewriting a bound recurrence index.
 pub fn normalize_nats_under(term: &Term, hypotheses: &[NatCmp]) -> Term {
     fn mentions_nat_var(hypothesis: &NatCmp, name: &str) -> bool {
+        mentions_sorted_var(hypothesis, name, Sort::Nat)
+    }
+
+    /// Whether a hypothesis mentions `(name, sort)` anywhere in its
+    /// operands — through any wrapper, since free_vars is syntactic.
+    fn mentions_sorted_var(hypothesis: &NatCmp, name: &str, sort: Sort) -> bool {
         let (a, b) = match hypothesis {
             NatCmp::Le(a, b) | NatCmp::Lt(a, b) | NatCmp::Eq(a, b) => (a, b),
         };
-        a.free_vars().iter().any(|(v, s)| *v == name && *s == Sort::Nat)
-            || b.free_vars().iter().any(|(v, s)| *v == name && *s == Sort::Nat)
+        a.free_vars().iter().any(|(v, s)| *v == name && *s == sort)
+            || b.free_vars().iter().any(|(v, s)| *v == name && *s == sort)
     }
     fn deep_rc(
         term: &Rc<Term>,
@@ -758,72 +956,149 @@ pub fn normalize_nats_under(term: &Term, hypotheses: &[NatCmp]) -> Term {
             Term::NatAdd(a, b) => {
                 let ar = deep_rc(a, hypotheses, memo);
                 let br = deep_rc(b, hypotheses, memo);
-                if Rc::ptr_eq(&ar, a) && Rc::ptr_eq(&br, b) { term.clone() } else { Rc::new(Term::NatAdd(ar, br)) }
+                if Rc::ptr_eq(&ar, a) && Rc::ptr_eq(&br, b) {
+                    term.clone()
+                } else {
+                    Rc::new(Term::NatAdd(ar, br))
+                }
             }
             Term::NatSub(a, b) => {
                 let ar = deep_rc(a, hypotheses, memo);
                 let br = deep_rc(b, hypotheses, memo);
-                if Rc::ptr_eq(&ar, a) && Rc::ptr_eq(&br, b) { term.clone() } else { Rc::new(Term::NatSub(ar, br)) }
+                if Rc::ptr_eq(&ar, a) && Rc::ptr_eq(&br, b) {
+                    term.clone()
+                } else {
+                    Rc::new(Term::NatSub(ar, br))
+                }
             }
             Term::NatScale(k, inner) => {
                 let ir = deep_rc(inner, hypotheses, memo);
-                if Rc::ptr_eq(&ir, inner) { term.clone() } else { Rc::new(Term::NatScale(*k, ir)) }
+                if Rc::ptr_eq(&ir, inner) {
+                    term.clone()
+                } else {
+                    Rc::new(Term::NatScale(*k, ir))
+                }
             }
             Term::NatDiv(k, inner) => {
                 let ir = deep_rc(inner, hypotheses, memo);
-                if Rc::ptr_eq(&ir, inner) { term.clone() } else { Rc::new(Term::NatDiv(*k, ir)) }
+                if Rc::ptr_eq(&ir, inner) {
+                    term.clone()
+                } else {
+                    Rc::new(Term::NatDiv(*k, ir))
+                }
             }
             Term::Zext(sort, inner) => {
                 let ir = deep_rc(inner, hypotheses, memo);
-                if Rc::ptr_eq(&ir, inner) { term.clone() } else { Rc::new(Term::Zext(*sort, ir)) }
+                if Rc::ptr_eq(&ir, inner) {
+                    term.clone()
+                } else {
+                    Rc::new(Term::Zext(*sort, ir))
+                }
             }
             Term::Trunc(sort, inner) => {
                 let ir = deep_rc(inner, hypotheses, memo);
-                if Rc::ptr_eq(&ir, inner) { term.clone() } else { Rc::new(Term::Trunc(*sort, ir)) }
+                if Rc::ptr_eq(&ir, inner) {
+                    term.clone()
+                } else {
+                    Rc::new(Term::Trunc(*sort, ir))
+                }
             }
             Term::NatToBv(sort, inner) => {
                 let ir = deep_rc(inner, hypotheses, memo);
-                if Rc::ptr_eq(&ir, inner) { term.clone() } else { Rc::new(Term::NatToBv(*sort, ir)) }
+                if Rc::ptr_eq(&ir, inner) {
+                    term.clone()
+                } else {
+                    Rc::new(Term::NatToBv(*sort, ir))
+                }
             }
             Term::BvToNat(inner) => {
                 let ir = deep_rc(inner, hypotheses, memo);
-                if Rc::ptr_eq(&ir, inner) { term.clone() } else { Rc::new(Term::BvToNat(ir)) }
+                if Rc::ptr_eq(&ir, inner) {
+                    term.clone()
+                } else {
+                    Rc::new(Term::BvToNat(ir))
+                }
             }
             Term::BvAdd(a, b) => {
                 let ar = deep_rc(a, hypotheses, memo);
                 let br = deep_rc(b, hypotheses, memo);
-                if Rc::ptr_eq(&ar, a) && Rc::ptr_eq(&br, b) { term.clone() } else { Rc::new(Term::BvAdd(ar, br)) }
+                if Rc::ptr_eq(&ar, a) && Rc::ptr_eq(&br, b) {
+                    term.clone()
+                } else {
+                    Rc::new(Term::BvAdd(ar, br))
+                }
             }
             Term::BvSub(a, b) => {
                 let ar = deep_rc(a, hypotheses, memo);
                 let br = deep_rc(b, hypotheses, memo);
-                if Rc::ptr_eq(&ar, a) && Rc::ptr_eq(&br, b) { term.clone() } else { Rc::new(Term::BvSub(ar, br)) }
+                if Rc::ptr_eq(&ar, a) && Rc::ptr_eq(&br, b) {
+                    term.clone()
+                } else {
+                    Rc::new(Term::BvSub(ar, br))
+                }
             }
             Term::BvXor(a, b) => {
                 let ar = deep_rc(a, hypotheses, memo);
                 let br = deep_rc(b, hypotheses, memo);
-                if Rc::ptr_eq(&ar, a) && Rc::ptr_eq(&br, b) { term.clone() } else { Rc::new(Term::BvXor(ar, br)) }
+                if Rc::ptr_eq(&ar, a) && Rc::ptr_eq(&br, b) {
+                    term.clone()
+                } else {
+                    Rc::new(Term::BvXor(ar, br))
+                }
             }
             Term::BvAnd(a, b) => {
                 let ar = deep_rc(a, hypotheses, memo);
                 let br = deep_rc(b, hypotheses, memo);
-                if Rc::ptr_eq(&ar, a) && Rc::ptr_eq(&br, b) { term.clone() } else { Rc::new(Term::BvAnd(ar, br)) }
+                if Rc::ptr_eq(&ar, a) && Rc::ptr_eq(&br, b) {
+                    term.clone()
+                } else {
+                    Rc::new(Term::BvAnd(ar, br))
+                }
             }
             Term::BvShr(inner, k) => {
                 let ir = deep_rc(inner, hypotheses, memo);
-                if Rc::ptr_eq(&ir, inner) { term.clone() } else { Rc::new(Term::BvShr(ir, *k)) }
+                if Rc::ptr_eq(&ir, inner) {
+                    term.clone()
+                } else {
+                    Rc::new(Term::BvShr(ir, *k))
+                }
             }
             Term::Load8(memory, index) => {
                 let ir = deep_rc(index, hypotheses, memo);
-                if Rc::ptr_eq(&ir, index) { term.clone() } else { Rc::new(Term::Load8(memory, ir)) }
+                if Rc::ptr_eq(&ir, index) {
+                    term.clone()
+                } else {
+                    Rc::new(Term::Load8(memory, ir))
+                }
             }
-            Term::Fold { recurrence, memory, low, high, init, step_var, acc_var, step } => {
+            Term::Fold {
+                recurrence,
+                memory,
+                low,
+                high,
+                init,
+                step_var,
+                acc_var,
+                step,
+            } => {
                 let lr = deep_rc(low, hypotheses, memo);
                 let hr = deep_rc(high, hypotheses, memo);
                 let ir = deep_rc(init, hypotheses, memo);
+                // Scope discipline at the binder: hypotheses are facts
+                // about the OUTER variables of the same name, never about
+                // the fold's per-index binders — the two only share a
+                // spelling.  Both binders are filtered, in their exact
+                // sorts: the index binder is always a natural, and the
+                // accumulator whatever the step produces.  An unfiltered
+                // hypothesis would let outer arithmetic rewrite the
+                // bound positions — scope capture, a silent unsoundness.
+                let acc_sort = step.sort();
                 let step_hypotheses: Vec<NatCmp> = hypotheses
                     .iter()
-                    .filter(|hypothesis| !mentions_nat_var(hypothesis, step_var))
+                    .filter(|hypothesis| {
+                        !mentions_nat_var(hypothesis, step_var)
+                            && !mentions_sorted_var(hypothesis, acc_var, acc_sort)
+                    })
                     .cloned()
                     .collect();
                 // Memoization is context-sensitive: hypotheses captured by a
@@ -836,7 +1111,11 @@ pub fn normalize_nats_under(term: &Term, hypotheses: &[NatCmp]) -> Term {
                     let mut step_memo = std::collections::HashMap::new();
                     deep_rc(step, &step_hypotheses, &mut step_memo)
                 };
-                if Rc::ptr_eq(&lr, low) && Rc::ptr_eq(&hr, high) && Rc::ptr_eq(&ir, init) && Rc::ptr_eq(&sr, step) {
+                if Rc::ptr_eq(&lr, low)
+                    && Rc::ptr_eq(&hr, high)
+                    && Rc::ptr_eq(&ir, init)
+                    && Rc::ptr_eq(&sr, step)
+                {
                     term.clone()
                 } else {
                     Rc::new(Term::Fold {
@@ -855,7 +1134,11 @@ pub fn normalize_nats_under(term: &Term, hypotheses: &[NatCmp]) -> Term {
         };
         let normalized = if rebuilt.sort() == Sort::Nat {
             let candidate = normalize_nat_under(rebuilt.as_ref(), hypotheses);
-            if candidate == *rebuilt.as_ref() { rebuilt } else { Rc::new(candidate) }
+            if candidate == *rebuilt.as_ref() {
+                rebuilt
+            } else {
+                Rc::new(candidate)
+            }
         } else {
             rebuilt
         };
@@ -1087,7 +1370,10 @@ impl NatCmp {
         NATCMP_CALLS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let started = std::time::Instant::now();
         let out = self.decide_under_timed(hypotheses);
-        NATCMP_NANOS.fetch_add(started.elapsed().as_nanos() as u64, std::sync::atomic::Ordering::Relaxed);
+        NATCMP_NANOS.fetch_add(
+            started.elapsed().as_nanos() as u64,
+            std::sync::atomic::Ordering::Relaxed,
+        );
         out
     }
 
@@ -1158,10 +1444,7 @@ impl NatCmp {
                     (**x).clone(),
                     Term::NatScale(
                         *k,
-                        Rc::new(Term::NatAdd(
-                            Rc::new(div.clone()),
-                            Rc::new(Term::NatLit(1)),
-                        )),
+                        Rc::new(Term::NatAdd(Rc::new(div.clone()), Rc::new(Term::NatLit(1)))),
                     ),
                 ));
             }
@@ -1270,9 +1553,9 @@ impl NatCmp {
                                         {
                                             if !varname.contains(' ')
                                                 && !varname.contains('(')
-                                                && varname.chars().all(|c| {
-                                                    c.is_ascii_alphanumeric() || c == '_'
-                                                })
+                                                && varname
+                                                    .chars()
+                                                    .all(|c| c.is_ascii_alphanumeric() || c == '_')
                                             {
                                                 let leaked: &'static str =
                                                     Box::leak(varname.to_string().into_boxed_str());
@@ -1354,15 +1637,14 @@ impl NatCmp {
                 // and lossless; composite atoms simply cannot use the
                 // variable substitution channel and go through structural
                 // replacement instead.
-                let slack: &'static str =
-                    Box::leak(format!("slack{index}").into_boxed_str());
-                let mut slack_replacement =
-                    Term::NatAdd(Rc::new((*low).clone()), Rc::new(Term::var(slack, Sort::Nat)));
+                let slack: &'static str = Box::leak(format!("slack{index}").into_boxed_str());
+                let mut slack_replacement = Term::NatAdd(
+                    Rc::new((*low).clone()),
+                    Rc::new(Term::var(slack, Sort::Nat)),
+                );
                 if strict {
-                    slack_replacement = Term::NatAdd(
-                        Rc::new(slack_replacement),
-                        Rc::new(Term::NatLit(1)),
-                    );
+                    slack_replacement =
+                        Term::NatAdd(Rc::new(slack_replacement), Rc::new(Term::NatLit(1)));
                 }
                 match high {
                     Term::Var(name, Sort::Nat) => {
@@ -1539,12 +1821,10 @@ impl NatCmp {
                     // Negation of the goal: strict `a < b` negates to
                     // a - b >= 0; non-strict `a <= b` negates to
                     // a - b - 1 >= 0 (integer-exact).
-                    let mut negated = LinearForm::of(&rewrite(
-                        &match &comparison {
-                            Self::Le(a, _) | Self::Lt(a, _) => (*a).clone(),
-                            _ => unreachable!(),
-                        },
-                    ))?;
+                    let mut negated = LinearForm::of(&rewrite(&match &comparison {
+                        Self::Le(a, _) | Self::Lt(a, _) => (*a).clone(),
+                        _ => unreachable!(),
+                    }))?;
                     let rhs = rewrite(&match &comparison {
                         Self::Le(_, b) | Self::Lt(_, b) => (*b).clone(),
                         _ => unreachable!(),
@@ -1680,10 +1960,7 @@ pub enum Decision {
 /// normalization.
 pub fn fold_empty(recurrence: &Term) -> Option<Term> {
     if let Term::Fold {
-        low,
-        high,
-        init,
-        ..
+        low, high, init, ..
     } = recurrence
     {
         if let (Term::NatLit(a), Term::NatLit(b)) = (low.as_ref(), high.as_ref()) {
@@ -1740,7 +2017,6 @@ pub fn nats_linearly_equal(a: &Term, b: &Term) -> bool {
     LinearForm::equal(a, b).unwrap_or(false)
 }
 
-
 impl fmt::Display for Term {
     fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
         match self {
@@ -1764,7 +2040,13 @@ impl fmt::Display for Term {
             Self::BvToNat(inner) => write!(f, "bv2nat({inner})"),
             Self::BvShr(inner, amount) => write!(f, "({inner} >> {amount})"),
             Self::Load8(memory, index) => write!(f, "{memory}[{index}]"),
-            Self::Fold { recurrence, memory, low, high, .. } => {
+            Self::Fold {
+                recurrence,
+                memory,
+                low,
+                high,
+                ..
+            } => {
                 write!(f, "{recurrence}({memory}, {low}, {high})")
             }
         }
@@ -1785,12 +2067,18 @@ mod tests {
             Rc::new(Term::BvLit(Sort::Bv32, 1)),
             Rc::new(Term::BvLit(Sort::Bv8, 1)),
         );
-        assert!(bad.check().is_err(), "mixed-width bitvector arithmetic must be rejected");
+        assert!(
+            bad.check().is_err(),
+            "mixed-width bitvector arithmetic must be rejected"
+        );
         let bad = Term::NatAdd(
             Rc::new(Term::NatLit(1)),
             Rc::new(Term::BvLit(Sort::Bv32, 1)),
         );
-        assert!(bad.check().is_err(), "natural arithmetic on bitvectors must be rejected");
+        assert!(
+            bad.check().is_err(),
+            "natural arithmetic on bitvectors must be rejected"
+        );
         let bad = Term::Zext(Sort::Bv32, Rc::new(Term::BvLit(Sort::Bv64, 1)));
         assert!(bad.check().is_err(), "zext must widen");
         let bad = Term::Trunc(Sort::Bv64, Rc::new(Term::BvLit(Sort::Bv32, 1)));
@@ -1799,7 +2087,10 @@ mod tests {
             Rc::new(Term::BvLit(Sort::Bv32, 1)),
             Rc::new(Term::Zext(Sort::Bv32, Rc::new(Term::BvLit(Sort::Bv8, 2)))),
         );
-        assert!(good.check().is_ok(), "explicitly widened arithmetic is well-sorted");
+        assert!(
+            good.check().is_ok(),
+            "explicitly widened arithmetic is well-sorted"
+        );
     }
 
     #[test]
@@ -1875,7 +2166,10 @@ mod tests {
         // but substituting n does enter the bounds.
         let replaced = fold.substitute("n", Sort::Nat, &Term::NatLit(7));
         let rendered = format!("{replaced}");
-        assert!(rendered.contains('7'), "bound substitution must reach the high bound");
+        assert!(
+            rendered.contains('7'),
+            "bound substitution must reach the high bound"
+        );
     }
 
     #[test]
@@ -1887,7 +2181,11 @@ mod tests {
         // Zero divisors are rejected at the well-formedness boundary.
         assert!(Term::NatDiv(0, Rc::new(n.clone())).check().is_err());
         // Non-natural operands are rejected.
-        assert!(Term::NatDiv(4, Rc::new(Term::BvLit(Sort::Bv32, 0))).check().is_err());
+        assert!(
+            Term::NatDiv(4, Rc::new(Term::BvLit(Sort::Bv32, 0)))
+                .check()
+                .is_err()
+        );
         // Opaque-atom linear equality: identical quotients decide equal,
         // which is exactly the shape contract/evidence agreement takes.
         let again = Term::NatDiv(4, Rc::new(n.clone()));
@@ -1908,7 +2206,7 @@ mod tests {
         assert_eq!(format!("{replaced}"), "16/4");
     }
 
-        #[test]
+    #[test]
     fn linear_form_arithmetic_reports_overflow_exactly() {
         // The protection mechanism itself: scaling or adding past i128
         // range reports inexactness instead of wrapping — evidence terms
@@ -1926,7 +2224,10 @@ mod tests {
         assert!(!big.add(&one));
         // NatScale with a huge multiplier overflows inside normalization
         // and must be an error, never a wrapped form.
-        let huge = Term::NatScale(u64::MAX, Rc::new(Term::NatScale(u64::MAX, Rc::new(Term::var("x", Sort::Nat)))));
+        let huge = Term::NatScale(
+            u64::MAX,
+            Rc::new(Term::NatScale(u64::MAX, Rc::new(Term::var("x", Sort::Nat)))),
+        );
         assert!(LinearForm::of(&huge).is_err());
     }
 
@@ -1934,7 +2235,10 @@ mod tests {
     fn adversarial_scale_coefficients_never_panic_or_lie() {
         // Deeply nested adversarial scaling in hypotheses: decisions must
         // remain sound — a genuinely unimplied goal stays unproven.
-        let huge = Term::NatScale(u64::MAX, Rc::new(Term::NatScale(3, Rc::new(Term::var("x", Sort::Nat)))));
+        let huge = Term::NatScale(
+            u64::MAX,
+            Rc::new(Term::NatScale(3, Rc::new(Term::var("x", Sort::Nat)))),
+        );
         let huge2 = Term::NatScale(u64::MAX, Rc::new(Term::var("y", Sort::Nat)));
         let hypothesis = NatCmp::Le(huge.clone(), huge2.clone());
         // x + 1 <= y is NOT implied by the hypothesis (x = y = 0 is a
@@ -1965,7 +2269,7 @@ mod tests {
         );
     }
 
-#[test]
+    #[test]
     fn fold_rules_empty_and_step() {
         let inner = Term::Fold {
             recurrence: "sum32",
@@ -1978,7 +2282,11 @@ mod tests {
             step: Rc::new(Term::Var("acc", Sort::Bv32)),
         };
         let empty = fold_empty(&inner).expect("empty fold");
-        assert_eq!(empty, Term::BvLit(Sort::Bv32, 5), "empty fold is the initial value");
+        assert_eq!(
+            empty,
+            Term::BvLit(Sort::Bv32, 5),
+            "empty fold is the initial value"
+        );
 
         let open = Term::Fold {
             recurrence: "sum32",
@@ -2054,28 +2362,44 @@ mod tests {
 
     #[test]
     fn division_shift_identities_decide() {
-        use crate::logic::{NatCmp, Term, Sort};
+        use crate::logic::{NatCmp, Sort, Term};
         use std::rc::Rc;
         let k = || Term::var("k", Sort::Nat);
         let four = || Term::NatLit(4);
         // (k-4)/4 + 1 vs k/4 - the bpp>1 lane join identity.
         let lhs = Term::NatAdd(
-            Rc::new(Term::NatDiv(4, Rc::new(Term::NatSub(Rc::new(k()), Rc::new(four()))))),
+            Rc::new(Term::NatDiv(
+                4,
+                Rc::new(Term::NatSub(Rc::new(k()), Rc::new(four()))),
+            )),
             Rc::new(Term::NatLit(1)),
         );
         let rhs = Term::NatDiv(4, Rc::new(k()));
         let lhs = crate::symexec::simplify(&lhs);
         let rhs = crate::symexec::simplify(&rhs);
         let eq = NatCmp::Eq(lhs.clone(), rhs.clone());
-        assert_eq!(eq.decide().expect("decided"), crate::logic::Decision::Unknown, "the lane join identity requires the readback positivity guard");
+        assert_eq!(
+            eq.decide().expect("decided"),
+            crate::logic::Decision::Unknown,
+            "the lane join identity requires the readback positivity guard"
+        );
         // Under the positivity hypothesis k >= 4 (the positions where the
         // readback exists): k - 4 does not truncate.
         let hypo = NatCmp::Le(four(), k());
-        assert_eq!(eq.decide_under(&[hypo]).expect("decided"), crate::logic::Decision::True);
+        assert_eq!(
+            eq.decide_under(&[hypo]).expect("decided"),
+            crate::logic::Decision::True
+        );
         // And the edge equality: (k-4) - 4*((k-4)/4) vs k - 4*(k/4).
         let edge_l = Term::NatSub(
             Rc::new(Term::NatSub(Rc::new(k()), Rc::new(four()))),
-            Rc::new(Term::NatScale(4, Rc::new(Term::NatDiv(4, Rc::new(Term::NatSub(Rc::new(k()), Rc::new(four()))))))),
+            Rc::new(Term::NatScale(
+                4,
+                Rc::new(Term::NatDiv(
+                    4,
+                    Rc::new(Term::NatSub(Rc::new(k()), Rc::new(four()))),
+                )),
+            )),
         );
         let edge_r = Term::NatSub(
             Rc::new(k()),
@@ -2084,13 +2408,21 @@ mod tests {
         let edge_l = crate::symexec::simplify(&edge_l);
         let edge_r = crate::symexec::simplify(&edge_r);
         let eeq = NatCmp::Eq(edge_l, edge_r);
-        assert_eq!(eeq.decide().expect("decided"), crate::logic::Decision::Unknown, "the edge equality requires the readback positivity guard");
-        assert_eq!(eeq.decide_under(&[NatCmp::Le(Term::NatLit(4), k())]).expect("decided"), crate::logic::Decision::True);
+        assert_eq!(
+            eeq.decide().expect("decided"),
+            crate::logic::Decision::Unknown,
+            "the edge equality requires the readback positivity guard"
+        );
+        assert_eq!(
+            eeq.decide_under(&[NatCmp::Le(Term::NatLit(4), k())])
+                .expect("decided"),
+            crate::logic::Decision::True
+        );
     }
 
     #[test]
     fn normalize_nat_under_cancels_base_address_noise() {
-        use crate::logic::{NatCmp, Term, Sort};
+        use crate::logic::{NatCmp, Sort, Term};
         use std::rc::Rc;
         let i = || Term::var("i", Sort::Nat);
         let dst = || Term::var("dst", Sort::Nat);
@@ -2116,7 +2448,7 @@ mod tests {
 
     #[test]
     fn division_add_shift_identities_decide() {
-        use crate::logic::{NatCmp, Term, Sort};
+        use crate::logic::{NatCmp, Sort, Term};
         use std::rc::Rc;
         let i = || Term::var("i", Sort::Nat);
         let qshifted = crate::symexec::simplify(&Term::NatDiv(
@@ -2161,6 +2493,149 @@ mod tests {
     }
 
     #[test]
+    fn fold_binders_are_scope_protected_from_outer_hypotheses() {
+        // The capture vector: natural subtraction normalization is exact
+        // only when the subtracted form is provably non-negative, and that
+        // discharge uses the hypotheses in scope.  A hypothesis about the
+        // OUTER `i` — say i >= 1 from a loop entry condition — must never
+        // justify rewriting `(i-1)+1` to `i` inside the fold step, where
+        // `i` is the per-index binder and range positions include zero.
+        let i_hypothesis = NatCmp::Le(Term::NatLit(1), nat_var("i"));
+        let subtractive = Term::NatAdd(
+            Rc::new(Term::NatSub(
+                Rc::new(nat_var("i")),
+                Rc::new(Term::NatLit(1)),
+            )),
+            Rc::new(Term::NatLit(1)),
+        );
+        let step = Term::Load8("mem0", Rc::new(subtractive));
+        let fold = Term::Fold {
+            recurrence: "sum32",
+            memory: "mem0",
+            low: Rc::new(Term::NatLit(0)),
+            high: Rc::new(nat_var("n")),
+            init: Rc::new(Term::BvLit(Sort::Bv32, 0)),
+            step_var: "i",
+            acc_var: "acc",
+            step: Rc::new(step),
+        };
+        let normalized = normalize_nats_under(&fold, std::slice::from_ref(&i_hypothesis));
+        let preserved = match &normalized {
+            Term::Fold { step, .. } => matches!(
+                step.as_ref(),
+                Term::Load8(_, idx) if matches!(idx.as_ref(), Term::NatAdd(a, _) if matches!(a.as_ref(), Term::NatSub(_, _)))
+            ),
+            _ => false,
+        };
+        assert!(
+            preserved,
+            "the captured hypothesis must not discharge binder arithmetic: {normalized}"
+        );
+        // The accumulator binder is protected in exactly the same way, in
+        // its own sort: an outer equality about `acc` must not rewrite
+        // positions inside the step either.
+        let acc_hypothesis = NatCmp::Eq(
+            Term::BvToNat(Rc::new(Term::Var("acc", Sort::Bv32))),
+            nat_var("i"),
+        );
+        let normalized_acc = normalize_nats_under(&fold, std::slice::from_ref(&acc_hypothesis));
+        let step_intact = matches!(
+            &normalized_acc,
+            Term::Fold { step, .. } if matches!(
+                step.as_ref(),
+                Term::Load8(_, idx) if matches!(idx.as_ref(), Term::NatAdd(a, _) if matches!(a.as_ref(), Term::NatSub(_, _)))
+            )
+        );
+        assert!(
+            step_intact,
+            "accumulator capture must not rewrite the step: {normalized_acc}"
+        );
+        // Outside any binder the very same hypothesis discharges the
+        // non-negativity and the normalization fires — the protection is
+        // scoped to the binder, not a blanket refusal.
+        let open = Term::Load8(
+            "mem0",
+            Rc::new(Term::NatAdd(
+                Rc::new(Term::NatSub(
+                    Rc::new(nat_var("i")),
+                    Rc::new(Term::NatLit(1)),
+                )),
+                Rc::new(Term::NatLit(1)),
+            )),
+        );
+        let rewritten = normalize_nats_under(&open, std::slice::from_ref(&i_hypothesis));
+        let applied = matches!(&rewritten, Term::Load8(_, idx) if matches!(idx.as_ref(), Term::Var(v, Sort::Nat) if *v == "i"));
+        assert!(
+            applied,
+            "outer positions still normalize exactly: {rewritten}"
+        );
+    }
+
+    #[test]
+    fn substitution_renames_capturing_binders_consistently() {
+        // Capture-avoidance regression: substituting a value that mentions
+        // `j` freely into a fold whose step binder is also `j` must rename
+        // the binder, or the incoming occurrences would be captured.  The
+        // memoized implementation must additionally return consistent
+        // results at every occurrence of a shared input node: the fresh
+        // names come from a global counter, so tearing the dag (re-renaming
+        // per occurrence) would produce alpha-variant copies of what was
+        // one shared node.
+        use crate::logic::{Sort, Term};
+        use std::rc::Rc;
+        let nat = Sort::Nat;
+        let var = |name: &'static str| Term::var(name, nat);
+        let fold = Term::Fold {
+            recurrence: "sum",
+            memory: "mem",
+            low: Rc::new(Term::NatLit(0)),
+            high: Rc::new(var("x")),
+            init: Rc::new(Term::NatLit(0)),
+            step_var: "j",
+            acc_var: "acc",
+            step: Rc::new(Term::NatAdd(Rc::new(var("acc")), Rc::new(var("j")))),
+        };
+        let shared = Rc::new(fold);
+        let input = Term::NatAdd(shared.clone(), shared.clone());
+        let result = input.substitute("x", nat, &var("j"));
+        let Term::NatAdd(left, right) = &result else {
+            panic!("substitution must preserve the outer shape: {result}");
+        };
+        assert!(
+            Rc::ptr_eq(left, right),
+            "both occurrences of the shared node must remain one dag node"
+        );
+        let Term::Fold {
+            high,
+            step_var,
+            acc_var,
+            step,
+            ..
+        } = left.as_ref()
+        else {
+            panic!("substitution must preserve the fold: {left}");
+        };
+        assert_eq!(
+            high.as_ref(),
+            &var("j"),
+            "the substituted high keeps the incoming free j: {high}"
+        );
+        assert_ne!(
+            *step_var, "j",
+            "the colliding binder must be renamed away from j"
+        );
+        assert_eq!(*acc_var, "acc", "the non-colliding binder is untouched");
+        let Term::NatAdd(_, bound) = step.as_ref() else {
+            panic!("step shape preserved: {step}");
+        };
+        assert_eq!(
+            bound.as_ref(),
+            &Term::var(step_var, nat),
+            "bound occurrences track the renamed binder: {step}"
+        );
+    }
+
+    #[test]
     fn deep_natural_normalization_enables_division_shift() {
         let i = nat_var("i");
         let raw_inner = Term::NatSub(
@@ -2182,5 +2657,4 @@ mod tests {
             "linear position noise must canonicalize before the floor-shift rewrite"
         );
     }
-
 }

@@ -198,12 +198,24 @@ def check_movzx():
             use_prefix = reg >= 8 or rm >= 8
             prefix = [rexbyte(r=reg >= 8, b=rm >= 8)] if use_prefix else []
             vectors.append(prefix + [0x0F, 0xB6, modrm(0, reg, rm)])
-            wants.append(f"movzxload8 dst={reg} base={rm}")
+            wants.append(f"movzxload8 dst={reg} base={rm} disp=0")
+    # mod=01 displacement forms are inside the vocabulary - the byte is a
+    # signed displacement exactly like store8, so negative values must
+    # arrive negative.
+    for reg in (0, 1, 7, 8):
+        for rm in (0, 1, 2, 7, 8, 15):
+            if rm & 7 in (4, 5):
+                continue
+            use_prefix = reg >= 8 or rm >= 8
+            prefix = [rexbyte(r=reg >= 8, b=rm >= 8)] if use_prefix else []
+            for disp in (5, -8, 127, -128):
+                vectors.append(prefix + [0x0F, 0xB6, modrm(1, reg, rm), disp & 0xFF])
+                wants.append(f"movzxload8 dst={reg} base={rm} disp={disp}")
     expect_vectors(vectors, wants)
     neg = [
         [0x0F, 0xB6, modrm(0, 0, 4)],   # rm=4 - SIB addressing outside the vocabulary
         [0x0F, 0xB6, modrm(0, 0, 5)],   # rm=5 - RIP-relative outside the vocabulary
-        [0x0F, 0xB6, modrm(1, 0, 0), 0x00],  # mod=01 disp8 form outside the vocabulary
+        [0x0F, 0xB6, modrm(2, 0, 0), 0, 0, 0, 0],  # mod=10 disp32 form outside the vocabulary
         [0x48, 0x0F, 0xB6, modrm(0, 0, 0)],  # REX.W - 64-bit movzx outside the vocabulary
     ]
     expect_rejects(neg, "movzx addressing discipline")
@@ -220,14 +232,54 @@ def check_shr():
             vectors.append(prefix + [0xC1, modrm(3, 5, rm), imm])
             wants.append(f"shr32 reg={rm} imm={imm}")
     expect_vectors(vectors, wants)
+    # shr r64, imm8 - the REX.W form is inside the vocabulary since the
+    # width-64 shift was added; counts 1..63 are the exact range.
+    for rm in (0, 1, 2, 7, 8, 15):
+        for imm in (1, 32, 63):
+            vectors.append([rexbyte(w=True, b=rm >= 8), 0xC1, modrm(3, 5, rm), imm])
+            wants.append(f"shr64 reg={rm} imm={imm}")
+    expect_vectors(vectors, wants)
     neg = [
         [0xC1, modrm(3, 5, 0), 0x00],   # count 0
-        [0xC1, modrm(3, 5, 0), 0x20],   # count 32
+        [0xC1, modrm(3, 5, 0), 0x20],   # count 32 - masking semantics at width 32
+        [0x48, 0xC1, modrm(3, 5, 0), 0x00],  # count 0 at width 64
+        [0x48, 0xC1, modrm(3, 5, 0), 0x40],  # count 64 - masking semantics at width 64
         [0xC1, modrm(3, 4, 0), 0x01],   # /4 shl - outside the vocabulary
         [0xC1, modrm(3, 7, 0), 0x01],   # /7 sar - outside the vocabulary
-        [0x48, 0xC1, modrm(3, 5, 0), 0x01],  # REX.W - 64-bit shift outside the vocabulary
     ]
     expect_rejects(neg, "shr count and group discipline")
+
+
+def check_unary32_and_cmov():
+    """neg/not r32 (F7 /3,/2), and r32,imm8 (83 /4), cmovcc r32 (0F 4x) -
+    the arithmetic forms added with the lane-extraction vocabulary.
+    cmovcc reverses the operand routing: the destination is the reg
+    field, the source is r/m - the spec direction for the 0F-class."""
+    vectors, wants = [], []
+    for rm in (0, 1, 2, 7, 8, 15):
+        prefix = [rexbyte(b=rm >= 8)] if rm >= 8 else []
+        for digit, mnemonic in ((3, "neg32"), (2, "not32")):
+            vectors.append(prefix + [0xF7, modrm(3, digit, rm)])
+            wants.append(f"{mnemonic} reg={rm}")
+        # The imm8 sign-extends to 32 bits exactly like every 83-group
+        # form: 0xFF is -1, masking nothing off - the byte-isolation
+        # idiom 0xFF is the 81 /4 full-width encoding instead.
+        for imm, extended in ((1, 1), (0x7F, 0x7F), (0xFF, 0xFFFFFFFF), (0x80, 0xFFFFFF80)):
+            vectors.append(prefix + [0x83, modrm(3, 4, rm), imm])
+            wants.append(f"and32imm reg={rm} imm={extended}")
+    for reg in (0, 1, 2, 7):
+        for rm in (0, 1, 2, 7):
+            if reg == rm:
+                continue
+            for opcode, cond in ((0x43, "AboveEqual"), (0x45, "Nonzero"), (0x48, "Sign")):
+                vectors.append([0x0F, opcode, modrm(3, reg, rm)])
+                wants.append(f"cmov32 condition={cond} dst={reg} src={rm}")
+    expect_vectors(vectors, wants)
+    neg = [
+        [0xF7, modrm(3, 0, 0), 1, 0, 0, 0],  # /0 test-imm - outside the vocabulary
+        [0xF7, modrm(3, 4, 0)],              # /4 mul - outside the vocabulary
+    ]
+    expect_rejects(neg, "unary group digit discipline")
 
 
 def check_store8():
@@ -458,7 +510,7 @@ def check_native():
     forms, vectors = native_phase_setup()
     forms_path = ROOT / "target" / "xprobe-forms.txt"
     forms_path.write_text("\n".join(forms) + "\n", encoding="utf-8")
-    payload = "\n".join("n" + "".join(f"{b:02x}" for b in seq) for seq, _ in vectors) + "\n"
+    payload = "\n".join("n " + "".join(f"{b:02x}" for b in seq) for seq, _ in vectors) + "\n"
     result = subprocess.run(
         [str(PROBE), str(forms_path)], input=payload, capture_output=True, text=True, timeout=120,
     )
@@ -495,7 +547,7 @@ def check_native():
     # store vocabulary even with the generic form declared - the restriction
     # is intentional narrowing, so rejection is the correct behavior.
     neg = subprocess.run(
-        [str(PROBE), str(forms_path)], input="n884711\n", capture_output=True, text=True, timeout=60,
+        [str(PROBE), str(forms_path)], input="n 884711\n", capture_output=True, text=True, timeout=60,
     )
     checked += 1
     if "unsupported" not in neg.stdout and "partial" not in neg.stdout:
@@ -518,6 +570,22 @@ def main():
     check_rmdest("add32", 32, 0x01)
     check_rmdest("mov64", 64, 0x89)
     check_rmdest("add64", 64, 0x01)
+    check_rmdest("mov32", 32, 0x89)
+    check_rmdest("sub32", 32, 0x29)
+    # cmp r32, r32 - same operand routing class, but the operands are
+    # left/right rather than dst/src: r/m feeds left, reg feeds right.
+    for reg, rm in reg_permutations():
+        prefix = rexbyte(r=reg >= 8, b=rm >= 8)
+        use_prefix = reg >= 8 or rm >= 8
+        seq = ([prefix] if use_prefix else []) + [0x39, modrm(3, reg, rm)]
+        expect_vectors([seq], [f"cmp32 left={rm} right={reg}"])
+    # test r32,r32 - same register in both operand fields: the rm field
+    # and the reg field both encode it, so extended registers need both
+    # REX.B and REX.R.
+    for rm in (0, 1, 2, 7, 8, 15):
+        prefix = [rexbyte(r=rm >= 8, b=rm >= 8)] if rm >= 8 else []
+        vectors = [prefix + [0x85, modrm(3, rm & 7, rm & 7)]]
+        expect_vectors(vectors, [f"test32 a={rm} b={rm}"])
 
     # Negative space: the width discipline must be exact.  xor32 is a
     # 32-bit form - REX.W must reject (the 64-bit variant is outside the
@@ -527,11 +595,8 @@ def main():
     checked += 1
     if not lines[0].startswith("unsupported"):
         failures.append(f"48 31 c0: decoder accepted '{lines[0].strip()}' but REX.W xor must reject (no 64-bit xor in vocabulary)")
-    # mov64 without REX.W is 32-bit mov - outside the vocabulary.
-    lines = probe_batch([[0x89, 0xc0]])
-    checked += 1
-    if not lines[0].startswith("unsupported"):
-        failures.append(f"89 c0: decoder accepted '{lines[0].strip()}' but non-REX.W mov must reject")
+    # mov64 without REX.W is exactly mov32 - inside the vocabulary since
+    # the width-32 move was added, and validated positively below.
 
     # Group-opcode and memory forms.
     inc = load_xml("INC")
@@ -547,6 +612,7 @@ def main():
 
     check_group_unary()
     check_movzx()
+    check_unary32_and_cmov()
     check_shr()
     check_store8()
     check_movimm()

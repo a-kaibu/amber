@@ -15,7 +15,14 @@ use std::io::{BufRead, Write};
 
 fn zero_flags(bv: &mut Bvx) -> isa_x86::Flags {
     let z = bv.constant(1, 0);
-    isa_x86::Flags { cf: z, of: z, af: z, sf: z, zf: z, pf: z }
+    isa_x86::Flags {
+        cf: z,
+        of: z,
+        af: z,
+        sf: z,
+        zf: z,
+        pf: z,
+    }
 }
 
 fn main() {
@@ -46,7 +53,11 @@ fn main() {
                 let r = isa_x86::sub(&mut bv, width, a, b);
                 // cmp discards the result value; report a like the
                 // hardware probe does.
-                if op == "cmp" { (a, r.flags) } else { (r.result, r.flags) }
+                if op == "cmp" {
+                    (a, r.flags)
+                } else {
+                    (r.result, r.flags)
+                }
             }
             "and" | "test" => {
                 let v = bv.and(a, b);
@@ -124,6 +135,24 @@ fn main() {
                 let _check = bv.eq(restored, rsp);
                 let f = zero_flags(&mut bv);
                 (a, f)
+            }
+            other if other.starts_with("cmovw") => {
+                let idx: u32 = other[5..].parse().expect("cmovw index");
+                // The full-width composition: the destination register is
+                // preloaded with arbitrary upper bits, the width-32 select
+                // picks between the low halves, and the partial-register
+                // write discipline zeroes the upper half either way -
+                // exactly the SDM operation for a 32-bit operand in
+                // IA-32e mode.
+                let a64 = bv.var("a64", 64);
+                let b64 = bv.var("b64", 64);
+                let a32 = bv.extract(a64, 31, 0);
+                let b32 = bv.extract(b64, 31, 0);
+                let r = isa_x86::sub(&mut bv, 32, a32, b32);
+                let selected = isa_x86::cmov(&mut bv, 32, idx, &r.flags, a32, b32);
+                let merged = isa_x86::gpr_write(&mut bv, 32, a64, selected);
+                let f = zero_flags(&mut bv);
+                (merged, f)
             }
             other if other.starts_with("cmov") => {
                 let idx: u32 = other[4..].parse().expect("cmov index");

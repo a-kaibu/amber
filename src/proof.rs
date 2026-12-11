@@ -16,11 +16,11 @@
 //! Nothing here is algorithm-specific: the sum shape appears only in test
 //! evidence, never in the checker.
 
-use std::rc::Rc;
 use crate::logic::{Decision, NatCmp, Sort, Term};
-use crate::symexec::{simplify, State};
-use crate::x86::{build_cfg, Cfg, Insn, Placed};
+use crate::symexec::{State, simplify};
+use crate::x86::{Cfg, Insn, Placed, build_cfg};
 use std::collections::BTreeMap;
+use std::rc::Rc;
 
 /// A register fact in an invariant or contract: the register's unsigned
 /// value equals this natural term, parameterized by the iteration variable.
@@ -120,8 +120,14 @@ pub fn rewrite_head_leaf_bridges(term: &Term, nats: &[NatFact]) -> Term {
                 // Entry registers use architectural spellings for r0-r7
                 // (rax..rdi) and numeric spellings for r8-r15.
                 let reg = name.strip_prefix("entry_").and_then(|rest| match rest {
-                    "rax" => Some(0), "rcx" => Some(1), "rdx" => Some(2), "rbx" => Some(3),
-                    "rsp" => Some(4), "rbp" => Some(5), "rsi" => Some(6), "rdi" => Some(7),
+                    "rax" => Some(0),
+                    "rcx" => Some(1),
+                    "rdx" => Some(2),
+                    "rbx" => Some(3),
+                    "rsp" => Some(4),
+                    "rbp" => Some(5),
+                    "rsi" => Some(6),
+                    "rdi" => Some(7),
                     numeric => numeric.strip_prefix('r').and_then(|d| d.parse::<u8>().ok()),
                 });
                 if let Some(reg) = reg {
@@ -132,27 +138,59 @@ pub fn rewrite_head_leaf_bridges(term: &Term, nats: &[NatFact]) -> Term {
             }
             Term::Trunc(Sort::Bv32, Rc::new(rewrite_head_leaf_bridges(inner, nats)))
         }
-        Term::Trunc(srt, inner) => Term::Trunc(*srt, Rc::new(rewrite_head_leaf_bridges(inner, nats))),
+        Term::Trunc(srt, inner) => {
+            Term::Trunc(*srt, Rc::new(rewrite_head_leaf_bridges(inner, nats)))
+        }
         Term::Zext(srt, inner) => Term::Zext(*srt, Rc::new(rewrite_head_leaf_bridges(inner, nats))),
-        Term::NatToBv(srt, inner) => Term::NatToBv(*srt, Rc::new(rewrite_head_leaf_bridges(inner, nats))),
+        Term::NatToBv(srt, inner) => {
+            Term::NatToBv(*srt, Rc::new(rewrite_head_leaf_bridges(inner, nats)))
+        }
         Term::BvToNat(inner) => Term::BvToNat(Rc::new(rewrite_head_leaf_bridges(inner, nats))),
-        Term::BvAdd(a, b) => Term::BvAdd(Rc::new(rewrite_head_leaf_bridges(a, nats)), Rc::new(rewrite_head_leaf_bridges(b, nats))),
-        Term::BvSub(a, b) => Term::BvSub(Rc::new(rewrite_head_leaf_bridges(a, nats)), Rc::new(rewrite_head_leaf_bridges(b, nats))),
-        Term::BvXor(a, b) => Term::BvXor(Rc::new(rewrite_head_leaf_bridges(a, nats)), Rc::new(rewrite_head_leaf_bridges(b, nats))),
-        Term::BvAnd(a, b) => Term::BvAnd(Rc::new(rewrite_head_leaf_bridges(a, nats)), Rc::new(rewrite_head_leaf_bridges(b, nats))),
-        Term::BvUlt(a, b) => Term::BvUlt(Rc::new(rewrite_head_leaf_bridges(a, nats)), Rc::new(rewrite_head_leaf_bridges(b, nats))),
-        Term::BvUle(a, b) => Term::BvUle(Rc::new(rewrite_head_leaf_bridges(a, nats)), Rc::new(rewrite_head_leaf_bridges(b, nats))),
+        Term::BvAdd(a, b) => Term::BvAdd(
+            Rc::new(rewrite_head_leaf_bridges(a, nats)),
+            Rc::new(rewrite_head_leaf_bridges(b, nats)),
+        ),
+        Term::BvSub(a, b) => Term::BvSub(
+            Rc::new(rewrite_head_leaf_bridges(a, nats)),
+            Rc::new(rewrite_head_leaf_bridges(b, nats)),
+        ),
+        Term::BvXor(a, b) => Term::BvXor(
+            Rc::new(rewrite_head_leaf_bridges(a, nats)),
+            Rc::new(rewrite_head_leaf_bridges(b, nats)),
+        ),
+        Term::BvAnd(a, b) => Term::BvAnd(
+            Rc::new(rewrite_head_leaf_bridges(a, nats)),
+            Rc::new(rewrite_head_leaf_bridges(b, nats)),
+        ),
+        Term::BvUlt(a, b) => Term::BvUlt(
+            Rc::new(rewrite_head_leaf_bridges(a, nats)),
+            Rc::new(rewrite_head_leaf_bridges(b, nats)),
+        ),
+        Term::BvUle(a, b) => Term::BvUle(
+            Rc::new(rewrite_head_leaf_bridges(a, nats)),
+            Rc::new(rewrite_head_leaf_bridges(b, nats)),
+        ),
         Term::BvSelect(c, t, e) => Term::BvSelect(
             Rc::new(rewrite_head_leaf_bridges(c, nats)),
             Rc::new(rewrite_head_leaf_bridges(t, nats)),
             Rc::new(rewrite_head_leaf_bridges(e, nats)),
         ),
         Term::BvShr(inner, k) => Term::BvShr(Rc::new(rewrite_head_leaf_bridges(inner, nats)), *k),
-        Term::NatAdd(a, b) => Term::NatAdd(Rc::new(rewrite_head_leaf_bridges(a, nats)), Rc::new(rewrite_head_leaf_bridges(b, nats))),
-        Term::NatSub(a, b) => Term::NatSub(Rc::new(rewrite_head_leaf_bridges(a, nats)), Rc::new(rewrite_head_leaf_bridges(b, nats))),
-        Term::NatScale(k, inner) => Term::NatScale(*k, Rc::new(rewrite_head_leaf_bridges(inner, nats))),
+        Term::NatAdd(a, b) => Term::NatAdd(
+            Rc::new(rewrite_head_leaf_bridges(a, nats)),
+            Rc::new(rewrite_head_leaf_bridges(b, nats)),
+        ),
+        Term::NatSub(a, b) => Term::NatSub(
+            Rc::new(rewrite_head_leaf_bridges(a, nats)),
+            Rc::new(rewrite_head_leaf_bridges(b, nats)),
+        ),
+        Term::NatScale(k, inner) => {
+            Term::NatScale(*k, Rc::new(rewrite_head_leaf_bridges(inner, nats)))
+        }
         Term::NatDiv(k, inner) => Term::NatDiv(*k, Rc::new(rewrite_head_leaf_bridges(inner, nats))),
-        Term::Load8(memory, address) => Term::Load8(memory, Rc::new(rewrite_head_leaf_bridges(address, nats))),
+        Term::Load8(memory, address) => {
+            Term::Load8(memory, Rc::new(rewrite_head_leaf_bridges(address, nats)))
+        }
         _ => term.clone(),
     }
 }
@@ -186,14 +224,10 @@ pub fn rewrite_readbacks(term: &Term, nats: &[Option<Term>; 16], regs: &[Term; 1
         Term::NatScale(k, inner) => {
             Term::NatScale(*k, Rc::new(rewrite_readbacks(inner, nats, regs)))
         }
-        Term::NatDiv(k, inner) => {
-            Term::NatDiv(*k, Rc::new(rewrite_readbacks(inner, nats, regs)))
-        }
+        Term::NatDiv(k, inner) => Term::NatDiv(*k, Rc::new(rewrite_readbacks(inner, nats, regs))),
         Term::Zext(s, inner) => Term::Zext(*s, Rc::new(rewrite_readbacks(inner, nats, regs))),
         Term::Trunc(s, inner) => Term::Trunc(*s, Rc::new(rewrite_readbacks(inner, nats, regs))),
-        Term::NatToBv(s, inner) => {
-            Term::NatToBv(*s, Rc::new(rewrite_readbacks(inner, nats, regs)))
-        }
+        Term::NatToBv(s, inner) => Term::NatToBv(*s, Rc::new(rewrite_readbacks(inner, nats, regs))),
         Term::BvAdd(a, b) => Term::BvAdd(
             Rc::new(rewrite_readbacks(a, nats, regs)),
             Rc::new(rewrite_readbacks(b, nats, regs)),
@@ -298,11 +332,7 @@ pub enum PathKind {
 /// construction, so enumeration terminates.
 pub fn enumerate_paths(cfg: &Cfg) -> Vec<(PathKind, Path)> {
     // Edges with back edges removed.
-    let back: Vec<(usize, usize)> = cfg
-        .loops
-        .iter()
-        .map(|l| (l.latch, l.head))
-        .collect();
+    let back: Vec<(usize, usize)> = cfg.loops.iter().map(|l| (l.latch, l.head)).collect();
     let forward: Vec<(usize, usize)> = cfg
         .edges
         .iter()
@@ -579,8 +609,7 @@ pub fn assume_invariant(entry_memory: &'static str, evidence: &LoopEvidence, ite
     for fact in evidence.instantiate_bvs(iter) {
         // The register's low32 is the fact value; the full register is its
         // zero-extension (32-bit write rule) — represent directly.
-        state.regs[fact.reg as usize] =
-            Term::Zext(Sort::Bv64, Rc::new(fact.value.clone()));
+        state.regs[fact.reg as usize] = Term::Zext(Sort::Bv64, Rc::new(fact.value.clone()));
     }
     for fact in &evidence.memory {
         state.prefixes.push(crate::symexec::PrefixCopy {
@@ -603,6 +632,45 @@ pub fn assume_invariant(entry_memory: &'static str, evidence: &LoopEvidence, ite
         });
     }
     state
+}
+
+/// Verify that a 64-bit register value is exactly the zero-extension of
+/// its own low 32 bits — the architectural fact every 32-bit write
+/// establishes on hardware, and the exact justification every downstream
+/// zero-extension assumption requires.  Without this check the proof
+/// would verify only the low half at a boundary while assuming the full
+/// width afterwards: a silent strengthening.  The formulation reuses the
+/// trunc/zext collapse machinery exactly: a write32-shaped register
+/// Zext(Bv64, X) collapses trunc(zext(X)) back to X, the re-extension is
+/// structurally the original term, and the congruence exits at the first
+/// comparison — the common case is nearly free.
+pub fn upper32_zero_holds(actual: &Term, hypotheses: &[NatCmp]) -> bool {
+    if actual.sort() != Sort::Bv64 {
+        // Width-32 terms have no upper half to worry about; anything else
+        // is outside the architectural register shape.
+        return actual.sort() == Sort::Bv32;
+    }
+    // The dominant case needs no search at all: a zero-extension from a
+    // width-32-or-narrower value is zero in the upper half by
+    // construction.  Registers written through the 32-bit discipline are
+    // literally this shape.
+    if let Term::Zext(Sort::Bv64, inner) = actual {
+        if matches!(inner.sort().bv_width(), Some(w) if w <= 32) {
+            return true;
+        }
+    }
+    // General case: the register equals the zero-extension of its own low
+    // half exactly when the upper half is zero.  The low extraction
+    // collapses trunc-of-zext chains, and a same-width truncation left
+    // behind by the collapse is the identity — strip it or the re-extension
+    // differs structurally from the original term for no semantic reason.
+    let low = collapse_trunc_zext(&Term::Trunc(Sort::Bv32, Rc::new(actual.clone())));
+    let low = match &low {
+        Term::Trunc(sort, inner) if *sort == inner.sort() => inner.as_ref().clone(),
+        _ => low,
+    };
+    let reextended = Term::Zext(Sort::Bv64, Rc::new(low));
+    terms_congruent_under(actual, &reextended, hypotheses)
 }
 
 /// Check that a state satisfies the invariant at a given iteration: every
@@ -636,7 +704,10 @@ pub fn invariant_holds(
         };
         let decision = NatCmp::Eq(actual.clone(), fact.value.clone()).decide_under(hypotheses)?;
         if std::env::var("AMBER_DEBUG_PROOF").is_ok() {
-            eprintln!("nat fact reg{}: actual={actual} expected={} => {decision:?}", fact.reg, fact.value);
+            eprintln!(
+                "nat fact reg{}: actual={actual} expected={} => {decision:?}",
+                fact.reg, fact.value
+            );
         }
         match decision {
             Decision::True => {}
@@ -677,6 +748,13 @@ pub fn invariant_holds(
             eprintln!("bv fact reg{}: raw congruence => {raw_congruent}", fact.reg);
         }
         if raw_congruent {
+            // The low half agreeing is not the whole fact: the seeded
+            // execution assumes the full register is the zero-extension,
+            // so the upper half must provably be zero here.
+            if upper32_zero_holds(&state.regs[fact.reg as usize], hypotheses) {
+                continue;
+            }
+            unknown = true;
             continue;
         }
         // Structural mismatch: try the fold-unfold congruence — the one
@@ -690,12 +768,18 @@ pub fn invariant_holds(
             eprintln!("bv fact reg{}: fold congruence => {fold_matches}", fact.reg);
         }
         if fold_matches {
+            if upper32_zero_holds(&state.regs[fact.reg as usize], hypotheses) {
+                continue;
+            }
+            unknown = true;
             continue;
         }
         if std::env::var("AMBER_DEBUG_PROOF").is_ok() {
-            eprintln!("bv fact mismatch:
+            eprintln!(
+                "bv fact mismatch:
   actual   = {simplified}
-  expected = {expected}");
+  expected = {expected}"
+            );
         }
         unknown = true;
     }
@@ -792,10 +876,7 @@ fn extension_chain_holds(
         return Ok(Decision::Unknown);
     };
     let last_index = Term::NatSub(Rc::new(len.clone()), Rc::new(Term::NatLit(1)));
-    let write_index = Term::NatSub(
-        Rc::new(write.address.clone()),
-        Rc::new(dst.clone()),
-    );
+    let write_index = Term::NatSub(Rc::new(write.address.clone()), Rc::new(dst.clone()));
     let index_matches = matches!(
         NatCmp::Eq(write_index.clone(), last_index.clone()).decide_under(hypotheses),
         Ok(Decision::True)
@@ -839,17 +920,13 @@ pub fn map_fact_holds(
     if let Some(write) = state.writes.last() {
         let one = Term::NatLit(1);
         let last_index = Term::NatSub(Rc::new(len.clone()), Rc::new(one));
-        let write_index = Term::NatSub(
-            Rc::new(write.address.clone()),
-            Rc::new(dst.clone()),
-        );
+        let write_index = Term::NatSub(Rc::new(write.address.clone()), Rc::new(dst.clone()));
         let index_matches = matches!(
             NatCmp::Eq(write_index, last_index.clone()).decide_under(hypotheses),
             Ok(Decision::True)
         );
         if index_matches {
-            let expected_value =
-                expr.substitute(var, Sort::Nat, &last_index);
+            let expected_value = expr.substitute(var, Sort::Nat, &last_index);
             let stored = crate::symexec::simplify(&write.value);
             let expected_simplified = crate::symexec::simplify(&expected_value);
             if terms_congruent_under(&stored, &expected_simplified, hypotheses) {
@@ -918,10 +995,7 @@ pub fn memory_fact_holds(
     if let Some(write) = state.writes.last() {
         let one = Term::NatLit(1);
         let last_index = Term::NatSub(Rc::new(len.clone()), Rc::new(one));
-        let write_index = Term::NatSub(
-            Rc::new(write.address.clone()),
-            Rc::new(dst.clone()),
-        );
+        let write_index = Term::NatSub(Rc::new(write.address.clone()), Rc::new(dst.clone()));
         let index_matches = matches!(
             NatCmp::Eq(write_index, last_index.clone()).decide_under(hypotheses),
             Ok(Decision::True)
@@ -929,7 +1003,10 @@ pub fn memory_fact_holds(
         if index_matches {
             let expected_value = Term::Load8(
                 state.memory,
-                Rc::new(Term::NatAdd(Rc::new(src.clone()), Rc::new(last_index.clone()))),
+                Rc::new(Term::NatAdd(
+                    Rc::new(src.clone()),
+                    Rc::new(last_index.clone()),
+                )),
             );
             let stored = crate::symexec::simplify(&write.value);
             if terms_congruent_under(&stored, &expected_value, hypotheses) {
@@ -1042,7 +1119,9 @@ fn rewrite_empty_folds_uncached(term: &Term, hypotheses: &[NatCmp]) -> Term {
     let rewritten = match term {
         Term::Zext(s, inner) => Term::Zext(*s, Rc::new(rewrite_empty_folds(inner, hypotheses))),
         Term::Trunc(s, inner) => Term::Trunc(*s, Rc::new(rewrite_empty_folds(inner, hypotheses))),
-        Term::NatToBv(s, inner) => Term::NatToBv(*s, Rc::new(rewrite_empty_folds(inner, hypotheses))),
+        Term::NatToBv(s, inner) => {
+            Term::NatToBv(*s, Rc::new(rewrite_empty_folds(inner, hypotheses)))
+        }
         Term::BvToNat(inner) => Term::BvToNat(Rc::new(rewrite_empty_folds(inner, hypotheses))),
         Term::BvAdd(a, b) => Term::BvAdd(
             Rc::new(rewrite_empty_folds(a, hypotheses)),
@@ -1082,7 +1161,9 @@ fn rewrite_empty_folds_uncached(term: &Term, hypotheses: &[NatCmp]) -> Term {
             Rc::new(rewrite_empty_folds(a, hypotheses)),
             Rc::new(rewrite_empty_folds(b, hypotheses)),
         ),
-        Term::NatScale(k, inner) => Term::NatScale(*k, Rc::new(rewrite_empty_folds(inner, hypotheses))),
+        Term::NatScale(k, inner) => {
+            Term::NatScale(*k, Rc::new(rewrite_empty_folds(inner, hypotheses)))
+        }
         Term::NatDiv(k, inner) => Term::NatDiv(*k, Rc::new(rewrite_empty_folds(inner, hypotheses))),
         Term::Load8(memory, address) => {
             Term::Load8(memory, Rc::new(rewrite_empty_folds(address, hypotheses)))
@@ -1113,8 +1194,7 @@ fn rewrite_empty_folds_uncached(term: &Term, hypotheses: &[NatCmp]) -> Term {
     } = &rewritten
     {
         if matches!(
-            NatCmp::Eq(low.as_ref().clone(), high.as_ref().clone())
-                .decide_under(hypotheses),
+            NatCmp::Eq(low.as_ref().clone(), high.as_ref().clone()).decide_under(hypotheses),
             Ok(Decision::True)
         ) {
             return init.as_ref().clone();
@@ -1138,9 +1218,15 @@ fn rewrite_empty_folds_uncached(term: &Term, hypotheses: &[NatCmp]) -> Term {
 pub fn rewrite_with_equalities(term: &Term, hypotheses: &[NatCmp]) -> Term {
     let mut result = term.clone();
     for hypothesis in hypotheses {
-        let NatCmp::Eq(a, b) = hypothesis else { continue };
-        let Ok(mut difference) = crate::logic::LinearForm::of(a) else { continue };
-        let Ok(mut neg) = crate::logic::LinearForm::of(b) else { continue };
+        let NatCmp::Eq(a, b) = hypothesis else {
+            continue;
+        };
+        let Ok(mut difference) = crate::logic::LinearForm::of(a) else {
+            continue;
+        };
+        let Ok(mut neg) = crate::logic::LinearForm::of(b) else {
+            continue;
+        };
         if !neg.scale(-1) || !difference.add(&neg) {
             continue;
         }
@@ -1149,9 +1235,15 @@ pub fn rewrite_with_equalities(term: &Term, hypotheses: &[NatCmp]) -> Term {
             if coefficient.abs() != 1 {
                 continue;
             }
-            let Some(varname) = atom.strip_suffix(":Nat") else { continue };
-            if varname.contains(' ') || varname.contains('(')
-                || !varname.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
+            let Some(varname) = atom.strip_suffix(":Nat") else {
+                continue;
+            };
+            if varname.contains(' ')
+                || varname.contains('(')
+                || !varname
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || c == '_')
+            {
                 continue;
             }
             let mut rest = difference.clone();
@@ -1166,7 +1258,9 @@ pub fn rewrite_with_equalities(term: &Term, hypotheses: &[NatCmp]) -> Term {
             if rest.constant < 0 {
                 continue;
             }
-            let Ok(constant) = u64::try_from(rest.constant) else { continue };
+            let Ok(constant) = u64::try_from(rest.constant) else {
+                continue;
+            };
             let mut rebuilt = Term::NatLit(constant);
             let mut terms: Vec<(&String, &i128)> = rest.coefficients.iter().collect();
             terms.sort();
@@ -1176,8 +1270,10 @@ pub fn rewrite_with_equalities(term: &Term, hypotheses: &[NatCmp]) -> Term {
                     reversible = false;
                     break;
                 };
-                if name.contains(' ') || name.contains('(')
-                    || !name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
+                if name.contains(' ')
+                    || name.contains('(')
+                    || !name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+                {
                     reversible = false;
                     break;
                 }
@@ -1226,12 +1322,30 @@ pub fn collapse_trunc_zext(term: &Term) -> Term {
             }
             Term::Trunc(*sort, Rc::new(inner))
         }
-        Term::BvAdd(a, b) => Term::BvAdd(Rc::new(collapse_trunc_zext(a)), Rc::new(collapse_trunc_zext(b))),
-        Term::BvSub(a, b) => Term::BvSub(Rc::new(collapse_trunc_zext(a)), Rc::new(collapse_trunc_zext(b))),
-        Term::BvXor(a, b) => Term::BvXor(Rc::new(collapse_trunc_zext(a)), Rc::new(collapse_trunc_zext(b))),
-        Term::BvAnd(a, b) => Term::BvAnd(Rc::new(collapse_trunc_zext(a)), Rc::new(collapse_trunc_zext(b))),
-        Term::BvUlt(a, b) => Term::BvUlt(Rc::new(collapse_trunc_zext(a)), Rc::new(collapse_trunc_zext(b))),
-        Term::BvUle(a, b) => Term::BvUle(Rc::new(collapse_trunc_zext(a)), Rc::new(collapse_trunc_zext(b))),
+        Term::BvAdd(a, b) => Term::BvAdd(
+            Rc::new(collapse_trunc_zext(a)),
+            Rc::new(collapse_trunc_zext(b)),
+        ),
+        Term::BvSub(a, b) => Term::BvSub(
+            Rc::new(collapse_trunc_zext(a)),
+            Rc::new(collapse_trunc_zext(b)),
+        ),
+        Term::BvXor(a, b) => Term::BvXor(
+            Rc::new(collapse_trunc_zext(a)),
+            Rc::new(collapse_trunc_zext(b)),
+        ),
+        Term::BvAnd(a, b) => Term::BvAnd(
+            Rc::new(collapse_trunc_zext(a)),
+            Rc::new(collapse_trunc_zext(b)),
+        ),
+        Term::BvUlt(a, b) => Term::BvUlt(
+            Rc::new(collapse_trunc_zext(a)),
+            Rc::new(collapse_trunc_zext(b)),
+        ),
+        Term::BvUle(a, b) => Term::BvUle(
+            Rc::new(collapse_trunc_zext(a)),
+            Rc::new(collapse_trunc_zext(b)),
+        ),
         Term::BvSelect(c, t, e) => Term::BvSelect(
             Rc::new(collapse_trunc_zext(c)),
             Rc::new(collapse_trunc_zext(t)),
@@ -1241,7 +1355,6 @@ pub fn collapse_trunc_zext(term: &Term) -> Term {
         other => other.clone(),
     }
 }
-
 
 /// Whether strided-division arithmetic occurs anywhere in a term.  Deep
 /// natural normalization is complete but expensive on the wide bitwise
@@ -1255,18 +1368,29 @@ fn contains_natdiv(term: &Term) -> bool {
         }
         match term {
             Term::NatDiv(..) => true,
-            Term::NatAdd(a, b) | Term::NatSub(a, b) | Term::BvAdd(a, b)
-            | Term::BvSub(a, b) | Term::BvXor(a, b) | Term::BvAnd(a, b)
-            | Term::BvUlt(a, b) | Term::BvUle(a, b) => {
-                scan(a, seen) || scan(b, seen)
-            }
+            Term::NatAdd(a, b)
+            | Term::NatSub(a, b)
+            | Term::BvAdd(a, b)
+            | Term::BvSub(a, b)
+            | Term::BvXor(a, b)
+            | Term::BvAnd(a, b)
+            | Term::BvUlt(a, b)
+            | Term::BvUle(a, b) => scan(a, seen) || scan(b, seen),
             Term::BvSelect(c, t, e) => scan(c, seen) || scan(t, seen) || scan(e, seen),
-            Term::NatScale(_, x) | Term::Zext(_, x) | Term::Trunc(_, x)
-            | Term::NatToBv(_, x) | Term::BvToNat(x) | Term::BvShr(x, _) => scan(x, seen),
+            Term::NatScale(_, x)
+            | Term::Zext(_, x)
+            | Term::Trunc(_, x)
+            | Term::NatToBv(_, x)
+            | Term::BvToNat(x)
+            | Term::BvShr(x, _) => scan(x, seen),
             Term::Load8(_, x) => scan(x, seen),
-            Term::Fold { low, high, init, step, .. } => {
-                scan(low, seen) || scan(high, seen) || scan(init, seen) || scan(step, seen)
-            }
+            Term::Fold {
+                low,
+                high,
+                init,
+                step,
+                ..
+            } => scan(low, seen) || scan(high, seen) || scan(init, seen) || scan(step, seen),
             _ => false,
         }
     }
@@ -1342,7 +1466,9 @@ fn match_step_template(
             }
             let descend = |x: &Term| -> Option<Term> {
                 match x {
-                    Term::BvXor(a, _) | Term::BvAnd(a, _) | Term::BvAdd(a, _) => Some((**a).clone()),
+                    Term::BvXor(a, _) | Term::BvAnd(a, _) | Term::BvAdd(a, _) => {
+                        Some((**a).clone())
+                    }
                     Term::BvSub(a, _) => Some((**a).clone()),
                     Term::BvShr(a, _) => Some((**a).clone()),
                     Term::Zext(_, a) | Term::Trunc(_, a) => Some((**a).clone()),
@@ -1350,7 +1476,11 @@ fn match_step_template(
                 }
             };
             let (Some(nt), Some(nm)) = (descend(&t), descend(&m)) else {
-                eprintln!("MISS@{depth}: spine ends template {} machine {}", skeleton(&t,2), skeleton(&m,2));
+                eprintln!(
+                    "MISS@{depth}: spine ends template {} machine {}",
+                    skeleton(&t, 2),
+                    skeleton(&m, 2)
+                );
                 break;
             };
             t = nt;
@@ -1397,7 +1527,10 @@ fn match_step_template(
         if std::env::var("AMBER_MATCH_NOCACHE").is_ok() {
             return match_step_template_core(template, term, acc_var, step_var);
         }
-        let key = (template as *const Term as usize, term as *const Term as usize);
+        let key = (
+            template as *const Term as usize,
+            term as *const Term as usize,
+        );
         MATCH_LOOKUPS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         if let Some(hit) = MATCH_CACHE.with(|c| c.borrow().get(&key).cloned()) {
             MATCH_HITS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
@@ -1488,35 +1621,55 @@ fn match_step_template_core(
     }
     match (template, term) {
         (Term::BvLit(s1, v1), Term::BvLit(s2, v2)) => {
-            if s1 == s2 && v1 == v2 { Some((None, None)) } else { None }
+            if s1 == s2 && v1 == v2 {
+                Some((None, None))
+            } else {
+                None
+            }
         }
         (Term::NatLit(v1), Term::NatLit(v2)) => {
-            if v1 == v2 { Some((None, None)) } else { None }
+            if v1 == v2 {
+                Some((None, None))
+            } else {
+                None
+            }
         }
         (Term::Var(n1, s1), Term::Var(n2, s2)) => {
-            if n1 == n2 && s1 == s2 { Some((None, None)) } else { None }
+            if n1 == n2 && s1 == s2 {
+                Some((None, None))
+            } else {
+                None
+            }
         }
         (Term::Trunc(w1, x1), Term::Trunc(w2, x2)) => {
-            if w1 != w2 { return None; }
+            if w1 != w2 {
+                return None;
+            }
             match_step_template(x1, x2, acc_var, step_var)
         }
         (Term::Zext(w1, x1), Term::Zext(w2, x2)) => {
-            if w1 != w2 { return None; }
+            if w1 != w2 {
+                return None;
+            }
             match_step_template(x1, x2, acc_var, step_var)
         }
         (Term::NatToBv(w1, x1), Term::NatToBv(w2, x2)) => {
-            if w1 != w2 { return None; }
+            if w1 != w2 {
+                return None;
+            }
             match_step_template(x1, x2, acc_var, step_var)
         }
-        (Term::BvToNat(x1), Term::BvToNat(x2)) => {
-            match_step_template(x1, x2, acc_var, step_var)
-        }
+        (Term::BvToNat(x1), Term::BvToNat(x2)) => match_step_template(x1, x2, acc_var, step_var),
         (Term::BvShr(x1, k1), Term::BvShr(x2, k2)) => {
-            if k1 != k2 { return None; }
+            if k1 != k2 {
+                return None;
+            }
             match_step_template(x1, x2, acc_var, step_var)
         }
         (Term::Load8(m1, x1), Term::Load8(m2, x2)) => {
-            if m1 != m2 { return None; }
+            if m1 != m2 {
+                return None;
+            }
             match_step_template(x1, x2, acc_var, step_var)
         }
         (Term::BvSub(x1, y1), Term::BvSub(x2, y2))
@@ -1551,12 +1704,14 @@ fn match_step_template_core(
                     | Term::BvUle(a, b) => {
                         mentions_hole(a, acc_var, step_var) || mentions_hole(b, acc_var, step_var)
                     }
-                    Term::Zext(_, x) | Term::Trunc(_, x) | Term::NatToBv(_, x) | Term::BvToNat(x) => {
-                        mentions_hole(x, acc_var, step_var)
-                    }
-                    Term::BvShr(x, _) | Term::Load8(_, x) | Term::NatScale(_, x) | Term::NatDiv(_, x) => {
-                        mentions_hole(x, acc_var, step_var)
-                    }
+                    Term::Zext(_, x)
+                    | Term::Trunc(_, x)
+                    | Term::NatToBv(_, x)
+                    | Term::BvToNat(x) => mentions_hole(x, acc_var, step_var),
+                    Term::BvShr(x, _)
+                    | Term::Load8(_, x)
+                    | Term::NatScale(_, x)
+                    | Term::NatDiv(_, x) => mentions_hole(x, acc_var, step_var),
                     Term::BvSelect(c, t2, e) => {
                         mentions_hole(c, acc_var, step_var)
                             || mentions_hole(t2, acc_var, step_var)
@@ -1590,12 +1745,18 @@ fn match_step_template_core(
         pair => {
             if std::env::var("AMBER_DEBUG_MISS").is_ok() {
                 let (t, m) = pair;
-                let complex = |x: &Term| matches!(
-                    x,
-                    Term::BvXor(_, _) | Term::BvAnd(_, _) | Term::BvShr(_, _)
-                        | Term::Zext(_, _) | Term::BvSub(_, _) | Term::BvAdd(_, _)
-                        | Term::Load8(_, _)
-                );
+                let complex = |x: &Term| {
+                    matches!(
+                        x,
+                        Term::BvXor(_, _)
+                            | Term::BvAnd(_, _)
+                            | Term::BvShr(_, _)
+                            | Term::Zext(_, _)
+                            | Term::BvSub(_, _)
+                            | Term::BvAdd(_, _)
+                            | Term::Load8(_, _)
+                    )
+                };
                 if complex(t) && complex(m) {
                     MISS_BEST.with(|b| {
                         let mut bb = b.borrow_mut();
@@ -1615,7 +1776,6 @@ fn match_step_template_core(
     }
 }
 
-
 fn template_mentions_var(t: &Term, var: &str) -> bool {
     match t {
         Term::Var(name, _) => *name == var,
@@ -1634,9 +1794,17 @@ fn template_mentions_var(t: &Term, var: &str) -> bool {
             template_mentions_var(x, var)
         }
         Term::BvSelect(c, t2, e) => {
-            template_mentions_var(c, var) || template_mentions_var(t2, var) || template_mentions_var(e, var)
+            template_mentions_var(c, var)
+                || template_mentions_var(t2, var)
+                || template_mentions_var(e, var)
         }
-        Term::Fold { low, high, init, step, .. } => {
+        Term::Fold {
+            low,
+            high,
+            init,
+            step,
+            ..
+        } => {
             template_mentions_var(low, var)
                 || template_mentions_var(high, var)
                 || template_mentions_var(init, var)
@@ -1650,16 +1818,40 @@ fn template_mentions_var(t: &Term, var: &str) -> bool {
 fn substitute_var(t: &Term, var: &str, value: &Term) -> Term {
     match t {
         Term::Var(name, _) if *name == var => value.clone(),
-        Term::NatAdd(a, b) => Term::NatAdd(Rc::new(substitute_var(a, var, value)), Rc::new(substitute_var(b, var, value))),
-        Term::NatSub(a, b) => Term::NatSub(Rc::new(substitute_var(a, var, value)), Rc::new(substitute_var(b, var, value))),
+        Term::NatAdd(a, b) => Term::NatAdd(
+            Rc::new(substitute_var(a, var, value)),
+            Rc::new(substitute_var(b, var, value)),
+        ),
+        Term::NatSub(a, b) => Term::NatSub(
+            Rc::new(substitute_var(a, var, value)),
+            Rc::new(substitute_var(b, var, value)),
+        ),
         Term::NatScale(k, x) => Term::NatScale(*k, Rc::new(substitute_var(x, var, value))),
         Term::NatDiv(k, x) => Term::NatDiv(*k, Rc::new(substitute_var(x, var, value))),
-        Term::BvAdd(a, b) => Term::BvAdd(Rc::new(substitute_var(a, var, value)), Rc::new(substitute_var(b, var, value))),
-        Term::BvSub(a, b) => Term::BvSub(Rc::new(substitute_var(a, var, value)), Rc::new(substitute_var(b, var, value))),
-        Term::BvXor(a, b) => Term::BvXor(Rc::new(substitute_var(a, var, value)), Rc::new(substitute_var(b, var, value))),
-        Term::BvAnd(a, b) => Term::BvAnd(Rc::new(substitute_var(a, var, value)), Rc::new(substitute_var(b, var, value))),
-        Term::BvUlt(a, b) => Term::BvUlt(Rc::new(substitute_var(a, var, value)), Rc::new(substitute_var(b, var, value))),
-        Term::BvUle(a, b) => Term::BvUle(Rc::new(substitute_var(a, var, value)), Rc::new(substitute_var(b, var, value))),
+        Term::BvAdd(a, b) => Term::BvAdd(
+            Rc::new(substitute_var(a, var, value)),
+            Rc::new(substitute_var(b, var, value)),
+        ),
+        Term::BvSub(a, b) => Term::BvSub(
+            Rc::new(substitute_var(a, var, value)),
+            Rc::new(substitute_var(b, var, value)),
+        ),
+        Term::BvXor(a, b) => Term::BvXor(
+            Rc::new(substitute_var(a, var, value)),
+            Rc::new(substitute_var(b, var, value)),
+        ),
+        Term::BvAnd(a, b) => Term::BvAnd(
+            Rc::new(substitute_var(a, var, value)),
+            Rc::new(substitute_var(b, var, value)),
+        ),
+        Term::BvUlt(a, b) => Term::BvUlt(
+            Rc::new(substitute_var(a, var, value)),
+            Rc::new(substitute_var(b, var, value)),
+        ),
+        Term::BvUle(a, b) => Term::BvUle(
+            Rc::new(substitute_var(a, var, value)),
+            Rc::new(substitute_var(b, var, value)),
+        ),
         Term::Zext(w, x) => Term::Zext(*w, Rc::new(substitute_var(x, var, value))),
         Term::Trunc(w, x) => Term::Trunc(*w, Rc::new(substitute_var(x, var, value))),
         Term::NatToBv(w, x) => Term::NatToBv(*w, Rc::new(substitute_var(x, var, value))),
@@ -1712,11 +1904,7 @@ struct FoldTemplate {
 
 fn collect_fold_templates(term: &Term, out: &mut Vec<(String, FoldTemplate)>) {
     use std::collections::HashSet;
-    fn visit(
-        term: &Term,
-        out: &mut Vec<(String, FoldTemplate)>,
-        seen: &mut HashSet<*const Term>,
-    ) {
+    fn visit(term: &Term, out: &mut Vec<(String, FoldTemplate)>, seen: &mut HashSet<*const Term>) {
         // The collection is a pure function of the node, and the chains are
         // dag-shaped (the round accumulator is referenced twice per round):
         // an unguarded structural recursion explores the tree expansion,
@@ -1748,7 +1936,16 @@ fn collect_fold_templates_node(
         collect_fold_templates_node(term, out, seen);
     }
     match term {
-        Term::Fold { recurrence, step, step_var, acc_var, low, high, init, .. } => {
+        Term::Fold {
+            recurrence,
+            step,
+            step_var,
+            acc_var,
+            low,
+            high,
+            init,
+            ..
+        } => {
             if !out.iter().any(|(r, _)| r == recurrence) {
                 // The template must be in the same canonical basis as the
                 // simplified chains it matches: simplification never
@@ -1816,7 +2013,10 @@ pub fn refold_step_applications(term: &Term) -> Term {
     let ct = std::time::Instant::now();
     let mut templates = Vec::new();
     collect_fold_templates(term, &mut templates);
-    COLLECT_NANOS.fetch_add(ct.elapsed().as_nanos() as u64, std::sync::atomic::Ordering::Relaxed);
+    COLLECT_NANOS.fetch_add(
+        ct.elapsed().as_nanos() as u64,
+        std::sync::atomic::Ordering::Relaxed,
+    );
     if templates.is_empty() {
         return term.clone();
     }
@@ -1833,7 +2033,11 @@ pub fn refold_step_applications(term: &Term) -> Term {
     // nesting depth.  The rewrite at each node is a pure function of the
     // node, so a hit is exactly what the walk would have produced; the
     // owned key clone keeps the tree alive behind the pointer.
-    fn walk(term: &Term, templates: &[(String, FoldTemplate)], memo: &mut HashMap<*const Term, (Term, Term)>) -> Term {
+    fn walk(
+        term: &Term,
+        templates: &[(String, FoldTemplate)],
+        memo: &mut HashMap<*const Term, (Term, Term)>,
+    ) -> Term {
         let key = term as *const Term;
         if let Some((_, hit)) = memo.get(&key) {
             return hit.clone();
@@ -1842,14 +2046,38 @@ pub fn refold_step_applications(term: &Term) -> Term {
         // Bottom-up: children collapse first, so a nested residue chain
         // refolds one byte step per level within this single pass.
         let rebuilt = match term {
-            Term::BvAdd(a, b) => Term::BvAdd(Rc::new(walk(a, templates, memo)), Rc::new(walk(b, templates, memo))),
-            Term::BvSub(a, b) => Term::BvSub(Rc::new(walk(a, templates, memo)), Rc::new(walk(b, templates, memo))),
-            Term::BvXor(a, b) => Term::BvXor(Rc::new(walk(a, templates, memo)), Rc::new(walk(b, templates, memo))),
-            Term::BvAnd(a, b) => Term::BvAnd(Rc::new(walk(a, templates, memo)), Rc::new(walk(b, templates, memo))),
-            Term::BvUlt(a, b) => Term::BvUlt(Rc::new(walk(a, templates, memo)), Rc::new(walk(b, templates, memo))),
-            Term::BvUle(a, b) => Term::BvUle(Rc::new(walk(a, templates, memo)), Rc::new(walk(b, templates, memo))),
-            Term::NatAdd(a, b) => Term::NatAdd(Rc::new(walk(a, templates, memo)), Rc::new(walk(b, templates, memo))),
-            Term::NatSub(a, b) => Term::NatSub(Rc::new(walk(a, templates, memo)), Rc::new(walk(b, templates, memo))),
+            Term::BvAdd(a, b) => Term::BvAdd(
+                Rc::new(walk(a, templates, memo)),
+                Rc::new(walk(b, templates, memo)),
+            ),
+            Term::BvSub(a, b) => Term::BvSub(
+                Rc::new(walk(a, templates, memo)),
+                Rc::new(walk(b, templates, memo)),
+            ),
+            Term::BvXor(a, b) => Term::BvXor(
+                Rc::new(walk(a, templates, memo)),
+                Rc::new(walk(b, templates, memo)),
+            ),
+            Term::BvAnd(a, b) => Term::BvAnd(
+                Rc::new(walk(a, templates, memo)),
+                Rc::new(walk(b, templates, memo)),
+            ),
+            Term::BvUlt(a, b) => Term::BvUlt(
+                Rc::new(walk(a, templates, memo)),
+                Rc::new(walk(b, templates, memo)),
+            ),
+            Term::BvUle(a, b) => Term::BvUle(
+                Rc::new(walk(a, templates, memo)),
+                Rc::new(walk(b, templates, memo)),
+            ),
+            Term::NatAdd(a, b) => Term::NatAdd(
+                Rc::new(walk(a, templates, memo)),
+                Rc::new(walk(b, templates, memo)),
+            ),
+            Term::NatSub(a, b) => Term::NatSub(
+                Rc::new(walk(a, templates, memo)),
+                Rc::new(walk(b, templates, memo)),
+            ),
             Term::Trunc(w, x) => Term::Trunc(*w, Rc::new(walk(x, templates, memo))),
             Term::Zext(w, x) => Term::Zext(*w, Rc::new(walk(x, templates, memo))),
             Term::NatToBv(w, x) => Term::NatToBv(*w, Rc::new(walk(x, templates, memo))),
@@ -1878,15 +2106,16 @@ pub fn refold_step_applications(term: &Term) -> Term {
                 &template.acc_var,
                 &template.step_var,
             );
-            MATCH_TOP_NANOS.fetch_add(mt.elapsed().as_nanos() as u64, std::sync::atomic::Ordering::Relaxed);
+            MATCH_TOP_NANOS.fetch_add(
+                mt.elapsed().as_nanos() as u64,
+                std::sync::atomic::Ordering::Relaxed,
+            );
             if attempt.is_none() && std::env::var("AMBER_DEBUG_REFOLD").is_ok() {
                 use std::sync::atomic::{AtomicUsize, Ordering};
                 static LOGGED: AtomicUsize = AtomicUsize::new(0);
                 let roundtop = matches!(&rebuilt, Term::BvXor(a, b)
                     if matches!(&**a, Term::BvAnd(_, _)) && matches!(&**b, Term::BvShr(_, _)));
-                if roundtop
-                    && LOGGED.fetch_add(1, Ordering::Relaxed) < 3
-                {
+                if roundtop && LOGGED.fetch_add(1, Ordering::Relaxed) < 3 {
                     eprintln!("REFOLD-MISS template: {}", skeleton(&template.step, 9));
                     eprintln!("REFOLD-MISS term    : {}", skeleton(&rebuilt, 9));
                 }
@@ -1897,7 +2126,9 @@ pub fn refold_step_applications(term: &Term) -> Term {
                         "MATCHOK node {} acc {} idx {}",
                         skeleton(&rebuilt, 2),
                         skeleton(ac, 2),
-                        ix.as_ref().map(|i| skeleton(i, 2)).unwrap_or_else(|| "-".into())
+                        ix.as_ref()
+                            .map(|i| skeleton(i, 2))
+                            .unwrap_or_else(|| "-".into())
                     );
                 }
             }
@@ -1907,9 +2138,7 @@ pub fn refold_step_applications(term: &Term) -> Term {
             let (Some(acc), Some(idx)) = (acc_out, idx_out) else {
                 continue;
             };
-            if std::env::var("AMBER_DEBUG_MATCH").is_ok()
-                && !matches!(acc, Term::Fold { .. })
-            {
+            if std::env::var("AMBER_DEBUG_MATCH").is_ok() && !matches!(acc, Term::Fold { .. }) {
                 static SEEN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
                 if SEEN.fetch_add(1, std::sync::atomic::Ordering::Relaxed) < 3 {
                     eprintln!("refold template matched but acc is not a fold");
@@ -1936,7 +2165,10 @@ pub fn refold_step_applications(term: &Term) -> Term {
             } else {
                 walk(&acc, templates, memo)
             };
-            REWALK_NANOS.fetch_add(rw.elapsed().as_nanos() as u64, std::sync::atomic::Ordering::Relaxed);
+            REWALK_NANOS.fetch_add(
+                rw.elapsed().as_nanos() as u64,
+                std::sync::atomic::Ordering::Relaxed,
+            );
             if let Term::Fold {
                 recurrence: acc_rec,
                 memory,
@@ -1966,22 +2198,22 @@ pub fn refold_step_applications(term: &Term) -> Term {
                 let high_can = crate::symexec::simplify(high);
                 let address_matches = match &addr_template {
                     Some(at) => {
-                        let expected = crate::symexec::simplify(&substitute_var(
-                            at,
-                            &template.step_var,
-                            high,
-                        ));
-                        terms_congruent_core(&expected, &idx_can, &[])
-                            || expected == idx_can
+                        let expected =
+                            crate::symexec::simplify(&substitute_var(at, &template.step_var, high));
+                        terms_congruent_core(&expected, &idx_can, &[]) || expected == idx_can
                     }
                     None => idx_can == high_can,
                 };
-                if *acc_rec == recurrence.as_str() && !address_matches
+                if *acc_rec == recurrence.as_str()
+                    && !address_matches
                     && std::env::var("AMBER_DEBUG_MATCH").is_ok()
                 {
                     eprintln!("refold miss: captured {idx_can} vs high {high_can}");
                 }
-                ADDR_NANOS.fetch_add(av.elapsed().as_nanos() as u64, std::sync::atomic::Ordering::Relaxed);
+                ADDR_NANOS.fetch_add(
+                    av.elapsed().as_nanos() as u64,
+                    std::sync::atomic::Ordering::Relaxed,
+                );
                 if *acc_rec == recurrence.as_str() && address_matches {
                     if std::env::var("AMBER_DEBUG_MATCH").is_ok() {
                         eprintln!("refold fired: {recurrence} at high {high_can}");
@@ -2011,7 +2243,10 @@ pub fn refold_step_applications(term: &Term) -> Term {
     let mut memo = HashMap::new();
     let wt = std::time::Instant::now();
     let out = walk(term, &templates, &mut memo);
-    PASS_NANOS.fetch_add(wt.elapsed().as_nanos() as u64, std::sync::atomic::Ordering::Relaxed);
+    PASS_NANOS.fetch_add(
+        wt.elapsed().as_nanos() as u64,
+        std::sync::atomic::Ordering::Relaxed,
+    );
     out
 }
 
@@ -2024,11 +2259,7 @@ pub fn refold_step_applications(term: &Term) -> Term {
 /// the dag-pair space instead of the tree path count.
 pub fn terms_equal_dag(a: &Term, b: &Term) -> bool {
     use std::collections::HashMap;
-    fn eq_rc(
-        a: &Rc<Term>,
-        b: &Rc<Term>,
-        memo: &mut HashMap<(usize, usize), bool>,
-    ) -> bool {
+    fn eq_rc(a: &Rc<Term>, b: &Rc<Term>, memo: &mut HashMap<(usize, usize), bool>) -> bool {
         if Rc::ptr_eq(a, b) {
             return true;
         }
@@ -2040,31 +2271,19 @@ pub fn terms_equal_dag(a: &Term, b: &Term) -> bool {
         memo.insert(key, result);
         result
     }
-    fn eq_node(
-        a: &Term,
-        b: &Term,
-        memo: &mut HashMap<(usize, usize), bool>,
-    ) -> bool {
+    fn eq_node(a: &Term, b: &Term, memo: &mut HashMap<(usize, usize), bool>) -> bool {
         match (a, b) {
             (Term::BvLit(s1, v1), Term::BvLit(s2, v2)) => s1 == s2 && v1 == v2,
             (Term::NatLit(v1), Term::NatLit(v2)) => v1 == v2,
             (Term::Var(n1, s1), Term::Var(n2, s2)) => n1 == n2 && s1 == s2,
             (Term::Trunc(w1, x1), Term::Trunc(w2, x2))
             | (Term::Zext(w1, x1), Term::Zext(w2, x2))
-            | (Term::NatToBv(w1, x1), Term::NatToBv(w2, x2)) => {
-                w1 == w2 && eq_rc(x1, x2, memo)
-            }
+            | (Term::NatToBv(w1, x1), Term::NatToBv(w2, x2)) => w1 == w2 && eq_rc(x1, x2, memo),
             (Term::BvToNat(x1), Term::BvToNat(x2)) => eq_rc(x1, x2, memo),
-            (Term::BvShr(x1, k1), Term::BvShr(x2, k2)) => {
-                k1 == k2 && eq_rc(x1, x2, memo)
-            }
-            (Term::Load8(m1, x1), Term::Load8(m2, x2)) => {
-                m1 == m2 && eq_rc(x1, x2, memo)
-            }
+            (Term::BvShr(x1, k1), Term::BvShr(x2, k2)) => k1 == k2 && eq_rc(x1, x2, memo),
+            (Term::Load8(m1, x1), Term::Load8(m2, x2)) => m1 == m2 && eq_rc(x1, x2, memo),
             (Term::NatScale(k1, x1), Term::NatScale(k2, x2))
-            | (Term::NatDiv(k1, x1), Term::NatDiv(k2, x2)) => {
-                k1 == k2 && eq_rc(x1, x2, memo)
-            }
+            | (Term::NatDiv(k1, x1), Term::NatDiv(k2, x2)) => k1 == k2 && eq_rc(x1, x2, memo),
             (Term::BvAdd(x1, y1), Term::BvAdd(x2, y2))
             | (Term::BvSub(x1, y1), Term::BvSub(x2, y2))
             | (Term::BvXor(x1, y1), Term::BvXor(x2, y2))
@@ -2126,11 +2345,17 @@ pub fn refold_step_applications_fixpoint(term: &Term) -> Term {
     for _ in 0..8 {
         let fs = std::time::Instant::now();
         let simped = crate::symexec::simplify(&current);
-        FIXSIMP_NANOS.fetch_add(fs.elapsed().as_nanos() as u64, std::sync::atomic::Ordering::Relaxed);
+        FIXSIMP_NANOS.fetch_add(
+            fs.elapsed().as_nanos() as u64,
+            std::sync::atomic::Ordering::Relaxed,
+        );
         let next = refold_step_applications(&simped);
         let et = std::time::Instant::now();
         let eqr = terms_equal_dag(&next, &current);
-        EQ_NANOS.fetch_add(et.elapsed().as_nanos() as u64, std::sync::atomic::Ordering::Relaxed);
+        EQ_NANOS.fetch_add(
+            et.elapsed().as_nanos() as u64,
+            std::sync::atomic::Ordering::Relaxed,
+        );
         if eqr {
             break;
         }
@@ -2460,8 +2685,7 @@ fn congruence_deep(a: &Term, b: &Term, hypotheses: &[NatCmp]) -> bool {
         } = term
         {
             if matches!(
-                NatCmp::Eq(low.as_ref().clone(), high.as_ref().clone())
-                    .decide_under(hypotheses),
+                NatCmp::Eq(low.as_ref().clone(), high.as_ref().clone()).decide_under(hypotheses),
                 Ok(Decision::True)
             ) {
                 return Some(init.as_ref().clone());
@@ -2495,7 +2719,11 @@ fn congruence_deep(a: &Term, b: &Term, hypotheses: &[NatCmp]) -> bool {
         (Term::Fold { .. }, _) if !matches!(b, Term::Fold { .. }) => {
             if nonempty(a) {
                 if let Some((_prefix, unfolded)) = crate::logic::unfold_step_once(a) {
-                    return terms_congruent_core(&prepare_unfolded(&unfolded, hypotheses), b, hypotheses);
+                    return terms_congruent_core(
+                        &prepare_unfolded(&unfolded, hypotheses),
+                        b,
+                        hypotheses,
+                    );
                 }
             }
             return false;
@@ -2503,7 +2731,11 @@ fn congruence_deep(a: &Term, b: &Term, hypotheses: &[NatCmp]) -> bool {
         (_, Term::Fold { .. }) if !matches!(a, Term::Fold { .. }) => {
             if nonempty(b) {
                 if let Some((_prefix, unfolded)) = crate::logic::unfold_step_once(b) {
-                    return terms_congruent_core(a, &prepare_unfolded(&unfolded, hypotheses), hypotheses);
+                    return terms_congruent_core(
+                        a,
+                        &prepare_unfolded(&unfolded, hypotheses),
+                        hypotheses,
+                    );
                 }
             }
             return false;
@@ -2551,9 +2783,15 @@ fn congruence_deep(a: &Term, b: &Term, hypotheses: &[NatCmp]) -> bool {
         return decided;
     }
     match (a, b) {
-        (Term::Zext(s1, x), Term::Zext(s2, y)) => s1 == s2 && terms_congruent_core(x, y, hypotheses),
-        (Term::Trunc(s1, x), Term::Trunc(s2, y)) => s1 == s2 && terms_congruent_core(x, y, hypotheses),
-        (Term::NatToBv(s1, x), Term::NatToBv(s2, y)) => s1 == s2 && terms_congruent_core(x, y, hypotheses),
+        (Term::Zext(s1, x), Term::Zext(s2, y)) => {
+            s1 == s2 && terms_congruent_core(x, y, hypotheses)
+        }
+        (Term::Trunc(s1, x), Term::Trunc(s2, y)) => {
+            s1 == s2 && terms_congruent_core(x, y, hypotheses)
+        }
+        (Term::NatToBv(s1, x), Term::NatToBv(s2, y)) => {
+            s1 == s2 && terms_congruent_core(x, y, hypotheses)
+        }
         (Term::BvSub(x1, y1), Term::BvSub(x2, y2)) => {
             terms_congruent_core(x1, x2, hypotheses) && terms_congruent_core(y1, y2, hypotheses)
         }
@@ -2569,9 +2807,8 @@ fn congruence_deep(a: &Term, b: &Term, hypotheses: &[NatCmp]) -> bool {
             // then never pays for a deep doomed search in the positive
             // case.  This is only a search-order heuristic — a positive
             // answer still requires the full recursive congruence.
-            let same_head = |a: &Term, b: &Term| {
-                std::mem::discriminant(a) == std::mem::discriminant(b)
-            };
+            let same_head =
+                |a: &Term, b: &Term| std::mem::discriminant(a) == std::mem::discriminant(b);
             let direct_heads = usize::from(same_head(x1, x2)) + usize::from(same_head(y1, y2));
             let crossed_heads = usize::from(same_head(x1, y2)) + usize::from(same_head(y1, x2));
             let direct = || {
@@ -2586,8 +2823,7 @@ fn congruence_deep(a: &Term, b: &Term, hypotheses: &[NatCmp]) -> bool {
                 direct() || crossed()
             }
         }
-        (Term::BvUlt(x1, y1), Term::BvUlt(x2, y2))
-        | (Term::BvUle(x1, y1), Term::BvUle(x2, y2)) => {
+        (Term::BvUlt(x1, y1), Term::BvUlt(x2, y2)) | (Term::BvUle(x1, y1), Term::BvUle(x2, y2)) => {
             terms_congruent_core(x1, x2, hypotheses) && terms_congruent_core(y1, y2, hypotheses)
         }
         (Term::BvSelect(c1, t1, e1), Term::BvSelect(c2, t2, e2)) => {
@@ -2640,7 +2876,11 @@ fn congruence_deep(a: &Term, b: &Term, hypotheses: &[NatCmp]) -> bool {
             if std::env::var("AMBER_DEBUG_CONG").is_ok() {
                 let render = |t: &Term| {
                     let r = format!("{t}");
-                    if r.len() > 600 { format!("{}...", &r[..600]) } else { r }
+                    if r.len() > 600 {
+                        format!("{}...", &r[..600])
+                    } else {
+                        r
+                    }
                 };
                 eprintln!("CONG-FAIL ctor: {} || {}", render(a), render(b));
             }
@@ -2698,6 +2938,40 @@ pub enum Verdict {
 mod tests {
     use super::*;
 
+    /// The upper-zero boundary check: zero-extension shapes pass by
+    /// construction, a width-64 value of unknown provenance never does,
+    /// and the check must not be fooled by truncations of the value
+    /// itself.  This is the exact property the invariant and
+    /// register-result boundaries rely on before widening a 32-bit proof
+    /// into a zero-extended 64-bit register state.
+    #[test]
+    fn upper32_zero_holds_exactly_for_zero_extended_shapes() {
+        use crate::logic::Sort;
+        let payload = Term::BvAdd(
+            Rc::new(Term::var("x", Sort::Bv32)),
+            Rc::new(Term::BvLit(Sort::Bv32, 7)),
+        );
+        // zext64 of a width-32 value: zero in the upper half by construction.
+        let zexted = Term::Zext(Sort::Bv64, Rc::new(payload.clone()));
+        assert!(upper32_zero_holds(&zexted, &[]));
+        // The same payload at full width with no extension discipline:
+        // nothing constrains the upper half.
+        let wide = Term::Zext(Sort::Bv64, Rc::new(payload.clone()));
+        let mangled = Term::BvAdd(Rc::new(wide), Rc::new(Term::BvLit(Sort::Bv64, 1)));
+        assert!(
+            !upper32_zero_holds(&mangled, &[]),
+            "a 64-bit addition can carry into or above bit 32"
+        );
+        // A bare 64-bit variable: arbitrary upper bits.
+        assert!(!upper32_zero_holds(&Term::var("r", Sort::Bv64), &[]));
+        // Width-32 terms trivially have no upper half.
+        assert!(upper32_zero_holds(&payload, &[]));
+        // Literals within the low half are provably zero-extended.
+        assert!(upper32_zero_holds(&Term::BvLit(Sort::Bv64, 42), &[]));
+        // Literals with upper bits set must not pass.
+        assert!(!upper32_zero_holds(&Term::BvLit(Sort::Bv64, 1 << 32), &[]));
+    }
+
     /// Straight-line initialization writes establish a short map prefix
     /// through the write chain: three positional stores in order prove the
     /// length-3 fact with nothing in scope, and a wrong content byte or a
@@ -2736,18 +3010,30 @@ mod tests {
         let state = make_state(3, None);
         let decision = map_fact_holds(&state, &dst, &Term::NatLit(3), "k", &expr, &[])
             .expect("chain decision");
-        assert_eq!(decision, Decision::True, "three chained writes prove length 3");
+        assert_eq!(
+            decision,
+            Decision::True,
+            "three chained writes prove length 3"
+        );
         // Shorter facts chain through a prefix of the writes too.
         let decision2 = map_fact_holds(&state, &dst, &Term::NatLit(2), "k", &expr, &[])
             .expect("chain decision");
         // len 2 would need the newest write at position 1, but the newest
         // is at position 2 - the chain does not skip writes, conservatively.
-        assert_ne!(decision2, Decision::True, "chain never skips the newest write");
+        assert_ne!(
+            decision2,
+            Decision::True,
+            "chain never skips the newest write"
+        );
         // Negative: one corrupted byte anywhere breaks the chain exactly.
         let corrupted = make_state(3, Some(1));
         let decision3 = map_fact_holds(&corrupted, &dst, &Term::NatLit(3), "k", &expr, &[])
             .expect("chain decision");
-        assert_ne!(decision3, Decision::True, "wrong positional content never chains");
+        assert_ne!(
+            decision3,
+            Decision::True,
+            "wrong positional content never chains"
+        );
     }
 
     /// The reviewer's empty-fold shape: F(m) = fold(0..m, init 1, step 0)
@@ -2801,21 +3087,48 @@ mod tests {
         let jz_disp = 22 - 7;
         let jnz_disp = 7i32 - 22;
         vec![
-            0x31, 0xc0, // xor eax, eax        0
-            0x48, 0x85, 0xd2, // test rdx, rdx 2
-            0x74, jz_disp as u8, // jz 22      5
-            0x44, 0x0f, 0xb6, 0x06, // movzx   7
-            0x44, 0x01, 0xc0, // add          11
-            0x48, 0xff, 0xc6, // inc rsi      14
-            0x48, 0xff, 0xca, // dec rdx      17
-            0x75, jnz_disp as i8 as u8, // jnz 7 20
-            0x88, 0x07, // mov [rdi], al     22
-            0xc1, 0xe8, 0x08, // shr eax, 8   24
-            0x88, 0x47, 0x01, // mov [rdi+1]  27
-            0xc1, 0xe8, 0x08, // shr          30
-            0x88, 0x47, 0x02, // mov [rdi+2]  33
-            0xc1, 0xe8, 0x08, // shr          36
-            0x88, 0x47, 0x03, // mov [rdi+3]  39
+            0x31,
+            0xc0, // xor eax, eax        0
+            0x48,
+            0x85,
+            0xd2, // test rdx, rdx 2
+            0x74,
+            jz_disp as u8, // jz 22      5
+            0x44,
+            0x0f,
+            0xb6,
+            0x06, // movzx   7
+            0x44,
+            0x01,
+            0xc0, // add          11
+            0x48,
+            0xff,
+            0xc6, // inc rsi      14
+            0x48,
+            0xff,
+            0xca, // dec rdx      17
+            0x75,
+            jnz_disp as i8 as u8, // jnz 7 20
+            0x88,
+            0x07, // mov [rdi], al     22
+            0xc1,
+            0xe8,
+            0x08, // shr eax, 8   24
+            0x88,
+            0x47,
+            0x01, // mov [rdi+1]  27
+            0xc1,
+            0xe8,
+            0x08, // shr          30
+            0x88,
+            0x47,
+            0x02, // mov [rdi+2]  33
+            0xc1,
+            0xe8,
+            0x08, // shr          36
+            0x88,
+            0x47,
+            0x03, // mov [rdi+3]  39
             0xc3, // ret                     42
         ]
     }
@@ -2851,14 +3164,20 @@ mod tests {
             .map(|(_, path)| classify_sequential_path(&cfg, path))
             .collect();
         assert!(
-            classes.contains(&SequentialPathKind::Transition { from: first, to: second }),
+            classes.contains(&SequentialPathKind::Transition {
+                from: first,
+                to: second
+            }),
             "the exit of the first loop initializes the second: {classes:?}"
         );
         assert!(classes.contains(&SequentialPathKind::Preservation { head: first }));
         assert!(classes.contains(&SequentialPathKind::Preservation { head: second }));
         assert!(classes.contains(&SequentialPathKind::LoopExit { head: second }));
         assert!(
-            !classes.contains(&SequentialPathKind::Transition { from: second, to: first }),
+            !classes.contains(&SequentialPathKind::Transition {
+                from: second,
+                to: first
+            }),
             "sequential composition is directional, never a guessed back-composition"
         );
     }
@@ -2925,7 +3244,10 @@ mod tests {
             NatCmp::Lt(c.clone(), sub(n.clone(), 41)),
             NatCmp::Eq(
                 Term::NatSub(
-                    Rc::new(Term::NatSub(Rc::new(sub(n.clone(), 41)), Rc::new(c.clone()))),
+                    Rc::new(Term::NatSub(
+                        Rc::new(sub(n.clone(), 41)),
+                        Rc::new(c.clone()),
+                    )),
                     Rc::new(Term::NatLit(1)),
                 ),
                 Term::NatLit(0),
@@ -3001,7 +3323,7 @@ mod tests {
             }],
             bvs: vec![],
             memory: vec![],
-                maps: vec![],
+            maps: vec![],
             measure: Term::NatSub(
                 Rc::new(Term::var("n", Sort::Nat)),
                 Rc::new(Term::var("i", Sort::Nat)),
@@ -3015,8 +3337,14 @@ mod tests {
             ),
         };
         let state = assume_invariant("mem0", &evidence, &Term::var("i", Sort::Nat));
-        let decision = invariant_holds(&state, &evidence, &Term::var("i", Sort::Nat), &evidence.hypotheses(&Term::var("i", Sort::Nat)), &[])
-            .expect("decision");
+        let decision = invariant_holds(
+            &state,
+            &evidence,
+            &Term::var("i", Sort::Nat),
+            &evidence.hypotheses(&Term::var("i", Sort::Nat)),
+            &[],
+        )
+        .expect("decision");
         assert_eq!(decision, Decision::True);
     }
 
@@ -3069,7 +3397,7 @@ mod tests {
                 value: fold(Term::NatAdd(Rc::new(src.clone()), Rc::new(i.clone()))),
             }],
             memory: vec![],
-                maps: vec![],
+            maps: vec![],
             measure: Term::NatSub(Rc::new(n), Rc::new(i)),
             measure_lower: NatCmp::Le(
                 Term::NatLit(0),
@@ -3344,7 +3672,10 @@ mod tests {
                     return;
                 }
                 match haystack {
-                    Term::BvXor(a, b) | Term::BvAnd(a, b) | Term::BvAdd(a, b) | Term::BvSub(a, b) => {
+                    Term::BvXor(a, b)
+                    | Term::BvAnd(a, b)
+                    | Term::BvAdd(a, b)
+                    | Term::BvSub(a, b) => {
                         occurs(a, needle, hit);
                         occurs(b, needle, hit);
                     }
@@ -3362,14 +3693,22 @@ mod tests {
             // directly.  This is exactly the input structure proven to
             // occur verbatim in the nested chain.
             let f = fold(Term::NatLit(0), c.clone());
-            if let Term::Fold { step, step_var, acc_var, .. } = &f {
+            if let Term::Fold {
+                step,
+                step_var,
+                acc_var,
+                ..
+            } = &f
+            {
                 let canon = crate::symexec::simplify(step);
                 let direct = match_step_template(&canon, &standalone, acc_var, step_var);
                 match &direct {
                     Some((Some(ac), ix)) => eprintln!(
                         "PROBE direct-match: acc={} idx={}",
                         skeleton(ac, 2),
-                        ix.as_ref().map(|i| skeleton(i, 3)).unwrap_or_else(|| "-".into())
+                        ix.as_ref()
+                            .map(|i| skeleton(i, 3))
+                            .unwrap_or_else(|| "-".into())
                     ),
                     other => eprintln!("PROBE direct-match FAILED: {:?}", other.is_some()),
                 }
@@ -3398,9 +3737,14 @@ mod tests {
         );
         let expected_high = Term::NatAdd(Rc::new(c.clone()), Rc::new(Term::NatLit(steps)));
         match &collapsed {
-            Term::Fold { high, recurrence, .. } => {
+            Term::Fold {
+                high, recurrence, ..
+            } => {
                 assert_eq!(recurrence, &"dcrc_fin32", "refolded fold recurrence");
-                assert_eq!(**high, expected_high, "refolded fold must extend the range by four");
+                assert_eq!(
+                    **high, expected_high,
+                    "refolded fold must extend the range by four"
+                );
             }
             other => panic!("expected a refolded fold, got a {other:?} head"),
         }
@@ -3450,7 +3794,10 @@ mod tests {
         }
         let ss = crate::symexec::simplify(&s_side);
         let ms = crate::symexec::simplify(&m_side);
-        assert_eq!(ss, ms, "simplified machine/spec rounds must be one structure");
+        assert_eq!(
+            ss, ms,
+            "simplified machine/spec rounds must be one structure"
+        );
     }
 
     /// The crc round choreography with the exact machine/spec operand
@@ -3483,7 +3830,10 @@ mod tests {
                 Rc::new(Term::Load8(
                     "mem0",
                     Rc::new(Term::NatAdd(
-                        Rc::new(Term::NatAdd(Rc::new(Term::var("src", Sort::Nat)), Rc::new(idx))),
+                        Rc::new(Term::NatAdd(
+                            Rc::new(Term::var("src", Sort::Nat)),
+                            Rc::new(idx),
+                        )),
                         Rc::new(Term::NatLit(37)),
                     )),
                 )),
@@ -3521,10 +3871,7 @@ mod tests {
                 Rc::new(Term::BvShr(Rc::new(x), 1)),
             )
         };
-        let mut machine_step = Term::BvXor(
-            Rc::new(byte_at(c.clone())),
-            Rc::new(fold(c.clone())),
-        );
+        let mut machine_step = Term::BvXor(Rc::new(byte_at(c.clone())), Rc::new(fold(c.clone())));
         for _ in 0..8 {
             machine_step = machine_round(machine_step);
         }
@@ -3562,8 +3909,7 @@ mod tests {
         let hypotheses = evidence.hypotheses(&i);
         let arrival = execute_path(&cfg, preservation, &mut state, &hypotheses).expect("execution");
         let next = Term::NatAdd(Rc::new(i.clone()), Rc::new(Term::NatLit(1)));
-        let decision =
-            invariant_holds(&state, &evidence, &next, &arrival, &[]).expect("decision");
+        let decision = invariant_holds(&state, &evidence, &next, &arrival, &[]).expect("decision");
         assert_eq!(
             decision,
             Decision::True,
@@ -3578,15 +3924,30 @@ mod tests {
         // inc rsi 12-14, inc rdi 15-17, dec rdx 18-20, jnz 21-22 (to 5),
         // ret 23.
         vec![
-            0x48, 0x85, 0xd2, // test rdx, rdx  0
-            0x74, 18, // jz 23                   3
-            0x44, 0x0f, 0xb6, 0x06, // movzx     5
-            0x44, 0x88, 0x07, // mov [rdi],r8b  9
-            0x48, 0xff, 0xc6, // inc rsi       12
-            0x48, 0xff, 0xc7, // inc rdi       15
-            0x48, 0xff, 0xca, // dec rdx       18
-            0x75, (-18i8) as u8, // jnz 5       21
-            0xc3, // ret                       23
+            0x48,
+            0x85,
+            0xd2, // test rdx, rdx  0
+            0x74,
+            18, // jz 23                   3
+            0x44,
+            0x0f,
+            0xb6,
+            0x06, // movzx     5
+            0x44,
+            0x88,
+            0x07, // mov [rdi],r8b  9
+            0x48,
+            0xff,
+            0xc6, // inc rsi       12
+            0x48,
+            0xff,
+            0xc7, // inc rdi       15
+            0x48,
+            0xff,
+            0xca, // dec rdx       18
+            0x75,
+            (-18i8) as u8, // jnz 5       21
+            0xc3,          // ret                       23
         ]
     }
 
@@ -3622,7 +3983,7 @@ mod tests {
                 src: src.clone(),
                 len: i.clone(),
             }],
-                maps: vec![],
+            maps: vec![],
             measure: Term::NatSub(Rc::new(n), Rc::new(i)),
             measure_lower: NatCmp::Le(
                 Term::NatLit(0),
@@ -3671,7 +4032,8 @@ mod tests {
             .expect("preservation path");
         let mut body = assume_invariant("mem0", &evidence, &i);
         let hypotheses = evidence.hypotheses(&i);
-        let body_arrival = execute_path(&cfg, preservation, &mut body, &hypotheses).expect("body exec");
+        let body_arrival =
+            execute_path(&cfg, preservation, &mut body, &hypotheses).expect("body exec");
         let next = Term::NatAdd(Rc::new(i.clone()), Rc::new(Term::NatLit(1)));
         assert_eq!(
             invariant_holds(&body, &evidence, &next, &body_arrival, &[]).unwrap(),
@@ -3682,17 +4044,26 @@ mod tests {
         // --- Memory safety: load at src+i reads input, store at dst+i
         // writes output, both inside their regions under the invariant.
         let input = Region::new("mem0", src.clone(), n.clone(), Permissions::READ, true).unwrap();
-        let output = Region::new("mem0", dst.clone(), n.clone(), Permissions::WRITE, false).unwrap();
+        let output =
+            Region::new("mem0", dst.clone(), n.clone(), Permissions::WRITE, false).unwrap();
         let footprint = RegionSet {
             regions: vec![input, output],
         };
-        assert_eq!(body.accesses.len(), 2, "one load and one store per iteration");
+        assert_eq!(
+            body.accesses.len(),
+            2,
+            "one load and one store per iteration"
+        );
         for access in &body.accesses {
             let request = Access {
                 memory: access.memory,
                 base: access.address.clone(),
                 length: access.length.clone(),
-                required: if access.write { Permissions::WRITE } else { Permissions::READ },
+                required: if access.write {
+                    Permissions::WRITE
+                } else {
+                    Permissions::READ
+                },
                 must_be_initialized: !access.write,
             };
             assert_eq!(
@@ -3736,14 +4107,8 @@ mod tests {
         // Disjointness is the caller precondition (FFI boundary) — the
         // contract declares it, so the set is constructed with the
         // declared regions directly.
-        let input_region = Region::new(
-            "mem0",
-            src.clone(),
-            n.clone(),
-            Permissions::READ,
-            true,
-        )
-        .unwrap();
+        let input_region =
+            Region::new("mem0", src.clone(), n.clone(), Permissions::READ, true).unwrap();
         let output_region = Region::new(
             "mem0",
             dst.clone(),
@@ -3766,10 +4131,16 @@ mod tests {
         entry.nats[2] = Some(n.clone());
         entry.nats[6] = Some(src.clone());
         entry.nats[7] = Some(dst.clone());
-        let init_arrival = execute_path(&cfg, init_path, &mut entry, &[]).expect("initialization execution");
+        let init_arrival =
+            execute_path(&cfg, init_path, &mut entry, &[]).expect("initialization execution");
         let zero = Term::NatLit(0);
-        let decision = invariant_holds(&entry, &evidence, &zero, &init_arrival, &[]).expect("init decision");
-        assert_eq!(decision, Decision::True, "invariant must hold at i=0 after the preheader");
+        let decision =
+            invariant_holds(&entry, &evidence, &zero, &init_arrival, &[]).expect("init decision");
+        assert_eq!(
+            decision,
+            Decision::True,
+            "invariant must hold at i=0 after the preheader"
+        );
 
         // --- 2. Preservation (already covered in detail above).
         let (_, preservation) = paths
@@ -3778,7 +4149,8 @@ mod tests {
             .expect("preservation path");
         let mut body = assume_invariant("mem0", &evidence, &i);
         let hypotheses = evidence.hypotheses(&i);
-        let body_arrival = execute_path(&cfg, preservation, &mut body, &hypotheses).expect("body execution");
+        let body_arrival =
+            execute_path(&cfg, preservation, &mut body, &hypotheses).expect("body execution");
         let next = Term::NatAdd(Rc::new(i.clone()), Rc::new(Term::NatLit(1)));
         assert_eq!(
             invariant_holds(&body, &evidence, &next, &body_arrival, &[]).unwrap(),
@@ -3819,13 +4191,11 @@ mod tests {
             .find(|(k, _)| *k == PathKind::LoopExit)
             .expect("exit path");
         let mut tail = assume_invariant("mem0", &evidence, &i);
-        let exit_hypotheses = execute_path(&cfg, exit_path, &mut tail, &hypotheses)
-            .expect("exit execution");
+        let exit_hypotheses =
+            execute_path(&cfg, exit_path, &mut tail, &hypotheses).expect("exit execution");
         // The exit hypothesis must pin n = i + 1.
         assert!(
-            exit_hypotheses
-                .iter()
-                .any(|h| matches!(h, NatCmp::Eq(..))),
+            exit_hypotheses.iter().any(|h| matches!(h, NatCmp::Eq(..))),
             "the loop-exit edge must contribute its zero-test equality"
         );
         // The full sum the postcondition refers to.
@@ -3857,10 +4227,7 @@ mod tests {
                 }),
             );
             // Find the write at dst+k in the write log.
-            let address = Term::NatAdd(
-                Rc::new(dst.clone()),
-                Rc::new(Term::NatLit(u64::from(k))),
-            );
+            let address = Term::NatAdd(Rc::new(dst.clone()), Rc::new(Term::NatLit(u64::from(k))));
             let mut matched = false;
             for write in tail.writes.iter().rev() {
                 if matches!(
@@ -3870,8 +4237,7 @@ mod tests {
                 ) {
                     matched = true;
                     let value = crate::symexec::simplify(&write.value);
-                    if !crate::proof::terms_congruent_under(&value, &expected, &exit_hypotheses)
-                    {
+                    if !crate::proof::terms_congruent_under(&value, &expected, &exit_hypotheses) {
                         if std::env::var("AMBER_DEBUG_PROOF").is_ok() {
                             eprintln!("byte {k}: stored {value} vs expected {expected}");
                         }
@@ -3882,7 +4248,10 @@ mod tests {
             }
             assert!(matched, "output byte {k} must have a write in the log");
         }
-        assert!(post_ok, "all four output bytes must match the postcondition");
+        assert!(
+            post_ok,
+            "all four output bytes must match the postcondition"
+        );
 
         // --- 5. Bypass: the n=0 path reaches the exit without the loop.
         let (_, bypass) = paths
@@ -3935,7 +4304,7 @@ mod tests {
             ],
             bvs: vec![],
             memory: vec![],
-                maps: vec![],
+            maps: vec![],
             measure: Term::NatSub(
                 Rc::new(Term::var("n", Sort::Nat)),
                 Rc::new(Term::var("i", Sort::Nat)),
@@ -3954,8 +4323,7 @@ mod tests {
         let arrival = execute_path(&cfg, preservation, &mut state, &hypotheses).expect("execution");
         // After one iteration the invariant must hold at i+1.
         let next = Term::NatAdd(Rc::new(i.clone()), Rc::new(Term::NatLit(1)));
-        let decision =
-            invariant_holds(&state, &evidence, &next, &arrival, &[]).expect("decision");
+        let decision = invariant_holds(&state, &evidence, &next, &arrival, &[]).expect("decision");
         assert_eq!(
             decision,
             Decision::True,
@@ -4007,8 +4375,10 @@ mod tests {
         );
         let rw_u = rewrite_with_equalities(&unfold_pos, &hyp);
         let rw_m = rewrite_with_equalities(&machine_pos, &hyp);
-        assert!(terms_congruent_under(&rw_u, &rw_m, &hyp),
-            "joined positions must congrue: {rw_u} vs {rw_m}");
+        assert!(
+            terms_congruent_under(&rw_u, &rw_m, &hyp),
+            "joined positions must congrue: {rw_u} vs {rw_m}"
+        );
         // And at least one of them must have changed - the join is real.
         assert!(rw_u != unfold_pos || rw_m != machine_pos);
     }
@@ -4020,7 +4390,10 @@ mod tests {
             Rc::new(Term::var("src", Sort::Nat)),
             Rc::new(Term::var("n", Sort::Nat)),
         );
-        let hyp = [NatCmp::Lt(Term::var("i", Sort::Nat), Term::var("n", Sort::Nat))];
+        let hyp = [NatCmp::Lt(
+            Term::var("i", Sort::Nat),
+            Term::var("n", Sort::Nat),
+        )];
         assert_eq!(rewrite_with_equalities(&term, &hyp), term);
         // Inequalities are not rewriting rules - an equality-shaped claim
         // that does not solve must not rewrite either.  2*n = 4 has no
@@ -4044,10 +4417,7 @@ mod tests {
             let mask = Term::BvAnd(
                 Rc::new(Term::BvSub(
                     Rc::new(Term::BvLit(Sort::Bv32, 0)),
-                    Rc::new(Term::BvAnd(
-                        Rc::new(x),
-                        Rc::new(Term::BvLit(Sort::Bv32, 1)),
-                    )),
+                    Rc::new(Term::BvAnd(Rc::new(x), Rc::new(Term::BvLit(Sort::Bv32, 1)))),
                 )),
                 Rc::new(Term::BvLit(Sort::Bv32, poly)),
             );

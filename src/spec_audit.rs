@@ -190,7 +190,7 @@ fn init_width(init: &Expr) -> Result<u32, String> {
         other => {
             return Err(format!(
                 "cannot determine the accumulator width of fold init {other:?}"
-            ))
+            ));
         }
     })
 }
@@ -280,7 +280,7 @@ fn expr_term(
         Expr::Iter32 => {
             return Err(
                 "bare iteration-variable values are outside the audit translation fragment".into(),
-            )
+            );
         }
         Expr::Previous(index) => {
             // previous(k) reads the prior-row region at byte position k:
@@ -301,7 +301,7 @@ fn expr_term(
             Term::Load8("mem0", Rc::new(nat_add(prev(), address)))
         }
         Expr::InitialOutput(_) => {
-            return Err("initial-output reads are outside the first translation slice".into())
+            return Err("initial-output reads are outside the first translation slice".into());
         }
         Expr::State(_) => return Err("state fields are outside the first translation slice".into()),
         Expr::Shr32One(inner) => {
@@ -311,7 +311,7 @@ fn expr_term(
         }
         Expr::Shl32(..) => return Err("left shifts are outside the first translation slice".into()),
         Expr::Absdiff32(..) => {
-            return Err("absolute differences are outside the first translation slice".into())
+            return Err("absolute differences are outside the first translation slice".into());
         }
         Expr::Ult32(left, right) => Term::BvUlt(Rc::new(recur(left)?), Rc::new(recur(right)?)),
         Expr::Ule32(left, right) => Term::BvUle(Rc::new(recur(left)?), Rc::new(recur(right)?)),
@@ -324,7 +324,7 @@ fn expr_term(
             return Err(
                 "sign/nonzero boolean materialization is outside the first translation slice"
                     .into(),
-            )
+            );
         }
         Expr::Repeat32(count, init, body) => {
             // Fixed-count iteration on a pure value unrolls at translation
@@ -493,7 +493,7 @@ fn fold_term(
             return Err(
                 "folds must be named through a `def` reference to carry their recurrence key"
                     .into(),
-            )
+            );
         }
     };
     let memory_indexing = step_reads_memory_at(step, spec, variable, 0);
@@ -580,7 +580,17 @@ fn map_shape(spec: &Spec) -> Result<Option<(String, Expr)>, String> {
                 OutputRule::Expr(..) => {
                     return Err("per-byte equations and map rules do not mix in this slice".into())
                 }
-                OutputRule::Map(..) | OutputRule::Zero(..) | OutputRule::Preserve(..) => {}
+                OutputRule::Map(..) => {}
+                // Ranged maps size the output region to the symbolic
+                // length and carry their obligations as map facts — a
+                // zero fill or preservation range has no faithful
+                // representation in that vocabulary.  Reject the mixture
+                // rather than silently certifying only part of the spec.
+                OutputRule::Zero(..) | OutputRule::Preserve(..) => {
+                    return Err(
+                        "zero fill and preservation do not mix with ranged maps in this                          translation slice: the map-fact contract cannot represent them".into(),
+                    )
+                }
             }
         }
     }
@@ -592,6 +602,7 @@ fn map_shape(spec: &Spec) -> Result<Option<(String, Expr)>, String> {
 fn copy_shape(spec: &Spec, prefix: u64) -> Result<bool, String> {
     let mut copy_rules = 0usize;
     let mut expr_rules = 0usize;
+    let mut zero_preserve = 0usize;
     for rule in spec.output_rules() {
         match rule {
             OutputRule::Copy(low, high) => {
@@ -605,7 +616,11 @@ fn copy_shape(spec: &Spec, prefix: u64) -> Result<bool, String> {
                 }
             }
             OutputRule::Expr(..) => expr_rules += 1,
-            OutputRule::Zero(..) | OutputRule::Preserve(..) => {}
+            // Zero fill and preservation are neutral for copy-shape
+            // detection: byte-level and ranged-map translations carry
+            // them faithfully.  Only a spec that genuinely IS copy-shaped
+            // rejects the mixture, below, once the shape is known.
+            OutputRule::Zero(..) | OutputRule::Preserve(..) => zero_preserve += 1,
             OutputRule::Map(..) => {
                 // Map rules are the map_shape detection's business and are
                 // mutually exclusive with copy shapes; their presence here
@@ -621,6 +636,11 @@ fn copy_shape(spec: &Spec, prefix: u64) -> Result<bool, String> {
         if expr_rules > 0 {
             return Err(
                 "copy ranges mixed with output equations are outside the first audit slice".into(),
+            );
+        }
+        if zero_preserve > 0 {
+            return Err(
+                "zero fill and preservation do not mix with copy ranges in this                      translation slice: the copy-prefix contract cannot represent them".into(),
             );
         }
         return Ok(true);
@@ -856,20 +876,63 @@ pub fn derive(spec: &Spec) -> Result<DerivedContract, String> {
                         "output equations must assign constant positions in the first \
                          audit translation slice"
                             .into(),
-                    )
+                    );
                 }
                 OutputRule::Copy(..) => {
                     return Err(
                         "copy ranges did not form the canonical output[0..len] = input shape"
                             .into(),
-                    )
+                    );
                 }
                 OutputRule::Map(..) => {
                     return Err(
                         "ranged-map output rules await the map-fact memory generalization".into(),
-                    )
+                    );
                 }
-                OutputRule::Zero(..) | OutputRule::Preserve(..) => {}
+                // Zero and Preserve are real value obligations, not
+                // commentary: dropping them would certify any bytes the
+                // machine happened to leave in the range.  Both have
+                // concrete bounds, so they enumerate as per-byte equations
+                // exactly like the Expr rules — zero as the constant byte,
+                // preservation as equality with the initial memory content
+                // at the output position.  Bytes a correct machine never
+                // writes still satisfy preservation because the audit
+                // evaluates unwritten positions as their initial contents;
+                // zero requires an actual write of zero, since the initial
+                // contents of the write-only region are arbitrary.
+                OutputRule::Zero(low, high) => {
+                    if *low < 0 || high < low {
+                        return Err("malformed zero fill range".into());
+                    }
+                    for at in *low..*high {
+                        bytes.push((at as u64, Term::BvLit(Sort::Bv8, 0)));
+                    }
+                }
+                OutputRule::Preserve(low, high) => {
+                    if *low < 0 || high < low {
+                        return Err("malformed preserve range".into());
+                    }
+                    // Only the overlap with the write prefix is a real
+                    // obligation: positions at or past the prefix lie
+                    // outside the writable region entirely, so the
+                    // memory-safety discipline already forbids every
+                    // write to them - preservation there holds by
+                    // construction and enumerating bytes would only bloat
+                    // the contract.  Inside the prefix the machine may
+                    // write, so each byte must provably keep its initial
+                    // contents.
+                    for at in *low..*high {
+                        if (at as u64) < prefix {
+                            bytes.push((
+                                at as u64,
+                                Term::Load8(
+                                    "mem0",
+                                    Rc::new(nat_add(dst(), Term::NatLit(at as u64))),
+                                ),
+                            ));
+                        }
+                    }
+                }
             }
         }
         bytes.sort_by_key(|(at, _)| *at);
@@ -1081,12 +1144,14 @@ mod tests {
             .expect("output region");
         assert_eq!(output.length, Term::var("n", Sort::Nat));
         // The previous region is derived read-only initialized.
-        assert!(derived
-            .regions
-            .iter()
-            .any(|region| region.base == Term::var("prev", Sort::Nat)
-                && region.permissions.readable
-                && !region.permissions.writable));
+        assert!(
+            derived
+                .regions
+                .iter()
+                .any(|region| region.base == Term::var("prev", Sort::Nat)
+                    && region.permissions.readable
+                    && !region.permissions.writable)
+        );
     }
 
     /// The copy enumeration becomes memory-prefix facts, not 64 per-byte
@@ -1203,9 +1268,7 @@ mod tests {
         );
     }
 
-    /// Diagnostic: how expensive are the core operations on the unrolled
-    /// CRC step shape, and where does the cost concentrate?
-
+    #[test]
     fn avg_filter_derivation_produces_the_shifted_lane_fold() {
         // Single-row grayscale avg: output[k] = input[k] + floor(output[k-1]/2)
         // mod 256.  The lane byte is extracted with and32 before halving -
@@ -1304,12 +1367,16 @@ mod tests {
         let derived = derive(&spec).expect("input-len spec derives");
         assert_eq!(derived.bindings, vec![(6u8, n()), (7u8, src())]);
         assert_eq!(derived.regions.len(), 1);
-        assert!(derived.regions[0]
-            .permissions
-            .permits(crate::region::Permissions::READ));
-        assert!(!derived.regions[0]
-            .permissions
-            .permits(crate::region::Permissions::WRITE));
+        assert!(
+            derived.regions[0]
+                .permissions
+                .permits(crate::region::Permissions::READ)
+        );
+        assert!(
+            !derived.regions[0]
+                .permissions
+                .permits(crate::region::Permissions::WRITE)
+        );
         assert!(derived.postcondition.is_none());
         assert!(derived.memory_postcondition.is_empty());
         // rax (0) carries the fold over the whole input range.
@@ -1435,15 +1502,21 @@ output[1..64] = preserve
         // bindings: rcx=n, rdx=prev, rsi=src, rdi=dst
         assert_eq!(derived.bindings.len(), 4);
         assert!(derived.bindings.contains(&(1u8, Term::var("n", Sort::Nat))));
-        assert!(derived
-            .bindings
-            .contains(&(2u8, Term::var("prev", Sort::Nat))));
-        assert!(derived
-            .bindings
-            .contains(&(6u8, Term::var("src", Sort::Nat))));
-        assert!(derived
-            .bindings
-            .contains(&(7u8, Term::var("dst", Sort::Nat))));
+        assert!(
+            derived
+                .bindings
+                .contains(&(2u8, Term::var("prev", Sort::Nat)))
+        );
+        assert!(
+            derived
+                .bindings
+                .contains(&(6u8, Term::var("src", Sort::Nat)))
+        );
+        assert!(
+            derived
+                .bindings
+                .contains(&(7u8, Term::var("dst", Sort::Nat)))
+        );
         // regions: input, previous (read-only, length n), output
         assert_eq!(derived.regions.len(), 3, "input+previous+output regions");
         let previous_region = &derived.regions[1];

@@ -96,6 +96,18 @@ def vectors() -> list[str]:
                     lines.append(f"cmov{idx} {width} {a:x} {b:x}")
             for _ in range(60):
                 lines.append(f"cmov{idx} {width} {rng.getrandbits(width):x} {rng.getrandbits(width):x}")
+        # Full-width cmov composition: the destination preload carries
+        # junk upper bits, so the IA-32e zeroing of the upper half is
+        # observable in both arms.  Width 64 in the case line keeps the
+        # comparison unmasked; the instruction itself is the width-32 form.
+        if width == 32:
+            junk = [0xFFFFFFFF00000000, 0xDEADBEEF00000007, 0xFFFFFFFFFFFFFFFF, 0x8000000000000000]
+            for idx in range(16):
+                for a in junk:
+                    for b in (0, 1, 0xFFFFFFFF, 0x12345678):
+                        lines.append(f"cmovw{idx} 64 {a:x} {b:x}")
+                for _ in range(24):
+                    lines.append(f"cmovw{idx} 64 {rng.getrandbits(64):x} {rng.getrandbits(32):x}")
         # Memory access forms: movzx byte extension (high-bit bytes
         # distinguish zero from sign extension), little-endian store
         # byte order, partial register write merging.

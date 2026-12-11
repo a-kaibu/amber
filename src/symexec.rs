@@ -13,9 +13,9 @@
 //! propagated when no-wrap is exact, and every propagation that needs a
 //! side condition emits it as an obligation rather than assuming it.
 
-use std::rc::Rc;
 use crate::logic::{Decision, NatCmp, Sort, Term};
 use crate::x86::{CmovCondition, Insn};
+use std::rc::Rc;
 
 /// The zero-flag state: ZF holds iff this bitvector term is zero.  Every
 /// flag-writing instruction in the vocabulary sets ZF from its result, so
@@ -124,7 +124,14 @@ fn collect_memory_ranges_under(
     fold_binder: Option<&'static str>,
 ) {
     match term {
-        Term::Fold { low, high, step, init, step_var, .. } => {
+        Term::Fold {
+            low,
+            high,
+            step,
+            init,
+            step_var,
+            ..
+        } => {
             ranges.push(((**low).clone(), (**high).clone()));
             collect_memory_ranges_under(step, ranges, Some(step_var));
             collect_memory_ranges_under(init, ranges, fold_binder);
@@ -145,20 +152,17 @@ fn collect_memory_ranges_under(
             }
             collect_memory_ranges_under(index, ranges, fold_binder);
         }
-        Term::Zext(_, inner) | Term::Trunc(_, inner) | Term::NatToBv(_, inner)
-        | Term::BvToNat(inner) => collect_memory_ranges_under(inner, ranges, fold_binder),
-        Term::BvShr(inner, _) => collect_memory_ranges_under(inner, ranges, fold_binder),
-        Term::NatAdd(a, b)
-        | Term::NatSub(a, b)
-        | Term::BvAdd(a, b)
-        | Term::BvSub(a, b)
-        | Term::BvXor(a, b)
-        | Term::BvAnd(a, b) => {
-            collect_memory_ranges_under(a, ranges, fold_binder);
-            collect_memory_ranges_under(b, ranges, fold_binder);
+        // Every other variant descends through the shared exhaustive
+        // child enumeration: comparisons, selects, divisions and literals
+        // cannot hide a memory dependency from the interference analysis.
+        // A wildcard arm here once let BvUlt/BvUle/BvSelect/NatDiv drop
+        // their children's reads — a silent hole in exactly the analysis
+        // that justifies instantiating results over initial memory.
+        other => {
+            for child in other.children() {
+                collect_memory_ranges_under(child, ranges, fold_binder);
+            }
         }
-        Term::NatScale(_, inner) => collect_memory_ranges_under(inner, ranges, fold_binder),
-        _ => {}
     }
 }
 
@@ -171,7 +175,11 @@ fn collect_memory_ranges_under(
 /// of the fold calculus here, exactly the status of the unfold rules.
 /// Anything short of an exact match is left in place, where the
 /// interference analysis treats it as at-call memory.
-pub fn relocate_folds(term: &Term, prefixes: &[PrefixCopy], hypotheses: &[crate::logic::NatCmp]) -> Result<Term, String> {
+pub fn relocate_folds(
+    term: &Term,
+    prefixes: &[PrefixCopy],
+    hypotheses: &[crate::logic::NatCmp],
+) -> Result<Term, String> {
     use crate::logic::NatCmp;
     Ok(match term {
         Term::Fold {
@@ -187,20 +195,16 @@ pub fn relocate_folds(term: &Term, prefixes: &[PrefixCopy], hypotheses: &[crate:
             let mut relocated_low = (**low).clone();
             let mut relocated_high = (**high).clone();
             for prefix in prefixes {
-                let same_low = NatCmp::Eq((**low).clone(), prefix.dst.clone())
-                    .decide_under(hypotheses)?;
-                let prefix_high = Term::NatAdd(
-                    Rc::new(prefix.dst.clone()),
-                    Rc::new(prefix.len.clone()),
-                );
-                let same_high = NatCmp::Eq((**high).clone(), prefix_high)
-                    .decide_under(hypotheses)?;
+                let same_low =
+                    NatCmp::Eq((**low).clone(), prefix.dst.clone()).decide_under(hypotheses)?;
+                let prefix_high =
+                    Term::NatAdd(Rc::new(prefix.dst.clone()), Rc::new(prefix.len.clone()));
+                let same_high =
+                    NatCmp::Eq((**high).clone(), prefix_high).decide_under(hypotheses)?;
                 if same_low == Decision::True && same_high == Decision::True {
                     relocated_low = prefix.src.clone();
-                    relocated_high = Term::NatAdd(
-                        Rc::new(prefix.src.clone()),
-                        Rc::new(prefix.len.clone()),
-                    );
+                    relocated_high =
+                        Term::NatAdd(Rc::new(prefix.src.clone()), Rc::new(prefix.len.clone()));
                     break;
                 }
             }
@@ -257,8 +261,82 @@ pub fn relocate_folds(term: &Term, prefixes: &[PrefixCopy], hypotheses: &[crate:
             Rc::new(relocate_folds(a, prefixes, hypotheses)?),
             Rc::new(relocate_folds(b, prefixes, hypotheses)?),
         ),
-        _ => term.clone(),
+        Term::BvUlt(a, b) => Term::BvUlt(
+            Rc::new(relocate_folds(a, prefixes, hypotheses)?),
+            Rc::new(relocate_folds(b, prefixes, hypotheses)?),
+        ),
+        Term::BvUle(a, b) => Term::BvUle(
+            Rc::new(relocate_folds(a, prefixes, hypotheses)?),
+            Rc::new(relocate_folds(b, prefixes, hypotheses)?),
+        ),
+        Term::BvSelect(c, t, e) => Term::BvSelect(
+            Rc::new(relocate_folds(c, prefixes, hypotheses)?),
+            Rc::new(relocate_folds(t, prefixes, hypotheses)?),
+            Rc::new(relocate_folds(e, prefixes, hypotheses)?),
+        ),
+        Term::NatScale(k, inner) => {
+            Term::NatScale(*k, Rc::new(relocate_folds(inner, prefixes, hypotheses)?))
+        }
+        Term::NatDiv(k, inner) => {
+            Term::NatDiv(*k, Rc::new(relocate_folds(inner, prefixes, hypotheses)?))
+        }
+        // Leaves and byte loads carry no fold underneath them: the load's
+        // memory object is positional, not a range the copy calculus
+        // relocates.  Every variant is named explicitly — adding a term
+        // form without deciding its relocation is a compile error, never
+        // a silent pass-through.
+        leaf @ (Term::NatLit(_) | Term::BvLit(_, _) | Term::Var(_, _) | Term::Load8(_, _)) => {
+            leaf.clone()
+        }
     })
+}
+
+/// The length domain a function is verified under: the exact arithmetic
+/// precondition on the length parameter — bounds and stride.  Lives here
+/// because the compositional call contract carries it and the call site
+/// discharges it.
+#[derive(Debug, Clone)]
+pub struct LengthDomain {
+    pub min_len: u64,
+    pub max_len: u64,
+    pub len_step: u64,
+    /// The length parameter term in the contract's own variables.
+    pub length: Term,
+}
+
+impl LengthDomain {
+    /// Exact arithmetic characterization of the declared domain in the
+    /// linear-with-division fragment: min <= len <= max, and for stepped
+    /// domains len = min + step*floor((len-min)/step).  The equality is
+    /// exact for naturals; no modular logic or solver is involved.
+    pub fn hypotheses(&self) -> Vec<NatCmp> {
+        let mut out = Vec::new();
+        if self.min_len > 0 {
+            out.push(NatCmp::Le(Term::NatLit(self.min_len), self.length.clone()));
+        }
+        out.push(NatCmp::Le(self.length.clone(), Term::NatLit(self.max_len)));
+        if self.len_step > 1 {
+            let offset = if self.min_len == 0 {
+                self.length.clone()
+            } else {
+                Term::NatSub(
+                    Rc::new(self.length.clone()),
+                    Rc::new(Term::NatLit(self.min_len)),
+                )
+            };
+            let steps = Term::NatScale(
+                self.len_step,
+                Rc::new(Term::NatDiv(self.len_step, Rc::new(offset))),
+            );
+            let reconstructed = if self.min_len == 0 {
+                steps
+            } else {
+                Term::NatAdd(Rc::new(Term::NatLit(self.min_len)), Rc::new(steps))
+            };
+            out.push(NatCmp::Eq(self.length.clone(), reconstructed));
+        }
+        out
+    }
 }
 
 /// A callee contract for compositional call checking, expressed as data
@@ -285,6 +363,9 @@ pub struct CallContract {
     pub result: Option<(u8, Term)>,
     /// ABI parameter mapping `(register, variable name)` for instantiation.
     pub param_vars: Vec<(u8, &'static str)>,
+    /// The callee's length-domain precondition — the caller must
+    /// establish it for the actuals before the summary applies.
+    pub length_domain: Option<LengthDomain>,
 }
 
 /// Compute the exact register-write set of a decoded instruction slice —
@@ -292,17 +373,10 @@ pub struct CallContract {
 pub fn clobber_of(placed: &[crate::x86::Placed]) -> Vec<u8> {
     let mut written = Vec::new();
     for p in placed {
-        let reg = match &p.insn {
-            Insn::Xor32 { dst, .. } => Some(*dst),
-            Insn::MovzxLoad8 { dst32, .. } => Some(*dst32),
-            Insn::Add32 { dst, .. } | Insn::Add64 { dst, .. } | Insn::Sub64 { dst, .. } => Some(*dst),
-            Insn::Inc64 { reg } | Insn::Dec64 { reg } => Some(*reg),
-            Insn::Shr32 { reg, .. } | Insn::Shr64 { reg, .. } => Some(*reg),
-            Insn::Mov64Imm32 { reg, .. } => Some(*reg),
-            Insn::Mov64 { dst, .. } => Some(*dst),
-            _ => None,
-        };
-        if let Some(reg) = reg {
+        // Driven by the exhaustive effects table: every register-writing
+        // instruction in the vocabulary is covered by construction, and
+        // a new variant that writes a register cannot be forgotten here.
+        if let Some(reg) = p.insn.effects().writes {
             if !written.contains(&reg) {
                 written.push(reg);
             }
@@ -331,8 +405,7 @@ fn invalidate_prefixes_overlapping(
         // or starts at or above the prefix end.
         let below = NatCmp::Le(end.clone(), prefix.dst.clone()).decide_under(hypotheses);
         let above = NatCmp::Le(pend, base.clone()).decide_under(hypotheses);
-        let disjoint =
-            matches!(below, Ok(Decision::True)) || matches!(above, Ok(Decision::True));
+        let disjoint = matches!(below, Ok(Decision::True)) || matches!(above, Ok(Decision::True));
         if disjoint {
             kept.push(prefix);
         }
@@ -399,6 +472,17 @@ fn bv64_lit(value: u64) -> Term {
 }
 
 fn low32(term: &Term) -> Term {
+    // trunc32(zext64(x)) is exactly x when x is already 32 bits wide.
+    // Applying the collapse here keeps register values shallow: without
+    // it every 32-bit operation on a register written through the
+    // zero-extension discipline wraps the value in another trunc/zext
+    // layer, and repeated cmov rounds build truncation towers the
+    // congruence engine then has to peel apart at every comparison.
+    if let Term::Zext(Sort::Bv64, inner) = term {
+        if inner.sort() == Sort::Bv32 {
+            return inner.as_ref().clone();
+        }
+    }
     Term::Trunc(Sort::Bv32, Rc::new(term.clone()))
 }
 
@@ -412,7 +496,10 @@ pub fn simplify(term: &Term) -> Term {
     SIMP_CALLS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let started = std::time::Instant::now();
     let out = simplify_inner(term);
-    SIMP_NANOS.fetch_add(started.elapsed().as_nanos() as u64, std::sync::atomic::Ordering::Relaxed);
+    SIMP_NANOS.fetch_add(
+        started.elapsed().as_nanos() as u64,
+        std::sync::atomic::Ordering::Relaxed,
+    );
     out
 }
 
@@ -492,8 +579,8 @@ pub static SIMP_CALLS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU
 pub static SIMP_NANOS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
 fn simplify_once_rc(term: &Rc<Term>) -> Rc<Term> {
-    use std::collections::HashMap;
     use std::cell::RefCell;
+    use std::collections::HashMap;
     thread_local! {
         static MEMO: RefCell<HashMap<*const Term, (Rc<Term>, Rc<Term>)>> =
             RefCell::new(HashMap::new());
@@ -509,43 +596,80 @@ fn simplify_once_rc(term: &Rc<Term>) -> Rc<Term> {
         let rebuilt = match term.as_ref() {
             Term::Zext(s, inner) => {
                 let ch = pass(inner);
-                if Rc::ptr_eq(&ch, inner) { term.clone() } else { Rc::new(Term::Zext(*s, ch)) }
+                if Rc::ptr_eq(&ch, inner) {
+                    term.clone()
+                } else {
+                    Rc::new(Term::Zext(*s, ch))
+                }
             }
             Term::Trunc(s, inner) => {
                 let ch = pass(inner);
-                if Rc::ptr_eq(&ch, inner) { term.clone() } else { Rc::new(Term::Trunc(*s, ch)) }
+                if Rc::ptr_eq(&ch, inner) {
+                    term.clone()
+                } else {
+                    Rc::new(Term::Trunc(*s, ch))
+                }
             }
             Term::NatToBv(s, inner) => {
                 let ch = pass(inner);
-                if Rc::ptr_eq(&ch, inner) { term.clone() } else { Rc::new(Term::NatToBv(*s, ch)) }
+                if Rc::ptr_eq(&ch, inner) {
+                    term.clone()
+                } else {
+                    Rc::new(Term::NatToBv(*s, ch))
+                }
             }
             Term::BvAdd(a, b) => {
                 let (sa, sb) = (pass(a), pass(b));
-                if Rc::ptr_eq(&sa, a) && Rc::ptr_eq(&sb, b) { term.clone() } else { Rc::new(Term::BvAdd(sa, sb)) }
+                if Rc::ptr_eq(&sa, a) && Rc::ptr_eq(&sb, b) {
+                    term.clone()
+                } else {
+                    Rc::new(Term::BvAdd(sa, sb))
+                }
             }
             Term::BvSub(a, b) => {
                 let (sa, sb) = (pass(a), pass(b));
-                if Rc::ptr_eq(&sa, a) && Rc::ptr_eq(&sb, b) { term.clone() } else { Rc::new(Term::BvSub(sa, sb)) }
+                if Rc::ptr_eq(&sa, a) && Rc::ptr_eq(&sb, b) {
+                    term.clone()
+                } else {
+                    Rc::new(Term::BvSub(sa, sb))
+                }
             }
             Term::BvXor(a, b) => {
                 let (sa, sb) = (pass(a), pass(b));
-                if Rc::ptr_eq(&sa, a) && Rc::ptr_eq(&sb, b) { term.clone() } else { Rc::new(Term::BvXor(sa, sb)) }
+                if Rc::ptr_eq(&sa, a) && Rc::ptr_eq(&sb, b) {
+                    term.clone()
+                } else {
+                    Rc::new(Term::BvXor(sa, sb))
+                }
             }
             Term::BvAnd(a, b) => {
                 let (sa, sb) = (pass(a), pass(b));
-                if Rc::ptr_eq(&sa, a) && Rc::ptr_eq(&sb, b) { term.clone() } else { Rc::new(Term::BvAnd(sa, sb)) }
+                if Rc::ptr_eq(&sa, a) && Rc::ptr_eq(&sb, b) {
+                    term.clone()
+                } else {
+                    Rc::new(Term::BvAnd(sa, sb))
+                }
             }
             Term::BvUlt(a, b) => {
                 let (sa, sb) = (pass(a), pass(b));
-                if Rc::ptr_eq(&sa, a) && Rc::ptr_eq(&sb, b) { term.clone() } else { Rc::new(Term::BvUlt(sa, sb)) }
+                if Rc::ptr_eq(&sa, a) && Rc::ptr_eq(&sb, b) {
+                    term.clone()
+                } else {
+                    Rc::new(Term::BvUlt(sa, sb))
+                }
             }
             Term::BvUle(a, b) => {
                 let (sa, sb) = (pass(a), pass(b));
-                if Rc::ptr_eq(&sa, a) && Rc::ptr_eq(&sb, b) { term.clone() } else { Rc::new(Term::BvUle(sa, sb)) }
+                if Rc::ptr_eq(&sa, a) && Rc::ptr_eq(&sb, b) {
+                    term.clone()
+                } else {
+                    Rc::new(Term::BvUle(sa, sb))
+                }
             }
             Term::BvSelect(condition, then, otherwise) => {
                 let (sc, st, se) = (pass(condition), pass(then), pass(otherwise));
-                if Rc::ptr_eq(&sc, condition) && Rc::ptr_eq(&st, then) && Rc::ptr_eq(&se, otherwise) {
+                if Rc::ptr_eq(&sc, condition) && Rc::ptr_eq(&st, then) && Rc::ptr_eq(&se, otherwise)
+                {
                     term.clone()
                 } else {
                     Rc::new(Term::BvSelect(sc, st, se))
@@ -553,33 +677,70 @@ fn simplify_once_rc(term: &Rc<Term>) -> Rc<Term> {
             }
             Term::BvShr(inner, k) => {
                 let ch = pass(inner);
-                if Rc::ptr_eq(&ch, inner) { term.clone() } else { Rc::new(Term::BvShr(ch, *k)) }
+                if Rc::ptr_eq(&ch, inner) {
+                    term.clone()
+                } else {
+                    Rc::new(Term::BvShr(ch, *k))
+                }
             }
             Term::BvToNat(inner) => {
                 let ch = pass(inner);
-                if Rc::ptr_eq(&ch, inner) { term.clone() } else { Rc::new(Term::BvToNat(ch)) }
+                if Rc::ptr_eq(&ch, inner) {
+                    term.clone()
+                } else {
+                    Rc::new(Term::BvToNat(ch))
+                }
             }
             Term::NatAdd(a, b) => {
                 let (sa, sb) = (pass(a), pass(b));
-                if Rc::ptr_eq(&sa, a) && Rc::ptr_eq(&sb, b) { term.clone() } else { Rc::new(Term::NatAdd(sa, sb)) }
+                if Rc::ptr_eq(&sa, a) && Rc::ptr_eq(&sb, b) {
+                    term.clone()
+                } else {
+                    Rc::new(Term::NatAdd(sa, sb))
+                }
             }
             Term::NatSub(a, b) => {
                 let (sa, sb) = (pass(a), pass(b));
-                if Rc::ptr_eq(&sa, a) && Rc::ptr_eq(&sb, b) { term.clone() } else { Rc::new(Term::NatSub(sa, sb)) }
+                if Rc::ptr_eq(&sa, a) && Rc::ptr_eq(&sb, b) {
+                    term.clone()
+                } else {
+                    Rc::new(Term::NatSub(sa, sb))
+                }
             }
             Term::NatScale(k, inner) => {
                 let ch = pass(inner);
-                if Rc::ptr_eq(&ch, inner) { term.clone() } else { Rc::new(Term::NatScale(*k, ch)) }
+                if Rc::ptr_eq(&ch, inner) {
+                    term.clone()
+                } else {
+                    Rc::new(Term::NatScale(*k, ch))
+                }
             }
             Term::NatDiv(k, inner) => {
                 let ch = pass(inner);
-                if Rc::ptr_eq(&ch, inner) { term.clone() } else { Rc::new(Term::NatDiv(*k, ch)) }
+                if Rc::ptr_eq(&ch, inner) {
+                    term.clone()
+                } else {
+                    Rc::new(Term::NatDiv(*k, ch))
+                }
             }
             Term::Load8(memory, index) => {
                 let ch = pass(index);
-                if Rc::ptr_eq(&ch, index) { term.clone() } else { Rc::new(Term::Load8(memory, ch)) }
+                if Rc::ptr_eq(&ch, index) {
+                    term.clone()
+                } else {
+                    Rc::new(Term::Load8(memory, ch))
+                }
             }
-            Term::Fold { recurrence, memory, low, high, init, step_var, acc_var, step } => {
+            Term::Fold {
+                recurrence,
+                memory,
+                low,
+                high,
+                init,
+                step_var,
+                acc_var,
+                step,
+            } => {
                 let sl = pass(low);
                 let sh = pass(high);
                 let si = pass(init);
@@ -730,7 +891,13 @@ fn order_key(term: &Term) -> (u8, u64) {
                 }
                 h2
             }
-            Term::Fold { low, high, init, step, .. } => {
+            Term::Fold {
+                low,
+                high,
+                init,
+                step,
+                ..
+            } => {
                 let x = combine(base, walk(low, memo));
                 let x = combine(x, walk(high, memo));
                 let x = combine(x, walk(init, memo));
@@ -925,11 +1092,18 @@ fn simplify_local(term: &Term) -> Term {
         // the same value as ule(bit, 0), which is the form spec
         // validity chains canonicalize into.  Exact at every width.
         Term::BvXor(a, b)
-            if matches!(a.as_ref(), Term::BvLit(_, 1)) != matches!(b.as_ref(), Term::BvLit(_, 1)) =>
+            if matches!(a.as_ref(), Term::BvLit(_, 1))
+                != matches!(b.as_ref(), Term::BvLit(_, 1)) =>
         {
-            let conj = if matches!(a.as_ref(), Term::BvLit(_, 1)) { b } else { a };
+            let conj = if matches!(a.as_ref(), Term::BvLit(_, 1)) {
+                b
+            } else {
+                a
+            };
             if let Term::BvAnd(x, d) = conj.as_ref() {
-                if matches!(x.as_ref(), Term::BvLit(_, 1)) || matches!(d.as_ref(), Term::BvLit(_, 1)) {
+                if matches!(x.as_ref(), Term::BvLit(_, 1))
+                    || matches!(d.as_ref(), Term::BvLit(_, 1))
+                {
                     return Term::BvUle(conj.clone(), Rc::new(Term::BvLit(conj.sort(), 0)));
                 }
             }
@@ -1073,7 +1247,8 @@ fn simplify_local(term: &Term) -> Term {
             // complement at the same width.  These rewrites must precede the
             // select-condition complement canonicalization: cmov equality
             // chains build precisely these coercion nodes around cmp bits.
-            if let (Term::BvLit(ts, tv), Term::BvLit(es, ev)) = (then.as_ref(), otherwise.as_ref()) {
+            if let (Term::BvLit(ts, tv), Term::BvLit(es, ev)) = (then.as_ref(), otherwise.as_ref())
+            {
                 if ts == es && condition.sort() == *ts {
                     if let Some(width) = ts.bv_width() {
                         let mask = width_mask(width);
@@ -1081,7 +1256,10 @@ fn simplify_local(term: &Term) -> Term {
                         let then_zero = tv & mask == 0;
                         let else_one = ev & mask == 1;
                         let else_zero = ev & mask == 0;
-                        if then_one && else_zero && matches!(condition.as_ref(), Term::BvUlt(..) | Term::BvUle(..)) {
+                        if then_one
+                            && else_zero
+                            && matches!(condition.as_ref(), Term::BvUlt(..) | Term::BvUle(..))
+                        {
                             return condition.as_ref().clone();
                         }
                         if then_zero && else_one {
@@ -1170,20 +1348,12 @@ fn simplify_local(term: &Term) -> Term {
                 let nt = narrow(then);
                 let ne = narrow(otherwise);
                 if !matches!(nt, Term::Trunc(..)) && !matches!(ne, Term::Trunc(..)) {
-                    return Term::BvSelect(
-                        condition.clone(),
-                        Rc::new(nt),
-                        Rc::new(ne),
-                    );
+                    return Term::BvSelect(condition.clone(), Rc::new(nt), Rc::new(ne));
                 }
                 let target_width = sort.bv_width().unwrap_or(64);
                 let width_of = |t: &Term| t.sort().bv_width().unwrap_or(64);
                 if width_of(&nt) <= target_width && width_of(&ne) <= target_width {
-                    return Term::BvSelect(
-                        condition.clone(),
-                        Rc::new(nt),
-                        Rc::new(ne),
-                    );
+                    return Term::BvSelect(condition.clone(), Rc::new(nt), Rc::new(ne));
                 }
             }
             // trunc(zext(x)) collapses exactly: when the truncation width
@@ -1359,15 +1529,24 @@ impl State {
                 };
                 self.sf = Some(value.clone());
                 self.cf_clear = Some(Term::BvLit(Sort::Bv32, 1));
-                self.zf = Some(ZfSource { bv: value, nat: None });
+                self.zf = Some(ZfSource {
+                    bv: value,
+                    nat: None,
+                });
             }
             Insn::Cmp32 { left, right } => {
                 let leftv = low32(&self.regs[*left as usize]);
                 let rightv = low32(&self.regs[*right as usize]);
-                let value = simplify(&Term::BvSub(Rc::new(leftv.clone()), Rc::new(rightv.clone())));
+                let value = simplify(&Term::BvSub(
+                    Rc::new(leftv.clone()),
+                    Rc::new(rightv.clone()),
+                ));
                 self.cf_clear = Some(Term::BvUle(Rc::new(rightv), Rc::new(leftv)));
                 self.sf = Some(value.clone());
-                self.zf = Some(ZfSource { bv: value, nat: None });
+                self.zf = Some(ZfSource {
+                    bv: value,
+                    nat: None,
+                });
             }
             Insn::Sub32 { dst, src } => {
                 let left = low32(&self.regs[*dst as usize]);
@@ -1375,7 +1554,10 @@ impl State {
                 let value = simplify(&Term::BvSub(Rc::new(left.clone()), Rc::new(right.clone())));
                 self.cf_clear = Some(Term::BvUle(Rc::new(right), Rc::new(left)));
                 self.sf = Some(value.clone());
-                let nat = match (self.nats[*dst as usize].clone(), self.nats[*src as usize].clone()) {
+                let nat = match (
+                    self.nats[*dst as usize].clone(),
+                    self.nats[*src as usize].clone(),
+                ) {
                     (Some(left_nat), Some(right_nat)) => {
                         // A 32-bit subtraction observes only the low halves.
                         // The exact natural reading is therefore conditional
@@ -1402,11 +1584,18 @@ impl State {
                     }
                     _ => None,
                 };
-                self.zf = Some(ZfSource { bv: value.clone(), nat: nat.clone() });
+                self.zf = Some(ZfSource {
+                    bv: value.clone(),
+                    nat: nat.clone(),
+                });
                 self.write32(*dst, value);
                 self.nats[*dst as usize] = nat;
             }
-            Insn::Cmov32 { condition, dst, src } => {
+            Insn::Cmov32 {
+                condition,
+                dst,
+                src,
+            } => {
                 let condition_term = match condition {
                     CmovCondition::Nonzero => self
                         .zf
@@ -1422,17 +1611,24 @@ impl State {
                             .sf
                             .clone()
                             .ok_or("cmovs reads an unwritten sign flag")?;
-                        let width = source.sort().bv_width().ok_or("sign-flag source is not a bitvector")?;
+                        let width = source
+                            .sort()
+                            .bv_width()
+                            .ok_or("sign-flag source is not a bitvector")?;
                         Term::BvShr(Rc::new(source), width - 1)
                     }
                 };
+                // IA-32e mode with a 32-bit operand zeroes the upper half
+                // of the destination even when the condition is false —
+                // the SDM operation is `ELSE DEST[63:32] := 0`, so the
+                // select happens on the low halves and the 32-bit write
+                // discipline zero-extends either arm exactly.
                 let selected = Term::BvSelect(
                     Rc::new(condition_term),
-                    Rc::new(zext64_32(low32(&self.regs[*src as usize]))),
-                    Rc::new(self.regs[*dst as usize].clone()),
+                    Rc::new(low32(&self.regs[*src as usize])),
+                    Rc::new(low32(&self.regs[*dst as usize])),
                 );
-                self.write64(*dst, selected);
-                self.nats[*dst as usize] = None;
+                self.write32(*dst, selected);
             }
             Insn::MovzxLoad8 { dst32, base, disp } => {
                 let base_address = self.nats[*base as usize].clone().unwrap_or_else(|| {
@@ -1443,7 +1639,10 @@ impl State {
                 } else if *disp > 0 {
                     Term::NatAdd(Rc::new(base_address), Rc::new(Term::NatLit(*disp as u64)))
                 } else {
-                    Term::NatSub(Rc::new(base_address), Rc::new(Term::NatLit((-*disp) as u64)))
+                    Term::NatSub(
+                        Rc::new(base_address),
+                        Rc::new(Term::NatLit((-*disp) as u64)),
+                    )
                 };
                 let (byte, proven_written) = self.read_byte_provenance(&address, hypotheses)?;
                 self.accesses.push(AccessObligation {
@@ -1473,7 +1672,8 @@ impl State {
                     (Some(left_nat), Some(right_nat)) => {
                         let sum = Term::NatAdd(Rc::new(left_nat), Rc::new(right_nat));
                         if NatCmp::Le(sum.clone(), Term::NatLit(0xffff_ffff))
-                            .decide_under(hypotheses)? == Decision::True
+                            .decide_under(hypotheses)?
+                            == Decision::True
                         {
                             Some(sum)
                         } else {
@@ -1559,7 +1759,8 @@ impl State {
                 // fact as an obligation instead of assuming it.
                 if let Some(nat) = prior_src {
                     self.nats[*dst as usize] = if NatCmp::Le(nat.clone(), Term::NatLit(0xffff_ffff))
-                        .decide_under(hypotheses)? == Decision::True
+                        .decide_under(hypotheses)?
+                        == Decision::True
                     {
                         Some(nat)
                     } else {
@@ -1609,7 +1810,8 @@ impl State {
                 self.write32(*reg, value.clone());
                 let nat = if let Some(nat) = prior {
                     if NatCmp::Le(nat.clone(), Term::NatLit(0xffff_ffff))
-                        .decide_under(hypotheses)? == Decision::True
+                        .decide_under(hypotheses)?
+                        == Decision::True
                     {
                         Some(Term::NatDiv(1u64 << u32::from(*imm), Rc::new(nat)))
                     } else {
@@ -1639,10 +1841,8 @@ impl State {
                 // unlike the 32-bit shift, which truncates first and would
                 // need the value to fit.
                 if let Some(nat) = self.nats[*reg as usize].clone() {
-                    self.nats[*reg as usize] = Some(Term::NatDiv(
-                        1u64 << u32::from(*imm),
-                        Rc::new(nat),
-                    ));
+                    self.nats[*reg as usize] =
+                        Some(Term::NatDiv(1u64 << u32::from(*imm), Rc::new(nat)));
                 }
                 self.sf = Some(value.clone());
                 self.cf_clear = None;
@@ -1658,15 +1858,9 @@ impl State {
                 let address = if *disp == 0 {
                     base_nat
                 } else if *disp > 0 {
-                    Term::NatAdd(
-                        Rc::new(base_nat),
-                        Rc::new(Term::NatLit(*disp as u64)),
-                    )
+                    Term::NatAdd(Rc::new(base_nat), Rc::new(Term::NatLit(*disp as u64)))
                 } else {
-                    Term::NatSub(
-                        Rc::new(base_nat),
-                        Rc::new(Term::NatLit((-*disp) as u64)),
-                    )
+                    Term::NatSub(Rc::new(base_nat), Rc::new(Term::NatLit((-*disp) as u64)))
                 };
                 self.accesses.push(AccessObligation {
                     memory: self.memory,
@@ -1677,10 +1871,7 @@ impl State {
                     hypotheses: hypotheses.to_vec(),
                     at,
                 });
-                let value = Term::Trunc(
-                    Sort::Bv8,
-                    Rc::new(self.regs[*src8 as usize].clone()),
-                );
+                let value = Term::Trunc(Sort::Bv8, Rc::new(self.regs[*src8 as usize].clone()));
                 invalidate_prefixes_overlapping(
                     &mut self.prefixes,
                     &address,
@@ -1688,7 +1879,11 @@ impl State {
                     hypotheses,
                 );
                 let region = self.extent_index(&address, hypotheses)?;
-                self.writes.push(Write { address, value, region });
+                self.writes.push(Write {
+                    address,
+                    value,
+                    region,
+                });
                 // Stores do not write flags.
             }
             Insn::Mov64Imm32 { reg, imm } => {
@@ -1735,7 +1930,10 @@ impl State {
                 };
                 self.sf = Some(value.clone());
                 self.cf_clear = None;
-                self.zf = Some(ZfSource { bv: value, nat: self.nats[*dst as usize].clone() });
+                self.zf = Some(ZfSource {
+                    bv: value,
+                    nat: self.nats[*dst as usize].clone(),
+                });
             }
             Insn::Sub64 { dst, src } => {
                 let prior = self.nats[*dst as usize].clone();
@@ -1760,7 +1958,10 @@ impl State {
                 };
                 self.sf = Some(value.clone());
                 self.cf_clear = Some(Term::BvUle(Rc::new(right), Rc::new(left)));
-                self.zf = Some(ZfSource { bv: value, nat: self.nats[*dst as usize].clone() });
+                self.zf = Some(ZfSource {
+                    bv: value,
+                    nat: self.nats[*dst as usize].clone(),
+                });
             }
             Insn::Call { target } => {
                 let Some(contract) = self.calls.get(target).cloned() else {
@@ -1779,7 +1980,7 @@ impl State {
                 //    parametrically: the caller must show its actuals stay
                 //    inside its own footprint.
                 for (base_reg, len_reg) in contract.reads.iter().chain(contract.writes.iter()) {
-                    let write = contract.writes.contains(&( *base_reg, *len_reg ));
+                    let write = contract.writes.contains(&(*base_reg, *len_reg));
                     self.accesses.push(AccessObligation {
                         memory: self.memory,
                         address: nat_of(*base_reg),
@@ -1806,8 +2007,8 @@ impl State {
                         let inside_low = NatCmp::Le(base.clone(), prior.address.clone())
                             .decide_under(hypotheses)?;
                         let end = Term::NatAdd(Rc::new(base.clone()), Rc::new(len.clone()));
-                        let inside_high = NatCmp::Lt(prior.address.clone(), end)
-                            .decide_under(hypotheses)?;
+                        let inside_high =
+                            NatCmp::Lt(prior.address.clone(), end).decide_under(hypotheses)?;
                         match (inside_low, inside_high) {
                             (Decision::False, _) | (_, Decision::False) => {}
                             _ => shadowed = true,
@@ -1853,14 +2054,10 @@ impl State {
                     let src = nat_of(src_reg);
                     let len = nat_of(len_reg);
                     if self.strict_provenance {
-                        let dst_end = simplify(&Term::NatAdd(
-                            Rc::new(dst.clone()),
-                            Rc::new(len.clone()),
-                        ));
-                        let src_end = simplify(&Term::NatAdd(
-                            Rc::new(src.clone()),
-                            Rc::new(len.clone()),
-                        ));
+                        let dst_end =
+                            simplify(&Term::NatAdd(Rc::new(dst.clone()), Rc::new(len.clone())));
+                        let src_end =
+                            simplify(&Term::NatAdd(Rc::new(src.clone()), Rc::new(len.clone())));
                         let dst_below = crate::logic::NatCmp::Le(dst_end, src.clone())
                             .decide_under(hypotheses)?;
                         let src_below = crate::logic::NatCmp::Le(src_end, dst.clone())
@@ -1891,10 +2088,8 @@ impl State {
                         // The source must be provably pristine: disjoint
                         // from every byte store, every opaque call shadow
                         // and every prefix-described write since entry.
-                        let src_end = simplify(&Term::NatAdd(
-                            Rc::new(src.clone()),
-                            Rc::new(len.clone()),
-                        ));
+                        let src_end =
+                            simplify(&Term::NatAdd(Rc::new(src.clone()), Rc::new(len.clone())));
                         let overlaps = |base: &Term, extent: &Term| -> Result<bool, String> {
                             let end = simplify(&Term::NatAdd(
                                 Rc::new(base.clone()),
@@ -1931,7 +2126,37 @@ impl State {
                             }
                         }
                     }
-                    self.prefixes.push(anchored.unwrap_or(PrefixCopy { dst, src, len }));
+                    self.prefixes
+                        .push(anchored.unwrap_or(PrefixCopy { dst, src, len }));
+                }
+                // 4b. Length-domain precondition: the callee was verified
+                //     under bounds and stride assumptions on its length
+                //     parameter.  The summary is exactly as strong as
+                //     those assumptions — instantiate them with the
+                //     caller's actuals and discharge every one under the
+                //     hypotheses in scope here.  Anything short of True —
+                //     refuted OR merely undecided — means the summary is
+                //     not known to apply, and the composition is rejected
+                //     rather than approximated.
+                if let Some(domain) = &contract.length_domain {
+                    let mut instantiated_length = domain.length.clone();
+                    for (reg, name) in &contract.param_vars {
+                        instantiated_length =
+                            instantiated_length.substitute(name, Sort::Nat, &nat_of(*reg));
+                    }
+                    let instantiated = LengthDomain {
+                        min_len: domain.min_len,
+                        max_len: domain.max_len,
+                        len_step: domain.len_step,
+                        length: instantiated_length,
+                    };
+                    for obligation in instantiated.hypotheses() {
+                        if !matches!(obligation.decide_under(hypotheses), Ok(Decision::True)) {
+                            return Err(format!(
+                                "the callee's length-domain precondition {obligation:?} is not established at this call site"
+                            ));
+                        }
+                    }
                 }
                 // 5. Integer-result instantiation: the callee's verified
                 //    register postcondition, with contract variables replaced
@@ -1951,8 +2176,7 @@ impl State {
                 let result_reg = if let Some((reg, template)) = &contract.result {
                     let mut substituted = template.clone();
                     for (reg, name) in &contract.param_vars {
-                        substituted =
-                            substituted.substitute(name, Sort::Nat, &nat_of(*reg));
+                        substituted = substituted.substitute(name, Sort::Nat, &nat_of(*reg));
                     }
                     // Ranges matching a prefix exactly relocate; the rest
                     // must be provably pristine.
@@ -1961,8 +2185,9 @@ impl State {
                         .map(|(low, high)| {
                             let mut covered = false;
                             for prefix in &self.prefixes {
-                                let same_low = crate::logic::NatCmp::Eq(low.clone(), prefix.dst.clone())
-                                    .decide_under(hypotheses)?;
+                                let same_low =
+                                    crate::logic::NatCmp::Eq(low.clone(), prefix.dst.clone())
+                                        .decide_under(hypotheses)?;
                                 let prefix_high = Term::NatAdd(
                                     Rc::new(prefix.dst.clone()),
                                     Rc::new(prefix.len.clone()),
@@ -1983,7 +2208,10 @@ impl State {
                         })
                         .collect::<Result<Vec<_>, _>>()?;
                     for (low, high) in &pristine_required {
-                        let mut threatens = |base: &Term, extent: &Term, what: &str| -> Result<(), String> {
+                        let mut threatens = |base: &Term,
+                                             extent: &Term,
+                                             what: &str|
+                         -> Result<(), String> {
                             let end = simplify(&Term::NatAdd(
                                 Rc::new(base.clone()),
                                 Rc::new(extent.clone()),
@@ -2007,14 +2235,18 @@ impl State {
                             threatens(base, extent, "memory a call wrote opaquely")?;
                         }
                         for prefix in &self.prefixes {
-                            threatens(&prefix.dst, &prefix.len, "a callee-written region outside the exact composition")?;
+                            threatens(
+                                &prefix.dst,
+                                &prefix.len,
+                                "a callee-written region outside the exact composition",
+                            )?;
                         }
                     }
-                    let instantiated = simplify(&relocate_folds(&substituted, &self.prefixes, hypotheses)?);
+                    let instantiated =
+                        simplify(&relocate_folds(&substituted, &self.prefixes, hypotheses)?);
                     // A width-32 architectural register result zero-extends
                     // into the 64-bit register file exactly like the hardware.
-                    self.regs[*reg as usize] =
-                        zext64_32(instantiated.clone());
+                    self.regs[*reg as usize] = zext64_32(instantiated.clone());
                     self.nats[*reg as usize] = None;
                     Some(*reg)
                 } else {
@@ -2078,7 +2310,11 @@ impl State {
         Ok(None)
     }
 
-    fn read_byte_provenance(&self, address: &Term, hypotheses: &[NatCmp]) -> Result<(Term, bool), String> {
+    fn read_byte_provenance(
+        &self,
+        address: &Term,
+        hypotheses: &[NatCmp],
+    ) -> Result<(Term, bool), String> {
         // The read's own region is decided once per load, not once per
         // write in the scan.  A write provably inside a DIFFERENT contract
         // region cannot alias at all — distinct regions are disjoint
@@ -2091,8 +2327,8 @@ impl State {
                     continue;
                 }
             }
-            let equality = NatCmp::Eq(write.address.clone(), address.clone())
-                .decide_under(hypotheses)?;
+            let equality =
+                NatCmp::Eq(write.address.clone(), address.clone()).decide_under(hypotheses)?;
             match equality {
                 // Newest-first: the first exact match is the newest write
                 // to this address — exact forwarding.
@@ -2123,8 +2359,8 @@ impl State {
             let inside_low = crate::logic::NatCmp::Le(prefix.dst.clone(), address.clone())
                 .decide_under(hypotheses)?;
             let end = Term::NatAdd(Rc::new(prefix.dst.clone()), Rc::new(prefix.len.clone()));
-            let inside_high = crate::logic::NatCmp::Lt(address.clone(), end)
-                .decide_under(hypotheses)?;
+            let inside_high =
+                crate::logic::NatCmp::Lt(address.clone(), end).decide_under(hypotheses)?;
             if inside_low == Decision::True && inside_high == Decision::True {
                 let shifted = Term::NatAdd(
                     Rc::new(prefix.src.clone()),
@@ -2147,13 +2383,11 @@ impl State {
             let inside_low = crate::logic::NatCmp::Le(prefix.dst.clone(), address.clone())
                 .decide_under(hypotheses)?;
             let end = Term::NatAdd(Rc::new(prefix.dst.clone()), Rc::new(prefix.len.clone()));
-            let inside_high = crate::logic::NatCmp::Lt(address.clone(), end)
-                .decide_under(hypotheses)?;
+            let inside_high =
+                crate::logic::NatCmp::Lt(address.clone(), end).decide_under(hypotheses)?;
             if inside_low == Decision::True && inside_high == Decision::True {
-                let raw_position = Term::NatSub(
-                    Rc::new(address.clone()),
-                    Rc::new(prefix.dst.clone()),
-                );
+                let raw_position =
+                    Term::NatSub(Rc::new(address.clone()), Rc::new(prefix.dst.clone()));
                 // Canonicalize before capture-avoiding substitution: the
                 // raw address arithmetic often is `(dst + (i-bpp)) - dst`.
                 // Substituting that noise through every quotient and load
@@ -2161,7 +2395,12 @@ impl State {
                 // fail; the guarded linear normalization computes the same
                 // position once, at the boundary.
                 let position = crate::logic::normalize_nat_under(&raw_position, hypotheses);
-                return Ok((prefix.expr.substitute(prefix.var, crate::logic::Sort::Nat, &position), true));
+                return Ok((
+                    prefix
+                        .expr
+                        .substitute(prefix.var, crate::logic::Sort::Nat, &position),
+                    true,
+                ));
             }
         }
         // Shadowed extents are opaque: a read provably inside one (and not
@@ -2176,7 +2415,7 @@ impl State {
                 (Decision::True, Decision::True) => {
                     return Err(format!(
                         "load at {address} reads memory written opaquely by a call — unsupported"
-                    ))
+                    ));
                 }
                 (Decision::False, _) | (_, Decision::False) => {}
                 _ => undecided_shadow = true,
@@ -2198,11 +2437,13 @@ impl State {
             return Ok(Decision::Unknown);
         };
         if let Term::BvLit(_, value) = &zf.bv {
-            return Ok(if *value & width_mask(zf.bv.sort().bv_width().unwrap_or(64)) == 0 {
-                Decision::True
-            } else {
-                Decision::False
-            });
+            return Ok(
+                if *value & width_mask(zf.bv.sort().bv_width().unwrap_or(64)) == 0 {
+                    Decision::True
+                } else {
+                    Decision::False
+                },
+            );
         }
         if let Some(nat) = &zf.nat {
             return NatCmp::Eq(nat.clone(), Term::NatLit(0)).decide_under(hypotheses);
@@ -2241,6 +2482,78 @@ pub fn bvs_agree(a: &Term, b: &Term) -> Decision {
 
 #[cfg(test)]
 mod tests {
+    /// Memory dependencies must surface through every transparent
+    /// constructor: a callee result template whose load hides inside a
+    /// comparison, a select arm, or a division is still a memory
+    /// dependency, and the instantiation-time pristine-range check can
+    /// only protect what this enumeration returns.  Each variant below
+    /// was a drop-out in the original hand-rolled traversal.
+    #[test]
+    fn memory_ranges_reach_under_comparisons_selects_and_divisions() {
+        let load = Term::Load8("mem0", Rc::new(Term::var("addr", Sort::Nat)));
+        let cases: Vec<Term> = vec![
+            // under BvUlt / BvUle comparisons
+            Term::BvSelect(
+                Rc::new(Term::BvUlt(
+                    Rc::new(Term::Zext(Sort::Bv32, Rc::new(load.clone()))),
+                    Rc::new(Term::BvLit(Sort::Bv32, 9)),
+                )),
+                Rc::new(Term::BvLit(Sort::Bv32, 1)),
+                Rc::new(Term::BvLit(Sort::Bv32, 0)),
+            ),
+            Term::BvSelect(
+                Rc::new(Term::BvUle(
+                    Rc::new(Term::Zext(Sort::Bv32, Rc::new(load.clone()))),
+                    Rc::new(Term::BvLit(Sort::Bv32, 9)),
+                )),
+                Rc::new(Term::BvLit(Sort::Bv32, 1)),
+                Rc::new(Term::BvLit(Sort::Bv32, 0)),
+            ),
+            // inside a select arm
+            Term::BvSelect(
+                Rc::new(Term::BvLit(Sort::Bv32, 1)),
+                Rc::new(Term::Zext(Sort::Bv32, Rc::new(load.clone()))),
+                Rc::new(Term::BvLit(Sort::Bv32, 0)),
+            ),
+            // underneath a natural division: the loaded byte reaches the
+            // nat fragment through the conversion, and the division must
+            // not hide it
+            Term::Zext(
+                Sort::Bv32,
+                Rc::new(Term::Trunc(
+                    Sort::Bv8,
+                    Rc::new(Term::NatToBv(
+                        Sort::Bv64,
+                        Rc::new(Term::NatDiv(
+                            2,
+                            Rc::new(Term::BvToNat(Rc::new(Term::Zext(
+                                Sort::Bv64,
+                                Rc::new(load.clone()),
+                            )))),
+                        )),
+                    )),
+                )),
+            ),
+        ];
+        for (i, case) in cases.iter().enumerate() {
+            assert!(
+                !memory_ranges_of(case).is_empty(),
+                "case {i}: memory dependency must be enumerated"
+            );
+        }
+        // Literals-only comparisons and selects carry no memory
+        // dependency - the enumeration must not over-approximate either.
+        let pure = Term::BvSelect(
+            Rc::new(Term::BvUlt(
+                Rc::new(Term::BvLit(Sort::Bv32, 1)),
+                Rc::new(Term::BvLit(Sort::Bv32, 2)),
+            )),
+            Rc::new(Term::BvLit(Sort::Bv32, 3)),
+            Rc::new(Term::BvLit(Sort::Bv32, 4)),
+        );
+        assert!(memory_ranges_of(&pure).is_empty());
+    }
+
     use super::*;
     use crate::x86::decode_all;
 
@@ -2248,7 +2561,10 @@ mod tests {
         let placed = decode_all(bytes).expect("decode");
         let mut state = State::entry("mem0");
         for p in &placed {
-            if matches!(p.insn, Insn::Ret | Insn::Jz { .. } | Insn::Jnz { .. } | Insn::Jmp { .. }) {
+            if matches!(
+                p.insn,
+                Insn::Ret | Insn::Jz { .. } | Insn::Jnz { .. } | Insn::Jmp { .. }
+            ) {
                 continue;
             }
             state.step(&p.insn, p.offset, &[]).expect("step");
@@ -2282,22 +2598,18 @@ mod tests {
     /// neg r32 is exactly subtraction from zero at width 32: the symbolic
     /// shape must be BvSub(0, x), bit-identical to the spec translation of
     /// sub32(const32(0), x) - machine-matching for the CRC mask idiom.
-/// Profiling: one iteration of the CRC machine loop body through
+    /// Profiling: one iteration of the CRC machine loop body through
     /// symexec - where does the time actually go?  The accumulator starts
     /// as a small symbolic fold term, exactly the loop-head shape.
-/// Localization probe: does one machine iteration of the crc loop body
+    /// Localization probe: does one machine iteration of the crc loop body
     /// produce exactly the fold step applied to the fold?  Compares the
     /// machine end state with the substituted step structurally and prints
     /// the first divergence path - constructor-level, bounded depth.
-    
-    
+
     #[test]
     fn neg_produces_subtraction_from_zero() {
         let mut state = State::entry("mem0");
-        let x = Term::Zext(
-            Sort::Bv64,
-            Rc::new(Term::var("x", Sort::Bv32)),
-        );
+        let x = Term::Zext(Sort::Bv64, Rc::new(Term::var("x", Sort::Bv32)));
         state.write32(0, Term::var("x", Sort::Bv32));
         let _ = x;
         let placed = decode_all(&[0xf7, 0xd8]).expect("decode neg eax");
@@ -2355,7 +2667,10 @@ mod tests {
         );
         let positive = [NatCmp::Le(Term::NatLit(1), Term::var("n", Sort::Nat))];
         assert_eq!(
-            state.arith[0].condition.decide_under(&positive).expect("decide"),
+            state.arith[0]
+                .condition
+                .decide_under(&positive)
+                .expect("decide"),
             Decision::True,
         );
     }
@@ -2418,7 +2733,9 @@ mod tests {
         assert_eq!(state.decide_zf(&[]).unwrap(), Decision::Unknown);
         // With rdx set to zero first, the test decides true exactly.
         let mut state = State::entry("mem0");
-        state.step(&Insn::Mov64Imm32 { reg: 2, imm: 0 }, 0, &[]).unwrap();
+        state
+            .step(&Insn::Mov64Imm32 { reg: 2, imm: 0 }, 0, &[])
+            .unwrap();
         state.step(&Insn::Test64 { a: 2, b: 2 }, 7, &[]).unwrap();
         assert_eq!(state.decide_zf(&[]).unwrap(), Decision::True);
     }
@@ -2439,7 +2756,15 @@ mod tests {
             )
             .unwrap();
         state
-            .step(&Insn::MovzxLoad8 { dst32: 8, base: 7, disp: 0 }, 2, &[])
+            .step(
+                &Insn::MovzxLoad8 {
+                    dst32: 8,
+                    base: 7,
+                    disp: 0,
+                },
+                2,
+                &[],
+            )
             .unwrap();
         // r8's value is zext64(zext32(trunc8(rax))) — the stored byte.
         let rendered = format!("{}", state.regs[8]);
@@ -2517,8 +2842,14 @@ mod tests {
         // of the two lanes.
         let either = collapsed == Term::BvAdd(Rc::new(x.clone()), Rc::new(y.clone()))
             || collapsed == Term::BvAdd(Rc::new(y.clone()), Rc::new(x.clone()));
-        assert!(either, "the full machine shape must collapse to width-8 lane addition, got {collapsed:?}");
-        assert!(matches!(collapsed, Term::BvAdd(..)), "collapsed must be a lane addition");
+        assert!(
+            either,
+            "the full machine shape must collapse to width-8 lane addition, got {collapsed:?}"
+        );
+        assert!(
+            matches!(collapsed, Term::BvAdd(..)),
+            "collapsed must be a lane addition"
+        );
     }
 
     #[test]
@@ -2593,7 +2924,15 @@ mod tests {
             .step(&Insn::Mov64Imm32 { reg: 6, imm: 200 }, 9, &[])
             .unwrap();
         state
-            .step(&Insn::MovzxLoad8 { dst32: 8, base: 6, disp: 0 }, 16, &[])
+            .step(
+                &Insn::MovzxLoad8 {
+                    dst32: 8,
+                    base: 6,
+                    disp: 0,
+                },
+                16,
+                &[],
+            )
             .unwrap();
         let rendered = format!("{}", state.regs[8]);
         assert!(
@@ -2615,7 +2954,10 @@ mod tests {
             Rc::new(Term::Zext(crate::logic::Sort::Bv32, Rc::new(input.clone()))),
             Rc::new(Term::Zext(
                 crate::logic::Sort::Bv32,
-                Rc::new(Term::Trunc(crate::logic::Sort::Bv8, Rc::new(previous.clone()))),
+                Rc::new(Term::Trunc(
+                    crate::logic::Sort::Bv8,
+                    Rc::new(previous.clone()),
+                )),
             )),
         );
         let stored = Term::Trunc(crate::logic::Sort::Bv8, Rc::new(sum));
@@ -2664,7 +3006,9 @@ wide: {wide:?}"
             expr: fact.expr.clone(),
         });
         let read_address = Term::NatAdd(Rc::new(dst.clone()), Rc::new(minus4));
-        let readback = state.read_byte(&read_address, &hyps).expect("map readback forwards");
+        let readback = state
+            .read_byte(&read_address, &hyps)
+            .expect("map readback forwards");
         let input = Term::Load8(
             "mem0",
             Rc::new(Term::NatAdd(Rc::new(src), Rc::new(i.clone()))),
@@ -2703,7 +3047,10 @@ expected: {expected:?}"
             state.step(insn, at, &[]).expect("branchless parity step");
         }
         let parity = Term::BvAnd(
-            Rc::new(Term::Trunc(Sort::Bv32, Rc::new(Term::var("entry_r8", Sort::Bv64)))),
+            Rc::new(Term::Trunc(
+                Sort::Bv32,
+                Rc::new(Term::var("entry_r8", Sort::Bv64)),
+            )),
             Rc::new(Term::BvLit(Sort::Bv32, 1)),
         );
         let expected = Term::Zext(
@@ -2728,11 +3075,11 @@ expected: {expected:?}"
         // mask contents grow, destroying the fixed machine/evidence shape.
         let x = Term::var("x", Sort::Bv32);
         let shifted = Term::BvShr(Rc::new(x.clone()), 1);
-        let mask = Term::BvAnd(
-            Rc::new(x),
-            Rc::new(Term::BvLit(Sort::Bv32, 3988292384)),
-        );
-        let forward = simplify(&Term::BvXor(Rc::new(shifted.clone()), Rc::new(mask.clone())));
+        let mask = Term::BvAnd(Rc::new(x), Rc::new(Term::BvLit(Sort::Bv32, 3988292384)));
+        let forward = simplify(&Term::BvXor(
+            Rc::new(shifted.clone()),
+            Rc::new(mask.clone()),
+        ));
         let backward = simplify(&Term::BvXor(Rc::new(mask), Rc::new(shifted)));
         assert_eq!(forward, backward, "constructor-stable canonical order");
         assert!(
@@ -2753,7 +3100,10 @@ expected: {expected:?}"
         let fold = Term::Fold {
             recurrence: "probe",
             memory: "mem0",
-            low: Rc::new(Term::NatAdd(Rc::new(Term::NatLit(0)), Rc::new(Term::NatLit(0)))),
+            low: Rc::new(Term::NatAdd(
+                Rc::new(Term::NatLit(0)),
+                Rc::new(Term::NatLit(0)),
+            )),
             high: Rc::new(Term::var("n", Sort::Nat)),
             init: Rc::new(Term::BvLit(Sort::Bv32, 0)),
             step_var: "j",
@@ -2761,11 +3111,20 @@ expected: {expected:?}"
             step: Rc::new(step.clone()),
         };
         let simplified = simplify(&fold);
-        let Term::Fold { low, step: simplified_step, .. } = &simplified else {
+        let Term::Fold {
+            low,
+            step: simplified_step,
+            ..
+        } = &simplified
+        else {
             panic!("fold shape must survive simplification");
         };
         assert_eq!(**low, Term::NatLit(0), "fold bounds still simplify");
-        assert_eq!(simplified_step.as_ref(), &step, "bound step body keeps its raw machine-matching shape");
+        assert_eq!(
+            simplified_step.as_ref(),
+            &step,
+            "bound step body keeps its raw machine-matching shape"
+        );
     }
 
     #[test]
@@ -2789,23 +3148,45 @@ expected: {expected:?}"
     }
 
     #[test]
-    fn cmovae_preserves_or_zero_extends_exactly() {
+    fn cmovae_zero_extends_in_both_arms() {
         let mut state = State::entry("mem0");
         state.regs[0] = Term::BvLit(Sort::Bv64, 0xffff_ffff_0000_0007);
         state.regs[1] = Term::BvLit(Sort::Bv64, 0xffff_ffff_0000_0003);
-        // cmp ecx, eax computes 3 - 7: borrow, so cmovae must not fire and
-        // even the high half of the old destination is preserved.
-        state.step(&Insn::Cmp32 { left: 1, right: 0 }, 0, &[]).unwrap();
+        // cmp ecx, eax computes 3 - 7: borrow, so cmovae must not fire.
+        // IA-32e mode still zeroes the upper half of the destination —
+        // only the low 32 bits of the old value survive (SDM CMOVcc:
+        // `ELSE DEST[63:32] := 0` for a 32-bit operand).
         state
-            .step(&Insn::Cmov32 { condition: CmovCondition::AboveEqual, dst: 0, src: 1 }, 2, &[])
+            .step(&Insn::Cmp32 { left: 1, right: 0 }, 0, &[])
             .unwrap();
-        assert_eq!(state.regs[0], Term::BvLit(Sort::Bv64, 0xffff_ffff_0000_0007));
+        state
+            .step(
+                &Insn::Cmov32 {
+                    condition: CmovCondition::AboveEqual,
+                    dst: 0,
+                    src: 1,
+                },
+                2,
+                &[],
+            )
+            .unwrap();
+        assert_eq!(state.regs[0], Term::BvLit(Sort::Bv64, 7));
 
         // Reverse the comparison: no borrow.  The true move sees only the
         // low 32 bits of the source and zero-extends them.
-        state.step(&Insn::Cmp32 { left: 0, right: 1 }, 4, &[]).unwrap();
         state
-            .step(&Insn::Cmov32 { condition: CmovCondition::AboveEqual, dst: 0, src: 1 }, 6, &[])
+            .step(&Insn::Cmp32 { left: 0, right: 1 }, 4, &[])
+            .unwrap();
+        state
+            .step(
+                &Insn::Cmov32 {
+                    condition: CmovCondition::AboveEqual,
+                    dst: 0,
+                    src: 1,
+                },
+                6,
+                &[],
+            )
             .unwrap();
         assert_eq!(state.regs[0], Term::BvLit(Sort::Bv64, 3));
     }
@@ -2817,16 +3198,34 @@ expected: {expected:?}"
         state.regs[1] = Term::BvLit(Sort::Bv64, 5);
         state.step(&Insn::Test32 { a: 1, b: 1 }, 0, &[]).unwrap();
         state
-            .step(&Insn::Cmov32 { condition: CmovCondition::Nonzero, dst: 0, src: 1 }, 2, &[])
+            .step(
+                &Insn::Cmov32 {
+                    condition: CmovCondition::Nonzero,
+                    dst: 0,
+                    src: 1,
+                },
+                2,
+                &[],
+            )
             .unwrap();
         assert_eq!(state.regs[0], Term::BvLit(Sort::Bv64, 5));
 
         state.regs[0] = Term::BvLit(Sort::Bv64, 0);
         state.regs[1] = Term::BvLit(Sort::Bv64, 3);
         state.regs[2] = Term::BvLit(Sort::Bv64, 7);
-        state.step(&Insn::Cmp32 { left: 1, right: 2 }, 4, &[]).unwrap();
         state
-            .step(&Insn::Cmov32 { condition: CmovCondition::Sign, dst: 0, src: 1 }, 6, &[])
+            .step(&Insn::Cmp32 { left: 1, right: 2 }, 4, &[])
+            .unwrap();
+        state
+            .step(
+                &Insn::Cmov32 {
+                    condition: CmovCondition::Sign,
+                    dst: 0,
+                    src: 1,
+                },
+                6,
+                &[],
+            )
             .unwrap();
         assert_eq!(state.regs[0], Term::BvLit(Sort::Bv64, 3));
     }
@@ -2835,7 +3234,15 @@ expected: {expected:?}"
     fn unknown_carry_fails_closed_and_malformed_select_is_rejected() {
         let mut state = State::entry("mem0");
         let err = state
-            .step(&Insn::Cmov32 { condition: CmovCondition::AboveEqual, dst: 0, src: 1 }, 0, &[])
+            .step(
+                &Insn::Cmov32 {
+                    condition: CmovCondition::AboveEqual,
+                    dst: 0,
+                    src: 1,
+                },
+                0,
+                &[],
+            )
             .unwrap_err();
         assert!(err.contains("unknown carry"), "{err}");
 
@@ -2854,13 +3261,14 @@ expected: {expected:?}"
         state.nats[1] = Some(Term::NatLit(3));
         state.regs[9] = Term::BvLit(Sort::Bv64, 49);
         state.regs[1] = Term::BvLit(Sort::Bv64, 3);
-        state
-            .step(&Insn::Sub64 { dst: 9, src: 1 }, 0, &[])
-            .unwrap();
+        state.step(&Insn::Sub64 { dst: 9, src: 1 }, 0, &[]).unwrap();
         assert_eq!(state.regs[9], Term::BvLit(Sort::Bv64, 46));
         assert_eq!(
             state.nats[9],
-            Some(Term::NatSub(Rc::new(Term::NatLit(49)), Rc::new(Term::NatLit(3))))
+            Some(Term::NatSub(
+                Rc::new(Term::NatLit(49)),
+                Rc::new(Term::NatLit(3))
+            ))
         );
 
         let valid = Term::var("valid", Sort::Bv32);
@@ -2885,28 +3293,38 @@ expected: {expected:?}"
         let mut state = State::entry("mem0");
         state.nats[1] = Some(Term::var("x", Sort::Nat));
         state.regs[1] = Term::var("xbv", Sort::Bv64);
-        state
-            .step(&Insn::Sub32 { dst: 1, src: 2 }, 0, &[])
-            .unwrap();
-        assert!(state.nats[1].is_none(), "unknown right operand cannot produce a nat");
+        state.step(&Insn::Sub32 { dst: 1, src: 2 }, 0, &[]).unwrap();
+        assert!(
+            state.nats[1].is_none(),
+            "unknown right operand cannot produce a nat"
+        );
         state.nats[1] = Some(Term::var("x", Sort::Nat));
         state.nats[2] = Some(Term::NatLit(4));
-        state
-            .step(&Insn::Sub32 { dst: 1, src: 2 }, 2, &[])
-            .unwrap();
-        assert!(state.nats[1].is_none(), "an undecided width guard drops the nat without blocking data arithmetic");
+        state.step(&Insn::Sub32 { dst: 1, src: 2 }, 2, &[]).unwrap();
+        assert!(
+            state.nats[1].is_none(),
+            "an undecided width guard drops the nat without blocking data arithmetic"
+        );
         state.nats[1] = Some(Term::NatLit(9));
-        state
-            .step(&Insn::Sub32 { dst: 1, src: 2 }, 4, &[])
-            .unwrap();
-        assert_eq!(state.nats[1], Some(Term::NatSub(Rc::new(Term::NatLit(9)), Rc::new(Term::NatLit(4)))), "decidable small subtraction is exact");
+        state.step(&Insn::Sub32 { dst: 1, src: 2 }, 4, &[]).unwrap();
+        assert_eq!(
+            state.nats[1],
+            Some(Term::NatSub(
+                Rc::new(Term::NatLit(9)),
+                Rc::new(Term::NatLit(4))
+            )),
+            "decidable small subtraction is exact"
+        );
 
         let mut shifted = State::entry("mem0");
         shifted.nats[1] = Some(Term::NatLit(9));
         shifted
             .step(&Insn::Shr32 { reg: 1, imm: 1 }, 0, &[])
             .unwrap();
-        assert_eq!(shifted.nats[1], Some(Term::NatDiv(2, Rc::new(Term::NatLit(9)))));
+        assert_eq!(
+            shifted.nats[1],
+            Some(Term::NatDiv(2, Rc::new(Term::NatLit(9))))
+        );
     }
 
     #[test]
@@ -2932,21 +3350,48 @@ expected: {expected:?}"
     fn load_access_records_write_before_read_provenance() {
         let mut state = State::entry("mem0");
         state
-            .step(&Insn::Store8 { base: 7, disp: 0, src8: 0 }, 0, &[])
+            .step(
+                &Insn::Store8 {
+                    base: 7,
+                    disp: 0,
+                    src8: 0,
+                },
+                0,
+                &[],
+            )
             .unwrap();
         state
-            .step(&Insn::MovzxLoad8 { dst32: 8, base: 7, disp: 0 }, 2, &[])
+            .step(
+                &Insn::MovzxLoad8 {
+                    dst32: 8,
+                    base: 7,
+                    disp: 0,
+                },
+                2,
+                &[],
+            )
             .unwrap();
         assert!(state.accesses[0].write);
-        assert!(state.accesses[1].proven_written,
-            "a load forwarded from the execution's own write is write-before-read");
+        assert!(
+            state.accesses[1].proven_written,
+            "a load forwarded from the execution's own write is write-before-read"
+        );
 
         let mut fresh = State::entry("mem0");
         fresh
-            .step(&Insn::MovzxLoad8 { dst32: 8, base: 7, disp: 0 }, 0, &[])
+            .step(
+                &Insn::MovzxLoad8 {
+                    dst32: 8,
+                    base: 7,
+                    disp: 0,
+                },
+                0,
+                &[],
+            )
             .unwrap();
-        assert!(!fresh.accesses[0].proven_written,
-            "a fallthrough initial-memory load must keep initialized-region discipline");
+        assert!(
+            !fresh.accesses[0].proven_written,
+            "a fallthrough initial-memory load must keep initialized-region discipline"
+        );
     }
-
 }

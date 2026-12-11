@@ -10,15 +10,17 @@
 //! entry-specific data, exactly as a proof certificate would be; the
 //! checking machinery is fully general.
 
-use std::rc::Rc;
 use crate::logic::{Decision, NatCmp, Sort, Term};
 use crate::proof::{
-    assume_invariant, classify_sequential_path, enumerate_paths, execute_path, hypotheses_infeasible,
-    invariant_holds, resolve_loop_evidences, terms_congruent_under, BvFact, LoopEvidence, MemoryFact, NatFact,
-    PathKind, SequentialPathKind, Verdict,
+    BvFact, LoopEvidence, MemoryFact, NatFact, PathKind, SequentialPathKind, Verdict,
+    assume_invariant, classify_sequential_path, enumerate_paths, execute_path,
+    hypotheses_infeasible, invariant_holds, resolve_loop_evidences, terms_congruent_under,
 };
 use crate::region::{Access, Permissions, Region, RegionSet};
 use crate::symexec::State;
+use std::rc::Rc;
+
+pub use crate::symexec::LengthDomain;
 use crate::x86::{build_cfg, decode_all};
 
 /// The symbolic length domain a contract quantifies over.  Bounded spec
@@ -27,55 +29,6 @@ use crate::x86::{build_cfg, decode_all};
 /// positions to exist, so the contract may state the domain explicitly and
 /// the audit uses it as an ambient assumption rather than a proof obligation.
 #[derive(Debug, Clone)]
-pub struct LengthDomain {
-    pub min_len: u64,
-    pub max_len: u64,
-    pub len_step: u64,
-    /// The length parameter term in the contract's own variables.
-    pub length: Term,
-}
-
-impl LengthDomain {
-    /// Exact arithmetic characterization of the declared domain in the
-    /// linear-with-division fragment: min <= len <= max, and for stepped
-    /// domains len = min + step*floor((len-min)/step).  The equality is
-    /// exact for naturals; no modular logic or solver is involved.
-    pub fn hypotheses(&self) -> Vec<NatCmp> {
-        let mut out = Vec::new();
-        if self.min_len > 0 {
-            out.push(NatCmp::Le(
-                Term::NatLit(self.min_len),
-                self.length.clone(),
-            ));
-        }
-        out.push(NatCmp::Le(
-            self.length.clone(),
-            Term::NatLit(self.max_len),
-        ));
-        if self.len_step > 1 {
-            let offset = if self.min_len == 0 {
-                self.length.clone()
-            } else {
-                Term::NatSub(
-                    Rc::new(self.length.clone()),
-                    Rc::new(Term::NatLit(self.min_len)),
-                )
-            };
-            let steps = Term::NatScale(
-                self.len_step,
-                Rc::new(Term::NatDiv(self.len_step, Rc::new(offset))),
-            );
-            let reconstructed = if self.min_len == 0 {
-                steps
-            } else {
-                Term::NatAdd(Rc::new(Term::NatLit(self.min_len)), Rc::new(steps))
-            };
-            out.push(NatCmp::Eq(self.length.clone(), reconstructed));
-        }
-        out
-    }
-}
-
 /// The evidence bundle for one entry: everything the audit needs, nothing
 /// it doesn't.
 pub struct EntryAudit {
@@ -157,6 +110,12 @@ pub struct CalleeEffect {
     /// ABI parameter mapping `(register, variable name)` for template
     /// instantiation: which caller register feeds each contract variable.
     pub param_vars: Vec<(u8, &'static str)>,
+    /// The callee's length-domain precondition, when it has one.  This is
+    /// a PRECONDITION the callee was verified under: the caller must
+    /// establish it for the actual length argument at every call site,
+    /// or the summary simply does not apply.  Dropping it would silently
+    /// strengthen a conditional proof into an unconditional one.
+    pub length_domain: Option<LengthDomain>,
 }
 
 /// Detailed audit report: per-obligation outcomes for diagnostics.
@@ -186,7 +145,7 @@ pub fn audit(entry: &EntryAudit) -> AuditReport {
             return fail(
                 Verdict::InvalidEvidence,
                 "text and entry_span must be present together",
-            )
+            );
         }
     };
     if span.0 >= span.1 || span.1 > text.len() {
@@ -215,7 +174,8 @@ pub fn audit(entry: &EntryAudit) -> AuditReport {
         .collect();
     if placed.is_empty()
         || placed[0].offset != span.0
-        || placed.last().expect("non-empty").offset + placed.last().expect("non-empty").length != span.1
+        || placed.last().expect("non-empty").offset + placed.last().expect("non-empty").length
+            != span.1
     {
         return fail(
             Verdict::Unsupported,
@@ -229,33 +189,16 @@ pub fn audit(entry: &EntryAudit) -> AuditReport {
             if !entry.callee_spans.iter().any(|(start, _)| start == target) {
                 return fail(
                     Verdict::InvalidEvidence,
-                    format!(
-                        "call target {target:#x} is not the start of a declared callee span"
-                    ),
+                    format!("call target {target:#x} is not the start of a declared callee span"),
                 );
             }
         }
     }
-    // ABI preservation: the checkable entries are leaf functions and the
-    // vocabulary carries no save/restore sequence, so any write to a
-    // callee-saved register is unrecoverable by construction — the caller's
-    // value would be destroyed.  That shape is outside the checkable ABI
-    // envelope, not merely unproved.
     for placed_insn in &placed {
-        let written = match &placed_insn.insn {
-            crate::x86::Insn::Xor32 { dst, .. } => Some(*dst),
-            crate::x86::Insn::MovzxLoad8 { dst32, .. } => Some(*dst32),
-            crate::x86::Insn::Add32 { dst, .. } => Some(*dst),
-            crate::x86::Insn::Inc64 { reg } | crate::x86::Insn::Dec64 { reg } => Some(*reg),
-            crate::x86::Insn::Shr32 { reg, .. } | crate::x86::Insn::Shr64 { reg, .. } => {
-                Some(*reg)
-            }
-            crate::x86::Insn::Mov64Imm32 { reg, .. } => Some(*reg),
-            crate::x86::Insn::Mov64 { dst, .. } => Some(*dst),
-            crate::x86::Insn::Add64 { dst, .. } => Some(*dst),
-            _ => None,
-        };
-        if let Some(reg) = written {
+        // Every effect lookup comes from the single exhaustive table in
+        // x86.rs: a newly added register-writing instruction is covered
+        // here by construction rather than by remembering a third match.
+        if let Some(reg) = placed_insn.insn.effects().writes {
             if matches!(reg, 3 | 4 | 5 | 12..=15) {
                 return fail(
                     Verdict::Unsupported,
@@ -272,20 +215,7 @@ pub fn audit(entry: &EntryAudit) -> AuditReport {
         // instruction may observe it.  An entry that reads rsp would
         // expose the abstraction gap, so the shape is rejected rather
         // than modelled incorrectly.
-        let reads_rsp = match &placed_insn.insn {
-            crate::x86::Insn::Test64 { a, b } => *a == 4 || *b == 4,
-            crate::x86::Insn::Xor32 { dst, src } => *dst == 4 || *src == 4,
-            crate::x86::Insn::MovzxLoad8 { base, .. } => *base == 4,
-            crate::x86::Insn::Add32 { dst, src } | crate::x86::Insn::Add64 { dst, src } => {
-                *dst == 4 || *src == 4
-            }
-            crate::x86::Insn::Inc64 { reg } | crate::x86::Insn::Dec64 { reg } => *reg == 4,
-            crate::x86::Insn::Shr32 { reg, .. } | crate::x86::Insn::Shr64 { reg, .. } => *reg == 4,
-            crate::x86::Insn::Mov64 { dst, src } => *dst == 4 || *src == 4,
-            crate::x86::Insn::Store8 { base, src8, .. } => *base == 4 || *src8 == 4,
-            _ => false,
-        };
-        if reads_rsp {
+        if placed_insn.insn.effects().reads.contains(&4) {
             return fail(
                 Verdict::Unsupported,
                 "rsp is outside the observable vocabulary — the atomic call abstraction requires it",
@@ -306,12 +236,15 @@ pub fn audit(entry: &EntryAudit) -> AuditReport {
         Err(reason) => return fail(Verdict::InvalidEvidence, reason),
     };
     let paths = enumerate_paths(&cfg);
-    let classified: Vec<_> = paths.iter()
+    let classified: Vec<_> = paths
+        .iter()
         .map(|(_, path)| (classify_sequential_path(&cfg, path), path.clone()))
         .collect();
 
     for &head in evidences.keys() {
-        let preservation = classified.iter().any(|(k, _)| matches!(k, SequentialPathKind::Preservation { head: h } if *h == head));
+        let preservation = classified
+            .iter()
+            .any(|(k, _)| matches!(k, SequentialPathKind::Preservation { head: h } if *h == head));
         let incoming = classified.iter().any(|(k, _)| match k {
             SequentialPathKind::Initialization { head: h } => *h == head,
             SequentialPathKind::Transition { to, .. } => *to == head,
@@ -323,12 +256,23 @@ pub fn audit(entry: &EntryAudit) -> AuditReport {
             _ => false,
         });
         if !preservation || !incoming || !outgoing {
-            return fail(Verdict::Unsupported, format!("loop head {head} is not fully covered by initialization/transition, preservation, and exit paths"));
+            return fail(
+                Verdict::Unsupported,
+                format!(
+                    "loop head {head} is not fully covered by initialization/transition, preservation, and exit paths"
+                ),
+            );
         }
     }
 
-    let base_hypotheses = entry.length_domain.as_ref().map(|d| d.hypotheses()).unwrap_or_default();
-    let footprint = RegionSet { regions: entry.regions.clone() };
+    let base_hypotheses = entry
+        .length_domain
+        .as_ref()
+        .map(|d| d.hypotheses())
+        .unwrap_or_default();
+    let footprint = RegionSet {
+        regions: entry.regions.clone(),
+    };
     let mut all_accesses = Vec::new();
     let mut all_arith = Vec::new();
     let mut exit_states = Vec::new();
@@ -355,8 +299,17 @@ pub fn audit(entry: &EntryAudit) -> AuditReport {
         let next = Term::NatAdd(Rc::new(iter.clone()), Rc::new(Term::NatLit(1)));
         let now = evidence.measure.substitute(evidence.iter, Sort::Nat, &iter);
         let later = evidence.measure.substitute(evidence.iter, Sort::Nat, &next);
-        if !matches!(NatCmp::Lt(later, now).decide_under(&hypotheses), Ok(Decision::True)) {
-            return fail(Verdict::Unproved, format!("the termination measure for loop head {} does not strictly decrease", evidence.head));
+        if !matches!(
+            NatCmp::Lt(later, now).decide_under(&hypotheses),
+            Ok(Decision::True)
+        ) {
+            return fail(
+                Verdict::Unproved,
+                format!(
+                    "the termination measure for loop head {} does not strictly decrease",
+                    evidence.head
+                ),
+            );
         }
     }
 
@@ -370,7 +323,12 @@ pub fn audit(entry: &EntryAudit) -> AuditReport {
                 let mut state = fresh_entry_state(entry);
                 let arrival = match execute_path(&cfg, path, &mut state, &base_hypotheses) {
                     Ok(h) => h,
-                    Err(reason) => return fail(Verdict::Unsupported, format!("initialization execution: {reason}")),
+                    Err(reason) => {
+                        return fail(
+                            Verdict::Unsupported,
+                            format!("initialization execution: {reason}"),
+                        );
+                    }
                 };
                 if hypotheses_infeasible(&arrival) {
                     continue;
@@ -378,12 +336,25 @@ pub fn audit(entry: &EntryAudit) -> AuditReport {
                 let bridge_nats: Vec<NatFact> = entry
                     .bindings
                     .iter()
-                    .map(|(reg, value)| NatFact { reg: *reg, value: value.clone() })
+                    .map(|(reg, value)| NatFact {
+                        reg: *reg,
+                        value: value.clone(),
+                    })
                     .collect();
                 match invariant_holds(&state, evidence, &Term::NatLit(0), &arrival, &bridge_nats) {
                     Ok(Decision::True) => {}
-                    Ok(Decision::False) => return fail(Verdict::InvariantNotInductive, "the invariant does not hold at iteration zero"),
-                    Ok(Decision::Unknown) => return fail(Verdict::Unproved, "initialization obligation is undecided — strengthen the evidence"),
+                    Ok(Decision::False) => {
+                        return fail(
+                            Verdict::InvariantNotInductive,
+                            "the invariant does not hold at iteration zero",
+                        );
+                    }
+                    Ok(Decision::Unknown) => {
+                        return fail(
+                            Verdict::Unproved,
+                            "initialization obligation is undecided — strengthen the evidence",
+                        );
+                    }
                     Err(reason) => return fail(Verdict::Unsupported, reason),
                 }
                 all_accesses.extend(state.accesses.clone());
@@ -401,7 +372,12 @@ pub fn audit(entry: &EntryAudit) -> AuditReport {
                 body.separation = separation_extents(entry);
                 let arrival = match execute_path(&cfg, path, &mut body, &hypotheses) {
                     Ok(h) => h,
-                    Err(reason) => return fail(Verdict::Unsupported, format!("preservation execution: {reason}")),
+                    Err(reason) => {
+                        return fail(
+                            Verdict::Unsupported,
+                            format!("preservation execution: {reason}"),
+                        );
+                    }
                 };
                 if hypotheses_infeasible(&arrival) {
                     continue;
@@ -409,8 +385,15 @@ pub fn audit(entry: &EntryAudit) -> AuditReport {
                 let bridge_nats = evidence.instantiate_nats(&iter);
                 match invariant_holds(&body, evidence, &next, &arrival, &bridge_nats) {
                     Ok(Decision::True) => {}
-                    Ok(Decision::False) => return fail(Verdict::InvariantNotInductive, "the invariant is not preserved across one iteration"),
-                    Ok(Decision::Unknown) => return fail(Verdict::Unproved, "preservation obligation is undecided"),
+                    Ok(Decision::False) => {
+                        return fail(
+                            Verdict::InvariantNotInductive,
+                            "the invariant is not preserved across one iteration",
+                        );
+                    }
+                    Ok(Decision::Unknown) => {
+                        return fail(Verdict::Unproved, "preservation obligation is undecided");
+                    }
                     Err(reason) => return fail(Verdict::Unsupported, reason),
                 }
                 all_accesses.extend(body.accesses.clone());
@@ -428,16 +411,37 @@ pub fn audit(entry: &EntryAudit) -> AuditReport {
                 state.separation = separation_extents(entry);
                 let arrival = match execute_path(&cfg, path, &mut state, &hypotheses) {
                     Ok(h) => h,
-                    Err(reason) => return fail(Verdict::Unsupported, format!("transition execution: {reason}")),
+                    Err(reason) => {
+                        return fail(
+                            Verdict::Unsupported,
+                            format!("transition execution: {reason}"),
+                        );
+                    }
                 };
                 if hypotheses_infeasible(&arrival) {
                     continue;
                 }
                 let bridge_nats = source.instantiate_nats(&iter);
-                match invariant_holds(&state, destination, &Term::NatLit(0), &arrival, &bridge_nats) {
+                match invariant_holds(
+                    &state,
+                    destination,
+                    &Term::NatLit(0),
+                    &arrival,
+                    &bridge_nats,
+                ) {
                     Ok(Decision::True) => {}
-                    Ok(Decision::False) => return fail(Verdict::InvariantNotInductive, "a loop transition does not initialize the destination invariant"),
-                    Ok(Decision::Unknown) => return fail(Verdict::Unproved, "loop transition initialization is undecided"),
+                    Ok(Decision::False) => {
+                        return fail(
+                            Verdict::InvariantNotInductive,
+                            "a loop transition does not initialize the destination invariant",
+                        );
+                    }
+                    Ok(Decision::Unknown) => {
+                        return fail(
+                            Verdict::Unproved,
+                            "loop transition initialization is undecided",
+                        );
+                    }
                     Err(reason) => return fail(Verdict::Unsupported, reason),
                 }
                 all_accesses.extend(state.accesses.clone());
@@ -454,8 +458,9 @@ pub fn audit(entry: &EntryAudit) -> AuditReport {
                 tail.strict_provenance = loop_strict;
                 let arrival = match execute_path(&cfg, path, &mut tail, &hypotheses) {
                     Ok(h) => h,
-                    Err(reason) => return fail(Verdict::Unsupported, format!("exit execution: {reason}")),
-              
+                    Err(reason) => {
+                        return fail(Verdict::Unsupported, format!("exit execution: {reason}"));
+                    }
                 };
                 if !hypotheses_infeasible(&arrival) {
                     all_accesses.extend(tail.accesses.clone());
@@ -468,7 +473,9 @@ pub fn audit(entry: &EntryAudit) -> AuditReport {
                 let mut state = fresh_entry_state(entry);
                 let arrival = match execute_path(&cfg, path, &mut state, &base_hypotheses) {
                     Ok(h) => h,
-                    Err(reason) => return fail(Verdict::Unsupported, format!("bypass execution: {reason}")),
+                    Err(reason) => {
+                        return fail(Verdict::Unsupported, format!("bypass execution: {reason}"));
+                    }
                 };
                 if !hypotheses_infeasible(&arrival) {
                     all_accesses.extend(state.accesses.clone());
@@ -476,7 +483,10 @@ pub fn audit(entry: &EntryAudit) -> AuditReport {
                     let bridge_nats: Vec<NatFact> = entry
                         .bindings
                         .iter()
-                        .map(|(reg, value)| NatFact { reg: *reg, value: value.clone() })
+                        .map(|(reg, value)| NatFact {
+                            reg: *reg,
+                            value: value.clone(),
+                        })
                         .collect();
                     exit_states.push((state, arrival, bridge_nats));
                 }
@@ -515,13 +525,13 @@ pub fn audit(entry: &EntryAudit) -> AuditReport {
                         "memory access at {} is provably outside the contract footprint",
                         access.address
                     ),
-                )
+                );
             }
             Ok(Decision::Unknown) => {
                 return fail(
                     Verdict::Unproved,
                     format!("memory access at {} is undecided", access.address),
-                )
+                );
             }
             Err(reason) => return fail(Verdict::Unsupported, reason),
         }
@@ -551,8 +561,11 @@ pub fn audit(entry: &EntryAudit) -> AuditReport {
             Ok(crate::logic::Decision::False) => {
                 return fail(
                     Verdict::Refuted,
-                    format!("arithmetic no-wrap condition at {} is provably false", obligation.at),
-                )
+                    format!(
+                        "arithmetic no-wrap condition at {} is provably false",
+                        obligation.at
+                    ),
+                );
             }
             Ok(crate::logic::Decision::Unknown) => {
                 return fail(
@@ -561,7 +574,7 @@ pub fn audit(entry: &EntryAudit) -> AuditReport {
                         "arithmetic no-wrap condition at {} is undecided — natural correspondence cannot be maintained",
                         obligation.at
                     ),
-                )
+                );
             }
             Err(reason) => return fail(Verdict::Unsupported, reason),
         }
@@ -624,9 +637,7 @@ fn check_exit_goals(
                 // skipped: when aliasing is undecidable the newer write
                 // could overwrite the byte, so no older value is sound to
                 // use — the byte's value is unprovable on this path.
-                match NatCmp::Eq(write.address.clone(), address.clone())
-                    .decide_under(arrival)
-                {
+                match NatCmp::Eq(write.address.clone(), address.clone()).decide_under(arrival) {
                     Ok(Decision::True) => {
                         matched = true;
                         // The write value stays in its recorded shape:
@@ -652,7 +663,8 @@ fn check_exit_goals(
                         let value = crate::proof::rewrite_head_leaf_bridges(&value, bridge_nats);
                         let expected = crate::proof::rewrite_with_equalities(expected, arrival);
                         let expected = crate::proof::collapse_trunc_zext(&expected);
-                        let expected = crate::proof::rewrite_head_leaf_bridges(&expected, bridge_nats);
+                        let expected =
+                            crate::proof::rewrite_head_leaf_bridges(&expected, bridge_nats);
                         if std::env::var("AMBER_DUMP_GOAL").is_ok() && *offset == 0 {
                             eprintln!("GOAL-VALUE-BEGIN");
                             eprintln!("{value:?}");
@@ -664,10 +676,14 @@ fn check_exit_goals(
                             }
                             eprintln!("GOAL-END");
                         }
-                        if !crate::proof::terms_congruent_within_fixed_hypotheses(&value, &expected, arrival) {
+                        if !crate::proof::terms_congruent_within_fixed_hypotheses(
+                            &value, &expected, arrival,
+                        ) {
                             return Some(fail(
                                 Verdict::Unproved,
-                                format!("output byte {offset}: stored {value} does not match {expected}"),
+                                format!(
+                                    "output byte {offset}: stored {value} does not match {expected}"
+                                ),
                             ));
                         }
                         break;
@@ -685,10 +701,33 @@ fn check_exit_goals(
                 }
             }
             if !matched {
-                return Some(fail(
-                    Verdict::Unproved,
-                    format!("output byte {offset} has no write in this exit path"),
+                // No write reached the position on this path — and every
+                // write was required to be provably elsewhere before this
+                // point, so the byte is exactly its initial-memory
+                // contents.  That is not an approximation: memory the
+                // machine never touches does not change.  Preservation
+                // obligations compare against the initial contents and
+                // hold trivially; value obligations (zero fill, computed
+                // bytes) compare the arbitrary initial byte against the
+                // expected value and fail exactly as they must.
+                let base_plus = crate::symexec::simplify(&Term::NatAdd(
+                    Rc::new(entry.output_base.clone()),
+                    Rc::new(Term::NatLit(*offset)),
                 ));
+                let initial = Term::Load8("mem0", Rc::new(base_plus));
+                let expected = crate::proof::rewrite_with_equalities(expected, arrival);
+                let expected = crate::proof::collapse_trunc_zext(&expected);
+                let expected = crate::proof::rewrite_head_leaf_bridges(&expected, bridge_nats);
+                if !crate::proof::terms_congruent_within_fixed_hypotheses(
+                    &initial, &expected, arrival,
+                ) {
+                    return Some(fail(
+                        Verdict::Unproved,
+                        format!(
+                            "output byte {offset}: unwritten initial contents do not match {expected}"
+                        ),
+                    ));
+                }
             }
         }
     }
@@ -702,8 +741,17 @@ fn check_exit_goals(
         if !terms_congruent_under(&simplified, &crate::symexec::simplify(expected), arrival) {
             return Some(fail(
                 Verdict::Unproved,
+                format!("register result r{reg}: holds {simplified}, expected {expected}"),
+            ));
+        }
+        // The caller instantiates this result as a full zero-extended
+        // 64-bit register — sound only if the callee's actual upper half
+        // is zero, which the trunc comparison above never inspects.
+        if !crate::proof::upper32_zero_holds(&state.regs[*reg as usize], arrival) {
+            return Some(fail(
+                Verdict::Unproved,
                 format!(
-                    "register result r{reg}: holds {simplified}, expected {expected}"
+                    "register result r{reg}: the low half matches but the upper 32 bits are not provably zero"
                 ),
             ));
         }
@@ -764,7 +812,13 @@ fn check_exit_goals(
 
 /// The byte_sum evidence — entry-specific data, exactly what a certificate
 /// would carry.  Parameterized by the logical variables n, src, dst.
-pub fn byte_sum_evidence() -> (LoopEvidence, Vec<(u8, Term)>, Vec<Region>, Vec<(u64, Term)>, Term) {
+pub fn byte_sum_evidence() -> (
+    LoopEvidence,
+    Vec<(u8, Term)>,
+    Vec<Region>,
+    Vec<(u64, Term)>,
+    Term,
+) {
     let i = Term::var("i", Sort::Nat);
     let n = Term::var("n", Sort::Nat);
     let src = Term::var("src", Sort::Nat);
@@ -811,7 +865,7 @@ pub fn byte_sum_evidence() -> (LoopEvidence, Vec<(u8, Term)>, Vec<Region>, Vec<(
             value: fold(Term::NatAdd(Rc::new(src.clone()), Rc::new(i.clone()))),
         }],
         memory: vec![],
-                maps: vec![],
+        maps: vec![],
         measure: Term::NatSub(Rc::new(n.clone()), Rc::new(i.clone())),
         measure_lower: NatCmp::Le(
             Term::NatLit(0),
@@ -824,8 +878,14 @@ pub fn byte_sum_evidence() -> (LoopEvidence, Vec<(u8, Term)>, Vec<Region>, Vec<(
     let bindings = vec![(2u8, n.clone()), (6u8, src.clone()), (7u8, dst.clone())];
     let regions = vec![
         Region::new("mem0", src.clone(), n.clone(), Permissions::READ, true).expect("region"),
-        Region::new("mem0", dst.clone(), Term::NatLit(4), Permissions::WRITE, false)
-            .expect("region"),
+        Region::new(
+            "mem0",
+            dst.clone(),
+            Term::NatLit(4),
+            Permissions::WRITE,
+            false,
+        )
+        .expect("region"),
     ];
     let full_sum = fold(Term::NatAdd(Rc::new(src.clone()), Rc::new(n.clone())));
     let postcondition: Vec<(u64, Term)> = (0..4u64)
@@ -889,7 +949,7 @@ pub fn copy_evidence() -> (LoopEvidence, Vec<(u8, Term)>, Vec<Region>) {
             src: src.clone(),
             len: i.clone(),
         }],
-                maps: vec![],
+        maps: vec![],
         measure: Term::NatSub(Rc::new(n.clone()), Rc::new(i.clone())),
         measure_lower: NatCmp::Le(
             Term::NatLit(0),
@@ -924,7 +984,9 @@ fn install_contracts(
             .collect();
         if callee_slice.is_empty()
             || callee_slice[0].offset != *start
-            || callee_slice.last().expect("non-empty").offset + callee_slice.last().expect("non-empty").length != *end
+            || callee_slice.last().expect("non-empty").offset
+                + callee_slice.last().expect("non-empty").length
+                != *end
         {
             return Err(format!(
                 "callee span {start:#x}..{end:#x} does not align with instructions"
@@ -939,8 +1001,67 @@ fn install_contracts(
                 clobber: crate::symexec::clobber_of(&callee_slice),
                 result: effect.result.clone(),
                 param_vars: effect.param_vars.clone(),
+                length_domain: effect.length_domain.clone(),
             },
         );
+    }
+    // Transitive clobber composition: a callee that itself calls another
+    // declared callee transmits the nested writes upward — the caller
+    // havocs exactly this set, so a missing register would resurrect a
+    // stale value the machine actually destroyed.  Iterate to a fixpoint:
+    // sets only grow and are bounded by the sixteen architectural
+    // registers, so even a call cycle saturates in a few passes.  A call
+    // target that resolves to no declared callee is not composable at
+    // all — its effects are unknowable here — and is rejected rather
+    // than approximated.
+    let slices: std::collections::BTreeMap<usize, Vec<crate::x86::Placed>> = entry
+        .callee_spans
+        .iter()
+        .map(|(start, end)| {
+            (
+                *start,
+                decoded
+                    .iter()
+                    .filter(|p| p.offset >= *start && p.offset < *end)
+                    .cloned()
+                    .collect::<Vec<_>>(),
+            )
+        })
+        .collect();
+    for (start, slice) in &slices {
+        for placed_insn in slice {
+            if let crate::x86::Insn::Call { target } = &placed_insn.insn {
+                if !contracts.contains_key(target) {
+                    return Err(format!(
+                        "callee {start:#x} calls {target:#x}, which is not a declared callee span —                          nested effects are not composable here"
+                    ));
+                }
+            }
+        }
+    }
+    loop {
+        let mut changed = false;
+        let snapshot: std::collections::BTreeMap<usize, Vec<u8>> = contracts
+            .iter()
+            .map(|(k, c)| (*k, c.clobber.clone()))
+            .collect();
+        for (start, slice) in &slices {
+            for placed_insn in slice {
+                if let crate::x86::Insn::Call { target } = &placed_insn.insn {
+                    let nested = snapshot[target].clone();
+                    let contract = contracts.get_mut(start).expect("inserted above");
+                    for reg in nested {
+                        if !contract.clobber.contains(&reg) {
+                            contract.clobber.push(reg);
+                            changed = true;
+                        }
+                    }
+                }
+            }
+        }
+        if !changed {
+            break;
+        }
     }
     Ok(contracts)
 }
@@ -1014,7 +1135,10 @@ fn audit_compositional(
     };
     let paths = enumerate_paths(cfg);
     if paths.is_empty() {
-        return fail(Verdict::Unsupported, "no executable paths in a loop-free entry");
+        return fail(
+            Verdict::Unsupported,
+            "no executable paths in a loop-free entry",
+        );
     }
     let base_hypotheses = entry
         .length_domain
@@ -1059,13 +1183,13 @@ fn audit_compositional(
                             "memory access at {} is provably outside the contract footprint",
                             access.address
                         ),
-                    )
+                    );
                 }
                 Ok(Decision::Unknown) => {
                     return fail(
                         Verdict::Unproved,
                         format!("memory access at {} is undecided", access.address),
-                    )
+                    );
                 }
                 Err(reason) => return fail(Verdict::Unsupported, reason),
             }
@@ -1099,7 +1223,7 @@ fn audit_compositional(
                             "arithmetic no-wrap condition at {} is provably false",
                             obligation.at
                         ),
-                    )
+                    );
                 }
                 Ok(Decision::Unknown) => {
                     return fail(
@@ -1108,7 +1232,7 @@ fn audit_compositional(
                             "arithmetic no-wrap condition at {} is undecided",
                             obligation.at
                         ),
-                    )
+                    );
                 }
                 Err(reason) => return fail(Verdict::Unsupported, reason),
             }
@@ -1121,7 +1245,10 @@ fn audit_compositional(
             let bridge_nats: Vec<NatFact> = entry
                 .bindings
                 .iter()
-                .map(|(reg, value)| NatFact { reg: *reg, value: value.clone() })
+                .map(|(reg, value)| NatFact {
+                    reg: *reg,
+                    value: value.clone(),
+                })
                 .collect();
             if let Some(report) = check_exit_goals(entry, &state, &arrival, &bridge_nats) {
                 return report;
@@ -1173,17 +1300,78 @@ mod tests {
     /// the production pipeline.
     fn byte_sum_fragment() -> Vec<u8> {
         vec![
-            0x31, 0xc0, 0x48, 0x85, 0xd2, 0x74, 15, 0x44, 0x0f, 0xb6, 0x06, 0x44, 0x01, 0xc0,
-            0x48, 0xff, 0xc6, 0x48, 0xff, 0xca, 0x75, (-15i8) as u8, 0x88, 0x07, 0xc1, 0xe8,
-            0x08, 0x88, 0x47, 0x01, 0xc1, 0xe8, 0x08, 0x88, 0x47, 0x02, 0xc1, 0xe8, 0x08,
-            0x88, 0x47, 0x03, 0xc3,
+            0x31,
+            0xc0,
+            0x48,
+            0x85,
+            0xd2,
+            0x74,
+            15,
+            0x44,
+            0x0f,
+            0xb6,
+            0x06,
+            0x44,
+            0x01,
+            0xc0,
+            0x48,
+            0xff,
+            0xc6,
+            0x48,
+            0xff,
+            0xca,
+            0x75,
+            (-15i8) as u8,
+            0x88,
+            0x07,
+            0xc1,
+            0xe8,
+            0x08,
+            0x88,
+            0x47,
+            0x01,
+            0xc1,
+            0xe8,
+            0x08,
+            0x88,
+            0x47,
+            0x02,
+            0xc1,
+            0xe8,
+            0x08,
+            0x88,
+            0x47,
+            0x03,
+            0xc3,
         ]
     }
 
     fn copy_fragment() -> Vec<u8> {
         vec![
-            0x48, 0x85, 0xd2, 0x74, 18, 0x44, 0x0f, 0xb6, 0x06, 0x44, 0x88, 0x07, 0x48, 0xff,
-            0xc6, 0x48, 0xff, 0xc7, 0x48, 0xff, 0xca, 0x75, (-18i8) as u8, 0xc3,
+            0x48,
+            0x85,
+            0xd2,
+            0x74,
+            18,
+            0x44,
+            0x0f,
+            0xb6,
+            0x06,
+            0x44,
+            0x88,
+            0x07,
+            0x48,
+            0xff,
+            0xc6,
+            0x48,
+            0xff,
+            0xc7,
+            0x48,
+            0xff,
+            0xca,
+            0x75,
+            (-18i8) as u8,
+            0xc3,
         ]
     }
 
@@ -1222,11 +1410,11 @@ mod tests {
         LoopEvidence {
             head: usize::MAX,
             iter,
-            bounds: vec![
-                NatCmp::Le(Term::NatLit(0), i.clone()),
-                NatCmp::Lt(i, n),
-            ],
-            nats: vec![NatFact { reg, value: remaining.clone() }],
+            bounds: vec![NatCmp::Le(Term::NatLit(0), i.clone()), NatCmp::Lt(i, n)],
+            nats: vec![NatFact {
+                reg,
+                value: remaining.clone(),
+            }],
             // eax is zeroed in the preheader and never touched by either
             // loop.  Cross-loop results must be framed explicitly just
             // like later loop parameters.
@@ -1378,10 +1566,7 @@ mod tests {
         // what the field claims (covered by
         // pipeline_rejects_non_natural_measure).
         let (mut evidence, bindings, regions, postcondition, dst) = byte_sum_evidence();
-        evidence.measure_lower = NatCmp::Le(
-            Term::NatLit(1_000_000),
-            Term::NatLit(0),
-        );
+        evidence.measure_lower = NatCmp::Le(Term::NatLit(1_000_000), Term::NatLit(0));
         let report = audit(&EntryAudit {
             bytes: byte_sum_fragment(),
             evidence,
@@ -1516,8 +1701,28 @@ mod tests {
         // byte.  The stale copy fact must not survive: the contract's
         // first prefix no longer holds at return.  (Review reproduction.)
         let callee: &[u8] = &[
-            0x48, 0x85, 0xd2, 0x74, 16, 0x0f, 0xb6, 0x06, 0x88, 0x07, 0x48, 0xff, 0xc6, 0x48,
-            0xff, 0xc7, 0x48, 0xff, 0xca, 0x75, (-16i8) as u8, 0xc3,
+            0x48,
+            0x85,
+            0xd2,
+            0x74,
+            16,
+            0x0f,
+            0xb6,
+            0x06,
+            0x88,
+            0x07,
+            0x48,
+            0xff,
+            0xc6,
+            0x48,
+            0xff,
+            0xc7,
+            0x48,
+            0xff,
+            0xca,
+            0x75,
+            (-16i8) as u8,
+            0xc3,
         ];
         let mut caller: Vec<u8> = vec![
             0x49, 0x89, 0xf8, // mov r8, rdi
@@ -1527,8 +1732,8 @@ mod tests {
         let call1_at = caller.len();
         caller.extend([0xe8, 0, 0, 0, 0]);
         caller.extend([
-            0x4c, 0x89, 0xc7, 0x4c, 0x01, 0xd7, 0x4c, 0x89, 0xce, 0x4c, 0x01, 0xd6, 0x4c,
-            0x89, 0xd2,
+            0x4c, 0x89, 0xc7, 0x4c, 0x01, 0xd7, 0x4c, 0x89, 0xce, 0x4c, 0x01, 0xd6, 0x4c, 0x89,
+            0xd2,
         ]);
         let call2_at = caller.len();
         caller.extend([0xe8, 0, 0, 0, 0]);
@@ -1624,7 +1829,10 @@ mod tests {
             register_postcondition: Vec::new(),
         });
         assert!(
-            matches!(report.verdict, Verdict::Refuted | Verdict::Unproved | Verdict::Unsupported),
+            matches!(
+                report.verdict,
+                Verdict::Refuted | Verdict::Unproved | Verdict::Unsupported
+            ),
             "a store one byte past the output region must not verify, got {:?}: {}",
             report.verdict,
             report.detail
@@ -1674,13 +1882,13 @@ mod tests {
             regions,
             postcondition: Some(postcondition),
             output_base: dst,
-text: None,
-entry_span: None,
-callee_spans: Vec::new(),
-callee_effects: Vec::new(),
-memory_postcondition: Vec::new(),
-map_postcondition: Vec::new(),
-register_postcondition: Vec::new(),
+            text: None,
+            entry_span: None,
+            callee_spans: Vec::new(),
+            callee_effects: Vec::new(),
+            memory_postcondition: Vec::new(),
+            map_postcondition: Vec::new(),
+            register_postcondition: Vec::new(),
         });
         assert_eq!(
             report.verdict,
@@ -1702,13 +1910,13 @@ register_postcondition: Vec::new(),
             regions,
             postcondition: None,
             output_base: Term::var("dst", Sort::Nat),
-text: None,
-entry_span: None,
-callee_spans: Vec::new(),
-callee_effects: Vec::new(),
-memory_postcondition: copy_memory_postcondition(),
-map_postcondition: Vec::new(),
-register_postcondition: Vec::new(),
+            text: None,
+            entry_span: None,
+            callee_spans: Vec::new(),
+            callee_effects: Vec::new(),
+            memory_postcondition: copy_memory_postcondition(),
+            map_postcondition: Vec::new(),
+            register_postcondition: Vec::new(),
         });
         assert_eq!(
             report.verdict,
@@ -1924,13 +2132,13 @@ register_postcondition: Vec::new(),
             regions,
             postcondition: Some(postcondition),
             output_base: dst,
-text: None,
-entry_span: None,
-callee_spans: Vec::new(),
-callee_effects: Vec::new(),
-memory_postcondition: copy_memory_postcondition(),
-map_postcondition: Vec::new(),
-register_postcondition: Vec::new(),
+            text: None,
+            entry_span: None,
+            callee_spans: Vec::new(),
+            callee_effects: Vec::new(),
+            memory_postcondition: copy_memory_postcondition(),
+            map_postcondition: Vec::new(),
+            register_postcondition: Vec::new(),
         });
         assert_ne!(
             report.verdict,
@@ -1962,7 +2170,10 @@ register_postcondition: Vec::new(),
         if std::env::var("AMBER_DEBUG_PROOF").is_ok() {
             eprintln!(
                 "artifact bytes: {}",
-                body.iter().map(|b| format!("{b:02x}")).collect::<Vec<_>>().join(" ")
+                body.iter()
+                    .map(|b| format!("{b:02x}"))
+                    .collect::<Vec<_>>()
+                    .join(" ")
             );
         }
         let (evidence, bindings, regions, postcondition, dst) = byte_sum_evidence();
@@ -1975,13 +2186,13 @@ register_postcondition: Vec::new(),
             regions,
             postcondition: Some(postcondition),
             output_base: dst,
-text: None,
-entry_span: None,
-callee_spans: Vec::new(),
-callee_effects: Vec::new(),
-memory_postcondition: Vec::new(),
-map_postcondition: Vec::new(),
-register_postcondition: Vec::new(),
+            text: None,
+            entry_span: None,
+            callee_spans: Vec::new(),
+            callee_effects: Vec::new(),
+            memory_postcondition: Vec::new(),
+            map_postcondition: Vec::new(),
+            register_postcondition: Vec::new(),
         });
         assert_eq!(
             report.verdict,
@@ -2006,13 +2217,13 @@ register_postcondition: Vec::new(),
             regions,
             postcondition: Some(postcondition),
             output_base: dst,
-text: None,
-entry_span: None,
-callee_spans: Vec::new(),
-callee_effects: Vec::new(),
-memory_postcondition: Vec::new(),
-map_postcondition: Vec::new(),
-register_postcondition: Vec::new(),
+            text: None,
+            entry_span: None,
+            callee_spans: Vec::new(),
+            callee_effects: Vec::new(),
+            memory_postcondition: Vec::new(),
+            map_postcondition: Vec::new(),
+            register_postcondition: Vec::new(),
         });
         assert_eq!(
             report.verdict,
@@ -2037,10 +2248,8 @@ register_postcondition: Vec::new(),
         // 0 <= 0 - i is unprovable, so the evidence must fail regardless
         // of what the vestigial measure_lower field claims.
         let (mut evidence, bindings, regions, postcondition, dst) = byte_sum_evidence();
-        evidence.measure = Term::NatSub(
-            Rc::new(Term::NatLit(0)),
-            Rc::new(Term::var("i", Sort::Nat)),
-        );
+        evidence.measure =
+            Term::NatSub(Rc::new(Term::NatLit(0)), Rc::new(Term::var("i", Sort::Nat)));
         evidence.measure_lower = NatCmp::Le(Term::NatLit(0), Term::NatLit(0));
         let report = audit(&EntryAudit {
             bytes: byte_sum_fragment(),
@@ -2090,13 +2299,13 @@ register_postcondition: Vec::new(),
             regions,
             postcondition: Some(postcondition),
             output_base: dst,
-text: None,
-entry_span: None,
-callee_spans: Vec::new(),
-callee_effects: Vec::new(),
-memory_postcondition: Vec::new(),
-map_postcondition: Vec::new(),
-register_postcondition: Vec::new(),
+            text: None,
+            entry_span: None,
+            callee_spans: Vec::new(),
+            callee_effects: Vec::new(),
+            memory_postcondition: Vec::new(),
+            map_postcondition: Vec::new(),
+            register_postcondition: Vec::new(),
         });
         assert!(
             matches!(report.verdict, Verdict::Refuted | Verdict::Unproved),
@@ -2126,13 +2335,13 @@ register_postcondition: Vec::new(),
             regions,
             postcondition: Some(postcondition),
             output_base: dst,
-text: None,
-entry_span: None,
-callee_spans: Vec::new(),
-callee_effects: Vec::new(),
-memory_postcondition: Vec::new(),
-map_postcondition: Vec::new(),
-register_postcondition: Vec::new(),
+            text: None,
+            entry_span: None,
+            callee_spans: Vec::new(),
+            callee_effects: Vec::new(),
+            memory_postcondition: Vec::new(),
+            map_postcondition: Vec::new(),
+            register_postcondition: Vec::new(),
         });
         assert!(
             matches!(
@@ -2149,8 +2358,28 @@ register_postcondition: Vec::new(),
     /// callee twice.  Returns (text, caller_span, callee_span).
     fn copy2_text() -> (Vec<u8>, (usize, usize), (usize, usize)) {
         let callee: &[u8] = &[
-            0x48, 0x85, 0xd2, 0x74, 16, 0x0f, 0xb6, 0x06, 0x88, 0x07, 0x48, 0xff, 0xc6, 0x48,
-            0xff, 0xc7, 0x48, 0xff, 0xca, 0x75, (-16i8) as u8, 0xc3,
+            0x48,
+            0x85,
+            0xd2,
+            0x74,
+            16,
+            0x0f,
+            0xb6,
+            0x06,
+            0x88,
+            0x07,
+            0x48,
+            0xff,
+            0xc6,
+            0x48,
+            0xff,
+            0xc7,
+            0x48,
+            0xff,
+            0xca,
+            0x75,
+            (-16i8) as u8,
+            0xc3,
         ];
         let mut caller: Vec<u8> = vec![
             0x49, 0x89, 0xf8, // mov r8, rdi
@@ -2160,8 +2389,8 @@ register_postcondition: Vec::new(),
         let call1_at = caller.len();
         caller.extend([0xe8, 0, 0, 0, 0]);
         caller.extend([
-            0x4c, 0x89, 0xc7, 0x4c, 0x01, 0xd7, 0x4c, 0x89, 0xce, 0x4c, 0x01, 0xd6, 0x4c,
-            0x89, 0xd2,
+            0x4c, 0x89, 0xc7, 0x4c, 0x01, 0xd7, 0x4c, 0x89, 0xce, 0x4c, 0x01, 0xd6, 0x4c, 0x89,
+            0xd2,
         ]);
         let call2_at = caller.len();
         caller.extend([0xe8, 0, 0, 0, 0]);
@@ -2187,14 +2416,8 @@ register_postcondition: Vec::new(),
         let src = Term::var("src", Sort::Nat);
         let two_n = Term::NatAdd(Rc::new(n.clone()), Rc::new(n.clone()));
         let regions = vec![
-            Region::new(
-                "mem0",
-                src.clone(),
-                two_n.clone(),
-                Permissions::READ,
-                true,
-            )
-            .expect("input region"),
+            Region::new("mem0", src.clone(), two_n.clone(), Permissions::READ, true)
+                .expect("input region"),
             Region::new("mem0", dst.clone(), two_n, Permissions::WRITE, false)
                 .expect("output region"),
         ];
@@ -2203,11 +2426,7 @@ register_postcondition: Vec::new(),
             evidence: copy_evidence().0,
             additional_evidence: Vec::new(),
             length_domain: None,
-            bindings: vec![
-                (7, dst.clone()),
-                (6, src.clone()),
-                (2, n.clone()),
-            ],
+            bindings: vec![(7, dst.clone()), (6, src.clone()), (2, n.clone())],
             regions,
             postcondition: None,
             output_base: dst.clone(),
@@ -2220,6 +2439,7 @@ register_postcondition: Vec::new(),
                 copy_effect: Some((7, 6, 2)),
                 result: None,
                 param_vars: Vec::new(),
+                length_domain: None,
             }],
             memory_postcondition: vec![
                 MemoryFact {
@@ -2243,8 +2463,8 @@ register_postcondition: Vec::new(),
     /// acceptance pins: rdi cursor, rsi countdown, eax accumulation.
     fn sum32_callee() -> &'static [u8] {
         &[
-            0x31, 0xc0, 0x48, 0x85, 0xf6, 0x74, 0x0f, 0x44, 0x0f, 0xb6, 0x07, 0x44, 0x01,
-            0xc0, 0x48, 0xff, 0xc7, 0x48, 0xff, 0xce, 0x75, 0xf1, 0xc3,
+            0x31, 0xc0, 0x48, 0x85, 0xf6, 0x74, 0x0f, 0x44, 0x0f, 0xb6, 0x07, 0x44, 0x01, 0xc0,
+            0x48, 0xff, 0xc7, 0x48, 0xff, 0xce, 0x75, 0xf1, 0xc3,
         ]
     }
 
@@ -2327,6 +2547,7 @@ register_postcondition: Vec::new(),
                 copy_effect: None,
                 result: Some((0, fold)),
                 param_vars: vec![(6, "n"), (7, "src")],
+                length_domain: None,
             }],
             memory_postcondition: Vec::new(),
             map_postcondition: Vec::new(),
@@ -2340,8 +2561,28 @@ register_postcondition: Vec::new(),
     /// memory fact is output copying the original input directly.
     fn copychain_text() -> (Vec<u8>, (usize, usize), (usize, usize)) {
         let callee: &[u8] = &[
-            0x48, 0x85, 0xd2, 0x74, 16, 0x0f, 0xb6, 0x06, 0x88, 0x07, 0x48, 0xff, 0xc6, 0x48,
-            0xff, 0xc7, 0x48, 0xff, 0xca, 0x75, (-16i8) as u8, 0xc3,
+            0x48,
+            0x85,
+            0xd2,
+            0x74,
+            16,
+            0x0f,
+            0xb6,
+            0x06,
+            0x88,
+            0x07,
+            0x48,
+            0xff,
+            0xc6,
+            0x48,
+            0xff,
+            0xc7,
+            0x48,
+            0xff,
+            0xca,
+            0x75,
+            (-16i8) as u8,
+            0xc3,
         ];
         let mut caller: Vec<u8> = Vec::new();
         caller.extend([
@@ -2354,7 +2595,8 @@ register_postcondition: Vec::new(),
         ]);
         // r10 = arena + n  (scratch), r11 = arena + 2n  (output)
         caller.extend([
-            0x4c, 0x89, 0xc2, // mov rdx, r8 -- scratch base step uses rdx as temp? no: use r10 directly
+            0x4c, 0x89,
+            0xc2, // mov rdx, r8 -- scratch base step uses rdx as temp? no: use r10 directly
         ]);
         caller.clear();
         caller.extend([
@@ -2424,8 +2666,7 @@ register_postcondition: Vec::new(),
                 // Arena memory is initialized memory: the machine model's
                 // reads are total over mem0, and the scratch region models
                 // a zeroed arena allocation rather than uninit memory.
-                Region::new("mem0", scratch.clone(), n.clone(), rw, true)
-                    .expect("scratch region"),
+                Region::new("mem0", scratch.clone(), n.clone(), rw, true).expect("scratch region"),
                 Region::new("mem0", output.clone(), n.clone(), Permissions::WRITE, false)
                     .expect("output region"),
             ],
@@ -2440,6 +2681,7 @@ register_postcondition: Vec::new(),
                 copy_effect: Some((7, 6, 2)),
                 result: None,
                 param_vars: Vec::new(),
+                length_domain: None,
             }],
             memory_postcondition: vec![crate::proof::MemoryFact {
                 dst: output.clone(),
@@ -2486,8 +2728,28 @@ register_postcondition: Vec::new(),
     /// the copy prefix to a fold over the original input.
     fn copysum_text() -> (Vec<u8>, (usize, usize), (usize, usize), (usize, usize)) {
         let copy_callee: &[u8] = &[
-            0x48, 0x85, 0xd2, 0x74, 16, 0x0f, 0xb6, 0x06, 0x88, 0x07, 0x48, 0xff, 0xc6, 0x48,
-            0xff, 0xc7, 0x48, 0xff, 0xca, 0x75, (-16i8) as u8, 0xc3,
+            0x48,
+            0x85,
+            0xd2,
+            0x74,
+            16,
+            0x0f,
+            0xb6,
+            0x06,
+            0x88,
+            0x07,
+            0x48,
+            0xff,
+            0xc6,
+            0x48,
+            0xff,
+            0xc7,
+            0x48,
+            0xff,
+            0xca,
+            0x75,
+            (-16i8) as u8,
+            0xc3,
         ];
         let mut caller: Vec<u8> = Vec::new();
         caller.extend([
@@ -2553,8 +2815,7 @@ register_postcondition: Vec::new(),
             regions: vec![
                 Region::new("mem0", input.clone(), n.clone(), Permissions::READ, true)
                     .expect("input region"),
-                Region::new("mem0", scratch.clone(), n.clone(), rw, true)
-                    .expect("scratch region"),
+                Region::new("mem0", scratch.clone(), n.clone(), rw, true).expect("scratch region"),
             ],
             postcondition: None,
             output_base: Term::NatLit(0),
@@ -2568,19 +2829,18 @@ register_postcondition: Vec::new(),
                     copy_effect: Some((7, 6, 2)),
                     result: None,
                     param_vars: Vec::new(),
+                    length_domain: None,
                 },
                 CalleeEffect {
                     reads: vec![(7, 6)],
                     writes: Vec::new(),
                     copy_effect: None,
                     result: Some((0, {
-                        let whole = Term::NatAdd(
-                            Rc::new(src.clone()),
-                            Rc::new(n.clone()),
-                        );
+                        let whole = Term::NatAdd(Rc::new(src.clone()), Rc::new(n.clone()));
                         sum32_fold(whole)
                     })),
                     param_vars: vec![(6, "n"), (7, "src")],
+                    length_domain: None,
                 },
             ],
             memory_postcondition: Vec::new(),
@@ -2755,18 +3015,12 @@ register_postcondition: Vec::new(),
     fn rowsum_fold(high: Term) -> Term {
         let src = Term::var("src", Sort::Nat);
         let row = |k: Term| -> Term {
-            let base = Term::NatAdd(
-                Rc::new(src.clone()),
-                Rc::new(Term::NatScale(4, Rc::new(k))),
-            );
+            let base = Term::NatAdd(Rc::new(src.clone()), Rc::new(Term::NatScale(4, Rc::new(k))));
             Term::Fold {
                 recurrence: "sum32",
                 memory: "mem0",
                 low: Rc::new(base.clone()),
-                high: Rc::new(Term::NatAdd(
-                    Rc::new(base),
-                    Rc::new(Term::NatLit(4)),
-                )),
+                high: Rc::new(Term::NatAdd(Rc::new(base), Rc::new(Term::NatLit(4)))),
                 init: Rc::new(Term::BvLit(Sort::Bv32, 0)),
                 step_var: "j",
                 acc_var: "acc",
@@ -2861,13 +3115,11 @@ register_postcondition: Vec::new(),
                 writes: Vec::new(),
                 copy_effect: None,
                 result: Some((0, {
-                    let whole = Term::NatAdd(
-                        Rc::new(src.clone()),
-                        Rc::new(n.clone()),
-                    );
+                    let whole = Term::NatAdd(Rc::new(src.clone()), Rc::new(n.clone()));
                     sum32_fold(whole)
                 })),
                 param_vars: vec![(6, "n"), (7, "src")],
+                length_domain: None,
             }],
             memory_postcondition: Vec::new(),
             map_postcondition: Vec::new(),
@@ -2895,10 +3147,7 @@ register_postcondition: Vec::new(),
         let i = Term::var("i", Sort::Nat);
         input.evidence.bvs = vec![crate::proof::BvFact {
             reg: 11,
-            value: rowsum_fold(Term::NatAdd(
-                Rc::new(i.clone()),
-                Rc::new(Term::NatLit(1)),
-            )),
+            value: rowsum_fold(Term::NatAdd(Rc::new(i.clone()), Rc::new(Term::NatLit(1)))),
         }];
         let report = audit(&input);
         assert!(
@@ -3124,13 +3373,13 @@ register_postcondition: Vec::new(),
             regions,
             postcondition: None,
             output_base: Term::var("dst", Sort::Nat),
-text: None,
-entry_span: None,
-callee_spans: Vec::new(),
-callee_effects: Vec::new(),
-memory_postcondition: copy_memory_postcondition(),
-map_postcondition: Vec::new(),
-register_postcondition: Vec::new(),
+            text: None,
+            entry_span: None,
+            callee_spans: Vec::new(),
+            callee_effects: Vec::new(),
+            memory_postcondition: copy_memory_postcondition(),
+            map_postcondition: Vec::new(),
+            register_postcondition: Vec::new(),
         });
         // With no memory facts there is nothing left to disprove — but the
         // frame/termination obligations still verify, so this shape verifies
@@ -3147,13 +3396,13 @@ register_postcondition: Vec::new(),
             regions: regions2,
             postcondition: None,
             output_base: Term::var("dst", Sort::Nat),
-text: None,
-entry_span: None,
-callee_spans: Vec::new(),
-callee_effects: Vec::new(),
-memory_postcondition: copy_memory_postcondition(),
-map_postcondition: Vec::new(),
-register_postcondition: Vec::new(),
+            text: None,
+            entry_span: None,
+            callee_spans: Vec::new(),
+            callee_effects: Vec::new(),
+            memory_postcondition: copy_memory_postcondition(),
+            map_postcondition: Vec::new(),
+            register_postcondition: Vec::new(),
         });
         assert_ne!(
             report2.verdict,
@@ -3184,7 +3433,10 @@ register_postcondition: Vec::new(),
         if std::env::var("AMBER_DEBUG_PROOF").is_ok() {
             eprintln!(
                 "copy artifact bytes: {}",
-                body.iter().map(|b| format!("{b:02x}")).collect::<Vec<_>>().join(" ")
+                body.iter()
+                    .map(|b| format!("{b:02x}"))
+                    .collect::<Vec<_>>()
+                    .join(" ")
             );
         }
         let (evidence, bindings, regions) = copy_evidence();
@@ -3197,13 +3449,13 @@ register_postcondition: Vec::new(),
             regions,
             postcondition: None,
             output_base: Term::var("dst", Sort::Nat),
-text: None,
-entry_span: None,
-callee_spans: Vec::new(),
-callee_effects: Vec::new(),
-memory_postcondition: copy_memory_postcondition(),
-map_postcondition: Vec::new(),
-register_postcondition: Vec::new(),
+            text: None,
+            entry_span: None,
+            callee_spans: Vec::new(),
+            callee_effects: Vec::new(),
+            memory_postcondition: copy_memory_postcondition(),
+            map_postcondition: Vec::new(),
+            register_postcondition: Vec::new(),
         });
         assert_eq!(
             report.verdict,
@@ -3230,13 +3482,13 @@ register_postcondition: Vec::new(),
             regions,
             postcondition: Some(postcondition),
             output_base: dst,
-text: None,
-entry_span: None,
-callee_spans: Vec::new(),
-callee_effects: Vec::new(),
-memory_postcondition: copy_memory_postcondition(),
-map_postcondition: Vec::new(),
-register_postcondition: Vec::new(),
+            text: None,
+            entry_span: None,
+            callee_spans: Vec::new(),
+            callee_effects: Vec::new(),
+            memory_postcondition: copy_memory_postcondition(),
+            map_postcondition: Vec::new(),
+            register_postcondition: Vec::new(),
         });
         assert_eq!(
             report.verdict,
@@ -3260,13 +3512,13 @@ register_postcondition: Vec::new(),
             regions,
             postcondition: None,
             output_base: Term::var("dst", Sort::Nat),
-text: None,
-entry_span: None,
-callee_spans: Vec::new(),
-callee_effects: Vec::new(),
-memory_postcondition: copy_memory_postcondition(),
-map_postcondition: Vec::new(),
-register_postcondition: Vec::new(),
+            text: None,
+            entry_span: None,
+            callee_spans: Vec::new(),
+            callee_effects: Vec::new(),
+            memory_postcondition: copy_memory_postcondition(),
+            map_postcondition: Vec::new(),
+            register_postcondition: Vec::new(),
         });
         assert_eq!(report.verdict, Verdict::Unsupported);
     }

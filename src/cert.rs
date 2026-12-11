@@ -16,8 +16,7 @@
 //! encoding.
 
 use crate::certcbor::{
-    self, CertificateDoc, CompositionDoc, ContractDoc, MapFactDoc, MemoryFactDoc,
-    RegionDoc,
+    self, CertificateDoc, CompositionDoc, ContractDoc, MapFactDoc, MemoryFactDoc, RegionDoc,
 };
 use crate::common::digest;
 use crate::logic::{Sort, Term};
@@ -394,7 +393,7 @@ fn audit_certificate_at(
                     return invalid(format!(
                         "callee '{}' effect cannot be derived compositionally: {reason}",
                         callee.entry
-                    ))
+                    ));
                 }
             };
             callee_spans.push((start, end));
@@ -442,10 +441,7 @@ pub fn derive_callee_effect(goal: &ContractDoc) -> Result<crate::stage3::CalleeE
     let mut reads = Vec::new();
     let mut writes = Vec::new();
     for region in &goal.regions {
-        let pair = (
-            reg_of(&region.base)?,
-            reg_of(&region.length)?,
-        );
+        let pair = (reg_of(&region.base)?, reg_of(&region.length)?);
         if region.readable {
             reads.push(pair);
         }
@@ -455,16 +451,12 @@ pub fn derive_callee_effect(goal: &ContractDoc) -> Result<crate::stage3::CalleeE
     }
     let copy_effect = match goal.output_prefixes.as_slice() {
         [] => None,
-        [fact] => Some((
-            reg_of(&fact.dst)?,
-            reg_of(&fact.src)?,
-            reg_of(&fact.len)?,
-        )),
+        [fact] => Some((reg_of(&fact.dst)?, reg_of(&fact.src)?, reg_of(&fact.len)?)),
         _ => {
             return Err(
                 "multiple output prefixes are outside the compositional effect language"
                     .to_string(),
-            )
+            );
         }
     };
     // Integer-result template: the register postcondition travels in the
@@ -482,7 +474,7 @@ pub fn derive_callee_effect(goal: &ContractDoc) -> Result<crate::stage3::CalleeE
                     other => {
                         return Err(format!(
                             "ABI binding {other} is not a bare variable - result                              instantiation cannot map actuals"
-                        ))
+                        ));
                     }
                 }
             }
@@ -492,15 +484,29 @@ pub fn derive_callee_effect(goal: &ContractDoc) -> Result<crate::stage3::CalleeE
             return Err(
                 "multiple register results are outside the compositional effect language"
                     .to_string(),
-            )
+            );
         }
     };
+    // The length domain is a precondition of the callee's own proof: it
+    // must travel with the summary so the caller can discharge it at the
+    // call site.  Silently dropping it would let a caller use a
+    // conditional proof unconditionally — a soundness hole, not a feature.
+    let length_domain = goal
+        .length_domain
+        .as_ref()
+        .map(|domain| crate::stage3::LengthDomain {
+            min_len: domain.min_len,
+            max_len: domain.max_len,
+            len_step: domain.len_step,
+            length: domain.length.as_ref().clone(),
+        });
     Ok(crate::stage3::CalleeEffect {
         reads,
         writes,
         copy_effect,
         result,
         param_vars,
+        length_domain,
     })
 }
 
@@ -516,10 +522,49 @@ mod tests {
     fn byte_sum_certificate() -> (Vec<u8>, Vec<u8>, Vec<u8>) {
         let (evidence, bindings, regions, postcondition, dst) = crate::stage3::byte_sum_evidence();
         let artifact = vec![
-            0x31, 0xc0, 0x48, 0x85, 0xd2, 0x74, 15, 0x44, 0x0f, 0xb6, 0x06, 0x44, 0x01, 0xc0,
-            0x48, 0xff, 0xc6, 0x48, 0xff, 0xca, 0x75, (-15i8) as u8, 0x88, 0x07, 0xc1, 0xe8,
-            0x08, 0x88, 0x47, 0x01, 0xc1, 0xe8, 0x08, 0x88, 0x47, 0x02, 0xc1, 0xe8, 0x08,
-            0x88, 0x47, 0x03, 0xc3,
+            0x31,
+            0xc0,
+            0x48,
+            0x85,
+            0xd2,
+            0x74,
+            15,
+            0x44,
+            0x0f,
+            0xb6,
+            0x06,
+            0x44,
+            0x01,
+            0xc0,
+            0x48,
+            0xff,
+            0xc6,
+            0x48,
+            0xff,
+            0xca,
+            0x75,
+            (-15i8) as u8,
+            0x88,
+            0x07,
+            0xc1,
+            0xe8,
+            0x08,
+            0x88,
+            0x47,
+            0x01,
+            0xc1,
+            0xe8,
+            0x08,
+            0x88,
+            0x47,
+            0x02,
+            0xc1,
+            0xe8,
+            0x08,
+            0x88,
+            0x47,
+            0x03,
+            0xc3,
         ];
         let audit_input = EntryAudit {
             bytes: artifact.clone(),
@@ -538,7 +583,8 @@ mod tests {
             map_postcondition: Vec::new(),
             register_postcondition: Vec::new(),
         };
-        let contract = produce_contract("byte_sum", &audit_input, &[]).expect("contract serializes");
+        let contract =
+            produce_contract("byte_sum", &audit_input, &[]).expect("contract serializes");
         let certificate = produce_certificate("byte_sum", &artifact, &contract, &audit_input)
             .expect("certificate serializes");
         (artifact, contract, certificate)
@@ -548,8 +594,28 @@ mod tests {
     /// tests: straight-line caller invoking a copy callee twice.
     fn copy2_text() -> (Vec<u8>, (usize, usize), (usize, usize)) {
         let callee: &[u8] = &[
-            0x48, 0x85, 0xd2, 0x74, 16, 0x0f, 0xb6, 0x06, 0x88, 0x07, 0x48, 0xff, 0xc6, 0x48,
-            0xff, 0xc7, 0x48, 0xff, 0xca, 0x75, (-16i8) as u8, 0xc3,
+            0x48,
+            0x85,
+            0xd2,
+            0x74,
+            16,
+            0x0f,
+            0xb6,
+            0x06,
+            0x88,
+            0x07,
+            0x48,
+            0xff,
+            0xc6,
+            0x48,
+            0xff,
+            0xc7,
+            0x48,
+            0xff,
+            0xca,
+            0x75,
+            (-16i8) as u8,
+            0xc3,
         ];
         let mut caller: Vec<u8> = vec![0x49, 0x89, 0xf8, 0x49, 0x89, 0xf1, 0x49, 0x89, 0xd2];
         let call1_at = caller.len();
@@ -599,8 +665,9 @@ mod tests {
             map_postcondition: Vec::new(),
             register_postcondition: Vec::new(),
         };
-        let contract = produce_contract("copy_disjoint", &audit_input, &copy_memory_postcondition())
-            .expect("callee contract");
+        let contract =
+            produce_contract("copy_disjoint", &audit_input, &copy_memory_postcondition())
+                .expect("callee contract");
         let certificate = produce_certificate("copy_disjoint", &body, &contract, &audit_input)
             .expect("callee certificate");
         (contract, certificate)
@@ -615,8 +682,14 @@ mod tests {
         let src = Term::var("src", Sort::Nat);
         let two_n = Term::NatAdd(Rc::new(n.clone()), Rc::new(n.clone()));
         let regions = vec![
-            crate::region::Region::new("mem0", src.clone(), two_n.clone(), TestPermissions::READ, true)
-                .expect("input region"),
+            crate::region::Region::new(
+                "mem0",
+                src.clone(),
+                two_n.clone(),
+                TestPermissions::READ,
+                true,
+            )
+            .expect("input region"),
             crate::region::Region::new(
                 "mem0",
                 dst.clone(),
@@ -655,8 +728,8 @@ mod tests {
             map_postcondition: Vec::new(),
             register_postcondition: Vec::new(),
         };
-        let contract =
-            produce_contract("copy2_chunked", &audit_input, &memory_postcondition).expect("caller contract");
+        let contract = produce_contract("copy2_chunked", &audit_input, &memory_postcondition)
+            .expect("caller contract");
         let (callee_contract, callee_certificate) = copy_callee_bundle();
         let certificate = produce_certificate_with_composition(
             "copy2_chunked",

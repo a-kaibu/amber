@@ -705,6 +705,198 @@ static Outcome run_wr32(uint64_t old, uint64_t val32) {
     return {result, 0};
 }
 
+// cmovw: the width-32 cmovcc with the destination preloaded at FULL
+// width.  IA-32e mode zeroes the upper half of the destination even when
+// the condition is false (SDM: `ELSE DEST[63:32] := 0`), which the
+// width-masked cmov cases cannot observe - their 32-bit preload already
+// zeroed the upper half.  Here the preload carries junk-capable upper
+// bits and the readback is the full 64-bit register.
+static Outcome run_cmovw(uint64_t a, uint64_t b, uint32_t cc) {
+    uint64_t result = 0;
+    switch (cc) {
+    case 0:
+        __asm__ volatile(
+            "movq %1, %%rax\n\t"
+            "movl %2, %%edx\n\t"
+            "cmpl %2, %%eax\n\t"
+            "cmovol %%edx, %%eax\n\t"
+            "movq %%rax, %0"
+            : "=m"(result)
+            : "r"(a), "r"((uint32_t)b)
+            : "rax", "edx", "cc");
+        break;
+    case 1:
+        __asm__ volatile(
+            "movq %1, %%rax\n\t"
+            "movl %2, %%edx\n\t"
+            "cmpl %2, %%eax\n\t"
+            "cmovnol %%edx, %%eax\n\t"
+            "movq %%rax, %0"
+            : "=m"(result)
+            : "r"(a), "r"((uint32_t)b)
+            : "rax", "edx", "cc");
+        break;
+    case 2:
+        __asm__ volatile(
+            "movq %1, %%rax\n\t"
+            "movl %2, %%edx\n\t"
+            "cmpl %2, %%eax\n\t"
+            "cmovbl %%edx, %%eax\n\t"
+            "movq %%rax, %0"
+            : "=m"(result)
+            : "r"(a), "r"((uint32_t)b)
+            : "rax", "edx", "cc");
+        break;
+    case 3:
+        __asm__ volatile(
+            "movq %1, %%rax\n\t"
+            "movl %2, %%edx\n\t"
+            "cmpl %2, %%eax\n\t"
+            "cmovael %%edx, %%eax\n\t"
+            "movq %%rax, %0"
+            : "=m"(result)
+            : "r"(a), "r"((uint32_t)b)
+            : "rax", "edx", "cc");
+        break;
+    case 4:
+        __asm__ volatile(
+            "movq %1, %%rax\n\t"
+            "movl %2, %%edx\n\t"
+            "cmpl %2, %%eax\n\t"
+            "cmovel %%edx, %%eax\n\t"
+            "movq %%rax, %0"
+            : "=m"(result)
+            : "r"(a), "r"((uint32_t)b)
+            : "rax", "edx", "cc");
+        break;
+    case 5:
+        __asm__ volatile(
+            "movq %1, %%rax\n\t"
+            "movl %2, %%edx\n\t"
+            "cmpl %2, %%eax\n\t"
+            "cmovnel %%edx, %%eax\n\t"
+            "movq %%rax, %0"
+            : "=m"(result)
+            : "r"(a), "r"((uint32_t)b)
+            : "rax", "edx", "cc");
+        break;
+    case 6:
+        __asm__ volatile(
+            "movq %1, %%rax\n\t"
+            "movl %2, %%edx\n\t"
+            "cmpl %2, %%eax\n\t"
+            "cmovbel %%edx, %%eax\n\t"
+            "movq %%rax, %0"
+            : "=m"(result)
+            : "r"(a), "r"((uint32_t)b)
+            : "rax", "edx", "cc");
+        break;
+    case 7:
+        __asm__ volatile(
+            "movq %1, %%rax\n\t"
+            "movl %2, %%edx\n\t"
+            "cmpl %2, %%eax\n\t"
+            "cmoval %%edx, %%eax\n\t"
+            "movq %%rax, %0"
+            : "=m"(result)
+            : "r"(a), "r"((uint32_t)b)
+            : "rax", "edx", "cc");
+        break;
+    case 8:
+        __asm__ volatile(
+            "movq %1, %%rax\n\t"
+            "movl %2, %%edx\n\t"
+            "cmpl %2, %%eax\n\t"
+            "cmovsl %%edx, %%eax\n\t"
+            "movq %%rax, %0"
+            : "=m"(result)
+            : "r"(a), "r"((uint32_t)b)
+            : "rax", "edx", "cc");
+        break;
+    case 9:
+        __asm__ volatile(
+            "movq %1, %%rax\n\t"
+            "movl %2, %%edx\n\t"
+            "cmpl %2, %%eax\n\t"
+            "cmovnsl %%edx, %%eax\n\t"
+            "movq %%rax, %0"
+            : "=m"(result)
+            : "r"(a), "r"((uint32_t)b)
+            : "rax", "edx", "cc");
+        break;
+    case 10:
+        __asm__ volatile(
+            "movq %1, %%rax\n\t"
+            "movl %2, %%edx\n\t"
+            "cmpl %2, %%eax\n\t"
+            "cmovpl %%edx, %%eax\n\t"
+            "movq %%rax, %0"
+            : "=m"(result)
+            : "r"(a), "r"((uint32_t)b)
+            : "rax", "edx", "cc");
+        break;
+    case 11:
+        __asm__ volatile(
+            "movq %1, %%rax\n\t"
+            "movl %2, %%edx\n\t"
+            "cmpl %2, %%eax\n\t"
+            "cmovnpl %%edx, %%eax\n\t"
+            "movq %%rax, %0"
+            : "=m"(result)
+            : "r"(a), "r"((uint32_t)b)
+            : "rax", "edx", "cc");
+        break;
+    case 12:
+        __asm__ volatile(
+            "movq %1, %%rax\n\t"
+            "movl %2, %%edx\n\t"
+            "cmpl %2, %%eax\n\t"
+            "cmovll %%edx, %%eax\n\t"
+            "movq %%rax, %0"
+            : "=m"(result)
+            : "r"(a), "r"((uint32_t)b)
+            : "rax", "edx", "cc");
+        break;
+    case 13:
+        __asm__ volatile(
+            "movq %1, %%rax\n\t"
+            "movl %2, %%edx\n\t"
+            "cmpl %2, %%eax\n\t"
+            "cmovgel %%edx, %%eax\n\t"
+            "movq %%rax, %0"
+            : "=m"(result)
+            : "r"(a), "r"((uint32_t)b)
+            : "rax", "edx", "cc");
+        break;
+    case 14:
+        __asm__ volatile(
+            "movq %1, %%rax\n\t"
+            "movl %2, %%edx\n\t"
+            "cmpl %2, %%eax\n\t"
+            "cmovlel %%edx, %%eax\n\t"
+            "movq %%rax, %0"
+            : "=m"(result)
+            : "r"(a), "r"((uint32_t)b)
+            : "rax", "edx", "cc");
+        break;
+    case 15:
+        __asm__ volatile(
+            "movq %1, %%rax\n\t"
+            "movl %2, %%edx\n\t"
+            "cmpl %2, %%eax\n\t"
+            "cmovgl %%edx, %%eax\n\t"
+            "movq %%rax, %0"
+            : "=m"(result)
+            : "r"(a), "r"((uint32_t)b)
+            : "rax", "edx", "cc");
+        break;
+    default:
+        std::fprintf(stderr, "bad cmovw cc %u\n", cc);
+        std::exit(1);
+    }
+    return {result, 0};
+}
+
 // cmovcc: load dst into the register, cmp operands, cmovcc src in.
 // Line format: cmovN <width> <a> <b> - compares a,b with dst/src drawn
 // from fixed patterns derived from the inputs so the mux both ways is
@@ -1150,6 +1342,7 @@ int main() {
             else if (op == "shr") out = run_shr<uint64_t>(a, (uint32_t)b);
             else if (op.rfind("cc", 0) == 0) out = run_cc<uint64_t>(a, b, (uint32_t)std::stoul(op.substr(2)));
             else if (op == "movzx") out = run_movzx(a, 64);
+            else if (op.rfind("cmovw", 0) == 0) out = run_cmovw(a, b, (uint32_t)std::stoul(op.substr(5)));
             else if (op.rfind("cmov", 0) == 0) out = run_cmov<uint64_t>(a, b, (uint32_t)std::stoul(op.substr(4)));
             else if (op == "store8") out = run_store8x8(a);
             else if (op == "wr8") out = run_wr8(a, b);

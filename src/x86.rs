@@ -31,75 +31,148 @@ pub enum Insn {
     /// xor r32, r32 — also the idiom for zeroing (and zero-extending into
     /// the upper half).  Writes all arithmetic flags exactly per the ISA:
     /// ZF/SF/PF from the result (here always zero), CF/OF cleared.
-    Xor32 { dst: u8, src: u8 },
+    Xor32 {
+        dst: u8,
+        src: u8,
+    },
     /// test r64, r64 — ZF/SF/PF from the bitwise and, CF/OF cleared.
-    Test64 { a: u8, b: u8 },
+    Test64 {
+        a: u8,
+        b: u8,
+    },
     /// test r32, r32 — same flag semantics at width 32.
-    Test32 { a: u8, b: u8 },
+    Test32 {
+        a: u8,
+        b: u8,
+    },
     /// cmp r32, r32 — flags of the 32-bit difference, no destination write.
-    Cmp32 { left: u8, right: u8 },
+    Cmp32 {
+        left: u8,
+        right: u8,
+    },
     /// sub r32, r32 — wrapping difference, destination write, exact flags.
-    Sub32 { dst: u8, src: u8 },
+    Sub32 {
+        dst: u8,
+        src: u8,
+    },
     /// cmovcc r32, r32 — conditional dataflow choice, no flag writes.
-    Cmov32 { condition: CmovCondition, dst: u8, src: u8 },
+    Cmov32 {
+        condition: CmovCondition,
+        dst: u8,
+        src: u8,
+    },
     /// movzx r32, byte [r64] — load one byte, zero-extended to 32 bits
     /// (and the upper 32 zeroed by the 32-bit write rule).
-    MovzxLoad8 { dst32: u8, base: u8, disp: i8 },
+    MovzxLoad8 {
+        dst32: u8,
+        base: u8,
+        disp: i8,
+    },
     /// add r32, r32 — wrapping, writes all arithmetic flags.
-    Add32 { dst: u8, src: u8 },
+    Add32 {
+        dst: u8,
+        src: u8,
+    },
     /// inc/dec r64 — writes ZF/SF/OF/PF but NOT CF (exact ISA behavior).
-    Inc64 { reg: u8 },
-    Dec64 { reg: u8 },
+    Inc64 {
+        reg: u8,
+    },
+    Dec64 {
+        reg: u8,
+    },
     /// shr r32, imm8 — writes CF from the last shifted bit, ZF/SF/PF from
     /// the result; OF is defined for the count-1 case only.  Counts are
     /// literals here so the semantics is exact.
-    Shr32 { reg: u8, imm: u8 },
+    Shr32 {
+        reg: u8,
+        imm: u8,
+    },
     /// shr r64, imm8 - the full-width logical right shift.  The natural
     /// correspondence floor(value/2^imm) is unconditional here: the nat
     /// is the exact value of the 64-bit register, always below 2^64 by
     /// typing, so no range obligation is ever needed.  This is the shift
     /// strided division shapes should use.
-    Shr64 { reg: u8, imm: u8 },
+    Shr64 {
+        reg: u8,
+        imm: u8,
+    },
     /// and r32, imm8 - bitwise and with a zero-extended byte immediate,
     /// writes ZF/SF/PF from the result and clears CF/OF.  The byte-extraction
     /// instruction: and r32, 255 isolates exactly the low byte, which is the
     /// lane-byte discipline of the PNG avg/paeth reconstructions.
-    And32Imm { reg: u8, imm: u32 },
+    And32Imm {
+        reg: u8,
+        imm: u32,
+    },
     /// neg r32 - two's complement negation, exactly BvSub(0, x) at width 32
     /// with the 32-bit-write zero-extension.  The CRC bit-step mask shape
     /// and(neg(x & 1), poly) is the all-ones-or-zero selector this exists
     /// for.
-    Neg32 { reg: u8 },
+    Neg32 {
+        reg: u8,
+    },
     /// not r32 — bitwise complement; importantly writes no flags.
-    Not32 { reg: u8 },
+    Not32 {
+        reg: u8,
+    },
     /// mov r32, r32 - copy the low 32 bits; the 32-bit write rule
     /// zero-extends into the upper half, exactly as every width-32 write.
-    Mov32 { dst: u8, src: u8 },
+    Mov32 {
+        dst: u8,
+        src: u8,
+    },
     /// mov r32, imm32 - load a 32-bit immediate, zero-extended.  The nat
     /// correspondence is exact and unconditional: the value IS the
     /// immediate, a literal natural.
-    Mov32Imm { reg: u8, imm: u32 },
+    Mov32Imm {
+        reg: u8,
+        imm: u32,
+    },
     /// mov byte [r64 + disp], r8 — byte store.
-    Store8 { base: u8, disp: i8, src8: u8 },
+    Store8 {
+        base: u8,
+        disp: i8,
+        src8: u8,
+    },
     /// mov r64, r64 — register move, no flags.
-    Mov64 { dst: u8, src: u8 },
+    Mov64 {
+        dst: u8,
+        src: u8,
+    },
     /// add r64, r64 — wrapping 64-bit addition, writes all arithmetic flags.
-    Add64 { dst: u8, src: u8 },
+    Add64 {
+        dst: u8,
+        src: u8,
+    },
     /// sub r64, r64 — wrapping 64-bit subtraction, writes all arithmetic flags.
-    Sub64 { dst: u8, src: u8 },
+    Sub64 {
+        dst: u8,
+        src: u8,
+    },
     /// mov r64, imm32 sign-extended — for loop setup constants.
-    Mov64Imm32 { reg: u8, imm: i32 },
+    Mov64Imm32 {
+        reg: u8,
+        imm: i32,
+    },
     /// jz/jnz with absolute byte target in the decoded slice.
-    Jz { target: usize },
-    Jnz { target: usize },
+    Jz {
+        target: usize,
+    },
+    Jnz {
+        target: usize,
+    },
     /// Unconditional jump.
-    Jmp { target: usize },
+    Jmp {
+        target: usize,
+    },
     /// Direct call rel32 — target is an absolute byte offset within the
     /// decoded slice.  Cross-entry calls resolve against the whole linked
     /// text, so the target may lie outside the calling entry's own span;
     /// validating that target against the callee's span is the audit's
     /// compositional obligation, not the decoder's.
-    Call { target: usize },
+    Call {
+        target: usize,
+    },
     /// ret — returns to the caller; an exit of the entry's control flow.
     Ret,
 }
@@ -126,42 +199,81 @@ impl Insn {
 impl fmt::Display for Insn {
     fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
         match self {
-            Self::Xor32 { dst, src } => write!(f, "xor {}, {}", Self::reg32(*dst), Self::reg32(*src)),
+            Self::Xor32 { dst, src } => {
+                write!(f, "xor {}, {}", Self::reg32(*dst), Self::reg32(*src))
+            }
             Self::Test64 { a, b } => write!(f, "test {}, {}", Self::reg64(*a), Self::reg64(*b)),
             Self::Test32 { a, b } => write!(f, "test {}, {}", Self::reg32(*a), Self::reg32(*b)),
-            Self::Cmp32 { left, right } => write!(f, "cmp {}, {}", Self::reg32(*left), Self::reg32(*right)),
-            Self::Sub32 { dst, src } => write!(f, "sub {}, {}", Self::reg32(*dst), Self::reg32(*src)),
-            Self::Cmov32 { condition, dst, src } => {
+            Self::Cmp32 { left, right } => {
+                write!(f, "cmp {}, {}", Self::reg32(*left), Self::reg32(*right))
+            }
+            Self::Sub32 { dst, src } => {
+                write!(f, "sub {}, {}", Self::reg32(*dst), Self::reg32(*src))
+            }
+            Self::Cmov32 {
+                condition,
+                dst,
+                src,
+            } => {
                 let mnemonic = match condition {
                     CmovCondition::AboveEqual => "cmovae",
                     CmovCondition::Nonzero => "cmovnz",
                     CmovCondition::Sign => "cmovs",
                 };
-                write!(f, "{} {}, {}", mnemonic, Self::reg32(*dst), Self::reg32(*src))
+                write!(
+                    f,
+                    "{} {}, {}",
+                    mnemonic,
+                    Self::reg32(*dst),
+                    Self::reg32(*src)
+                )
             }
             Self::MovzxLoad8 { dst32, base, disp } => {
                 if *disp == 0 {
-                    write!(f, "movzx {}, byte [{}]", Self::reg32(*dst32), Self::reg64(*base))
+                    write!(
+                        f,
+                        "movzx {}, byte [{}]",
+                        Self::reg32(*dst32),
+                        Self::reg64(*base)
+                    )
                 } else {
-                    write!(f, "movzx {}, byte [{}+{}]", Self::reg32(*dst32), Self::reg64(*base), disp)
+                    write!(
+                        f,
+                        "movzx {}, byte [{}+{}]",
+                        Self::reg32(*dst32),
+                        Self::reg64(*base),
+                        disp
+                    )
                 }
             }
-            Self::Mov64 { dst, src } => write!(f, "mov {}, {}", Self::reg64(*dst), Self::reg64(*src)),
-            Self::Add64 { dst, src } => write!(f, "add {}, {}", Self::reg64(*dst), Self::reg64(*src)),
-            Self::Sub64 { dst, src } => write!(f, "sub {}, {}", Self::reg64(*dst), Self::reg64(*src)),
-            Self::Add32 { dst, src } => write!(f, "add {}, {}", Self::reg32(*dst), Self::reg32(*src)),
+            Self::Mov64 { dst, src } => {
+                write!(f, "mov {}, {}", Self::reg64(*dst), Self::reg64(*src))
+            }
+            Self::Add64 { dst, src } => {
+                write!(f, "add {}, {}", Self::reg64(*dst), Self::reg64(*src))
+            }
+            Self::Sub64 { dst, src } => {
+                write!(f, "sub {}, {}", Self::reg64(*dst), Self::reg64(*src))
+            }
+            Self::Add32 { dst, src } => {
+                write!(f, "add {}, {}", Self::reg32(*dst), Self::reg32(*src))
+            }
             Self::Inc64 { reg } => write!(f, "inc {}", Self::reg64(*reg)),
             Self::Dec64 { reg } => write!(f, "dec {}", Self::reg64(*reg)),
             Self::And32Imm { reg, imm } => write!(f, "and {}, {}", Self::reg32(*reg), imm),
             Self::Neg32 { reg } => write!(f, "neg {}", Self::reg32(*reg)),
             Self::Not32 { reg } => write!(f, "not {}", Self::reg32(*reg)),
-            Self::Mov32 { dst, src } => write!(f, "mov {}, {}", Self::reg32(*dst), Self::reg32(*src)),
+            Self::Mov32 { dst, src } => {
+                write!(f, "mov {}, {}", Self::reg32(*dst), Self::reg32(*src))
+            }
             Self::Mov32Imm { reg, imm } => write!(f, "mov {}, {}", Self::reg32(*reg), imm),
             Self::Shr32 { reg, imm } => write!(f, "shr {}, {}", Self::reg32(*reg), imm),
             Self::Shr64 { reg, imm } => write!(f, "shr {}, {}", Self::reg64(*reg), imm),
             Self::Store8 { base, disp, src8 } => {
-                let reg8 = ["al", "cl", "dl", "bl", "spl", "bpl", "sil", "dil", "r8b", "r9b",
-                    "r10b", "r11b", "r12b", "r13b", "r14b", "r15b"][*src8 as usize];
+                let reg8 = [
+                    "al", "cl", "dl", "bl", "spl", "bpl", "sil", "dil", "r8b", "r9b", "r10b",
+                    "r11b", "r12b", "r13b", "r14b", "r15b",
+                ][*src8 as usize];
                 if *disp == 0 {
                     write!(f, "mov byte [{}], {}", Self::reg64(*base), reg8)
                 } else {
@@ -277,7 +389,9 @@ pub fn decode_one(at: usize, bytes: &[u8]) -> Result<(Insn, usize), Unsupported>
     }
     // cmp r32, r32 — 39 /r (no REX.W).  The first text operand is rm.
     if !w && op == 0x39 {
-        if rest.len() < 2 { return fail("truncated cmp"); }
+        if rest.len() < 2 {
+            return fail("truncated cmp");
+        }
         if let Some((reg, rm)) = modrm_direct(rest[1]) {
             let left = rm | if b { 8 } else { 0 };
             let right = reg | if r { 8 } else { 0 };
@@ -287,7 +401,9 @@ pub fn decode_one(at: usize, bytes: &[u8]) -> Result<(Insn, usize), Unsupported>
     }
     // sub r32, r32 — 29 /r (no REX.W), same operand layout as cmp.
     if !w && op == 0x29 {
-        if rest.len() < 2 { return fail("truncated sub32"); }
+        if rest.len() < 2 {
+            return fail("truncated sub32");
+        }
         if let Some((reg, rm)) = modrm_direct(rest[1]) {
             let dst = rm | if b { 8 } else { 0 };
             let src = reg | if r { 8 } else { 0 };
@@ -297,7 +413,9 @@ pub fn decode_one(at: usize, bytes: &[u8]) -> Result<(Insn, usize), Unsupported>
     }
     // test r32, r32 — 85 /r (no REX.W).
     if !w && op == 0x85 {
-        if rest.len() < 2 { return fail("truncated test32"); }
+        if rest.len() < 2 {
+            return fail("truncated test32");
+        }
         if let Some((reg, rm)) = modrm_direct(rest[1]) {
             let a = rm | if b { 8 } else { 0 };
             let bb = reg | if r { 8 } else { 0 };
@@ -308,7 +426,9 @@ pub fn decode_one(at: usize, bytes: &[u8]) -> Result<(Insn, usize), Unsupported>
     // cmovcc r32, r32 — 0f 43/45/48 /r, register-direct only.  The modrm
     // reg field is the destination, rm the source.
     if !w && op == 0x0f && matches!(rest.get(1), Some(0x43 | 0x45 | 0x48)) {
-        if rest.len() < 3 { return fail("truncated cmov"); }
+        if rest.len() < 3 {
+            return fail("truncated cmov");
+        }
         let condition = match rest[1] {
             0x43 => CmovCondition::AboveEqual,
             0x45 => CmovCondition::Nonzero,
@@ -318,7 +438,14 @@ pub fn decode_one(at: usize, bytes: &[u8]) -> Result<(Insn, usize), Unsupported>
         if let Some((reg, rm)) = modrm_direct(rest[2]) {
             let dst = reg | if r { 8 } else { 0 };
             let src = rm | if b { 8 } else { 0 };
-            return Ok((Insn::Cmov32 { condition, dst, src }, rex_len + 3));
+            return Ok((
+                Insn::Cmov32 {
+                    condition,
+                    dst,
+                    src,
+                },
+                rex_len + 3,
+            ));
         }
         return fail("cmov with memory operand is outside the vocabulary");
     }
@@ -427,9 +554,13 @@ pub fn decode_one(at: usize, bytes: &[u8]) -> Result<(Insn, usize), Unsupported>
             let base = (modrm & 7) | if b { 8 } else { 0 };
             let dst32 = ((modrm >> 3) & 7) | if r { 8 } else { 0 };
             let disp = if modrm & 0xc0 == 0x40 {
-                if rest.len() < 4 { return fail("truncated movzx displacement"); }
+                if rest.len() < 4 {
+                    return fail("truncated movzx displacement");
+                }
                 rest[3] as i8
-            } else { 0 };
+            } else {
+                0
+            };
             let len = rex_len + if modrm & 0xc0 == 0x40 { 4 } else { 3 };
             return Ok((Insn::MovzxLoad8 { dst32, base, disp }, len));
         }
@@ -583,15 +714,16 @@ pub fn decode_one(at: usize, bytes: &[u8]) -> Result<(Insn, usize), Unsupported>
     }
     // Branches: rel8 (eb, 74, 75) and rel32 (e9, 0f 84, 0f 85).  Targets
     // are resolved to absolute offsets in the decoded slice.
-    let branch = |op_len: usize, disp: i64, kind: fn(usize) -> Insn| -> Result<(Insn, usize), Unsupported> {
-        let length = rex_len + op_len;
-        let next = at + length;
-        let target = next as i64 + disp;
-        if target < 0 {
-            return fail("branch target before the slice");
-        }
-        Ok((kind(target as usize), length))
-    };
+    let branch =
+        |op_len: usize, disp: i64, kind: fn(usize) -> Insn| -> Result<(Insn, usize), Unsupported> {
+            let length = rex_len + op_len;
+            let next = at + length;
+            let target = next as i64 + disp;
+            if target < 0 {
+                return fail("branch target before the slice");
+            }
+            Ok((kind(target as usize), length))
+        };
     if rex_len == 0 {
         match op {
             0xeb if rest.len() >= 2 => {
@@ -876,9 +1008,7 @@ pub fn build_cfg(instructions: &[Placed], total_len: usize) -> Result<Cfg, Strin
             Insn::Jz { .. } | Insn::Jnz { .. } | Insn::Jmp { .. } | Insn::Ret
         );
         if !defined && last.offset + last.length >= total_len {
-            return Err(
-                "control falls off the end of the final bytes — not a defined exit".into(),
-            );
+            return Err("control falls off the end of the final bytes — not a defined exit".into());
         }
     }
 
@@ -949,15 +1079,30 @@ mod tests {
         let jz_disp = 22 - 7; // target 22, next 7
         let jnz_disp = 7i32 - 22; // target 7, next 22
         vec![
-            0x31, 0xc0, // xor eax, eax
-            0x48, 0x85, 0xd2, // test rdx, rdx
-            0x74, jz_disp as u8, // jz store
-            0x44, 0x0f, 0xb6, 0x06, // movzx r8d, byte [rsi]
-            0x44, 0x01, 0xc0, // add eax, r8d
-            0x48, 0xff, 0xc6, // inc rsi
-            0x48, 0xff, 0xca, // dec rdx
-            0x75, jnz_disp as i8 as u8, // jnz again
-            0x88, 0x07, // mov byte [rdi], al
+            0x31,
+            0xc0, // xor eax, eax
+            0x48,
+            0x85,
+            0xd2, // test rdx, rdx
+            0x74,
+            jz_disp as u8, // jz store
+            0x44,
+            0x0f,
+            0xb6,
+            0x06, // movzx r8d, byte [rsi]
+            0x44,
+            0x01,
+            0xc0, // add eax, r8d
+            0x48,
+            0xff,
+            0xc6, // inc rsi
+            0x48,
+            0xff,
+            0xca, // dec rdx
+            0x75,
+            jnz_disp as i8 as u8, // jnz again
+            0x88,
+            0x07, // mov byte [rdi], al
             0xc3, // ret
         ]
     }
@@ -970,10 +1115,18 @@ mod tests {
             0x44, 0x0f, 0xb6, 0x56, 0x01, // movzx r10d, byte [rsi+1]
             0x49, 0x29, 0xc9, // sub r9, rcx
             0xc3,
-        ]).expect("rows2 fragment decodes");
+        ])
+        .expect("rows2 fragment decodes");
         assert!(matches!(placed[0].insn, Insn::Sub32 { dst: 1, src: 8 }));
         assert!(matches!(placed[1].insn, Insn::Not32 { reg: 0 }));
-        assert!(matches!(placed[2].insn, Insn::MovzxLoad8 { dst32: 10, base: 6, disp: 1 }));
+        assert!(matches!(
+            placed[2].insn,
+            Insn::MovzxLoad8 {
+                dst32: 10,
+                base: 6,
+                disp: 1
+            }
+        ));
         assert!(matches!(placed[3].insn, Insn::Sub64 { dst: 9, src: 1 }));
     }
 
@@ -989,9 +1142,30 @@ mod tests {
         let placed = decode_all(&bytes).expect("conditional fragment decodes");
         assert!(matches!(placed[0].insn, Insn::Cmp32 { left: 1, right: 3 }));
         assert!(matches!(placed[1].insn, Insn::Test32 { a: 1, b: 1 }));
-        assert!(matches!(placed[2].insn, Insn::Cmov32 { condition: CmovCondition::AboveEqual, dst: 0, src: 1 }));
-        assert!(matches!(placed[3].insn, Insn::Cmov32 { condition: CmovCondition::Nonzero, dst: 9, src: 10 }));
-        assert!(matches!(placed[4].insn, Insn::Cmov32 { condition: CmovCondition::Sign, dst: 0, src: 9 }));
+        assert!(matches!(
+            placed[2].insn,
+            Insn::Cmov32 {
+                condition: CmovCondition::AboveEqual,
+                dst: 0,
+                src: 1
+            }
+        ));
+        assert!(matches!(
+            placed[3].insn,
+            Insn::Cmov32 {
+                condition: CmovCondition::Nonzero,
+                dst: 9,
+                src: 10
+            }
+        ));
+        assert!(matches!(
+            placed[4].insn,
+            Insn::Cmov32 {
+                condition: CmovCondition::Sign,
+                dst: 0,
+                src: 9
+            }
+        ));
     }
 
     #[test]
@@ -1004,7 +1178,11 @@ mod tests {
         assert!(matches!(placed[2].insn, Insn::Jz { target: 22 }));
         assert!(matches!(
             placed[3].insn,
-            Insn::MovzxLoad8 { dst32: 8, base: 6, disp: 0 }
+            Insn::MovzxLoad8 {
+                dst32: 8,
+                base: 6,
+                disp: 0
+            }
         ));
         assert!(matches!(placed[4].insn, Insn::Add32 { dst: 0, src: 8 }));
         assert!(matches!(placed[5].insn, Insn::Inc64 { reg: 6 }));
@@ -1020,10 +1198,7 @@ mod tests {
         ));
         assert!(matches!(placed[9].insn, Insn::Ret));
         // Byte-exact: lengths sum to the slice.
-        assert_eq!(
-            placed.iter().map(|p| p.length).sum::<usize>(),
-            bytes.len()
-        );
+        assert_eq!(placed.iter().map(|p| p.length).sum::<usize>(), bytes.len());
     }
 
     #[test]
@@ -1043,7 +1218,11 @@ mod tests {
             let bi = cfg.block_of_offset[&block.start];
             let is_exit = cfg.exits.contains(&bi);
             let has_edge = cfg.edges.iter().any(|&(a, _)| a == bi);
-            assert!(is_exit || has_edge, "block at {:#x} is fully covered", block.start);
+            assert!(
+                is_exit || has_edge,
+                "block at {:#x} is fully covered",
+                block.start
+            );
         }
     }
 
@@ -1071,7 +1250,10 @@ mod tests {
         let bytes = [0x31, 0xc0];
         let placed = decode_all(&bytes).unwrap();
         let err = build_cfg(&placed, bytes.len()).unwrap_err();
-        assert!(err.contains("never returns") || err.contains("falls off"), "{err}");
+        assert!(
+            err.contains("never returns") || err.contains("falls off"),
+            "{err}"
+        );
     }
 
     #[test]
@@ -1087,6 +1269,136 @@ mod tests {
         ];
         let placed = decode_all(&bytes).unwrap();
         let err = build_cfg(&placed, bytes.len()).unwrap_err();
-        assert!(err.contains("multi-entry") || err.contains("irreducible"), "{err}");
+        assert!(
+            err.contains("multi-entry") || err.contains("irreducible"),
+            "{err}"
+        );
+    }
+}
+
+/// The control-flow character of an instruction, for the effects table.
+#[derive(Debug, Clone, Copy, Eq, PartialEq)]
+pub enum Control {
+    /// Falls through to the next instruction.
+    Linear,
+    /// A direct call — atomically abstracted by compositional checking.
+    Call,
+    /// A conditional or unconditional branch.
+    Branch,
+    /// Return to the caller.
+    Return,
+}
+
+/// Everything an instruction touches, as data.  This table is the single
+/// source of truth the clobber computation, the ABI-preservation check
+/// and the rsp-observation ban are all driven from: the match in
+/// `Insn::effects` has no wildcard arm BY DESIGN, so adding a variant to
+/// the vocabulary without defining its effects is a compile error, never
+/// a silent soundness gap.
+#[derive(Debug, Clone)]
+pub struct Effects {
+    /// Registers whose values the instruction reads.
+    pub reads: Vec<u8>,
+    /// The register the instruction writes, if any.
+    pub writes: Option<u8>,
+    /// Memory is read.
+    pub memory_read: bool,
+    /// Memory is written.
+    pub memory_write: bool,
+    /// Arithmetic flags are written (any of ZF/SF/CF/OF/PF — the
+    /// per-flag detail is irrelevant to every consumer of this table).
+    pub flags_write: bool,
+    /// Flags are read (conditional moves and branches).
+    pub flags_read: bool,
+    /// Control-flow character.
+    pub control: Control,
+}
+
+impl Insn {
+    /// The exact effect of every instruction in the vocabulary.  Every
+    /// variant is named explicitly — adding an instruction to the enum
+    /// without updating this table fails compilation, which is the point.
+    pub fn effects(&self) -> Effects {
+        let linear = |reads: Vec<u8>, writes: Option<u8>, flags_write: bool| Effects {
+            reads,
+            writes,
+            memory_read: false,
+            memory_write: false,
+            flags_write,
+            flags_read: false,
+            control: Control::Linear,
+        };
+        match self {
+            Insn::Xor32 { dst, src } => linear(vec![*dst, *src], Some(*dst), true),
+            Insn::Test64 { a, b } | Insn::Test32 { a, b } => linear(vec![*a, *b], None, true),
+            Insn::Cmp32 { left, right } => linear(vec![*left, *right], None, true),
+            Insn::Sub32 { dst, src } => linear(vec![*dst, *src], Some(*dst), true),
+            Insn::Cmov32 { dst, src, .. } => {
+                let mut effects = linear(vec![*dst, *src], Some(*dst), false);
+                effects.flags_read = true;
+                effects
+            }
+            Insn::MovzxLoad8 { dst32, base, .. } => {
+                let mut effects = linear(vec![*base], Some(*dst32), false);
+                effects.memory_read = true;
+                effects
+            }
+            Insn::Add32 { dst, src } | Insn::Add64 { dst, src } | Insn::Sub64 { dst, src } => {
+                linear(vec![*dst, *src], Some(*dst), true)
+            }
+            Insn::Inc64 { reg } | Insn::Dec64 { reg } => linear(vec![*reg], Some(*reg), true),
+            Insn::Shr32 { reg, .. } | Insn::Shr64 { reg, .. } => {
+                linear(vec![*reg], Some(*reg), true)
+            }
+            Insn::And32Imm { reg, .. } => linear(vec![*reg], Some(*reg), true),
+            Insn::Neg32 { reg } => linear(vec![*reg], Some(*reg), true),
+            // `not` is the one arithmetic instruction that writes no flags.
+            Insn::Not32 { reg } => linear(vec![*reg], Some(*reg), false),
+            Insn::Mov32 { dst, src } => linear(vec![*src], Some(*dst), false),
+            Insn::Mov32Imm { reg, .. } => linear(vec![], Some(*reg), false),
+            Insn::Store8 { base, src8, .. } => {
+                let mut effects = linear(vec![*base, *src8], None, false);
+                effects.memory_write = true;
+                effects
+            }
+            Insn::Mov64 { dst, src } => linear(vec![*src], Some(*dst), false),
+            Insn::Mov64Imm32 { reg, .. } => linear(vec![], Some(*reg), false),
+            Insn::Jz { .. } | Insn::Jnz { .. } => Effects {
+                reads: vec![],
+                writes: None,
+                memory_read: false,
+                memory_write: false,
+                flags_write: false,
+                flags_read: true,
+                control: Control::Branch,
+            },
+            Insn::Jmp { .. } => Effects {
+                reads: vec![],
+                writes: None,
+                memory_read: false,
+                memory_write: false,
+                flags_write: false,
+                flags_read: false,
+                control: Control::Branch,
+            },
+            Insn::Call { .. } => Effects {
+                reads: vec![],
+                writes: None,
+                memory_read: false,
+                memory_write: false,
+                flags_write: false,
+                flags_read: false,
+                control: Control::Call,
+            },
+            Insn::Ret => Effects {
+                reads: vec![],
+                writes: None,
+                memory_read: false,
+                memory_write: false,
+                flags_write: false,
+                flags_read: false,
+                control: Control::Return,
+            },
+        }
     }
 }
