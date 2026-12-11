@@ -47,3 +47,11 @@ iced-x86 = "1.21.0"
 [[bin]]
 name = "certmetrics"
 path = "src/bin/certmetrics.rs"
+
+[[bin]]
+name = "bodyextract"
+path = "src/bin/bodyextract.rs"
+
+[[bin]]
+name = "goalprobe"
+path = "src/bin/goalprobe.rs"

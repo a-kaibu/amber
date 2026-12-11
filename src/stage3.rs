@@ -658,6 +658,10 @@ fn check_exit_goals(
                             eprintln!("{value:?}");
                             eprintln!("GOAL-EXPECTED-BEGIN");
                             eprintln!("{expected:?}");
+                            eprintln!("GOAL-HYPOTHESES-BEGIN");
+                            for hyp in arrival {
+                                eprintln!("{hyp:?}");
+                            }
                             eprintln!("GOAL-END");
                         }
                         if !crate::proof::terms_congruent_within_fixed_hypotheses(&value, &expected, arrival) {

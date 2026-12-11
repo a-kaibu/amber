@@ -1412,6 +1412,44 @@ impl NatCmp {
                 if difference.coefficients.is_empty() && difference.constant != 0 {
                     return Ok(Decision::False);
                 }
+                // Sign analysis, exactly as in the inequality case below:
+                // every atom is a natural and non-negative by typing, so
+                // with no negative coefficients the difference is bounded
+                // below by its constant, and dually.  A definite sign is
+                // a definite inequality.  This is what the slack-rewritten
+                // forms need: n - 56 under 60 <= n rewrites to slack + 4,
+                // a positive-coefficient form with positive constant, never
+                // zero — the cursor-decrement zero-test of a bypass edge is
+                // thereby refuted exactly under a length domain.
+                let mut positive = false;
+                let mut negative = false;
+                for coefficient in difference.coefficients.values() {
+                    if *coefficient > 0 {
+                        positive = true;
+                    }
+                    if *coefficient < 0 {
+                        negative = true;
+                    }
+                }
+                if !negative && difference.constant > 0 {
+                    return Ok(Decision::False);
+                }
+                if !positive && difference.constant < 0 {
+                    return Ok(Decision::False);
+                }
+                // Integer trichotomy: over integers a != b iff a < b or
+                // b < a, and the linear forms here are integer-exact (the
+                // subtraction guards were discharged by the caller).  Both
+                // directions go through the full hypothesis-combining
+                // machinery of the inequality case; the recursion is at
+                // most one deep because the inequality case never
+                // reconstructs an equality.
+                for (x, y) in [(a, b), (b, a)] {
+                    let lt = Self::Lt((*x).clone(), (*y).clone());
+                    if lt.decide_under_linear(hypotheses)? == Decision::True {
+                        return Ok(Decision::False);
+                    }
+                }
                 Ok(Decision::Unknown)
             }
             Self::Le(a, b) | Self::Lt(a, b) => {

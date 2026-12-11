@@ -2164,6 +2164,18 @@ pub fn congruence_reset_hypothesis_caches() {
 /// negative ones).  The exit-goal byte comparisons of one state satisfy
 /// the fixed-basis discipline exactly.
 pub fn terms_congruent_within_fixed_hypotheses(a: &Term, b: &Term, hypotheses: &[NatCmp]) -> bool {
+    // The search budget is per-obligation, not per-basis: fuel exhaustion
+    // is inconclusive either way, so refreshing it for each comparison
+    // under a fixed hypothesis basis is sound, while the derived-verdict
+    // cache stays warm across the byte sequence.  Sharing one budget
+    // across every output byte starved the last comparisons of fuel after
+    // the earlier checksum joins had consumed it - a cost artifact, not a
+    // proof obligation.
+    let budget = std::env::var("AMBER_CONG_FUEL")
+        .ok()
+        .and_then(|v| v.parse::<u64>().ok())
+        .unwrap_or(2_000_000);
+    CONG_FUEL.with(|fuel| fuel.set(budget));
     terms_congruent_under_body(a, b, hypotheses)
 }
 
@@ -2297,10 +2309,20 @@ thread_local! {
 /// unhandled shape.  The bound keeps a deep structural mismatch from
 /// paying quadratic normalization along the whole chain spine before
 /// reporting the actual divergence.
+thread_local! {
+    // Counts every fuel-exhaustion event in the current basis scope.  A
+    // negative verdict derived while this counter advanced is tainted: the
+    // subsearch may have been truncated by exhaustion rather than reaching
+    // a genuine structural divergence, so caching it would export an
+    // inconclusive artifact into later comparisons that have fresh fuel.
+    static CONG_FUEL_EXHAUSTIONS: std::cell::Cell<u64> = std::cell::Cell::new(0);
+}
+
 fn congruence_fuel_exhausted() -> bool {
     CONG_FUEL.with(|fuel| {
         let left = fuel.get();
         if left == 0 {
+            CONG_FUEL_EXHAUSTIONS.with(|events| events.set(events.get() + 1));
             true
         } else {
             fuel.set(left - 1);
@@ -2313,19 +2335,31 @@ fn terms_congruent_core(a: &Term, b: &Term, hypotheses: &[NatCmp]) -> bool {
     if terms_equal_dag(a, b) {
         return true;
     }
-    if congruence_fuel_exhausted() {
-        return false;
-    }
     let key = (a as *const Term as usize, b as *const Term as usize);
+    // Cached verdicts are fuel-independent: a positive entry is a theorem
+    // under this hypothesis basis, and even a negative entry was derived
+    // with untruncated search, so the lookup never consumes budget.
     if let Some(hit) = CONG_CACHE.with(|cache| cache.borrow().get(&key).copied()) {
         return hit;
     }
+    if congruence_fuel_exhausted() {
+        return false;
+    }
+    let epoch = CONG_FUEL_EXHAUSTIONS.with(|events| events.get());
     let result = terms_congruent_core_uncached(a, b, hypotheses);
     // Owners first, then the verdict: the clones keep both trees alive
     // before any key becomes queryable, and the entry is only ever read
-    // within the same fixed-hypothesis invocation.
-    CONG_OWNERS.with(|owners| owners.borrow_mut().push((a.clone(), b.clone())));
-    CONG_CACHE.with(|cache| cache.borrow_mut().insert(key, result));
+    // within the same fixed-hypothesis invocation.  Positive verdicts are
+    // theorems and always cacheable; negative verdicts are cached only
+    // when no fuel exhaustion occurred anywhere in their subsearch -
+    // otherwise the "false" records a truncated search, not a divergence,
+    // and exporting it across the per-obligation fuel reset would poison
+    // comparisons that still have budget to finish the same subsearch.
+    let tainted = !result && CONG_FUEL_EXHAUSTIONS.with(|events| events.get()) != epoch;
+    if !tainted {
+        CONG_OWNERS.with(|owners| owners.borrow_mut().push((a.clone(), b.clone())));
+        CONG_CACHE.with(|cache| cache.borrow_mut().insert(key, result));
+    }
     result
 }
 
@@ -2867,6 +2901,38 @@ mod tests {
             NatCmp::Le(Term::NatLit(0), n),
         ];
         assert!(!hypotheses_infeasible(&possible));
+    }
+
+    #[test]
+    fn hypotheses_infeasible_detects_cursor_decrement_zero_test() {
+        // The adler zero-count bypass of the rows2 machine: the scanline
+        // count reaches the branch as a chain of unit decrements
+        // (((n-45)-1)-1-...) and the taken edge pins it to zero.  Under the
+        // length domain 60 <= n the conjunction is unreachable, so the exit
+        // state must be pruned before its giant composed output terms ever
+        // reach congruence search.
+        let n = Term::var("n", Sort::Nat);
+        let c = Term::var("c", Sort::Nat);
+        let sub = |x: Term, k: u64| Term::NatSub(Rc::new(x), Rc::new(Term::NatLit(k)));
+        let mut chain = sub(n.clone(), 45);
+        for _ in 0..11 {
+            chain = sub(chain, 1);
+        }
+        let hyps = vec![
+            NatCmp::Le(Term::NatLit(60), n.clone()),
+            NatCmp::Le(n.clone(), Term::NatLit(64)),
+            NatCmp::Le(Term::NatLit(0), c.clone()),
+            NatCmp::Lt(c.clone(), sub(n.clone(), 41)),
+            NatCmp::Eq(
+                Term::NatSub(
+                    Rc::new(Term::NatSub(Rc::new(sub(n.clone(), 41)), Rc::new(c.clone()))),
+                    Rc::new(Term::NatLit(1)),
+                ),
+                Term::NatLit(0),
+            ),
+            NatCmp::Eq(chain, Term::NatLit(0)),
+        ];
+        assert!(hypotheses_infeasible(&hyps));
     }
 
     #[test]
