@@ -146,3 +146,13 @@ which dies silently after printing `Python ` — harnesses exit 49 with no
 traceback.  Always invoke acceptance harnesses with the explicit interpreter
 `/c/Users/kota/AppData/Roaming/uv/python/cpython-3.11.13-windows-x86_64-none/python.exe`
 and a forward-slash `--node` path.
+
+## Certificate family format: deterministic CBOR over a hash-consed term arena
+
+Certificates, audit contracts, and evidence inputs are deterministic CBOR (RFC 8949 §4.2.1), NOT JSON.  The authoritative format specification is `docs/cbor-format.md` (CDDL); if implementation and document disagree, the implementation is wrong.  Key points for any work in this area:
+
+- Terms are document-wide structurally hash-consed DAGs: flat integer-op nodes referencing children by index, children before parents, no duplicate structural nodes.  Decode-side canonicality validation is part of the trusted base.
+- Rust encoders/decoders: `src/cbor.rs` (the codec), `src/certcbor.rs` (the document layer).  Python reference implementation for harnesses and evidence authoring: `tests/cborlite.py` + `tests/certdoc.py` — the two implementations cross-validate byte-exactly in the harnesses.
+- Human/LLM inspection: `amber-machine inspect FILE` renders any document as table-preserving JSON (nodes stay `%n` references, never tree-expanded).
+- Negative tests must mutate the logical document through certdoc and re-encode — bit-flipping CBOR mostly tests canonicity rejection, not semantic corruption.
+- Outputs are exact bytes: never append newlines or re-serialize; the digest binding covers the file byte for byte, and equality assertions compare bytes.

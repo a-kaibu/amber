@@ -16,13 +16,13 @@
 //! encoding.
 
 use crate::certcbor::{
-    self, CalleeDoc, CertificateDoc, CompositionDoc, ContractDoc, MapFactDoc, MemoryFactDoc,
+    self, CertificateDoc, CompositionDoc, ContractDoc, MapFactDoc, MemoryFactDoc,
     RegionDoc,
 };
 use crate::common::digest;
 use crate::logic::{Sort, Term};
 use crate::proof::Verdict;
-use crate::proof::{LoopEvidence, MapFact, MemoryFact};
+use crate::proof::{MapFact, MemoryFact};
 use crate::region::{Permissions, Region};
 use crate::stage3::{AuditReport, EntryAudit, LengthDomain};
 use std::collections::HashSet;
@@ -665,7 +665,7 @@ mod tests {
             &audit_input,
             Some(CompositionDoc {
                 entry_span: caller_span,
-                callees: vec![CalleeDoc {
+                callees: vec![crate::certcbor::CalleeDoc {
                     entry: "copy_disjoint".to_string(),
                     span: callee_span,
                     certificate: callee_certificate,
@@ -803,7 +803,7 @@ mod tests {
                 additional_evidence: parsed.additional_evidence.clone(),
                 composition: Some(CompositionDoc {
                     entry_span: (0, body.len()),
-                    callees: vec![CalleeDoc {
+                    callees: vec![crate::certcbor::CalleeDoc {
                         entry: "copy_disjoint".to_string(),
                         span: (0, body.len()),
                         certificate: nested.clone(),

@@ -2175,32 +2175,120 @@ fn render_tables(symbols: &[String], nodes: &[Vec<u64>]) -> serde_json::Value {
     })
 }
 
-fn cmp_json(cmpop: u64, a: u64, b: u64) -> serde_json::Value {
-    let op = match cmpop {
-        CMP_LE => "le",
-        CMP_LT => "lt",
-        CMP_EQ => "eq",
-        _ => "?",
+fn json_of(value: &Value) -> serde_json::Value {
+    match value {
+        Value::Uint(n) => serde_json::json!(n),
+        Value::Nint(n) => serde_json::json!(n),
+        Value::Bytes(bytes) => serde_json::json!(bytes.iter().map(|b| format!("{b:02x}")).collect::<String>()),
+        Value::Text(text) => serde_json::json!(text),
+        Value::Bool(b) => serde_json::json!(b),
+        Value::Array(items) => serde_json::Value::Array(items.iter().map(json_of).collect()),
+        Value::Map(entries) => {
+            let mut map = serde_json::Map::new();
+            for (key, item) in entries {
+                let key_text = match key {
+                    Value::Uint(n) => n.to_string(),
+                    other => json_of(other).to_string(),
+                };
+                map.insert(key_text, json_of(item));
+            }
+            serde_json::Value::Object(map)
+        }
+        Value::Null => serde_json::Value::Null,
+    }
+}
+
+/// Render one raw evidence map syntactically: node references stay %n,
+/// symbol references resolve to names where the table carries them.
+fn render_evidence_value(value: &Value, symbols: &[String]) -> serde_json::Value {
+    let entries = match value {
+        Value::Map(entries) => entries,
+        _ => return serde_json::json!("<malformed evidence>"),
     };
-    serde_json::json!([op, format!("%{a}"), format!("%{b}")])
-}
-
-fn facts_json(facts: &[serde_json::Value]) -> serde_json::Value {
-    serde_json::Value::Array(facts.to_vec())
-}
-
-fn render_evidence_idx(idx: &EvidenceIdx) -> serde_json::Value {
-    let cmp_of = |item: &(u64, u64, u64)| cmp_json(item.0, item.1, item.2);
+    let get = |k: u64| entries.iter().find_map(|(key, v)| (*key == Value::Uint(k)).then_some(v.clone()));
+    let node_ref = |v: Option<Value>| -> serde_json::Value {
+        match v {
+            Some(Value::Uint(n)) => serde_json::json!(format!("%{n}")),
+            other => other.as_ref().map(json_of).unwrap_or(serde_json::Value::Null),
+        }
+    };
+    let cmp_of = |v: Option<Value>| -> serde_json::Value {
+        if let Some(Value::Array(items)) = v {
+            if items.len() == 3 {
+                let op = match items[0].as_uint() {
+                    Some(0) => "le",
+                    Some(1) => "lt",
+                    Some(2) => "eq",
+                    _ => "?",
+                };
+                return serde_json::json!([op, format!("%{}", items[1].as_uint().unwrap_or(0)), format!("%{}", items[2].as_uint().unwrap_or(0))]);
+            }
+        }
+        serde_json::Value::Null
+    };
+    let reg_facts = |v: Option<Value>| -> Vec<serde_json::Value> {
+        let mut out = Vec::new();
+        if let Some(Value::Array(items)) = v {
+            for item in items {
+                if let Value::Array(pair) = item {
+                    if pair.len() == 2 {
+                        out.push(serde_json::json!({
+                            "reg": pair[0].as_uint(),
+                            "value": format!("%{}", pair[1].as_uint().unwrap_or(0)),
+                        }));
+                    }
+                }
+            }
+        }
+        out
+    };
+    let triples = |v: Option<Value>| -> Vec<serde_json::Value> {
+        let mut out = Vec::new();
+        if let Some(Value::Array(items)) = v {
+            for item in items {
+                if let Value::Array(triple) = item {
+                    if triple.len() == 3 {
+                        out.push(serde_json::json!([
+                            format!("%{}", triple[0].as_uint().unwrap_or(0)),
+                            format!("%{}", triple[1].as_uint().unwrap_or(0)),
+                            format!("%{}", triple[2].as_uint().unwrap_or(0)),
+                        ]));
+                    }
+                }
+            }
+        }
+        out
+    };
+    let mut maps = Vec::new();
+    if let Some(Value::Array(items)) = get(7) {
+        for item in items {
+            if let Value::Array(quad) = item {
+                if quad.len() == 4 {
+                    let var = quad[2].as_uint().and_then(|i| symbols.get(i as usize)).cloned();
+                    maps.push(serde_json::json!({
+                        "dst": format!("%{}", quad[0].as_uint().unwrap_or(0)),
+                        "len": format!("%{}", quad[1].as_uint().unwrap_or(0)),
+                        "var": var,
+                        "expr": format!("%{}", quad[3].as_uint().unwrap_or(0)),
+                    }));
+                }
+            }
+        }
+    }
+    let iter = get(2)
+        .and_then(|v| v.as_uint())
+        .and_then(|i| symbols.get(i as usize))
+        .cloned();
     serde_json::json!({
-        "head": idx.head,
-        "iter": format!("sym#{}", idx.iter),
-        "bounds": idx.bounds.iter().map(cmp_of).collect::<Vec<_>>(),
-        "nats": idx.nats.iter().map(|(reg, node)| serde_json::json!({"reg": reg, "value": format!("%{node}")})).collect::<Vec<_>>(),
-        "bvs": idx.bvs.iter().map(|(reg, node)| serde_json::json!({"reg": reg, "value": format!("%{node}")})).collect::<Vec<_>>(),
-        "memory": idx.memory.iter().map(|(d, s, l)| serde_json::json!([format!("%{d}"), format!("%{s}"), format!("%{l}")])).collect::<Vec<_>>(),
-        "maps": idx.maps.iter().map(|(d, l, v, e)| serde_json::json!({"dst": format!("%{d}"), "len": format!("%{l}"), "var": format!("sym#{v}"), "expr": format!("%{e}")})).collect::<Vec<_>>(),
-        "measure": format!("%{}", idx.measure),
-        "measure_lower": cmp_of(&idx.measure_lower),
+        "head": get(1).and_then(|v| v.as_uint()),
+        "iter": iter,
+        "bounds": get(3).and_then(|v| v.as_array().map(|items| items.iter().cloned().map(|i| cmp_of(Some(i))).collect::<Vec<_>>())),
+        "nats": reg_facts(get(4)),
+        "bvs": reg_facts(get(5)),
+        "memory": triples(get(6)),
+        "maps": maps,
+        "measure": node_ref(get(8)),
+        "measure_lower": cmp_of(get(9)),
     })
 }
 
@@ -2212,14 +2300,8 @@ fn render_evidence_idx(idx: &EvidenceIdx) -> serde_json::Value {
 /// input by shape.
 pub fn inspect_json(bytes: &[u8]) -> Result<serde_json::Value, String> {
     let value = crate::cbor::decode(bytes).map_err(|e| format!("not canonical CBOR: {e}"))?;
-    let symbols = match find_symbols(&value) {
-        Some(symbols) => symbols,
-        None => return Err("document has no symbol table at the expected key".into()),
-    };
-    let nodes = match find_nodes(&value) {
-        Some(nodes) => nodes,
-        None => return Err("document has no term table at the expected key".into()),
-    };
+    let symbols = find_symbols(&value).ok_or("document has no symbol table at the expected key")?;
+    let nodes = find_nodes(&value).ok_or("document has no term table at the expected key")?;
     let tables = render_tables(&symbols, &nodes);
     let kind = if matches!(value.get(2), Some(Value::Bytes(_))) {
         "certificate"
@@ -2233,9 +2315,27 @@ pub fn inspect_json(bytes: &[u8]) -> Result<serde_json::Value, String> {
         "node_count": nodes.len(),
         "document_bytes": bytes.len(),
         "tables": tables,
-        "encoding_note": "terms are table nodes referenced as %n; symbols as table entries",
+        "encoding_note": "terms are table nodes referenced as %n; symbols resolved inline where the schema carries them",
     });
-    // Symbolic entry name where the schema carries one.
+    let pair_refs = |v: Option<&Value>| -> Vec<serde_json::Value> {
+        let mut out = Vec::new();
+        if let Some(Value::Array(items)) = v {
+            for item in items {
+                if let Value::Array(pair) = item {
+                    if pair.len() == 2 {
+                        out.push(serde_json::json!([
+                            pair[0].as_uint(),
+                            format!("%{}", pair[1].as_uint().unwrap_or(0)),
+                        ]));
+                    }
+                }
+            }
+        }
+        out
+    };
+    let pct = |v: Option<Value>| -> serde_json::Value {
+        serde_json::json!(format!("%{}", v.and_then(|v| v.as_uint()).unwrap_or(0)))
+    };
     if kind == "certificate" {
         if let Some(Value::Uint(entry)) = value.get(5) {
             out["entry"] = serde_json::json!(symbols.get(*entry as usize));
@@ -2271,31 +2371,107 @@ pub fn inspect_json(bytes: &[u8]) -> Result<serde_json::Value, String> {
         if let Some(Value::Uint(entry)) = value.get(2) {
             out["entry"] = serde_json::json!(symbols.get(*entry as usize));
         }
+        out["abi"] = serde_json::json!(pair_refs(value.get(5)));
+        if let Some(Value::Map(domain)) = value.get(6) {
+            let get = |k: u64| domain.iter().find_map(|(key, v)| (*key == Value::Uint(k)).then_some(v.clone()));
+            out["length_domain"] = serde_json::json!({
+                "min_len": get(1).and_then(|v| v.as_uint()),
+                "max_len": get(2).and_then(|v| v.as_uint()),
+                "len_step": get(3).and_then(|v| v.as_uint()),
+                "length": pct(get(4)),
+            });
+        }
+        let mut regions = Vec::new();
+        if let Some(Value::Array(items)) = value.get(7) {
+            for item in items {
+                if let Value::Map(entries) = item {
+                    let get = |k: u64| entries.iter().find_map(|(key, v)| (*key == Value::Uint(k)).then_some(v.clone()));
+                    let memory = get(1).and_then(|v| v.as_uint()).and_then(|i| symbols.get(i as usize)).cloned();
+                    regions.push(serde_json::json!({
+                        "memory": memory,
+                        "base": pct(get(2)),
+                        "length": pct(get(3)),
+                        "readable": get(4).as_ref().map(json_of),
+                        "writable": get(5).as_ref().map(json_of),
+                        "initialized": get(6).as_ref().map(json_of),
+                    }));
+                }
+            }
+        }
+        out["regions"] = serde_json::json!(regions);
+        out["output_base"] = pct(value.get(8).cloned());
+        if value.get(9).is_some() {
+            out["output_bytes"] = serde_json::json!(pair_refs(value.get(9)));
+        }
+        let triple_refs = |v: Option<&Value>| -> Vec<serde_json::Value> {
+            let mut out = Vec::new();
+            if let Some(Value::Array(items)) = v {
+                for item in items {
+                    if let Value::Array(triple) = item {
+                        if triple.len() == 3 {
+                            out.push(serde_json::json!([
+                                format!("%{}", triple[0].as_uint().unwrap_or(0)),
+                                format!("%{}", triple[1].as_uint().unwrap_or(0)),
+                                format!("%{}", triple[2].as_uint().unwrap_or(0)),
+                            ]));
+                        }
+                    }
+                }
+            }
+            out
+        };
+        out["output_prefixes"] = serde_json::json!(triple_refs(value.get(10)));
+        if let Some(Value::Array(items)) = value.get(11) {
+            let mut maps = Vec::new();
+            for item in items {
+                if let Value::Array(quad) = item {
+                    if quad.len() == 4 {
+                        let var = quad[2].as_uint().and_then(|i| symbols.get(i as usize)).cloned();
+                        maps.push(serde_json::json!({
+                            "dst": format!("%{}", quad[0].as_uint().unwrap_or(0)),
+                            "len": format!("%{}", quad[1].as_uint().unwrap_or(0)),
+                            "var": var,
+                            "expr": format!("%{}", quad[3].as_uint().unwrap_or(0)),
+                        }));
+                    }
+                }
+            }
+            out["output_maps"] = serde_json::json!(maps);
+        }
+        if value.get(12).is_some() {
+            out["register_results"] = serde_json::json!(pair_refs(value.get(12)));
+        }
+    }
+    if kind != "contract" {
+        let evidence_key = if kind == "certificate" { 8 } else { 4 };
+        if let Some(evidence) = value.get(evidence_key) {
+            out["evidence"] = render_evidence_value(evidence, &symbols);
+        }
+        let additional_key = if kind == "certificate" { 9 } else { 5 };
+        if let Some(Value::Array(items)) = value.get(additional_key) {
+            out["additional_evidence"] = serde_json::json!(
+                items.iter().map(|item| render_evidence_value(item, &symbols)).collect::<Vec<_>>()
+            );
+        }
+        // Evidence-input callees: [name, evidence] pairs at key 11.
+        if kind == "evidence-input" {
+            if let Some(Value::Array(items)) = value.get(11) {
+                let mut callees = Vec::new();
+                for item in items {
+                    if let Value::Array(pair) = item {
+                        if pair.len() == 2 {
+                            callees.push(serde_json::json!({
+                                "entry": json_of(&pair[0]),
+                                "evidence": render_evidence_value(&pair[1], &symbols),
+                            }));
+                        }
+                    }
+                }
+                out["callees"] = serde_json::json!(callees);
+            }
+        }
     }
     Ok(out)
-}
-
-fn json_of(value: &Value) -> serde_json::Value {
-    match value {
-        Value::Uint(n) => serde_json::json!(n),
-        Value::Nint(n) => serde_json::json!(n),
-        Value::Bytes(bytes) => serde_json::json!(bytes.iter().map(|b| format!("{b:02x}")).collect::<String>()),
-        Value::Text(text) => serde_json::json!(text),
-        Value::Bool(b) => serde_json::json!(b),
-        Value::Array(items) => serde_json::Value::Array(items.iter().map(json_of).collect()),
-        Value::Map(entries) => {
-            let mut map = serde_json::Map::new();
-            for (key, item) in entries {
-                let key_text = match key {
-                    Value::Uint(n) => n.to_string(),
-                    other => json_of(other).to_string(),
-                };
-                map.insert(key_text, json_of(item));
-            }
-            serde_json::Value::Object(map)
-        }
-        Value::Null => serde_json::Value::Null,
-    }
 }
 
 fn find_symbols(value: &Value) -> Option<Vec<String>> {

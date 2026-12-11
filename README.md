@@ -58,10 +58,10 @@ amber-machine trust OUTPUT PUBLIC_KEY...
 任意の custom entry に、利用者が書いた不変条件・measure・対応付けを渡して帰納的証明書を発行できる。生成は証拠を検査してから行い、検証できない証拠の証明書は発行されない。
 
 ```text
-amber-certgen custom ENTRY SOURCE INPUT_JSON CERTIFICATE_JSON CONTRACT_JSON
+amber-certgen custom ENTRY SOURCE INPUT_CERT CONTRACT_CERT [BODY]
 ```
 
-`INPUT_JSON` は監査入力の形をそのまま JSON にしたもので、項の語彙は証明書と同じ wire 形式を使う。
+証明書・監査契約・証拠入力はすべて deterministic CBOR(RFC 8949 §4.2.1)で、論理項は文書全体で構造的に hash-consing された DAG(項アリーナ)として保持される。形式仕様は CDDL で `docs/cbor-format.md` に定義する。項は子を再帰的に抱えるのではなくノード番号で参照し、子は親より先に現れる(位相順)。人間・LLM 向けの確認には `amber-machine inspect FILE` が表形式を保った JSON を出す。
 
 | フィールド | 内容 |
 | --- | --- |
@@ -82,7 +82,7 @@ amber-certgen custom ENTRY SOURCE INPUT_JSON CERTIFICATE_JSON CONTRACT_JSON
 - ループ本体から検証済み callee を呼ぶ形も検証できる。`examples/copyloop.amber` は1バイトずつ copy helper を呼ぶコピーループで、不変条件「i 反復時点で i バイトコピー済み」の保持は、不変条件の接頭辞と callee の新しいコピーの**正確な隣接合成**(両メモリで隣り合う2つのコピー接頭辞は連結 union になる — バイト等価の連結で近似なし)で証明される。独立監査 verified、負例(1バイト長い不変条件)は生成時拒否。整数結果を返す helper をループで呼ぶ形(rowsum)も監査機構で検証できる。ループ不変条件は caller の語彙で書き、callee の結果インスタンス化と構造的に一致する必要がある(畳込みの再結合のような fold algebra は行わない)。callee が書くレジスタに不変条件の事実を置くと clobber で失われるため、保存レジスタを使うこと。行ごと fold のような入れ子の fold は現行の spec 語彙では書けないため、rowsum 形のユーザーレベル契約は今後の言語拡張である
 - 項の変数名は証拠内で一貫させること。検査器は証拠の変数を契約のパラメータと対応付けて使う
 
-例: `examples/byte-sum-certificate.json` の `evidence` フィールドと `examples/byte-sum-audit-contract.json` の `abi`/`regions`/`output_bytes`/`output_base` が、そのまま入力の各フィールドに対応する。
+例: `examples/byte-sum-certificate.cbor` の証拠部と `examples/byte-sum-audit-contract.cbor` の abi/regions/output bytes/output base が、そのまま入力文書の各フィールドに対応する。`tests/certdoc.py` は文書の decode・再 encode・構造的変更を行う参照実装で、証拠入力の作成にも使える。
 
 ## 形式検証の範囲
 

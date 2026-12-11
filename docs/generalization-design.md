@@ -260,12 +260,15 @@ order.
   Rust branching anywhere: the machinery is generic over evidence.
 - Done since: audit-pipeline wiring (stage3.rs — decode/CFG/obligation
   enumeration/verdict classification over real toolchain-extracted ELF
-  bytes); certificates (cert.rs — evidence as independent JSON data bound
-  by SHA-256 to exact artifact bytes, contract lock, and model version,
-  with stale/corrupt/malformed certificates rejected as
-  invalid_certificate before any evidence checking); CLI entry points
-  (amber-machine audit-cert, amber-certgen generation side, committed
-  examples/byte-sum-certificate.json); concrete execution of the
+  bytes); certificates (cert.rs/certcbor.rs — evidence as independent
+  deterministic-CBOR data over a hash-consed term arena, bound by
+  SHA-256 to exact artifact bytes, contract lock, and model version —
+  the format is specified in CDDL in docs/cbor-format.md and the JSON
+  wire format is retired — with stale/corrupt/malformed certificates
+  rejected as invalid_certificate before any evidence checking); CLI
+  entry points (amber-machine audit-cert and inspect, amber-certgen
+  generation side, committed examples/byte-sum-certificate.cbor);
+  concrete execution of the
   instruction model (concrete.rs — region-checked guard semantics,
   independent of the bounded engine's fixed CAP arrays, faulting on
   one-byte overruns exactly as the guard pages do); linux-runner
