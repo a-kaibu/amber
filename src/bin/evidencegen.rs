@@ -4,17 +4,10 @@
 //! large spec-derived validity and fold terms are reused exactly rather than
 //! hand-paraphrased into JSON.
 
-use amber_machine_poc::cert;
+use amber_machine_poc::certcbor::{self, EvidenceInputDoc};
 use amber_machine_poc::logic::{NatCmp, Sort, Term};
 use amber_machine_poc::proof::{BvFact, LoopEvidence, NatFact};
-use serde::Serialize;
 use std::rc::Rc;
-
-#[derive(Serialize)]
-struct Input {
-    evidence: cert::WireLoopEvidence,
-    additional_evidence: Vec<cert::WireLoopEvidence>,
-}
 
 fn var(name: &'static str) -> Term {
     Term::var(name, Sort::Nat)
@@ -163,16 +156,18 @@ fn run() -> Result<(), String> {
         ],
     );
 
-    let input = Input {
-        evidence: cert::evidence_to_wire(&crc1),
-        additional_evidence: vec![
-            cert::evidence_to_wire(&crc2),
-            cert::evidence_to_wire(&adler),
-        ],
+    let input = EvidenceInputDoc {
+        evidence: crc1,
+        additional_evidence: vec![crc2, adler],
+        bindings: None,
+        regions: None,
+        postcondition: None,
+        output_base: None,
+        memory_postcondition: None,
+        callees: Vec::new(),
     };
-    let mut text = serde_json::to_string_pretty(&input).map_err(|e| e.to_string())?;
-    text.push('\n');
-    std::fs::write(&args[2], text).map_err(|e| e.to_string())?;
+    let bytes = certcbor::encode_evidence_input(&input)?;
+    std::fs::write(&args[2], bytes).map_err(|e| e.to_string())?;
     Ok(())
 }
 

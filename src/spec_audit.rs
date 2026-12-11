@@ -985,17 +985,31 @@ mod tests {
             .map(|(_, term)| term)
             .max_by_key(|term| dag_nodes(&[term]))
             .expect("a rows2 output term");
-        let wire = crate::cert::term_to_wire(largest);
+        // The hash-consed CBOR arena is the compactness guarantee the
+        // wire shape selection used to provide: interning the largest
+        // term must deduplicate it structurally, and the encoded table
+        // stays small even though the tree expansion is exponential.
+        let mut assembly = crate::certcbor::Assembler::new();
+        let root = assembly.intern_term(largest);
         assert!(
-            matches!(wire, crate::cert::WireTerm::Dag(_)),
-            "the large shared rows2 term must use dag wire form"
+            assembly.nodes.len() < 20_000,
+            "rows2 arena must deduplicate the shared DAG, got {} nodes",
+            assembly.nodes.len()
         );
-        crate::cert::term_from_wire(&wire).expect("rows2 dag wire decodes");
-        let serialized = serde_json::to_string(&wire).expect("wire serializes");
+        let tables = crate::certcbor::Tables::validate(
+            assembly.symbols.clone(),
+            assembly.nodes.clone(),
+            &[root],
+            &[],
+        )
+        .expect("self-produced tables validate");
+        let reconstructed = tables.reconstruct(root).expect("arena reconstructs");
+        assert_eq!(format!("{:?}", reconstructed), format!("{:?}", largest));
+        let encoded = crate::cbor::encode(&assembly.terms_value()).expect("table encodes");
         assert!(
-            serialized.len() < 2_000_000,
-            "rows2 wire form must stay compact, got {} bytes",
-            serialized.len()
+            encoded.len() < 2_000_000,
+            "rows2 arena encoding must stay compact, got {} bytes",
+            encoded.len()
         );
     }
 

@@ -1,16 +1,24 @@
 //! Generation side for Stage 3 certificates: build the real artifact with
 //! the production toolchain, extract the entry body, and emit the
-//! certificate JSON bound to those exact bytes and the contract
+//! certificate bound to those exact bytes and the contract
 //! representation.  This is the `verify`-side producer — generation may
 //! dispatch on the entry; checking (`amber-machine audit-cert`) is generic
 //! and never uses this binary.
 //!
-//! Usage: amber-certgen ENTRY CERTIFICATE_JSON CONTRACT_JSON
+//! Certificates, contracts, and evidence inputs are deterministic CBOR
+//! over the hash-consed term DAG of `docs/cbor-format.md`.  The files are
+//! written as exactly the document bytes — no trailing newline, no
+//! whitespace convention: the digest binding covers what the file
+//! carries, byte for byte.
+//!
+//! Usage: amber-certgen ENTRY CERTIFICATE CONTRACT
 //!   ENTRY: byte_sum | copy_disjoint | copy2_chunked
+//!        | custom ENTRY SOURCE INPUT CERTIFICATE CONTRACT [BODY]
 
 use std::rc::Rc;
 use amber_machine_poc::{
     cert,
+    certcbor::{self, CalleeDoc, CompositionDoc},
     common::Role,
     logic::{Sort, Term},
     native, source, stage3, workspace,
@@ -73,63 +81,13 @@ fn extract_linked_at(
     link_input_at(path)
 }
 
-/// The user-supplied audit input for `custom` mode: the evidence a third
-/// party writes by hand (loop invariant, measure, correspondences) plus
-/// the goal shape (regions, bindings, postconditions) the contract is
-/// derived from.  Terms use the same wire vocabulary as certificates.
-#[derive(serde::Deserialize, Clone)]
-struct CustomInput {
-    evidence: cert::WireLoopEvidence,
-    #[serde(default)]
-    additional_evidence: Vec<cert::WireLoopEvidence>,
-    #[serde(default)]
-    bindings: Option<Vec<CustomBinding>>,
-    #[serde(default)]
-    regions: Option<Vec<cert::WireRegion>>,
-    #[serde(default)]
-    postcondition: Option<Vec<CustomOutputByte>>,
-    #[serde(default)]
-    output_base: Option<cert::WireTerm>,
-    #[serde(default)]
-    memory_postcondition: Option<Vec<cert::WireMemoryFact>>,
-    /// Compositional entries: callee entries of the same source with the
-    /// evidence establishing each one's own contract.  Presence switches
-    /// generation to the compositional path - the caller certificate then
-    /// binds the whole text and the nested callee certificates.
-    #[serde(default)]
-    callees: std::collections::BTreeMap<String, CustomCalleeInput>,
-}
-
-#[derive(serde::Deserialize, Clone)]
-struct CustomCalleeInput {
-    evidence: cert::WireLoopEvidence,
-}
-
-#[derive(serde::Deserialize, Clone)]
-struct CustomBinding {
-    reg: u8,
-    term: cert::WireTerm,
-}
-
-#[derive(serde::Deserialize, Clone)]
-struct CustomOutputByte {
-    offset: u64,
-    term: cert::WireTerm,
-}
-
 fn custom_input_to_audit(
     bytes: Vec<u8>,
-    input: &CustomInput,
+    input: &certcbor::EvidenceInputDoc,
     entry_name: &str,
 ) -> Result<stage3::EntryAudit, String> {
-    let evidence = cert::evidence_from_wire(&input.evidence)
-        .map_err(|e| format!("evidence malformed: {e}"))?;
-    let additional_evidence = input
-        .additional_evidence
-        .iter()
-        .map(cert::evidence_from_wire)
-        .collect::<Result<Vec<_>, _>>()
-        .map_err(|e| format!("additional evidence malformed: {e}"))?;
+    let evidence = input.evidence.clone();
+    let additional_evidence = input.additional_evidence.clone();
     let hand_written = input.bindings.is_some()
         || input.regions.is_some()
         || input.output_base.is_some()
@@ -157,7 +115,7 @@ fn custom_input_to_audit(
         return Ok(stage3::EntryAudit {
             bytes,
             evidence,
-            additional_evidence: additional_evidence.clone(),
+            additional_evidence,
             length_domain: derived.length_domain,
             bindings: derived.bindings,
             regions: derived.regions,
@@ -173,23 +131,16 @@ fn custom_input_to_audit(
         });
     }
     let mut bindings = Vec::new();
-    for binding in input.bindings.as_ref().expect("hand-written checked") {
-        bindings.push((
-            binding.reg,
-            cert::term_from_wire(&binding.term).map_err(|e| format!("binding malformed: {e}"))?,
-        ));
+    for (reg, term) in input.bindings.as_ref().expect("hand-written checked") {
+        bindings.push((*reg, term.as_ref().clone()));
     }
     let mut regions = Vec::new();
     for region in input.regions.as_ref().expect("hand-written checked") {
-        let base = cert::term_from_wire(&region.base).map_err(|e| format!("region base: {e}"))?;
-        let length =
-            cert::term_from_wire(&region.length).map_err(|e| format!("region length: {e}"))?;
-        let memory: &'static str = Box::leak(region.memory.clone().into_boxed_str());
         regions.push(
             amber_machine_poc::region::Region::new(
-                memory,
-                base,
-                length,
+                cert::intern(&region.memory),
+                region.base.as_ref().clone(),
+                region.length.as_ref().clone(),
                 amber_machine_poc::region::Permissions {
                     readable: region.readable,
                     writable: region.writable,
@@ -199,26 +150,18 @@ fn custom_input_to_audit(
             .map_err(|e| format!("region: {e}"))?,
         );
     }
-    let postcondition = match &input.postcondition {
-        Some(bytes) => {
-            let mut converted = Vec::new();
-            for byte in bytes {
-                converted.push((
-                    byte.offset,
-                    cert::term_from_wire(&byte.term)
-                        .map_err(|e| format!("postcondition byte: {e}"))?,
-                ));
-            }
-            Some(converted)
-        }
-        None => None,
-    };
+    let postcondition = input.postcondition.as_ref().map(|bytes| {
+        bytes
+            .iter()
+            .map(|(offset, term)| (*offset, term.as_ref().clone()))
+            .collect()
+    });
     let mut memory_postcondition = Vec::new();
     for fact in input.memory_postcondition.iter().flatten() {
         memory_postcondition.push(amber_machine_poc::proof::MemoryFact {
-            dst: cert::term_from_wire(&fact.dst).map_err(|e| format!("prefix dst: {e}"))?,
-            src: cert::term_from_wire(&fact.src).map_err(|e| format!("prefix src: {e}"))?,
-            len: cert::term_from_wire(&fact.len).map_err(|e| format!("prefix len: {e}"))?,
+            dst: fact.dst.as_ref().clone(),
+            src: fact.src.as_ref().clone(),
+            len: fact.len.as_ref().clone(),
         });
     }
     Ok(stage3::EntryAudit {
@@ -229,10 +172,12 @@ fn custom_input_to_audit(
         bindings,
         regions,
         postcondition,
-        output_base: cert::term_from_wire(
-            input.output_base.as_ref().expect("hand-written checked"),
-        )
-        .map_err(|e| format!("output_base: {e}"))?,
+        output_base: input
+            .output_base
+            .as_ref()
+            .expect("hand-written checked")
+            .as_ref()
+            .clone(),
         text: None,
         entry_span: None,
         callee_spans: Vec::new(),
@@ -243,12 +188,27 @@ fn custom_input_to_audit(
     })
 }
 
+/// Extract one callee's share of an input document as a standalone leaf
+/// input: the callee's own evidence, nothing else.
+fn leaf_input(evidence: amber_machine_poc::proof::LoopEvidence) -> certcbor::EvidenceInputDoc {
+    certcbor::EvidenceInputDoc {
+        evidence,
+        additional_evidence: Vec::new(),
+        bindings: None,
+        regions: None,
+        postcondition: None,
+        output_base: None,
+        memory_postcondition: None,
+        callees: Vec::new(),
+    }
+}
+
 fn run() -> Result<(), String> {
     let mut args = env::args().skip(1);
     let first = args
         .next()
-        .ok_or("usage: amber-certgen ENTRY CERTIFICATE_JSON CONTRACT_JSON
-       amber-certgen custom ENTRY SOURCE INPUT_JSON CERTIFICATE_JSON CONTRACT_JSON")?;
+        .ok_or("usage: amber-certgen ENTRY CERTIFICATE CONTRACT
+       amber-certgen custom ENTRY SOURCE INPUT CERTIFICATE CONTRACT [BODY]")?;
     if first == "custom" {
         // Third-party evidence entry point: the user writes the invariant,
         // measure and correspondences by hand; certgen extracts the real
@@ -257,12 +217,12 @@ fn run() -> Result<(), String> {
         // certified — and only then emits certificate and contract.
         let entry = args.next().ok_or("custom mode: entry name missing")?;
         let source_file = args.next().ok_or("custom mode: source file missing")?;
-        let input_file = args.next().ok_or("custom mode: input JSON missing")?;
+        let input_file = args.next().ok_or("custom mode: input file missing")?;
         let output = args.next().ok_or("custom mode: certificate output missing")?;
         let contract_output = args.next().ok_or("custom mode: contract output missing")?;
-        let input_text = fs::read_to_string(&input_file).map_err(|e| e.to_string())?;
-        let input: CustomInput = serde_json::from_str(&input_text)
-            .map_err(|e| format!("input JSON does not parse: {e}"))?;
+        let input_bytes = fs::read(&input_file).map_err(|e| e.to_string())?;
+        let input = certcbor::decode_evidence_input(&input_bytes)
+            .map_err(|e| format!("input does not parse: {e}"))?;
         if !input.callees.is_empty() {
             // Compositional generation: the caller certificate binds the
             // whole linked text and the nested callee certificates.  Every
@@ -281,7 +241,7 @@ fn run() -> Result<(), String> {
             };
             let raw_caller_span = span_of(&entry)?;
             let mut raw_callee_spans = Vec::new();
-            for name in input.callees.keys() {
+            for (name, _) in &input.callees {
                 raw_callee_spans.push((name.clone(), span_of(name)?));
             }
             // Canonical order: span start in the linked text.
@@ -303,17 +263,12 @@ fn run() -> Result<(), String> {
             for (name, raw_span) in &raw_callee_spans {
                 let span = shift(*raw_span);
                 let body = text[span.0..span.1].to_vec();
-                let callee_input = input.callees.get(name).expect("keyed");
-                let leaf = CustomInput {
-                    evidence: callee_input.evidence.clone(),
-                    additional_evidence: Vec::new(),
-                    bindings: None,
-                    regions: None,
-                    postcondition: None,
-                    output_base: None,
-                    memory_postcondition: None,
-                    callees: Default::default(),
-                };
+                let callee_evidence = input
+                    .callees
+                    .iter()
+                    .find_map(|(n, e)| (n == name).then_some(e.clone()))
+                    .expect("keyed");
+                let leaf = leaf_input(callee_evidence);
                 let callee_audit = custom_input_to_audit(body.clone(), &leaf, name)?;
                 let report = stage3::audit(&callee_audit);
                 if !matches!(report.verdict, amber_machine_poc::proof::Verdict::Verified) {
@@ -324,34 +279,28 @@ fn run() -> Result<(), String> {
                 }
                 let memory_prefixes = callee_audit.memory_postcondition.clone();
                 let contract = cert::produce_contract(name, &callee_audit, &memory_prefixes)?;
-                let contract_file = format!("{contract}
-");
-                let certificate = cert::produce_certificate(
-                    name,
-                    &body,
-                    contract_file.as_bytes(),
-                    &callee_audit,
-                )?;
+                let certificate =
+                    cert::produce_certificate(name, &body, &contract, &callee_audit)?;
                 // The caller instantiates what the callee's contract
                 // establishes - derived, never annotated.
-                let parsed: cert::AuditContract = serde_json::from_str(&contract)
+                let parsed = certcbor::decode_contract(&contract)
                     .map_err(|e| format!("produced callee contract does not parse: {e}"))?;
                 callee_effects.push(
                     cert::derive_callee_effect(&parsed)
                         .map_err(|e| format!("callee {name} effect: {e}"))?,
                 );
                 callee_spans.push(span);
-                wire_callees.push(cert::WireCallee {
+                wire_callees.push(CalleeDoc {
                     entry: name.clone(),
                     span,
                     certificate,
-                    contract: contract_file,
+                    contract,
                 });
             }
             // The caller contract derives from its spec exactly like leaf
             // entries; the compositional pieces come from the linked text.
             let caller_body = text[caller_span.0..caller_span.1].to_vec();
-            let leaf = CustomInput {
+            let leaf = certcbor::EvidenceInputDoc {
                 evidence: input.evidence.clone(),
                 additional_evidence: input.additional_evidence.clone(),
                 bindings: input.bindings.clone(),
@@ -359,7 +308,7 @@ fn run() -> Result<(), String> {
                 postcondition: input.postcondition.clone(),
                 output_base: input.output_base.clone(),
                 memory_postcondition: input.memory_postcondition.clone(),
-                callees: Default::default(),
+                callees: Vec::new(),
             };
             let mut audit_input = custom_input_to_audit(caller_body, &leaf, &entry)?;
             audit_input.text = Some(text.clone());
@@ -375,22 +324,18 @@ fn run() -> Result<(), String> {
             }
             let memory_prefixes = audit_input.memory_postcondition.clone();
             let contract = cert::produce_contract(&entry, &audit_input, &memory_prefixes)?;
-            let contract_file = format!("{contract}
-");
             let certificate = cert::produce_certificate_with_composition(
                 &entry,
                 &text,
-                contract_file.as_bytes(),
+                &contract,
                 &audit_input,
-                Some(cert::WireComposition {
+                Some(CompositionDoc {
                     entry_span: caller_span,
                     callees: wire_callees,
                 }),
             )?;
-            fs::write(&output, format!("{certificate}
-")).map_err(|e| e.to_string())?;
-            fs::write(&contract_output, format!("{contract}
-")).map_err(|e| e.to_string())?;
+            fs::write(&output, &certificate).map_err(|e| e.to_string())?;
+            fs::write(&contract_output, &contract).map_err(|e| e.to_string())?;
             // Optional sixth argument: write the exact linked compositional
             // text the certificate binds.  Call entries are position
             // dependent (call displacements), so only these bytes — not an
@@ -415,14 +360,10 @@ fn run() -> Result<(), String> {
         }
         let memory_prefixes = audit_input.memory_postcondition.clone();
         let contract = cert::produce_contract(&entry, &audit_input, &memory_prefixes)?;
-        let contract_file = format!("{contract}
-");
         let certificate =
-            cert::produce_certificate(&entry, &body, contract_file.as_bytes(), &audit_input)?;
-        fs::write(&output, format!("{certificate}
-")).map_err(|e| e.to_string())?;
-        fs::write(&contract_output, format!("{contract}
-")).map_err(|e| e.to_string())?;
+            cert::produce_certificate(&entry, &body, &contract, &audit_input)?;
+        fs::write(&output, &certificate).map_err(|e| e.to_string())?;
+        fs::write(&contract_output, &contract).map_err(|e| e.to_string())?;
         // Optional sixth argument: the exact entry body the certificate
         // binds, for the independent audit-cert check.
         if let Some(body_output) = args.next() {
@@ -434,10 +375,10 @@ fn run() -> Result<(), String> {
     let entry = first;
     let output = args
         .next()
-        .ok_or("usage: amber-certgen ENTRY CERTIFICATE_JSON CONTRACT_JSON")?;
+        .ok_or("usage: amber-certgen ENTRY CERTIFICATE CONTRACT")?;
     let contract_output = args
         .next()
-        .ok_or("usage: amber-certgen ENTRY CERTIFICATE_JSON CONTRACT_JSON")?;
+        .ok_or("usage: amber-certgen ENTRY CERTIFICATE CONTRACT")?;
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
     let (certificate, contract) = match entry.as_str() {
         "byte_sum" => {
@@ -460,13 +401,8 @@ fn run() -> Result<(), String> {
                 register_postcondition: Vec::new(),
             };
             let contract = cert::produce_contract(&entry, &audit_input, &[])?;
-            // The certificate must bind the exact bytes the contract file
-            // will carry — including the trailing newline written below —
-            // since the checker hashes what it reads from disk.
-            let contract_file = format!("{contract}
-");
             let certificate =
-                cert::produce_certificate(&entry, &body, contract_file.as_bytes(), &audit_input)?;
+                cert::produce_certificate(&entry, &body, &contract, &audit_input)?;
             (certificate, contract)
         }
         "copy_disjoint" => {
@@ -498,10 +434,8 @@ fn run() -> Result<(), String> {
                 &audit_input,
                 &stage3::copy_memory_postcondition(),
             )?;
-            let contract_file = format!("{contract}
-");
             let certificate =
-                cert::produce_certificate(&entry, &body, contract_file.as_bytes(), &audit_input)?;
+                cert::produce_certificate(&entry, &body, &contract, &audit_input)?;
             (certificate, contract)
         }
         "copy2_chunked" => {
@@ -552,13 +486,8 @@ fn run() -> Result<(), String> {
                 &callee_input,
                 &stage3::copy_memory_postcondition(),
             )?;
-            let callee_contract_file = format!("{callee_contract}\n");
-            let callee_certificate = cert::produce_certificate(
-                "copy_chunk",
-                &callee_body,
-                callee_contract_file.as_bytes(),
-                &callee_input,
-            )?;
+            let callee_certificate =
+                cert::produce_certificate("copy_chunk", &callee_body, &callee_contract, &callee_input)?;
             // The caller copies 2n bytes as two fixed chunks of 32 — its
             // audit contract is concrete: input and output extents of 64,
             // range equality over both halves.
@@ -620,19 +549,18 @@ fn run() -> Result<(), String> {
                 fs::write("target/certgen-text.bin", &text).map_err(|e| e.to_string())?;
             }
             let contract = cert::produce_contract(&entry, &audit_input, &memory_postcondition)?;
-            let contract_file = format!("{contract}\n");
             let certificate = cert::produce_certificate_with_composition(
                 &entry,
                 &text,
-                contract_file.as_bytes(),
+                &contract,
                 &audit_input,
-                Some(cert::WireComposition {
+                Some(CompositionDoc {
                     entry_span: caller_span,
-                    callees: vec![cert::WireCallee {
+                    callees: vec![CalleeDoc {
                         entry: "copy_chunk".to_string(),
                         span: callee_span,
                         certificate: callee_certificate,
-                        contract: callee_contract_file,
+                        contract: callee_contract,
                     }],
                 }),
             )?;
@@ -640,8 +568,8 @@ fn run() -> Result<(), String> {
         }
         other => return Err(format!("unknown entry {other}: byte_sum | copy_disjoint | copy2_chunked | custom")),
     };
-    fs::write(&output, format!("{certificate}\n")).map_err(|e| e.to_string())?;
-    fs::write(&contract_output, format!("{contract}\n")).map_err(|e| e.to_string())?;
+    fs::write(&output, &certificate).map_err(|e| e.to_string())?;
+    fs::write(&contract_output, &contract).map_err(|e| e.to_string())?;
     println!("wrote {output} and {contract_output}");
     Ok(())
 }
