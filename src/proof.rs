@@ -659,9 +659,9 @@ pub fn invariant_holds(
         let debug = std::env::var("AMBER_DEBUG_PROOF").is_ok();
         if std::env::var("AMBER_DUMP_CHAINS").is_ok() && fact.reg == 11 {
             eprintln!("CHAIN-ACTUAL-BEGIN");
-            eprintln!("{simplified}");
+            eprintln!("{simplified:?}");
             eprintln!("CHAIN-EXPECTED-BEGIN");
-            eprintln!("{expected}");
+            eprintln!("{expected:?}");
             eprintln!("CHAIN-END");
         }
         if debug {
@@ -2184,8 +2184,13 @@ fn terms_congruent_under_body(a: &Term, b: &Term, hypotheses: &[NatCmp]) -> bool
     // what keeps wide bitwise chains (the unrolled CRC rounds) affordable:
     // every recursion level exits before paying for normalization when the
     // shapes already agree exactly.
+    let dbg = std::env::var("AMBER_DEBUG_CONG").is_ok();
+    let t0 = std::time::Instant::now();
     if terms_equal_dag(a, b) {
         return true;
+    }
+    if dbg {
+        eprintln!("cong: equality miss {:?}", t0.elapsed());
     }
     // Joining transformations are boundary operations, not per-recursion
     // operations.  Applying exact equality rewriting and deep natural
@@ -2197,6 +2202,9 @@ fn terms_congruent_under_body(a: &Term, b: &Term, hypotheses: &[NatCmp]) -> bool
     // terms before re-entering the recursion.
     let a_joined = rewrite_with_equalities(a, hypotheses);
     let b_joined = rewrite_with_equalities(b, hypotheses);
+    if dbg {
+        eprintln!("cong: rewritten {:?}", t0.elapsed());
+    }
     // Raw machine-matching first.  Deep natural normalization is exact,
     // but it can rewrite the natural positions inside a fold or memory
     // index into a different syntactic basis; the wide bitwise chains are
@@ -2213,13 +2221,30 @@ fn terms_congruent_under_body(a: &Term, b: &Term, hypotheses: &[NatCmp]) -> bool
     // positions are left untouched, never altered.  Trying this before the
     // raw descent is only an ordering choice: both directions are sound,
     // and the refolded comparison is the cheaper one whenever it fires.
-    let a_refolded = refold_step_applications_fixpoint(&crate::symexec::simplify(&a_joined));
-    let b_refolded = refold_step_applications_fixpoint(&crate::symexec::simplify(&b_joined));
+    let a_simplified = crate::symexec::simplify(&a_joined);
+    if dbg {
+        eprintln!("cong: a simplified {:?}", t0.elapsed());
+    }
+    let b_simplified = crate::symexec::simplify(&b_joined);
+    if dbg {
+        eprintln!("cong: b simplified {:?}", t0.elapsed());
+    }
+    let a_refolded = refold_step_applications_fixpoint(&a_simplified);
+    let b_refolded = refold_step_applications_fixpoint(&b_simplified);
+    if dbg {
+        eprintln!("cong: refolded {:?}", t0.elapsed());
+    }
     if terms_congruent_core(&a_refolded, &b_refolded, hypotheses) {
         return true;
     }
+    if dbg {
+        eprintln!("cong: refolded core miss {:?}", t0.elapsed());
+    }
     if terms_congruent_core(&a_joined, &b_joined, hypotheses) {
         return true;
+    }
+    if dbg {
+        eprintln!("cong: joined core miss {:?}", t0.elapsed());
     }
     if !contains_natdiv(&a_joined) && !contains_natdiv(&b_joined) {
         return false;
@@ -2581,7 +2606,7 @@ fn congruence_deep(a: &Term, b: &Term, hypotheses: &[NatCmp]) -> bool {
             if std::env::var("AMBER_DEBUG_CONG").is_ok() {
                 let render = |t: &Term| {
                     let r = format!("{t}");
-                    if r.len() > 160 { format!("{}...", &r[..160]) } else { r }
+                    if r.len() > 600 { format!("{}...", &r[..600]) } else { r }
                 };
                 eprintln!("CONG-FAIL ctor: {} || {}", render(a), render(b));
             }

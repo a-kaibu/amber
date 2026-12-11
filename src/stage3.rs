@@ -653,6 +653,13 @@ fn check_exit_goals(
                         let expected = crate::proof::rewrite_with_equalities(expected, arrival);
                         let expected = crate::proof::collapse_trunc_zext(&expected);
                         let expected = crate::proof::rewrite_head_leaf_bridges(&expected, bridge_nats);
+                        if std::env::var("AMBER_DUMP_GOAL").is_ok() && *offset == 0 {
+                            eprintln!("GOAL-VALUE-BEGIN");
+                            eprintln!("{value:?}");
+                            eprintln!("GOAL-EXPECTED-BEGIN");
+                            eprintln!("{expected:?}");
+                            eprintln!("GOAL-END");
+                        }
                         if !crate::proof::terms_congruent_within_fixed_hypotheses(&value, &expected, arrival) {
                             return Some(fail(
                                 Verdict::Unproved,

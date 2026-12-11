@@ -448,8 +448,20 @@ fn simplify_inner(term: &Term) -> Term {
         // on a dag-shaped chain explores the tree expansion, which is
         // exponential in the sharing depth (the CRC round chains reference
         // the accumulator twice per round).
-        if Rc::ptr_eq(&next, &current) {
+        // A pass that changes nothing produces a structurally identical
+        // output, and the comparison is memoized pointer-pair equality -
+        // linear in the dag, never the tree-expanded blowup derived
+        // equality pays on these chains.  The former pointer-only check
+        // could never fire: the per-node rebuild wraps every result in a
+        // fresh allocation even when nothing changed, so the fixpoint
+        // always ran all 32 iterations - thirty-two compounding rewrite
+        // passes over every chain, which is what made hypothesis-rewritten
+        // shapes explode in time and memory.
+        if crate::proof::terms_equal_dag(&next, &current) {
             current = next;
+            if std::env::var("AMBER_DEBUG_SIMP").is_ok() {
+                eprintln!("simp converged at iteration {iteration}");
+            }
             break;
         }
         current = next;
