@@ -25,11 +25,7 @@ fn var_of(lit: i32) -> usize {
 /// Watch-list index: positive literals even, negative odd.
 fn lit_index(lit: i32) -> usize {
     let v = var_of(lit);
-    if lit > 0 {
-        2 * v
-    } else {
-        2 * v + 1
-    }
+    if lit > 0 { 2 * v } else { 2 * v + 1 }
 }
 
 pub struct Solver {
@@ -119,11 +115,7 @@ impl Solver {
         if a == 0 {
             return 0;
         }
-        if (a > 0) == (lit > 0) {
-            1
-        } else {
-            -1
-        }
+        if (a > 0) == (lit > 0) { 1 } else { -1 }
     }
 
     fn enqueue(&mut self, lit: i32, reason: usize) {
@@ -275,7 +267,10 @@ impl Solver {
                 break;
             }
             let r = self.reason[pv];
-            debug_assert!(r != 0, "non-UIP literal at decision level must have a reason");
+            debug_assert!(
+                r != 0,
+                "non-UIP literal at decision level must have a reason"
+            );
             clause_index = r - 1;
         }
         learned[0] = -pivot;
@@ -456,13 +451,19 @@ mod tests {
             let verdict = solver.solve();
             match verdict {
                 Verdict::Sat => {
-                    assert!(expect, "solver says SAT but brute force says UNSAT: {clauses:?}");
+                    assert!(
+                        expect,
+                        "solver says SAT but brute force says UNSAT: {clauses:?}"
+                    );
                     crate::lrat::check_model(vars, &clauses, &solver.model())
                         .expect("SAT model must validate against the input CNF");
                     sat_checked += 1;
                 }
                 Verdict::Unsat => {
-                    assert!(!expect, "solver says UNSAT but brute force says SAT: {clauses:?}");
+                    assert!(
+                        !expect,
+                        "solver says UNSAT but brute force says SAT: {clauses:?}"
+                    );
                     let proof: Vec<Vec<i32>> =
                         solver.proof().iter().map(|(c, _)| c.clone()).collect();
                     let cert = crate::lrat::Certificate {
@@ -470,9 +471,8 @@ mod tests {
                         input: clauses.clone(),
                         proof,
                     };
-                    crate::lrat::check_unsat(&cert).unwrap_or_else(|e| {
-                        panic!("certificate rejected for {clauses:?}: {e}")
-                    });
+                    crate::lrat::check_unsat(&cert)
+                        .unwrap_or_else(|e| panic!("certificate rejected for {clauses:?}: {e}"));
                     unsat_checked += 1;
                 }
             }
@@ -494,7 +494,11 @@ mod tests {
         let mut solver = Solver::new(2, &clauses).expect("valid");
         assert_eq!(solver.solve(), Verdict::Unsat);
         let proof: Vec<Vec<i32>> = solver.proof().iter().map(|(c, _)| c.clone()).collect();
-        let cert = crate::lrat::Certificate { vars: 2, input: clauses, proof };
+        let cert = crate::lrat::Certificate {
+            vars: 2,
+            input: clauses,
+            proof,
+        };
         crate::lrat::check_unsat(&cert).expect("certificate validates");
     }
 

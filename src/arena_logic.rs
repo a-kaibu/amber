@@ -12,7 +12,7 @@
 //! arena nodes and differentially validated; replacing keys by ids is
 //! a semantic delta, not a migration.
 
-use crate::arena::{node_children, Arena, Node, TermId};
+use crate::arena::{Arena, Node, TermId, node_children};
 use crate::logic::{Decision, NatCmp, Sort, Term};
 use std::collections::BTreeMap;
 use std::rc::Rc;
@@ -28,10 +28,18 @@ pub fn debug_render(arena: &Arena, id: TermId) -> String {
         Node::BvLit(sort, v) => format!("BvLit({sort:?}, {v})"),
         Node::Var(sym, sort) => format!("Var({:?}, {sort:?})", arena.symbol(*sym)),
         Node::NatAdd(a, b) => {
-            format!("NatAdd({}, {})", debug_render(arena, *a), debug_render(arena, *b))
+            format!(
+                "NatAdd({}, {})",
+                debug_render(arena, *a),
+                debug_render(arena, *b)
+            )
         }
         Node::NatSub(a, b) => {
-            format!("NatSub({}, {})", debug_render(arena, *a), debug_render(arena, *b))
+            format!(
+                "NatSub({}, {})",
+                debug_render(arena, *a),
+                debug_render(arena, *b)
+            )
         }
         Node::NatScale(k, x) => format!("NatScale({k}, {})", debug_render(arena, *x)),
         Node::NatDiv(k, x) => format!("NatDiv({k}, {})", debug_render(arena, *x)),
@@ -39,22 +47,46 @@ pub fn debug_render(arena: &Arena, id: TermId) -> String {
         Node::Trunc(sort, x) => format!("Trunc({sort:?}, {})", debug_render(arena, *x)),
         Node::NatToBv(sort, x) => format!("NatToBv({sort:?}, {})", debug_render(arena, *x)),
         Node::BvAdd(a, b) => {
-            format!("BvAdd({}, {})", debug_render(arena, *a), debug_render(arena, *b))
+            format!(
+                "BvAdd({}, {})",
+                debug_render(arena, *a),
+                debug_render(arena, *b)
+            )
         }
         Node::BvSub(a, b) => {
-            format!("BvSub({}, {})", debug_render(arena, *a), debug_render(arena, *b))
+            format!(
+                "BvSub({}, {})",
+                debug_render(arena, *a),
+                debug_render(arena, *b)
+            )
         }
         Node::BvXor(a, b) => {
-            format!("BvXor({}, {})", debug_render(arena, *a), debug_render(arena, *b))
+            format!(
+                "BvXor({}, {})",
+                debug_render(arena, *a),
+                debug_render(arena, *b)
+            )
         }
         Node::BvAnd(a, b) => {
-            format!("BvAnd({}, {})", debug_render(arena, *a), debug_render(arena, *b))
+            format!(
+                "BvAnd({}, {})",
+                debug_render(arena, *a),
+                debug_render(arena, *b)
+            )
         }
         Node::BvUlt(a, b) => {
-            format!("BvUlt({}, {})", debug_render(arena, *a), debug_render(arena, *b))
+            format!(
+                "BvUlt({}, {})",
+                debug_render(arena, *a),
+                debug_render(arena, *b)
+            )
         }
         Node::BvUle(a, b) => {
-            format!("BvUle({}, {})", debug_render(arena, *a), debug_render(arena, *b))
+            format!(
+                "BvUle({}, {})",
+                debug_render(arena, *a),
+                debug_render(arena, *b)
+            )
         }
         Node::BvSelect(c, a, b) => format!(
             "BvSelect({}, {}, {})",
@@ -101,10 +133,18 @@ pub fn display_render(arena: &Arena, id: TermId) -> String {
         Node::BvLit(sort, v) => format!("{v}:{sort}"),
         Node::Var(sym, sort) => format!("{}:{sort}", arena.symbol(*sym)),
         Node::NatAdd(a, b) => {
-            format!("({} + {})", display_render(arena, *a), display_render(arena, *b))
+            format!(
+                "({} + {})",
+                display_render(arena, *a),
+                display_render(arena, *b)
+            )
         }
         Node::NatSub(a, b) => {
-            format!("({} - {})", display_render(arena, *a), display_render(arena, *b))
+            format!(
+                "({} - {})",
+                display_render(arena, *a),
+                display_render(arena, *b)
+            )
         }
         Node::NatScale(k, x) => format!("{k}*{}", display_render(arena, *x)),
         Node::NatDiv(k, x) => format!("{}/{k}", display_render(arena, *x)),
@@ -112,22 +152,46 @@ pub fn display_render(arena: &Arena, id: TermId) -> String {
         Node::Trunc(_, x) => format!("trunc({})", display_render(arena, *x)),
         Node::NatToBv(_, x) => format!("nat2bv({})", display_render(arena, *x)),
         Node::BvAdd(a, b) => {
-            format!("({} +bv {})", display_render(arena, *a), display_render(arena, *b))
+            format!(
+                "({} +bv {})",
+                display_render(arena, *a),
+                display_render(arena, *b)
+            )
         }
         Node::BvSub(a, b) => {
-            format!("({} -bv {})", display_render(arena, *a), display_render(arena, *b))
+            format!(
+                "({} -bv {})",
+                display_render(arena, *a),
+                display_render(arena, *b)
+            )
         }
         Node::BvXor(a, b) => {
-            format!("({} ^bv {})", display_render(arena, *a), display_render(arena, *b))
+            format!(
+                "({} ^bv {})",
+                display_render(arena, *a),
+                display_render(arena, *b)
+            )
         }
         Node::BvAnd(a, b) => {
-            format!("({} &bv {})", display_render(arena, *a), display_render(arena, *b))
+            format!(
+                "({} &bv {})",
+                display_render(arena, *a),
+                display_render(arena, *b)
+            )
         }
         Node::BvUlt(a, b) => {
-            format!("({} <ubv {})", display_render(arena, *a), display_render(arena, *b))
+            format!(
+                "({} <ubv {})",
+                display_render(arena, *a),
+                display_render(arena, *b)
+            )
         }
         Node::BvUle(a, b) => {
-            format!("({} <=ubv {})", display_render(arena, *a), display_render(arena, *b))
+            format!(
+                "({} <=ubv {})",
+                display_render(arena, *a),
+                display_render(arena, *b)
+            )
         }
         Node::BvSelect(c, t, e) => format!(
             "select({}, {}, {})",
@@ -358,10 +422,10 @@ mod tests {
             )),
         ));
         out.push(Term::NatAdd(
-            Rc::new(Term::Load8("mem0", Rc::new(Term::NatAdd(
-                Rc::new(var("src")),
-                Rc::new(var("i")),
-            )))),
+            Rc::new(Term::Load8(
+                "mem0",
+                Rc::new(Term::NatAdd(Rc::new(var("src")), Rc::new(var("i")))),
+            )),
             Rc::new(Term::NatLit(1)),
         ));
         out
@@ -405,10 +469,7 @@ mod tests {
             let ported = ALinearForm::of(&arena, id);
             match (legacy, ported) {
                 (Ok(l), Ok(p)) => {
-                    assert_eq!(
-                        l.constant, p.constant,
-                        "constant mismatch on {term}"
-                    );
+                    assert_eq!(l.constant, p.constant, "constant mismatch on {term}");
                     assert_eq!(
                         l.coefficients, p.coefficients,
                         "coefficient mismatch on {term}"
@@ -497,7 +558,11 @@ impl ANatCmp {
     /// Guarded decision, exactly the legacy `decide_under` minus the
     /// timing instrumentation (metrics stay with the legacy path while
     /// it serves production).
-    pub fn decide_under(&self, arena: &mut Arena, hypotheses: &[ANatCmp]) -> Result<Decision, String> {
+    pub fn decide_under(
+        &self,
+        arena: &mut Arena,
+        hypotheses: &[ANatCmp],
+    ) -> Result<Decision, String> {
         let (lo, hi) = self.operands();
         let mut subtractions = Vec::new();
         collect_nat_subtractions_arena(arena, lo, &mut subtractions);
@@ -511,7 +576,11 @@ impl ANatCmp {
         self.decide_under_linear(arena, hypotheses)
     }
 
-    fn decide_under_linear(&self, arena: &mut Arena, hypotheses: &[ANatCmp]) -> Result<Decision, String> {
+    fn decide_under_linear(
+        &self,
+        arena: &mut Arena,
+        hypotheses: &[ANatCmp],
+    ) -> Result<Decision, String> {
         // Division axioms: every quotient atom floor(x/k) satisfies the
         // defining bounds, injected as hypotheses - the exact legacy
         // discipline.
@@ -627,25 +696,24 @@ impl ANatCmp {
                     // Recover the atom term - exactly the legacy recovery:
                     // plain variables parse back out of the key; division
                     // quotients come from the atom table.
-                    let recovered: Option<TermId> = if let Some(varname) =
-                        atom_key.strip_suffix(":Nat")
-                    {
-                        if !varname.contains(' ')
-                            && !varname.contains('(')
-                            && varname
-                                .chars()
-                                .all(|c| c.is_ascii_alphanumeric() || c == '_')
-                        {
-                            Some(arena.var(varname, Sort::Nat))
+                    let recovered: Option<TermId> =
+                        if let Some(varname) = atom_key.strip_suffix(":Nat") {
+                            if !varname.contains(' ')
+                                && !varname.contains('(')
+                                && varname
+                                    .chars()
+                                    .all(|c| c.is_ascii_alphanumeric() || c == '_')
+                            {
+                                Some(arena.var(varname, Sort::Nat))
+                            } else {
+                                None
+                            }
                         } else {
-                            None
-                        }
-                    } else {
-                        atom_terms
-                            .iter()
-                            .find(|(key, _)| key == atom_key)
-                            .map(|(_, term)| *term)
-                    };
+                            atom_terms
+                                .iter()
+                                .find(|(key, _)| key == atom_key)
+                                .map(|(_, term)| *term)
+                        };
                     let Some(atom_term) = recovered else {
                         reversible = false;
                         break;
@@ -681,7 +749,8 @@ impl ANatCmp {
             for (target, replacement) in &equalities {
                 match target {
                     AEqTarget::Var(name) => {
-                        rewritten = substitute_nat_linear_arena(arena, rewritten, name, *replacement);
+                        rewritten =
+                            substitute_nat_linear_arena(arena, rewritten, name, *replacement);
                     }
                     AEqTarget::Atom(atom) => {
                         rewritten = replace_term_arena(arena, rewritten, *atom, *replacement);
@@ -820,7 +889,10 @@ impl ANatCmp {
                     };
                     let rw_high = rewrite(arena, high);
                     let rw_low = rewrite(arena, low);
-                    let mut form = match (ALinearForm::of(arena, rw_high), ALinearForm::of(arena, rw_low)) {
+                    let mut form = match (
+                        ALinearForm::of(arena, rw_high),
+                        ALinearForm::of(arena, rw_low),
+                    ) {
                         (Ok(h), Ok(l)) => {
                             let mut neg = l;
                             let mut f = h;
@@ -929,7 +1001,12 @@ fn substitute_nat_linear_arena(
 /// Structural subterm replacement - exact legacy discipline, including
 /// the opacity of load and fold interiors.  Structural equality is id
 /// equality in the arena, which is exactly the legacy `==` on terms.
-fn replace_term_arena(arena: &mut Arena, id: TermId, target: TermId, replacement: TermId) -> TermId {
+fn replace_term_arena(
+    arena: &mut Arena,
+    id: TermId,
+    target: TermId,
+    replacement: TermId,
+) -> TermId {
     if id == target {
         return replacement;
     }
@@ -1078,9 +1155,7 @@ fn collect_divs_arena(arena: &Arena, id: TermId, out: &mut Vec<TermId>) {
             collect_divs_arena(arena, *a, out);
             collect_divs_arena(arena, *b, out);
         }
-        Node::NatScale(_, inner) | Node::NatDiv(_, inner) => {
-            collect_divs_arena(arena, *inner, out)
-        }
+        Node::NatScale(_, inner) | Node::NatDiv(_, inner) => collect_divs_arena(arena, *inner, out),
         _ => {}
     }
 }
@@ -1191,9 +1266,7 @@ mod decide_tests {
                 "verdict mismatch on {cmp:?} under {hypotheses:?}: legacy {l:?} vs arena {p:?}"
             ),
             (Err(_), Err(_)) => {}
-            _ => panic!(
-                "error-shape mismatch on {cmp:?}: legacy {legacy:?} vs arena {ported:?}"
-            ),
+            _ => panic!("error-shape mismatch on {cmp:?}: legacy {legacy:?} vs arena {ported:?}"),
         }
     }
 
@@ -1248,10 +1321,7 @@ mod decide_tests {
         // Strided-loop arithmetic: floor-division bounds decide what
         // linear cancellation cannot.
         let hyps = vec![NatCmp::Lt(var("i"), div(4, var("n")))];
-        check(
-            NatCmp::Le(add(scale(4, var("i")), lit(4)), var("n")),
-            &hyps,
-        );
+        check(NatCmp::Le(add(scale(4, var("i")), lit(4)), var("n")), &hyps);
         check(NatCmp::Le(scale(4, div(4, var("n"))), var("n")), &[]);
         check(
             NatCmp::Lt(var("n"), scale(4, add(div(4, var("n")), lit(1)))),
@@ -1273,7 +1343,10 @@ mod decide_tests {
             NatCmp::Eq(var("i"), var("n")),
             NatCmp::Le(var("i"), var("n")),
         ];
-        check(NatCmp::Eq(add(var("dst"), var("i")), add(var("dst"), var("n"))), &exit_hyps);
+        check(
+            NatCmp::Eq(add(var("dst"), var("i")), add(var("dst"), var("n"))),
+            &exit_hyps,
+        );
     }
 
     #[test]
@@ -1374,11 +1447,7 @@ fn rebuild_linear_form_arena(
     }
     // The exact legacy summation shape: constant first, then the terms
     // in order, left-nested.
-    fn sum_terms(
-        arena: &mut Arena,
-        constant: u64,
-        terms: Vec<TermId>,
-    ) -> Option<TermId> {
+    fn sum_terms(arena: &mut Arena, constant: u64, terms: Vec<TermId>) -> Option<TermId> {
         if terms.is_empty() && constant == 0 {
             return None;
         }
@@ -1412,11 +1481,7 @@ fn rebuild_linear_form_arena(
 /// legacy adoption discipline: the linear candidate is used only after
 /// the full semantic equality, including every truncating-subtraction
 /// guard, decides True under the hypotheses in scope.
-pub fn normalize_nat_under_arena(
-    arena: &mut Arena,
-    id: TermId,
-    hypotheses: &[ANatCmp],
-) -> TermId {
+pub fn normalize_nat_under_arena(arena: &mut Arena, id: TermId, hypotheses: &[ANatCmp]) -> TermId {
     if arena.sort(id) != Sort::Nat {
         return id;
     }
@@ -1440,12 +1505,7 @@ pub fn normalize_nat_under_arena(
 
 /// Whether a hypothesis mentions the named variable anywhere in its
 /// operands - exact legacy discipline (syntactic free-variable test).
-fn mentions_sorted_var_arena(
-    arena: &Arena,
-    hypothesis: &ANatCmp,
-    name: &str,
-    sort: Sort,
-) -> bool {
+fn mentions_sorted_var_arena(arena: &Arena, hypothesis: &ANatCmp, name: &str, sort: Sort) -> bool {
     let (a, b) = hypothesis.operands();
     arena
         .free_vars(a)
@@ -1461,11 +1521,7 @@ fn mentions_sorted_var_arena(
 /// recursion including the fold-binder scope discipline: hypotheses
 /// mentioning either binder (in its exact sort) are excluded inside the
 /// step body, and a filtered context uses a fresh memo.
-pub fn normalize_nats_under_arena(
-    arena: &mut Arena,
-    id: TermId,
-    hypotheses: &[ANatCmp],
-) -> TermId {
+pub fn normalize_nats_under_arena(arena: &mut Arena, id: TermId, hypotheses: &[ANatCmp]) -> TermId {
     use std::collections::HashMap;
     fn deep(
         arena: &mut Arena,
@@ -1564,7 +1620,12 @@ pub fn normalize_nats_under_arena(
                     .iter()
                     .filter(|hypothesis| {
                         !mentions_sorted_var_arena(arena, hypothesis, &step_var_name, Sort::Nat)
-                            && !mentions_sorted_var_arena(arena, hypothesis, &acc_var_name, acc_sort)
+                            && !mentions_sorted_var_arena(
+                                arena,
+                                hypothesis,
+                                &acc_var_name,
+                                acc_sort,
+                            )
                     })
                     .cloned()
                     .collect();
@@ -1623,7 +1684,8 @@ mod normalize_tests {
         let legacy_id = arena.import(&legacy);
         let ported = normalize_nats_under_arena(&mut arena, id, &ahyps);
         assert_eq!(
-            legacy_id, ported,
+            legacy_id,
+            ported,
             "deep normalization mismatch on {term} under {hypotheses:?}:\nlegacy: {legacy}\narena: {}",
             arena.export(ported),
         );
@@ -1640,7 +1702,8 @@ mod normalize_tests {
         let legacy_id = arena.import(&legacy);
         let ported = normalize_nat_under_arena(&mut arena, id, &ahyps);
         assert_eq!(
-            legacy_id, ported,
+            legacy_id,
+            ported,
             "shallow normalization mismatch on {term}:\nlegacy: {legacy}\narena: {}",
             arena.export(ported),
         );

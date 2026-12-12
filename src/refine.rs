@@ -23,7 +23,7 @@ use crate::bridge::term_to_bv;
 use crate::bv::{Blaster, Bvx, Ref};
 use crate::csat::{Solver, Verdict};
 use crate::isa_x86;
-use crate::lrat::{check_unsat, Certificate};
+use crate::lrat::{Certificate, check_unsat};
 
 /// Prove two same-width expressions identical everywhere: encode their
 /// disequality, solve, and validate the certificate independently.
@@ -51,7 +51,11 @@ pub fn prove_identical(bv: &mut Bvx, a: Ref, b: Ref) -> Result<Certificate, Stri
         return Err("expressions differ: a counterexample input exists".to_string());
     }
     let proof: Vec<Vec<i32>> = solver.proof().iter().map(|(c, _)| c.clone()).collect();
-    let cert = Certificate { vars, input: cnf, proof };
+    let cert = Certificate {
+        vars,
+        input: cnf,
+        proof,
+    };
     // Generation-side trimming: search-era clauses the final derivation
     // never uses are dropped, so every consumer of this certificate -
     // test suites, audit evidence, CI measurement - checks a smaller
@@ -73,7 +77,9 @@ mod tests {
     #[test]
     fn add32_result_matches_isa_semantics() {
         let mut state = State::entry("mem0");
-        state.step(&Insn::Add32 { dst: 0, src: 1 }, 0, &[]).expect("step");
+        state
+            .step(&Insn::Add32 { dst: 0, src: 1 }, 0, &[])
+            .expect("step");
         let post = state.regs[0].clone();
 
         let mut bv = Bvx::new();
@@ -100,7 +106,10 @@ mod tests {
         let x = bv.var("x", 32);
         let flipped = bv.constant(32, 1);
         let y = bv.xor(x, flipped);
-        assert!(prove_identical(&mut bv, x, y).is_err(), "divergent expressions must not certify");
+        assert!(
+            prove_identical(&mut bv, x, y).is_err(),
+            "divergent expressions must not certify"
+        );
         // And the identical case must certify, so the rejection is meaningful.
         let x2 = bv.var("x", 32);
         prove_identical(&mut bv, x2, x2).expect("identity certifies");
@@ -110,7 +119,9 @@ mod tests {
     #[test]
     fn add64_result_matches_isa_semantics() {
         let mut state = State::entry("mem0");
-        state.step(&Insn::Add64 { dst: 0, src: 1 }, 0, &[]).expect("step");
+        state
+            .step(&Insn::Add64 { dst: 0, src: 1 }, 0, &[])
+            .expect("step");
         let post = state.regs[0].clone();
         let mut bv = Bvx::new();
         let sym = term_to_bv(&mut bv, &post).expect("translatable");
@@ -153,7 +164,9 @@ mod tests {
     fn shr32_result_matches_isa_semantics() {
         for imm in [1u8, 7, 31] {
             let mut state = State::entry("mem0");
-            state.step(&Insn::Shr32 { reg: 0, imm }, 0, &[]).expect("step");
+            state
+                .step(&Insn::Shr32 { reg: 0, imm }, 0, &[])
+                .expect("step");
             let post = state.regs[0].clone();
             let mut bv = Bvx::new();
             let sym = term_to_bv(&mut bv, &post).expect("translatable");
@@ -173,7 +186,17 @@ mod tests {
     #[test]
     fn store8_value_matches_isa_semantics() {
         let mut state = State::entry("mem0");
-        state.step(&Insn::Store8 { base: 1, disp: 0, src8: 0 }, 0, &[]).expect("step");
+        state
+            .step(
+                &Insn::Store8 {
+                    base: 1,
+                    disp: 0,
+                    src8: 0,
+                },
+                0,
+                &[],
+            )
+            .expect("step");
         let write = state.writes.last().expect("a write is recorded").clone();
         let mut bv = Bvx::new();
         let sym = term_to_bv(&mut bv, &write.value).expect("translatable");
@@ -190,7 +213,9 @@ mod tests {
     fn mov64imm32_constant_matches_isa_semantics() {
         for imm in [0i32, 1, -1, -8, i32::MAX, i32::MIN] {
             let mut state = State::entry("mem0");
-            state.step(&Insn::Mov64Imm32 { reg: 0, imm }, 0, &[]).expect("step");
+            state
+                .step(&Insn::Mov64Imm32 { reg: 0, imm }, 0, &[])
+                .expect("step");
             let post = state.regs[0].clone();
             let mut bv = Bvx::new();
             let sym = term_to_bv(&mut bv, &post).expect("translatable");
@@ -207,7 +232,17 @@ mod tests {
     #[test]
     fn movzxload8_result_matches_isa_semantics() {
         let mut state = State::entry("mem0");
-        state.step(&Insn::MovzxLoad8 { dst32: 0, base: 1, disp: 0 }, 0, &[]).expect("step");
+        state
+            .step(
+                &Insn::MovzxLoad8 {
+                    dst32: 0,
+                    base: 1,
+                    disp: 0,
+                },
+                0,
+                &[],
+            )
+            .expect("step");
         let post = state.regs[0].clone();
         let mut bv = Bvx::new();
         let sym = term_to_bv(&mut bv, &post).expect("translatable");
@@ -221,7 +256,9 @@ mod tests {
     #[test]
     fn mov64_result_matches_isa_semantics() {
         let mut state = State::entry("mem0");
-        state.step(&Insn::Mov64 { dst: 0, src: 1 }, 0, &[]).expect("step");
+        state
+            .step(&Insn::Mov64 { dst: 0, src: 1 }, 0, &[])
+            .expect("step");
         let post = state.regs[0].clone();
         let mut bv = Bvx::new();
         let sym = term_to_bv(&mut bv, &post).expect("translatable");
@@ -236,7 +273,9 @@ mod tests {
     #[test]
     fn test64_zf_matches_isa_semantics() {
         let mut state = State::entry("mem0");
-        state.step(&Insn::Test64 { a: 0, b: 1 }, 0, &[]).expect("step");
+        state
+            .step(&Insn::Test64 { a: 0, b: 1 }, 0, &[])
+            .expect("step");
         let source = state.zf.clone().expect("zf tracked").bv;
 
         let mut bv = Bvx::new();
@@ -257,7 +296,9 @@ mod tests {
     #[test]
     fn xor32_result_matches_isa_semantics() {
         let mut state = State::entry("mem0");
-        state.step(&Insn::Xor32 { dst: 0, src: 1 }, 0, &[]).expect("step");
+        state
+            .step(&Insn::Xor32 { dst: 0, src: 1 }, 0, &[])
+            .expect("step");
         let post = state.regs[0].clone();
 
         let mut bv = Bvx::new();

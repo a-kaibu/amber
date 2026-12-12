@@ -2410,8 +2410,7 @@ impl State {
             // arithmetic alone cannot decide disjointness of src+i
             // against dst..dst+len when the regions differ, so without
             // this skip every cross-region read would be unresolvable.
-            let prefix_region =
-                self.range_extent_index(&prefix.dst, &prefix.len, hypotheses)?;
+            let prefix_region = self.range_extent_index(&prefix.dst, &prefix.len, hypotheses)?;
             if let (Some(read), Some(pfx)) = (read_region, prefix_region) {
                 if read != pfx {
                     continue;
@@ -2446,8 +2445,7 @@ impl State {
         // the copy prefixes.
         for prefix in &self.map_prefixes {
             // Same allocation-separation skip as the copy prefixes.
-            let prefix_region =
-                self.range_extent_index(&prefix.dst, &prefix.len, hypotheses)?;
+            let prefix_region = self.range_extent_index(&prefix.dst, &prefix.len, hypotheses)?;
             if let (Some(read), Some(pfx)) = (read_region, prefix_region) {
                 if read != pfx {
                     continue;
@@ -2544,10 +2542,9 @@ impl State {
     ) -> Result<(Term, bool), String> {
         match self.resolve_byte(address, hypotheses)? {
             ByteResolution::Written(value) => Ok((value, true)),
-            ByteResolution::Initial => Ok((
-                Term::Load8(self.memory, Rc::new(address.clone())),
-                false,
-            )),
+            ByteResolution::Initial => {
+                Ok((Term::Load8(self.memory, Rc::new(address.clone())), false))
+            }
             ByteResolution::Shadowed => Err(format!(
                 "load at {address} reads memory written opaquely by a call - unsupported"
             )),
@@ -2642,7 +2639,6 @@ mod tests {
         );
         assert_eq!(writes, 1, "the write aspect is a write obligation");
     }
-
 
     /// Memory dependencies must surface through every transparent
     /// constructor: a callee result template whose load hides inside a

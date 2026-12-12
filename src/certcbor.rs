@@ -309,7 +309,12 @@ impl Assembler {
     /// Encode the tables as CBOR values — the shared shape of every
     /// document in the family.
     pub fn symbols_value(&self) -> Value {
-        Value::Array(self.symbols.iter().map(|s| Value::text(s.clone())).collect())
+        Value::Array(
+            self.symbols
+                .iter()
+                .map(|s| Value::text(s.clone()))
+                .collect(),
+        )
     }
     pub fn terms_value(&self) -> Value {
         Value::Array(
@@ -366,7 +371,8 @@ impl Tables {
                     spec.arity - 1
                 ));
             }
-            for (position, (kind, operand)) in spec.operands.iter().zip(operands.iter()).enumerate() {
+            for (position, (kind, operand)) in spec.operands.iter().zip(operands.iter()).enumerate()
+            {
                 match kind {
                     Operand::Child => {
                         if *operand >= index as u64 {
@@ -395,7 +401,9 @@ impl Tables {
                 key.extend_from_slice(&operand.to_be_bytes());
             }
             if structural.insert(key, index).is_some() {
-                return Err(format!("term node {index} duplicates an earlier node: not hash-consed"));
+                return Err(format!(
+                    "term node {index} duplicates an earlier node: not hash-consed"
+                ));
             }
         }
         // Reachability: mark everything below the payload roots; any
@@ -699,7 +707,11 @@ pub fn parse_nodes(value: &Value) -> Result<Vec<Vec<u64>>, String> {
         let operands = item.as_array().ok_or("term node is not an array")?;
         let mut node = Vec::with_capacity(operands.len());
         for operand in operands {
-            node.push(operand.as_uint().ok_or("term operand is not an unsigned integer")?);
+            node.push(
+                operand
+                    .as_uint()
+                    .ok_or("term operand is not an unsigned integer")?,
+            );
         }
         nodes.push(node);
     }
@@ -717,9 +729,15 @@ pub fn parse_cmp(value: &Value) -> Result<(u64, u64, u64), String> {
     if items.len() != 3 {
         return Err("comparison must have exactly three operands".into());
     }
-    let cmpop = items[0].as_uint().ok_or("comparison op is not an integer")?;
-    let a = items[1].as_uint().ok_or("comparison operand is not an integer")?;
-    let b = items[2].as_uint().ok_or("comparison operand is not an integer")?;
+    let cmpop = items[0]
+        .as_uint()
+        .ok_or("comparison op is not an integer")?;
+    let a = items[1]
+        .as_uint()
+        .ok_or("comparison operand is not an integer")?;
+    let b = items[2]
+        .as_uint()
+        .ok_or("comparison operand is not an integer")?;
     Ok((cmpop, a, b))
 }
 
@@ -743,9 +761,14 @@ fn require_key<'a>(map: &'a Value, key: u64, what: &str) -> Result<&'a Value, St
 }
 
 fn digest_bytes(value: &Value, what: &str) -> Result<[u8; 32], String> {
-    let bytes = value.as_bytes().ok_or_else(|| format!("{what} is not a byte string"))?;
+    let bytes = value
+        .as_bytes()
+        .ok_or_else(|| format!("{what} is not a byte string"))?;
     if bytes.len() != 32 {
-        return Err(format!("{what} is {} bytes, not a sha256 digest", bytes.len()));
+        return Err(format!(
+            "{what} is {} bytes, not a sha256 digest",
+            bytes.len()
+        ));
     }
     let mut out = [0u8; 32];
     out.copy_from_slice(bytes);
@@ -754,10 +777,7 @@ fn digest_bytes(value: &Value, what: &str) -> Result<[u8; 32], String> {
 
 // ---- loop evidence ----
 
-fn intern_memory_fact(
-    assembly: &mut Assembler,
-    fact: &MemoryFact,
-) -> Value {
+fn intern_memory_fact(assembly: &mut Assembler, fact: &MemoryFact) -> Value {
     let dst = assembly.intern_term(&fact.dst);
     let src = assembly.intern_term(&fact.src);
     let len = assembly.intern_term(&fact.len);
@@ -846,7 +866,11 @@ struct EvidenceIdx {
 impl EvidenceIdx {
     fn roots(&self) -> Vec<u64> {
         let mut roots = Vec::new();
-        for (_, a, b) in self.bounds.iter().chain(std::iter::once(&self.measure_lower)) {
+        for (_, a, b) in self
+            .bounds
+            .iter()
+            .chain(std::iter::once(&self.measure_lower))
+        {
             roots.push(*a);
             roots.push(*b);
         }
@@ -874,8 +898,13 @@ impl EvidenceIdx {
 fn parse_reg_facts(value: Option<&Value>, what: &str) -> Result<Vec<(u64, u64)>, String> {
     let mut facts = Vec::new();
     if let Some(value) = value {
-        for item in value.as_array().ok_or_else(|| format!("{what} is not an array"))? {
-            let pair = item.as_array().ok_or_else(|| format!("{what} fact is not a pair"))?;
+        for item in value
+            .as_array()
+            .ok_or_else(|| format!("{what} is not an array"))?
+        {
+            let pair = item
+                .as_array()
+                .ok_or_else(|| format!("{what} fact is not a pair"))?;
             if pair.len() != 2 {
                 return Err(format!("{what} fact must be a pair"));
             }
@@ -885,11 +914,19 @@ fn parse_reg_facts(value: Option<&Value>, what: &str) -> Result<Vec<(u64, u64)>,
     Ok(facts)
 }
 
-fn parse_memory_facts_idx(value: Option<&Value>, what: &str) -> Result<Vec<(u64, u64, u64)>, String> {
+fn parse_memory_facts_idx(
+    value: Option<&Value>,
+    what: &str,
+) -> Result<Vec<(u64, u64, u64)>, String> {
     let mut facts = Vec::new();
     if let Some(value) = value {
-        for item in value.as_array().ok_or_else(|| format!("{what} is not an array"))? {
-            let triple = item.as_array().ok_or_else(|| format!("{what} fact is not a triple"))?;
+        for item in value
+            .as_array()
+            .ok_or_else(|| format!("{what} is not an array"))?
+        {
+            let triple = item
+                .as_array()
+                .ok_or_else(|| format!("{what} fact is not a triple"))?;
             if triple.len() != 3 {
                 return Err(format!("{what} fact must be a triple"));
             }
@@ -919,7 +956,9 @@ fn parse_evidence_idx(value: &Value) -> Result<EvidenceIdx, String> {
     let mut maps = Vec::new();
     if let Some(value) = value.get(7) {
         for item in value.as_array().ok_or("evidence maps is not an array")? {
-            let quad = item.as_array().ok_or("evidence map fact is not a quadruple")?;
+            let quad = item
+                .as_array()
+                .ok_or("evidence map fact is not a quadruple")?;
             if quad.len() != 4 {
                 return Err("evidence map fact must be a quadruple".into());
             }
@@ -931,7 +970,10 @@ fn parse_evidence_idx(value: &Value) -> Result<EvidenceIdx, String> {
             ));
         }
     }
-    let measure = uint_at(require_key(value, 8, "evidence measure")?, "evidence measure")?;
+    let measure = uint_at(
+        require_key(value, 8, "evidence measure")?,
+        "evidence measure",
+    )?;
     let measure_lower = parse_cmp(require_key(value, 9, "evidence measure lower bound")?)?;
     Ok(EvidenceIdx {
         head,
@@ -947,9 +989,8 @@ fn parse_evidence_idx(value: &Value) -> Result<EvidenceIdx, String> {
 }
 
 fn reconstruct_evidence(idx: &EvidenceIdx, tables: &Tables) -> Result<LoopEvidence, String> {
-    let term = |node: u64| -> Result<Term, String> {
-        Ok(tables.reconstruct(node)?.as_ref().clone())
-    };
+    let term =
+        |node: u64| -> Result<Term, String> { Ok(tables.reconstruct(node)?.as_ref().clone()) };
     let iter_sym = tables
         .symbols
         .get(idx.iter as usize)
@@ -1130,7 +1171,9 @@ fn encode_span(span: (usize, usize)) -> Value {
 }
 
 fn parse_span(value: &Value, what: &str) -> Result<(usize, usize), String> {
-    let pair = value.as_array().ok_or_else(|| format!("{what} is not a pair"))?;
+    let pair = value
+        .as_array()
+        .ok_or_else(|| format!("{what} is not a pair"))?;
     if pair.len() != 2 {
         return Err(format!("{what} must be a pair"));
     }
@@ -1185,15 +1228,25 @@ pub fn encode_certificate(doc: &CertificateDoc) -> Result<Vec<u8>, String> {
 }
 
 pub fn decode_certificate(bytes: &[u8]) -> Result<CertificateDoc, String> {
-    let value = crate::cbor::decode(bytes).map_err(|e| format!("certificate is not canonical CBOR: {e}"))?;
-    let version = uint_at(require_key(&value, 1, "certificate format version")?, "format version")?;
+    let value = crate::cbor::decode(bytes)
+        .map_err(|e| format!("certificate is not canonical CBOR: {e}"))?;
+    let version = uint_at(
+        require_key(&value, 1, "certificate format version")?,
+        "format version",
+    )?;
     if version != CERTIFICATE_FORMAT_VERSION {
         return Err(format!(
             "certificate format version {version} is not {CERTIFICATE_FORMAT_VERSION}"
         ));
     }
-    let artifact_sha256 = digest_bytes(require_key(&value, 2, "artifact digest")?, "artifact digest")?;
-    let contract_sha256 = digest_bytes(require_key(&value, 3, "contract digest")?, "contract digest")?;
+    let artifact_sha256 = digest_bytes(
+        require_key(&value, 2, "artifact digest")?,
+        "artifact digest",
+    )?;
+    let contract_sha256 = digest_bytes(
+        require_key(&value, 3, "contract digest")?,
+        "contract digest",
+    )?;
     let model_sha256 = digest_bytes(require_key(&value, 4, "model digest")?, "model digest")?;
     let entry_sym = uint_at(require_key(&value, 5, "entry")?, "entry")?;
     let symbols = parse_symbols(require_key(&value, 6, "symbols")?)?;
@@ -1227,7 +1280,10 @@ pub fn decode_certificate(bytes: &[u8]) -> Result<CertificateDoc, String> {
     }
     let composition = match value.get(10) {
         Some(composition) => {
-            let entry_span = parse_span(require_key(composition, 1, "composition entry span")?, "composition entry span")?;
+            let entry_span = parse_span(
+                require_key(composition, 1, "composition entry span")?,
+                "composition entry span",
+            )?;
             let mut callees = Vec::new();
             for item in require_key(composition, 2, "composition callees")?
                 .as_array()
@@ -1253,7 +1309,10 @@ pub fn decode_certificate(bytes: &[u8]) -> Result<CertificateDoc, String> {
                     contract,
                 });
             }
-            Some(CompositionDoc { entry_span, callees })
+            Some(CompositionDoc {
+                entry_span,
+                callees,
+            })
         }
         None => None,
     };
@@ -1291,10 +1350,7 @@ pub struct LengthDomainDoc {
     pub length: Rc<Term>,
 }
 
-fn encode_reg_term_list(
-    assembly: &mut Assembler,
-    items: &[(u8, Rc<Term>)],
-) -> Value {
+fn encode_reg_term_list(assembly: &mut Assembler, items: &[(u8, Rc<Term>)]) -> Value {
     Value::Array(
         items
             .iter()
@@ -1306,10 +1362,7 @@ fn encode_reg_term_list(
     )
 }
 
-fn encode_offset_term_list(
-    assembly: &mut Assembler,
-    items: &[(u64, Rc<Term>)],
-) -> Value {
+fn encode_offset_term_list(assembly: &mut Assembler, items: &[(u64, Rc<Term>)]) -> Value {
     Value::Array(
         items
             .iter()
@@ -1413,8 +1466,13 @@ pub fn encode_contract(doc: &ContractDoc) -> Result<Vec<u8>, String> {
 
 fn parse_reg_term_list_idx(value: &Value, what: &str) -> Result<Vec<(u64, u64)>, String> {
     let mut out = Vec::new();
-    for item in value.as_array().ok_or_else(|| format!("{what} is not an array"))? {
-        let pair = item.as_array().ok_or_else(|| format!("{what} entry is not a pair"))?;
+    for item in value
+        .as_array()
+        .ok_or_else(|| format!("{what} is not an array"))?
+    {
+        let pair = item
+            .as_array()
+            .ok_or_else(|| format!("{what} entry is not a pair"))?;
         if pair.len() != 2 {
             return Err(format!("{what} entry must be a pair"));
         }
@@ -1424,8 +1482,12 @@ fn parse_reg_term_list_idx(value: &Value, what: &str) -> Result<Vec<(u64, u64)>,
 }
 
 pub fn decode_contract(bytes: &[u8]) -> Result<ContractDoc, String> {
-    let value = crate::cbor::decode(bytes).map_err(|e| format!("contract is not canonical CBOR: {e}"))?;
-    let version = uint_at(require_key(&value, 1, "contract format version")?, "format version")?;
+    let value =
+        crate::cbor::decode(bytes).map_err(|e| format!("contract is not canonical CBOR: {e}"))?;
+    let version = uint_at(
+        require_key(&value, 1, "contract format version")?,
+        "format version",
+    )?;
     if version != CONTRACT_FORMAT_VERSION {
         return Err(format!(
             "contract format version {version} is not {CONTRACT_FORMAT_VERSION}"
@@ -1439,7 +1501,10 @@ pub fn decode_contract(bytes: &[u8]) -> Result<ContractDoc, String> {
         Some(domain) => {
             let min_len = uint_at(require_key(domain, 1, "domain min len")?, "domain min len")?;
             let max_len = uint_at(require_key(domain, 2, "domain max len")?, "domain max len")?;
-            let len_step = uint_at(require_key(domain, 3, "domain len step")?, "domain len step")?;
+            let len_step = uint_at(
+                require_key(domain, 3, "domain len step")?,
+                "domain len step",
+            )?;
             let length = uint_at(require_key(domain, 4, "domain length")?, "domain length")?;
             Some((min_len, max_len, len_step, length))
         }
@@ -1461,7 +1526,10 @@ pub fn decode_contract(bytes: &[u8]) -> Result<ContractDoc, String> {
                 if pair.len() != 2 {
                     return Err("output byte entry must be a pair".into());
                 }
-                out.push((uint_at(&pair[0], "output byte")?, uint_at(&pair[1], "output byte")?));
+                out.push((
+                    uint_at(&pair[0], "output byte")?,
+                    uint_at(&pair[1], "output byte")?,
+                ));
             }
             Some(out)
         }
@@ -1471,7 +1539,9 @@ pub fn decode_contract(bytes: &[u8]) -> Result<ContractDoc, String> {
     let mut maps_idx = Vec::new();
     if let Some(maps) = value.get(11) {
         for item in maps.as_array().ok_or("output maps is not an array")? {
-            let quad = item.as_array().ok_or("output map fact is not a quadruple")?;
+            let quad = item
+                .as_array()
+                .ok_or("output map fact is not a quadruple")?;
             if quad.len() != 4 {
                 return Err("output map fact must be a quadruple".into());
             }
@@ -1618,16 +1688,27 @@ pub fn encode_evidence_input(doc: &EvidenceInputDoc) -> Result<Vec<u8>, String> 
         (Value::Uint(5), Value::Array(additional)),
     ];
     if let Some(bindings) = &doc.bindings {
-        entries.push((Value::Uint(6), encode_reg_term_list(&mut assembly, bindings)));
+        entries.push((
+            Value::Uint(6),
+            encode_reg_term_list(&mut assembly, bindings),
+        ));
     }
     if let Some(regions) = &doc.regions {
         entries.push((
             Value::Uint(7),
-            Value::Array(regions.iter().map(|r| encode_region(&mut assembly, r)).collect()),
+            Value::Array(
+                regions
+                    .iter()
+                    .map(|r| encode_region(&mut assembly, r))
+                    .collect(),
+            ),
         ));
     }
     if let Some(bytes) = &doc.postcondition {
-        entries.push((Value::Uint(8), encode_offset_term_list(&mut assembly, bytes)));
+        entries.push((
+            Value::Uint(8),
+            encode_offset_term_list(&mut assembly, bytes),
+        ));
     }
     if let Some(base) = &doc.output_base {
         let node = assembly.intern_term(base);
@@ -1636,7 +1717,12 @@ pub fn encode_evidence_input(doc: &EvidenceInputDoc) -> Result<Vec<u8>, String> 
     if let Some(facts) = &doc.memory_postcondition {
         entries.push((
             Value::Uint(10),
-            Value::Array(facts.iter().map(|f| intern_memory_fact_doc(&mut assembly, f)).collect()),
+            Value::Array(
+                facts
+                    .iter()
+                    .map(|f| intern_memory_fact_doc(&mut assembly, f))
+                    .collect(),
+            ),
         ));
     }
     if !doc.callees.is_empty() {
@@ -1669,8 +1755,12 @@ pub fn encode_evidence_input(doc: &EvidenceInputDoc) -> Result<Vec<u8>, String> 
 }
 
 pub fn decode_evidence_input(bytes: &[u8]) -> Result<EvidenceInputDoc, String> {
-    let value = crate::cbor::decode(bytes).map_err(|e| format!("evidence input is not canonical CBOR: {e}"))?;
-    let version = uint_at(require_key(&value, 1, "evidence format version")?, "format version")?;
+    let value = crate::cbor::decode(bytes)
+        .map_err(|e| format!("evidence input is not canonical CBOR: {e}"))?;
+    let version = uint_at(
+        require_key(&value, 1, "evidence format version")?,
+        "format version",
+    )?;
     if version != EVIDENCE_FORMAT_VERSION {
         return Err(format!(
             "evidence input format version {version} is not {EVIDENCE_FORMAT_VERSION}"
@@ -1706,7 +1796,10 @@ pub fn decode_evidence_input(bytes: &[u8]) -> Result<EvidenceInputDoc, String> {
                 if pair.len() != 2 {
                     return Err("postcondition byte entry must be a pair".into());
                 }
-                out.push((uint_at(&pair[0], "postcondition")?, uint_at(&pair[1], "postcondition")?));
+                out.push((
+                    uint_at(&pair[0], "postcondition")?,
+                    uint_at(&pair[1], "postcondition")?,
+                ));
             }
             Some(out)
         }
@@ -1857,15 +1950,9 @@ mod tests {
     #[test]
     fn interning_shares_structurally_across_terms() {
         let mut assembly = Assembler::new();
-        let shared = Rc::new(Term::NatAdd(
-            Rc::new(Term::Var("n", Sort::Nat)),
-            nat(1),
-        ));
+        let shared = Rc::new(Term::NatAdd(Rc::new(Term::Var("n", Sort::Nat)), nat(1)));
         // Two structurally identical but separately allocated subterms.
-        let twin = Rc::new(Term::NatAdd(
-            Rc::new(Term::Var("n", Sort::Nat)),
-            nat(1),
-        ));
+        let twin = Rc::new(Term::NatAdd(Rc::new(Term::Var("n", Sort::Nat)), nat(1)));
         let first = Rc::new(Term::NatAdd(shared, nat(7)));
         let second = Rc::new(Term::NatAdd(twin, nat(7)));
         let a = assembly.intern_term(&first);
@@ -2047,7 +2134,10 @@ mod tests {
             output_base: Rc::new(Term::Var("out", Sort::Nat)),
             output_bytes: Some(vec![(
                 0,
-                Rc::new(Term::Trunc(Sort::Bv8, Rc::new(Term::NatToBv(Sort::Bv32, n.clone())))),
+                Rc::new(Term::Trunc(
+                    Sort::Bv8,
+                    Rc::new(Term::NatToBv(Sort::Bv32, n.clone())),
+                )),
             )]),
             output_prefixes: vec![MemoryFactDoc {
                 dst: Rc::new(Term::Var("dst", Sort::Nat)),
@@ -2086,9 +2176,13 @@ mod tests {
                 let root = assembly.intern_term(&term);
                 assert_eq!(assembly.nodes.len(), 10_002);
                 assert_eq!(root as usize, 10_001);
-                let tables =
-                    Tables::validate(assembly.symbols.clone(), assembly.nodes.clone(), &[root], &[])
-                        .expect("validate");
+                let tables = Tables::validate(
+                    assembly.symbols.clone(),
+                    assembly.nodes.clone(),
+                    &[root],
+                    &[],
+                )
+                .expect("validate");
                 let _ = tables.reconstruct(root).expect("reconstruct");
             })
             .expect("spawn")
@@ -2111,7 +2205,9 @@ fn render_node(node: &[u64], symbols: &[String]) -> String {
     let name = match op {
         OP_NATLIT => return format!("natlit {}", node[1]),
         OP_BVLIT => {
-            let sort = sort_from_id(node[1]).map(|s| format!("{s:?}")).unwrap_or_else(|_| "?".into());
+            let sort = sort_from_id(node[1])
+                .map(|s| format!("{s:?}"))
+                .unwrap_or_else(|_| "?".into());
             return format!("bvlit {sort} {}", node[2]);
         }
         OP_VAR => {
@@ -2154,7 +2250,9 @@ fn render_node(node: &[u64], symbols: &[String]) -> String {
 }
 
 fn sort_name(id: u64) -> String {
-    sort_from_id(id).map(|s| format!("{s:?}")).unwrap_or_else(|_| "?".into())
+    sort_from_id(id)
+        .map(|s| format!("{s:?}"))
+        .unwrap_or_else(|_| "?".into())
 }
 
 fn sort_bits(id: u64) -> &'static str {
@@ -2179,7 +2277,9 @@ fn json_of(value: &Value) -> serde_json::Value {
     match value {
         Value::Uint(n) => serde_json::json!(n),
         Value::Nint(n) => serde_json::json!(n),
-        Value::Bytes(bytes) => serde_json::json!(bytes.iter().map(|b| format!("{b:02x}")).collect::<String>()),
+        Value::Bytes(bytes) => {
+            serde_json::json!(bytes.iter().map(|b| format!("{b:02x}")).collect::<String>())
+        }
         Value::Text(text) => serde_json::json!(text),
         Value::Bool(b) => serde_json::json!(b),
         Value::Array(items) => serde_json::Value::Array(items.iter().map(json_of).collect()),
@@ -2205,11 +2305,18 @@ fn render_evidence_value(value: &Value, symbols: &[String]) -> serde_json::Value
         Value::Map(entries) => entries,
         _ => return serde_json::json!("<malformed evidence>"),
     };
-    let get = |k: u64| entries.iter().find_map(|(key, v)| (*key == Value::Uint(k)).then_some(v.clone()));
+    let get = |k: u64| {
+        entries
+            .iter()
+            .find_map(|(key, v)| (*key == Value::Uint(k)).then_some(v.clone()))
+    };
     let node_ref = |v: Option<Value>| -> serde_json::Value {
         match v {
             Some(Value::Uint(n)) => serde_json::json!(format!("%{n}")),
-            other => other.as_ref().map(json_of).unwrap_or(serde_json::Value::Null),
+            other => other
+                .as_ref()
+                .map(json_of)
+                .unwrap_or(serde_json::Value::Null),
         }
     };
     let cmp_of = |v: Option<Value>| -> serde_json::Value {
@@ -2221,7 +2328,11 @@ fn render_evidence_value(value: &Value, symbols: &[String]) -> serde_json::Value
                     Some(2) => "eq",
                     _ => "?",
                 };
-                return serde_json::json!([op, format!("%{}", items[1].as_uint().unwrap_or(0)), format!("%{}", items[2].as_uint().unwrap_or(0))]);
+                return serde_json::json!([
+                    op,
+                    format!("%{}", items[1].as_uint().unwrap_or(0)),
+                    format!("%{}", items[2].as_uint().unwrap_or(0))
+                ]);
             }
         }
         serde_json::Value::Null
@@ -2264,7 +2375,10 @@ fn render_evidence_value(value: &Value, symbols: &[String]) -> serde_json::Value
         for item in items {
             if let Value::Array(quad) = item {
                 if quad.len() == 4 {
-                    let var = quad[2].as_uint().and_then(|i| symbols.get(i as usize)).cloned();
+                    let var = quad[2]
+                        .as_uint()
+                        .and_then(|i| symbols.get(i as usize))
+                        .cloned();
                     maps.push(serde_json::json!({
                         "dst": format!("%{}", quad[0].as_uint().unwrap_or(0)),
                         "len": format!("%{}", quad[1].as_uint().unwrap_or(0)),
@@ -2340,18 +2454,34 @@ pub fn inspect_json(bytes: &[u8]) -> Result<serde_json::Value, String> {
         if let Some(Value::Uint(entry)) = value.get(5) {
             out["entry"] = serde_json::json!(symbols.get(*entry as usize));
         }
-        for (key, name) in [(2u64, "artifact_sha256"), (3, "contract_sha256"), (4, "model_sha256")] {
+        for (key, name) in [
+            (2u64, "artifact_sha256"),
+            (3, "contract_sha256"),
+            (4, "model_sha256"),
+        ] {
             if let Some(Value::Bytes(digest)) = value.get(key) {
-                out[name] = serde_json::json!(digest.iter().map(|b| format!("{b:02x}")).collect::<String>());
+                out[name] = serde_json::json!(
+                    digest
+                        .iter()
+                        .map(|b| format!("{b:02x}"))
+                        .collect::<String>()
+                );
             }
         }
         if let Some(Value::Map(comp)) = value.get(10) {
-            let get = |k: u64| comp.iter().find_map(|(key, v)| (*key == Value::Uint(k)).then_some(v.clone()));
+            let get = |k: u64| {
+                comp.iter()
+                    .find_map(|(key, v)| (*key == Value::Uint(k)).then_some(v.clone()))
+            };
             let mut callees = Vec::new();
             if let Some(Value::Array(list)) = get(2) {
                 for callee in list {
                     if let Value::Map(entries) = callee {
-                        let cget = |k: u64| entries.iter().find_map(|(key, v)| (*key == Value::Uint(k)).then_some(v.clone()));
+                        let cget = |k: u64| {
+                            entries
+                                .iter()
+                                .find_map(|(key, v)| (*key == Value::Uint(k)).then_some(v.clone()))
+                        };
                         callees.push(serde_json::json!({
                             "entry": cget(1).as_ref().map(json_of),
                             "span": cget(2).as_ref().map(json_of),
@@ -2373,7 +2503,11 @@ pub fn inspect_json(bytes: &[u8]) -> Result<serde_json::Value, String> {
         }
         out["abi"] = serde_json::json!(pair_refs(value.get(5)));
         if let Some(Value::Map(domain)) = value.get(6) {
-            let get = |k: u64| domain.iter().find_map(|(key, v)| (*key == Value::Uint(k)).then_some(v.clone()));
+            let get = |k: u64| {
+                domain
+                    .iter()
+                    .find_map(|(key, v)| (*key == Value::Uint(k)).then_some(v.clone()))
+            };
             out["length_domain"] = serde_json::json!({
                 "min_len": get(1).and_then(|v| v.as_uint()),
                 "max_len": get(2).and_then(|v| v.as_uint()),
@@ -2385,8 +2519,15 @@ pub fn inspect_json(bytes: &[u8]) -> Result<serde_json::Value, String> {
         if let Some(Value::Array(items)) = value.get(7) {
             for item in items {
                 if let Value::Map(entries) = item {
-                    let get = |k: u64| entries.iter().find_map(|(key, v)| (*key == Value::Uint(k)).then_some(v.clone()));
-                    let memory = get(1).and_then(|v| v.as_uint()).and_then(|i| symbols.get(i as usize)).cloned();
+                    let get = |k: u64| {
+                        entries
+                            .iter()
+                            .find_map(|(key, v)| (*key == Value::Uint(k)).then_some(v.clone()))
+                    };
+                    let memory = get(1)
+                        .and_then(|v| v.as_uint())
+                        .and_then(|i| symbols.get(i as usize))
+                        .cloned();
                     regions.push(serde_json::json!({
                         "memory": memory,
                         "base": pct(get(2)),
@@ -2426,7 +2567,10 @@ pub fn inspect_json(bytes: &[u8]) -> Result<serde_json::Value, String> {
             for item in items {
                 if let Value::Array(quad) = item {
                     if quad.len() == 4 {
-                        let var = quad[2].as_uint().and_then(|i| symbols.get(i as usize)).cloned();
+                        let var = quad[2]
+                            .as_uint()
+                            .and_then(|i| symbols.get(i as usize))
+                            .cloned();
                         maps.push(serde_json::json!({
                             "dst": format!("%{}", quad[0].as_uint().unwrap_or(0)),
                             "len": format!("%{}", quad[1].as_uint().unwrap_or(0)),
@@ -2450,7 +2594,10 @@ pub fn inspect_json(bytes: &[u8]) -> Result<serde_json::Value, String> {
         let additional_key = if kind == "certificate" { 9 } else { 5 };
         if let Some(Value::Array(items)) = value.get(additional_key) {
             out["additional_evidence"] = serde_json::json!(
-                items.iter().map(|item| render_evidence_value(item, &symbols)).collect::<Vec<_>>()
+                items
+                    .iter()
+                    .map(|item| render_evidence_value(item, &symbols))
+                    .collect::<Vec<_>>()
             );
         }
         // Evidence-input callees: [name, evidence] pairs at key 11.

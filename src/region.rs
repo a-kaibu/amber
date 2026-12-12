@@ -8,8 +8,8 @@
 //! permission violations are rejected at the API boundary — the completion
 //! condition of B1.
 
-use std::rc::Rc;
 use crate::logic::{Decision, LinearForm, NatCmp, Sort, Term};
+use std::rc::Rc;
 
 /// Access permissions of a region.  Read and write are independent; write
 /// implies exclusive ownership for the purposes of this model (shared
@@ -131,8 +131,7 @@ pub fn access_within_under(
         return Ok(Decision::False);
     }
     // base(region) <= base(access)  ∧  end(access) <= end(region)
-    let lower =
-        NatCmp::Le(region.base.clone(), access.base.clone()).decide_under(hypotheses)?;
+    let lower = NatCmp::Le(region.base.clone(), access.base.clone()).decide_under(hypotheses)?;
     if lower != Decision::True {
         return Ok(lower);
     }
@@ -178,8 +177,7 @@ pub fn split_under(
     if offset.sort() != Sort::Nat {
         return Err("split offset must be a natural".into());
     }
-    if NatCmp::Le(offset.clone(), region.length.clone()).decide_under(hypotheses)?
-        != Decision::True
+    if NatCmp::Le(offset.clone(), region.length.clone()).decide_under(hypotheses)? != Decision::True
     {
         return Err(format!(
             "split offset {} is not provably within region length {}",
@@ -238,7 +236,7 @@ impl RegionSet {
                             "regions {} and {} are not provably disjoint ({decision:?}): \
                              cannot construct a sound footprint",
                             regions[i].base, regions[j].base
-                        ))
+                        ));
                     }
                 }
             }
@@ -266,7 +264,11 @@ impl RegionSet {
                 Decision::False => {}
             }
         }
-        Ok(if unknown { Decision::Unknown } else { Decision::False })
+        Ok(if unknown {
+            Decision::Unknown
+        } else {
+            Decision::False
+        })
     }
 }
 
@@ -278,7 +280,12 @@ mod tests {
         Term::var(name, Sort::Nat)
     }
 
-    fn sym_region(memory: &'static str, base: &'static str, len: Term, perm: Permissions) -> Region {
+    fn sym_region(
+        memory: &'static str,
+        base: &'static str,
+        len: Term,
+        perm: Permissions,
+    ) -> Region {
         Region::new(memory, nat_var(base), len, perm, true).unwrap()
     }
 
@@ -330,7 +337,10 @@ mod tests {
     fn invalid_split_is_rejected() {
         let region = sym_region("mem", "base", nat_var("n"), Permissions::READ_WRITE);
         // Splitting at n + 1 when the length is n must be a hard error.
-        let bad = split(&region, Term::NatAdd(Rc::new(nat_var("n")), Rc::new(Term::NatLit(1))));
+        let bad = split(
+            &region,
+            Term::NatAdd(Rc::new(nat_var("n")), Rc::new(Term::NatLit(1))),
+        );
         assert!(bad.is_err(), "oversized split must be rejected");
         // Splitting at exactly n is legal.
         let good = split(&region, nat_var("n"));
@@ -352,21 +362,66 @@ mod tests {
 
     #[test]
     fn concrete_disjointness_and_overlap() {
-        let a = Region::new("mem", Term::NatLit(0), Term::NatLit(16), Permissions::READ, true).unwrap();
-        let b = Region::new("mem", Term::NatLit(16), Term::NatLit(16), Permissions::WRITE, false).unwrap();
+        let a = Region::new(
+            "mem",
+            Term::NatLit(0),
+            Term::NatLit(16),
+            Permissions::READ,
+            true,
+        )
+        .unwrap();
+        let b = Region::new(
+            "mem",
+            Term::NatLit(16),
+            Term::NatLit(16),
+            Permissions::WRITE,
+            false,
+        )
+        .unwrap();
         assert_eq!(disjoint(&a, &b).unwrap(), Decision::True);
-        let c = Region::new("mem", Term::NatLit(8), Term::NatLit(16), Permissions::READ, true).unwrap();
-        assert_eq!(disjoint(&a, &c).unwrap(), Decision::Unknown,
-            "concrete overlap in the linear fragment is conservatively Unknown, never wrongly disjoint");
+        let c = Region::new(
+            "mem",
+            Term::NatLit(8),
+            Term::NatLit(16),
+            Permissions::READ,
+            true,
+        )
+        .unwrap();
+        assert_eq!(
+            disjoint(&a, &c).unwrap(),
+            Decision::Unknown,
+            "concrete overlap in the linear fragment is conservatively Unknown, never wrongly disjoint"
+        );
         // Different memory objects are disjoint by construction.
-        let d = Region::new("other", Term::NatLit(0), Term::NatLit(16), Permissions::READ, true).unwrap();
+        let d = Region::new(
+            "other",
+            Term::NatLit(0),
+            Term::NatLit(16),
+            Permissions::READ,
+            true,
+        )
+        .unwrap();
         assert_eq!(disjoint(&a, &d).unwrap(), Decision::True);
     }
 
     #[test]
     fn region_set_rejects_overlap_and_checks_access() {
-        let a = Region::new("mem", Term::NatLit(0), Term::NatLit(64), Permissions::READ, true).unwrap();
-        let b = Region::new("mem", Term::NatLit(64), Term::NatLit(64), Permissions::WRITE, false).unwrap();
+        let a = Region::new(
+            "mem",
+            Term::NatLit(0),
+            Term::NatLit(64),
+            Permissions::READ,
+            true,
+        )
+        .unwrap();
+        let b = Region::new(
+            "mem",
+            Term::NatLit(64),
+            Term::NatLit(64),
+            Permissions::WRITE,
+            false,
+        )
+        .unwrap();
         let set = RegionSet::new(vec![a, b]).expect("disjoint concrete regions form a set");
         let legal = Access {
             memory: "mem",
@@ -383,8 +438,11 @@ mod tests {
             required: Permissions::WRITE,
             must_be_initialized: false,
         };
-        assert_eq!(set.check_access(&illegal).unwrap(), Decision::False,
-            "write past the end must be rejected");
+        assert_eq!(
+            set.check_access(&illegal).unwrap(),
+            Decision::False,
+            "write past the end must be rejected"
+        );
         // Reading the uninitialized output region is rejected when
         // initialization is required.
         let uninit_read = Access {

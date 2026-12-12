@@ -1650,10 +1650,7 @@ fn arguments(role: Role, len: usize) -> Vec<Value> {
                     Pointer(Previous, 0),
                     Value::number(len as u64),
                 ],
-                crate::spec::Abi::InputLen => vec![
-                    Pointer(Input, 0),
-                    Value::number(len as u64),
-                ],
+                crate::spec::Abi::InputLen => vec![Pointer(Input, 0), Value::number(len as u64)],
             }
         }
         _ => unreachable!("no proof execution for stream entries"),
@@ -2118,7 +2115,10 @@ fn native_run(
                     return Err(unsupported("bitwise AND outside crc32/png-idat spans"));
                 }
                 let index = reg as usize;
-                regs[index] = if role.is_png_idat() || role.is_png_zlib_family() || matches!(role, Role::Custom(_)) {
+                regs[index] = if role.is_png_idat()
+                    || role.is_png_zlib_family()
+                    || matches!(role, Role::Custom(_))
+                {
                     regs[index]
                         .bitvector_and32(&Value::number(mask.into()))
                         .map_err(unsupported)?
@@ -2134,7 +2134,10 @@ fn native_run(
                 let index = reg as usize;
                 regs[index] = if role.is_crc32() {
                     regs[index].bitwise_negate().map_err(unsupported)?
-                } else if matches!(role, Role::Custom(_)) || role.is_png_paeth() || (role.is_png_idat() || role.is_png_zlib_family()) {
+                } else if matches!(role, Role::Custom(_))
+                    || role.is_png_paeth()
+                    || (role.is_png_idat() || role.is_png_zlib_family())
+                {
                     regs[index].bitvector_neg32().map_err(unsupported)?
                 } else {
                     return Err(unsupported("negation outside crc32_span or paeth_span"));
@@ -2201,7 +2204,10 @@ fn native_run(
                     {
                         return Err(unsupported("bitwise XOR outside crc32/png-idat spans"));
                     }
-                    regs[to] = if role.is_png_idat() || role.is_png_zlib_family() || matches!(role, Role::Custom(_)) {
+                    regs[to] = if role.is_png_idat()
+                        || role.is_png_zlib_family()
+                        || matches!(role, Role::Custom(_))
+                    {
                         regs[to].bitvector_xor32(&regs[from]).map_err(unsupported)?
                     } else {
                         regs[to].bitwise_xor(&regs[from]).map_err(unsupported)?
@@ -2211,11 +2217,18 @@ fn native_run(
                 zero = None;
             }
             Not32(reg) => {
-                if !(role.is_crc32() || matches!(role, Role::Custom(_)) || role.is_png_idat() || role.is_png_zlib_family()) {
+                if !(role.is_crc32()
+                    || matches!(role, Role::Custom(_))
+                    || role.is_png_idat()
+                    || role.is_png_zlib_family())
+                {
                     return Err(unsupported("bitwise NOT outside crc32/png-idat spans"));
                 }
                 let index = reg as usize;
-                regs[index] = if matches!(role, Role::Custom(_)) || role.is_png_idat() || role.is_png_zlib_family() {
+                regs[index] = if matches!(role, Role::Custom(_))
+                    || role.is_png_idat()
+                    || role.is_png_zlib_family()
+                {
                     regs[index].bitvector_not32().map_err(unsupported)?
                 } else {
                     regs[index].bitwise_not().map_err(unsupported)?
@@ -2230,13 +2243,10 @@ fn native_run(
                 // the hardware zeroes upper halves on 32-bit writes, so
                 // carry past bit 31 is exact rather than dropped.
                 let (to, from) = (to as usize, from as usize);
-                let nonconstant_bitvector = |value: &Value| {
-                    matches!(value, Value::BitVector(expression) if expression.constant_value().is_none())
-                };
-                regs[to] = if nonconstant_bitvector(&regs[to]) || nonconstant_bitvector(&regs[from]) {
-                    regs[to]
-                        .bitvector_add64(&regs[from])
-                        .map_err(unsupported)?
+                let nonconstant_bitvector = |value: &Value| matches!(value, Value::BitVector(expression) if expression.constant_value().is_none());
+                regs[to] = if nonconstant_bitvector(&regs[to]) || nonconstant_bitvector(&regs[from])
+                {
+                    regs[to].bitvector_add64(&regs[from]).map_err(unsupported)?
                 } else {
                     regs[to]
                         .arithmetic(
@@ -2259,13 +2269,10 @@ fn native_run(
                 // represented here, so those conditions become unavailable
                 // rather than guessed.
                 let (to, from) = (to as usize, from as usize);
-                let nonconstant_bitvector = |value: &Value| {
-                    matches!(value, Value::BitVector(expression) if expression.constant_value().is_none())
-                };
-                regs[to] = if nonconstant_bitvector(&regs[to]) || nonconstant_bitvector(&regs[from]) {
-                    regs[to]
-                        .bitvector_sub64(&regs[from])
-                        .map_err(unsupported)?
+                let nonconstant_bitvector = |value: &Value| matches!(value, Value::BitVector(expression) if expression.constant_value().is_none());
+                regs[to] = if nonconstant_bitvector(&regs[to]) || nonconstant_bitvector(&regs[from])
+                {
+                    regs[to].bitvector_sub64(&regs[from]).map_err(unsupported)?
                 } else {
                     regs[to]
                         .arithmetic(
@@ -2438,17 +2445,13 @@ fn native_run(
                     cmov_sign = None;
                     cmov_above_equal = None;
                     cmov_nonzero = None;
-                } else if let Some(callee) = code
-                    .keys()
-                    .copied()
-                    .find(|candidate| {
-                        matches!(candidate, Role::Custom(_))
-                            && *candidate != role
-                            && code[candidate]
-                                .first_key_value()
-                                .is_some_and(|(start, _)| *start == to)
-                    })
-                {
+                } else if let Some(callee) = code.keys().copied().find(|candidate| {
+                    matches!(candidate, Role::Custom(_))
+                        && *candidate != role
+                        && code[candidate]
+                            .first_key_value()
+                            .is_some_and(|(start, _)| *start == to)
+                }) {
                     // Custom entries call one another by jumping to the
                     // callee entry exactly as the linker laid it out.
                     // Execution inlines the callee: the continuation stack
@@ -2521,8 +2524,9 @@ fn native_run(
                     };
                     let result32 = match root {
                         Role::Custom(name)
-                            if crate::registry::entry(name)
-                                .is_some_and(|entry| entry.spec.abi == crate::spec::Abi::InputLen) =>
+                            if crate::registry::entry(name).is_some_and(|entry| {
+                                entry.spec.abi == crate::spec::Abi::InputLen
+                            }) =>
                         {
                             // The value is a width-64 register architecturally;
                             // the contract speaks about its low half, which is
@@ -2792,7 +2796,10 @@ fn wasm_run(
                     }
                     let rhs = pop(&mut stack)?;
                     let lhs = pop(&mut stack)?;
-                    let value = if root.is_png_idat() || root.is_png_zlib_family() || matches!(root, Role::Custom(_)) {
+                    let value = if root.is_png_idat()
+                        || root.is_png_zlib_family()
+                        || matches!(root, Role::Custom(_))
+                    {
                         match insn.op {
                             I32And => lhs.bitvector_and32(&rhs),
                             I32Xor => lhs.bitvector_xor32(&rhs),
@@ -4274,29 +4281,28 @@ impl Program {
                 prior_output,
             } => {
                 shape(*len, &[source, prior_output])?;
-                concrete(*entry, *len, source, previous, prior_output)
-                    .map(|value| {
-                        let mut result = json!({"output":stored_bytes(&value.memory.output[..cap])});
-                        // Integer-returning entries speak through eax, not
-                        // memory: the width-32 exit value is part of the
-                        // observable output whenever the contract declares
-                        // it, so model executions surface it for corpus
-                        // comparison exactly as they surface output bytes.
-                        if let Role::Custom(name) = entry {
-                            if crate::registry::entry(name)
-                                .is_some_and(|entry| entry.spec.result_expr().is_some())
+                concrete(*entry, *len, source, previous, prior_output).map(|value| {
+                    let mut result = json!({"output":stored_bytes(&value.memory.output[..cap])});
+                    // Integer-returning entries speak through eax, not
+                    // memory: the width-32 exit value is part of the
+                    // observable output whenever the contract declares
+                    // it, so model executions surface it for corpus
+                    // comparison exactly as they surface output bytes.
+                    if let Role::Custom(name) = entry {
+                        if crate::registry::entry(name)
+                            .is_some_and(|entry| entry.spec.result_expr().is_some())
+                        {
+                            if let Some(value32) = value
+                                .result32
+                                .as_ref()
+                                .and_then(|result| result.constant_value())
                             {
-                                if let Some(value32) = value
-                                    .result32
-                                    .as_ref()
-                                    .and_then(|result| result.constant_value())
-                                {
-                                    result["result"] = json!(value32);
-                                }
+                                result["result"] = json!(value32);
                             }
                         }
-                        result
-                    })
+                    }
+                    result
+                })
             }
             Input::Sub {
                 len,
@@ -5369,7 +5375,11 @@ output[0] = trunc8(const32(0))
             (4, Ret, 4),
         ];
         let outcome = run_repro(&wide, vec![Value::Pointer(Region::Output, 0)]);
-        assert!(outcome.is_ok(), "64-bit pointer arithmetic must keep working: {:?}", outcome.err().map(|d| d.message));
+        assert!(
+            outcome.is_ok(),
+            "64-bit pointer arithmetic must keep working: {:?}",
+            outcome.err().map(|d| d.message)
+        );
         // dec edi is equally refused.
         let narrow_dec = [(0, Dec32(Reg::D), 1), (1, Ret, 1)];
         assert!(run_repro(&narrow_dec, vec![Value::Pointer(Region::Output, 0)]).is_err());
@@ -5383,7 +5393,9 @@ output[0] = trunc8(const32(0))
         // previously fell into the affine path and died as unsupported
         // even though the algebra can express it exactly.
         let input_dependent = Value::BitVector(Box::new(
-            Bv::atom8(Region::Input, 0).zext32().expect("byte zero-extends"),
+            Bv::atom8(Region::Input, 0)
+                .zext32()
+                .expect("byte zero-extends"),
         ));
         let program = [
             (0, Dec32(Reg::C), 1),
@@ -5401,15 +5413,24 @@ output[0] = trunc8(const32(0))
             ],
         );
         let Ok(result) = result else {
-            panic!("dec eax of an input byte must not be unsupported: {:?}", result.err().map(|d| d.message));
+            panic!(
+                "dec eax of an input byte must not be unsupported: {:?}",
+                result.err().map(|d| d.message)
+            );
         };
         // The stored byte evaluates input-by-input exactly like the
         // hardware: byte - 1 wrapping at width 32, low byte observed.
-        let byte = result.memory.output[0].bitvector().expect("bitvector output");
+        let byte = result.memory.output[0]
+            .bitvector()
+            .expect("bitvector output");
         for (x, expected) in [(0u8, 255u8), (1, 0), (127, 126), (128, 127), (255, 254)] {
             let input = [x; CAP];
             let lanes = byte.eval_all(&input, &input, &input).expect("decided");
-            assert_eq!(*lanes.last().expect("root node") as u8, expected, "input {x}");
+            assert_eq!(
+                *lanes.last().expect("root node") as u8,
+                expected,
+                "input {x}"
+            );
         }
     }
 
@@ -5425,7 +5446,9 @@ output[0] = trunc8(const32(0))
     fn executed_inc32_then_store_refines_to_sail_inc_semantics() {
         use native::Op::*;
         let input_dependent = Value::BitVector(Box::new(
-            Bv::atom8(Region::Input, 0).zext32().expect("byte zero-extends"),
+            Bv::atom8(Region::Input, 0)
+                .zext32()
+                .expect("byte zero-extends"),
         ));
         let program = [
             (0, Inc32(Reg::C), 1),
@@ -5550,7 +5573,11 @@ output[0] = trunc8(const32(0))
             (0, Imm(Reg::A, 0), 1),
             (1, Imm(Reg::B, 1), 2),
             (2, Cmp32(Reg::N, Reg::C), 3),
-            (3, Cmov32(native::CmovCondition::AboveEqual, Reg::A, Reg::B), 4),
+            (
+                3,
+                Cmov32(native::CmovCondition::AboveEqual, Reg::A, Reg::B),
+                4,
+            ),
             (4, Store, 5),
             (5, Ret, 5),
         ];
@@ -5947,10 +5974,7 @@ output[0] = trunc8(const32(0))
     /// coefficient's set bits - exact modular multiplication at width 8.
     /// Atom variables share the bitsbridge naming so translations compose
     /// with the nonlinear fragment's variables.
-    fn affine_byte_to_bvx(
-        bv: &mut crate::bv::Bvx,
-        byte: &Byte,
-    ) -> crate::bv::Ref {
+    fn affine_byte_to_bvx(bv: &mut crate::bv::Bvx, byte: &Byte) -> crate::bv::Ref {
         let mut acc = bv.constant(8, u64::from(byte.constant));
         for (atom, coefficient) in byte.terms.iter().copied() {
             let region = match atom.region {

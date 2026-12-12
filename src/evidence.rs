@@ -4912,8 +4912,16 @@ mod tests {
 
         // Genuinely unequal obligations still refute through the
         // counterexample path, never through a certificate.
-        let different = Bv::atom8(Region::Input, 3).zext32().unwrap().trunc8().unwrap();
-        let wrong = vec![bv_obligation("assoc.wrong", x_yz.trunc8().unwrap(), different)];
+        let different = Bv::atom8(Region::Input, 3)
+            .zext32()
+            .unwrap()
+            .trunc8()
+            .unwrap();
+        let wrong = vec![bv_obligation(
+            "assoc.wrong",
+            x_yz.trunc8().unwrap(),
+            different,
+        )];
         match produce(&wrong) {
             Ok(Decision::Counterexample { .. }) | Err(_) => {}
             Ok(_) => panic!("inequality must not produce evidence"),
@@ -4953,7 +4961,10 @@ mod tests {
 
         // A tampered certificate no longer derives the empty clause.
         let mut forged = steps.clone();
-        let Rule::CertifiedBvByte { certificate: text, .. } = &mut forged[0].rule else {
+        let Rule::CertifiedBvByte {
+            certificate: text, ..
+        } = &mut forged[0].rule
+        else {
             panic!("certified rule");
         };
         *text = text.replacen("l ", "l -", 1);
@@ -4964,7 +4975,10 @@ mod tests {
         // comparison even though it is a genuine certificate of something.
         let other = crate::bitsbridge::generate_certificate(&actual, &actual).unwrap();
         let mut mismatched = steps.clone();
-        let Rule::CertifiedBvByte { certificate: text, .. } = &mut mismatched[0].rule else {
+        let Rule::CertifiedBvByte {
+            certificate: text, ..
+        } = &mut mismatched[0].rule
+        else {
             panic!("certified rule");
         };
         *text = other;
@@ -4973,7 +4987,11 @@ mod tests {
 
         // And no certificate can exist for genuinely unequal expressions:
         // generation itself must refuse.
-        let different = Bv::atom8(Region::Input, 3).zext32().unwrap().trunc8().unwrap();
+        let different = Bv::atom8(Region::Input, 3)
+            .zext32()
+            .unwrap()
+            .trunc8()
+            .unwrap();
         assert!(crate::bitsbridge::generate_certificate(&actual, &different).is_err());
     }
 

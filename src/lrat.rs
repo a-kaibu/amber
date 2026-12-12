@@ -43,7 +43,9 @@ pub fn check_unsat(cert: &Certificate) -> Result<(), String> {
     let mut propagator = Propagator::new(cert.vars, &db);
     for (step, clause) in cert.proof.iter().enumerate() {
         validate_clause(cert.vars, clause).map_err(|e| format!("proof step {step}: {e}"))?;
-        propagator.verify_rup(clause).map_err(|e| format!("proof step {step}: {e}"))?;
+        propagator
+            .verify_rup(clause)
+            .map_err(|e| format!("proof step {step}: {e}"))?;
         propagator.extend(clause);
         db.push(clause.clone());
     }
@@ -443,16 +445,23 @@ pub fn trim_certificate(cert: &Certificate) -> Result<Certificate, String> {
 impl Certificate {
     /// Serialize in the canonical text format.
     pub fn serialize(&self) -> String {
-        let mut out = format!("p bcert {} {} {}
-", self.vars, self.input.len(), self.proof.len());
+        let mut out = format!(
+            "p bcert {} {} {}
+",
+            self.vars,
+            self.input.len(),
+            self.proof.len()
+        );
         for clause in &self.input {
             out.push('i');
             for lit in clause {
                 out.push(' ');
                 out.push_str(&lit.to_string());
             }
-            out.push_str(" 0
-");
+            out.push_str(
+                " 0
+",
+            );
         }
         for clause in &self.proof {
             out.push('l');
@@ -460,8 +469,10 @@ impl Certificate {
                 out.push(' ');
                 out.push_str(&lit.to_string());
             }
-            out.push_str(" 0
-");
+            out.push_str(
+                " 0
+",
+            );
         }
         out
     }
@@ -477,8 +488,12 @@ impl Certificate {
             return Err(format!("malformed header: {header}"));
         }
         let vars: u32 = parts[2].parse().map_err(|_| "header vars not a number")?;
-        let n_input: usize = parts[3].parse().map_err(|_| "header input count not a number")?;
-        let n_proof: usize = parts[4].parse().map_err(|_| "header proof count not a number")?;
+        let n_input: usize = parts[3]
+            .parse()
+            .map_err(|_| "header input count not a number")?;
+        let n_proof: usize = parts[4]
+            .parse()
+            .map_err(|_| "header proof count not a number")?;
         let mut input = Vec::new();
         let mut proof = Vec::new();
         for line in lines {
@@ -492,10 +507,16 @@ impl Certificate {
             }
         }
         if input.len() != n_input {
-            return Err(format!("input clause count {} differs from header {n_input}", input.len()));
+            return Err(format!(
+                "input clause count {} differs from header {n_input}",
+                input.len()
+            ));
         }
         if proof.len() != n_proof {
-            return Err(format!("proof step count {} differs from header {n_proof}", proof.len()));
+            return Err(format!(
+                "proof step count {} differs from header {n_proof}",
+                proof.len()
+            ));
         }
         Ok(Certificate { vars, input, proof })
     }
@@ -505,7 +526,9 @@ fn parse_clause<'a>(tokens: impl Iterator<Item = &'a str>) -> Result<Vec<i32>, S
     let mut clause = Vec::new();
     let mut terminated = false;
     for token in tokens {
-        let lit: i32 = token.parse().map_err(|_| format!("literal not a number: {token}"))?;
+        let lit: i32 = token
+            .parse()
+            .map_err(|_| format!("literal not a number: {token}"))?;
         if lit == 0 {
             terminated = true;
             break;
@@ -528,7 +551,9 @@ mod tests {
         use crate::csat::{Solver, Verdict};
         let mut seed = 0x5eedu64;
         let mut rand = move || {
-            seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            seed = seed
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
             seed >> 33
         };
         for _ in 0..60 {
@@ -597,7 +622,11 @@ mod tests {
         let mut solver = crate::csat::Solver::new(vars, &cnf).expect("valid");
         assert_eq!(solver.solve(), crate::csat::Verdict::Unsat);
         let proof: Vec<Vec<i32>> = solver.proof().iter().map(|(c, _)| c.clone()).collect();
-        let cert = Certificate { vars, input: cnf, proof };
+        let cert = Certificate {
+            vars,
+            input: cnf,
+            proof,
+        };
         let text = cert.serialize();
         let reloaded = Certificate::parse(&text).expect("canonical text parses");
         check_unsat(&reloaded).expect("reloaded certificate validates");
@@ -606,14 +635,29 @@ mod tests {
     #[test]
     fn parser_rejects_malformed_certificates() {
         assert!(Certificate::parse("").is_err());
-        assert!(Certificate::parse("p bcert 1 2 0
+        assert!(
+            Certificate::parse(
+                "p bcert 1 2 0
 i 1 0
-").is_err()); // header says 2 input clauses, only 1 present
-        assert!(Certificate::parse("p bcert 1 1 0
+"
+            )
+            .is_err()
+        ); // header says 2 input clauses, only 1 present
+        assert!(
+            Certificate::parse(
+                "p bcert 1 1 0
 i 1
-").is_err()); // unterminated
-        assert!(Certificate::parse("p bcert 1 1 0
+"
+            )
+            .is_err()
+        ); // unterminated
+        assert!(
+            Certificate::parse(
+                "p bcert 1 1 0
 x 1 0
-").is_err()); // bad tag
+"
+            )
+            .is_err()
+        ); // bad tag
     }
 }

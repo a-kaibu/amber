@@ -18,9 +18,9 @@
 //! bitvector fragment and rejected: arithmetic instruction refinement
 //! never needs it.
 
-use std::rc::Rc;
 use crate::bv::{Bvx, Ref};
 use crate::logic::{Sort, Term};
+use std::rc::Rc;
 
 /// Encode a bitvector-sorted term.  Nat-sorted terms are rejected here;
 /// they become encodable only under a `NatToBv` wrapper, handled inside.
@@ -31,7 +31,9 @@ pub fn term_to_bv(bv: &mut Bvx, term: &Term) -> Result<Ref, String> {
             Ok(bv.constant(width, *value))
         }
         Term::Var(name, sort) => {
-            let width = sort.bv_width().ok_or("nat-sorted variable outside NatToBv")?;
+            let width = sort
+                .bv_width()
+                .ok_or("nat-sorted variable outside NatToBv")?;
             Ok(bv.var(name, width))
         }
         Term::Zext(sort, inner) => {
@@ -103,9 +105,12 @@ pub fn term_to_bv(bv: &mut Bvx, term: &Term) -> Result<Ref, String> {
             let width = sort.bv_width().ok_or("NatToBv to non-bv sort")?;
             nat_term_as_bv(bv, inner, width)
         }
-        Term::NatLit(_) | Term::NatAdd(..) | Term::NatSub(..) | Term::NatScale(..) | Term::NatDiv(..) | Term::BvToNat(_) => {
-            Err("nat-sorted term outside NatToBv wrapper".to_string())
-        }
+        Term::NatLit(_)
+        | Term::NatAdd(..)
+        | Term::NatSub(..)
+        | Term::NatScale(..)
+        | Term::NatDiv(..)
+        | Term::BvToNat(_) => Err("nat-sorted term outside NatToBv wrapper".to_string()),
         // A byte load encodes as a fresh input variable per memory object.
         // SCOPE: sound within single-access refinement - a post-state in
         // which each memory object is read at most once.  Multiple reads of
@@ -192,14 +197,17 @@ mod tests {
         let wrapped = Term::NatToBv(Sort::Bv32, Rc::new(Term::NatAdd(Rc::new(x), Rc::new(y))));
         let mut bv = Bvx::new();
         let r = term_to_bv(&mut bv, &wrapped).expect("translatable");
-        let cases = [(0u64, 0u64), (1, 0xFFFF_FFFF), (0xFFFF_FFFF, 0xFFFF_FFFF), (123, 456)];
+        let cases = [
+            (0u64, 0u64),
+            (1, 0xFFFF_FFFF),
+            (0xFFFF_FFFF, 0xFFFF_FFFF),
+            (123, 456),
+        ];
         for (xv, yv) in cases {
-            let env: std::collections::HashMap<String, u64> = [
-                ("x".to_string(), xv),
-                ("y".to_string(), yv),
-            ]
-            .into_iter()
-            .collect();
+            let env: std::collections::HashMap<String, u64> =
+                [("x".to_string(), xv), ("y".to_string(), yv)]
+                    .into_iter()
+                    .collect();
             assert_eq!(bv.eval(r, &env), xv.wrapping_add(yv) & 0xFFFF_FFFF);
         }
     }

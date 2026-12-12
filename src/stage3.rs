@@ -708,14 +708,10 @@ fn check_exit_goals(
                 }
                 eprintln!("GOAL-END");
             }
-            if !crate::proof::terms_congruent_within_fixed_hypotheses(
-                &value, &expected, arrival,
-            ) {
+            if !crate::proof::terms_congruent_within_fixed_hypotheses(&value, &expected, arrival) {
                 return Some(fail(
                     Verdict::Unproved,
-                    format!(
-                        "output byte {offset}: stored {value} does not match {expected}"
-                    ),
+                    format!("output byte {offset}: stored {value} does not match {expected}"),
                 ));
             }
         }

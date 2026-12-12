@@ -125,27 +125,19 @@ fn equivalent(existing: &CustomPackage, new: &CustomPackage) -> bool {
     existing.name == new.name
         && existing.targets == new.targets
         && existing.entries.len() == new.entries.len()
-        && existing
-            .entries
-            .iter()
-            .zip(&new.entries)
-            .all(|(a, b)| {
-                a.name == b.name
-                    && a.contract == b.contract
-                    && a.spec_text == b.spec_text
-                    && a.native_forms == b.native_forms
-                    && a.wasm_forms == b.wasm_forms
-            })
+        && existing.entries.iter().zip(&new.entries).all(|(a, b)| {
+            a.name == b.name
+                && a.contract == b.contract
+                && a.spec_text == b.spec_text
+                && a.native_forms == b.native_forms
+                && a.wasm_forms == b.wasm_forms
+        })
 }
 
 /// The registered structure of a custom package, or `None` when the name is
 /// not a custom package known to this run.
 pub fn package(name: &str) -> Option<CustomPackage> {
-    store()
-        .lock()
-        .expect("registry lock")
-        .get(name)
-        .cloned()
+    store().lock().expect("registry lock").get(name).cloned()
 }
 
 /// Metadata for one custom entry inside a specific package.  This is the

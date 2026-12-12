@@ -183,7 +183,10 @@ pub fn decode(bytes: &[u8]) -> Result<Value, String> {
     let mut cursor = Cursor { bytes, at: 0 };
     let value = decode_value(&mut cursor, 0)?;
     if cursor.at != bytes.len() {
-        return Err(format!("trailing {} bytes after the data item", bytes.len() - cursor.at));
+        return Err(format!(
+            "trailing {} bytes after the data item",
+            bytes.len() - cursor.at
+        ));
     }
     Ok(value)
 }
@@ -203,10 +206,7 @@ const MAX_DEPTH: usize = 64;
 
 impl<'a> Cursor<'a> {
     fn byte(&mut self) -> Result<u8, String> {
-        let b = *self
-            .bytes
-            .get(self.at)
-            .ok_or("unexpected end of input")?;
+        let b = *self.bytes.get(self.at).ok_or("unexpected end of input")?;
         self.at += 1;
         Ok(b)
     }
@@ -280,7 +280,8 @@ fn decode_value(cursor: &mut Cursor, depth: usize) -> Result<Value, String> {
         3 => {
             let len = cursor.head_argument(info)? as usize;
             let bytes = cursor.take(len)?;
-            let text = std::str::from_utf8(bytes).map_err(|_| "malformed UTF-8 in text string".to_string())?;
+            let text = std::str::from_utf8(bytes)
+                .map_err(|_| "malformed UTF-8 in text string".to_string())?;
             Ok(Value::Text(text.to_string()))
         }
         4 => {
@@ -372,7 +373,11 @@ mod tests {
             (Value::Null, "f6"),
         ];
         for (value, expected) in cases {
-            assert_eq!(encode(value).expect("encode"), hex(expected), "encoding {value:?}");
+            assert_eq!(
+                encode(value).expect("encode"),
+                hex(expected),
+                "encoding {value:?}"
+            );
         }
     }
 

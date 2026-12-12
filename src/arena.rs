@@ -946,6 +946,45 @@ fn same_payload(x: &Node, y: &Node) -> bool {
 /// The immediate child ids in the same fixed order as
 /// `Term::children` - the single enumeration every structural recursion
 /// over arena nodes is built on.
+
+// ---------------------------------------------------------------------------
+// The process-wide construction arena.  Producer migration architecture:
+// machine execution, invariant construction and evidence decoding build
+// their terms in ONE thread-local arena, so terms born anywhere in the
+// verification pipeline are directly comparable by the arena-native
+// engines without any conversion boundary.  The arena is append-only
+// and never reset within a thread: verification tasks are one-shot
+// processes (or bounded test scopes), and the immortality guarantee is
+// precisely what makes every id-keyed cache sound.
+//
+// Access discipline: `with_global` scopes the borrow to the closure, so
+// reentrant use is safe as long as no borrow is held across an
+// algorithmic call - construction helpers take and release the borrow
+// per operation, while the engines receive the &mut Arena inside one
+// outer closure and never touch the global themselves.
+// ---------------------------------------------------------------------------
+
+thread_local! {
+    static GLOBAL_ARENA: std::cell::RefCell<Arena> = std::cell::RefCell::new(Arena::new());
+}
+
+/// Run `f` with exclusive access to the thread's construction arena.
+pub fn with_global<R>(f: impl FnOnce(&mut Arena) -> R) -> R {
+    GLOBAL_ARENA.with(|arena| f(&mut arena.borrow_mut()))
+}
+
+/// Read-only node access scoped to a clone: the clone is cheap (nodes
+/// are small fixed-size enums) and the borrow never escapes, keeping
+/// the reentrancy discipline trivially correct.
+pub fn gnode(id: TermId) -> Node {
+    with_global(|arena| arena.node(id).clone())
+}
+
+/// The sort of a global-arena term.
+pub fn gsort(id: TermId) -> Sort {
+    with_global(|arena| arena.sort(id))
+}
+
 pub fn node_children(node: &Node) -> Vec<TermId> {
     match node {
         Node::NatLit(_) | Node::BvLit(_, _) | Node::Var(_, _) => Vec::new(),

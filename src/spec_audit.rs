@@ -1317,12 +1317,16 @@ mod tests {
     /// a copy says `output[0..len] = input` explicitly.
     #[test]
     fn copy_enumeration_stays_per_byte_obligations() {
-        let mut text = String::from("length 64..=64
+        let mut text = String::from(
+            "length 64..=64
 abi output-input-len
-");
+",
+        );
         for k in 0..64 {
-            text.push_str(&format!("output[{k}] = trunc8(input({k}))
-"));
+            text.push_str(&format!(
+                "output[{k}] = trunc8(input({k}))
+"
+            ));
         }
         let spec = spec_of(&text);
         let derived = derive(&spec).expect("enumeration spec derives");

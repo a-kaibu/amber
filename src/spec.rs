@@ -46,12 +46,8 @@ impl Index {
                 .get(name)
                 .copied()
                 .ok_or_else(|| format!("unbound loop variable {name}"))?,
-            Self::Add(left, right) => {
-                left.eval_raw(len, loops)? + right.eval_raw(len, loops)?
-            }
-            Self::Sub(left, right) => {
-                left.eval_raw(len, loops)? - right.eval_raw(len, loops)?
-            }
+            Self::Add(left, right) => left.eval_raw(len, loops)? + right.eval_raw(len, loops)?,
+            Self::Sub(left, right) => left.eval_raw(len, loops)? - right.eval_raw(len, loops)?,
             Self::Mul(base, scale) => base.eval_raw(len, loops)? * scale,
             Self::Div(base, scale) => (base.eval_raw(len, loops)?).div_euclid(*scale),
         };
@@ -70,12 +66,14 @@ impl Index {
     fn bind(&self, variable: &str, value: i64) -> Index {
         match self {
             Index::Loop(name) if name == variable => Index::Const(value),
-            Index::Add(left, right) => {
-                Index::Add(Box::new(left.bind(variable, value)), Box::new(right.bind(variable, value)))
-            }
-            Index::Sub(left, right) => {
-                Index::Sub(Box::new(left.bind(variable, value)), Box::new(right.bind(variable, value)))
-            }
+            Index::Add(left, right) => Index::Add(
+                Box::new(left.bind(variable, value)),
+                Box::new(right.bind(variable, value)),
+            ),
+            Index::Sub(left, right) => Index::Sub(
+                Box::new(left.bind(variable, value)),
+                Box::new(right.bind(variable, value)),
+            ),
             Index::Mul(base, scale) => Index::Mul(Box::new(base.bind(variable, value)), *scale),
             Index::Div(base, scale) => Index::Div(Box::new(base.bind(variable, value)), *scale),
             other => other.clone(),
@@ -131,7 +129,11 @@ impl Expr {
     /// step may reference shared definitions, and the iteration variable is
     /// only meaningful once those bodies are part of the step expression
     /// itself.  Expansion is depth-bounded as a guard against cycles.
-    fn inline_refs(&self, definitions: &BTreeMap<String, Expr>, depth: usize) -> Result<Expr, String> {
+    fn inline_refs(
+        &self,
+        definitions: &BTreeMap<String, Expr>,
+        depth: usize,
+    ) -> Result<Expr, String> {
         if depth > 32 {
             return Err("definition expansion exceeds the depth bound".into());
         }
@@ -150,11 +152,9 @@ impl Expr {
             Self::State(field) => Self::State(field.clone()),
             Self::Acc => Self::Acc,
             Self::Iter32 => Self::Iter32,
-            Self::Repeat32(count, init, body) => Self::Repeat32(
-                *count,
-                Box::new(recur(init)?),
-                Box::new(recur(body)?),
-            ),
+            Self::Repeat32(count, init, body) => {
+                Self::Repeat32(*count, Box::new(recur(init)?), Box::new(recur(body)?))
+            }
             Self::Zext32(inner) => Self::Zext32(Box::new(recur(inner)?)),
             Self::Trunc8(inner) => Self::Trunc8(Box::new(recur(inner)?)),
             Self::Shr32(inner, count) => Self::Shr32(Box::new(recur(inner)?), *count),
@@ -167,9 +167,11 @@ impl Expr {
             Self::And32(inner, mask) => Self::And32(Box::new(recur(inner)?), *mask),
             Self::Ult32(l, r) => Self::Ult32(Box::new(recur(l)?), Box::new(recur(r)?)),
             Self::Ule32(l, r) => Self::Ule32(Box::new(recur(l)?), Box::new(recur(r)?)),
-            Self::Select32(c, t, o) => {
-                Self::Select32(Box::new(recur(c)?), Box::new(recur(t)?), Box::new(recur(o)?))
-            }
+            Self::Select32(c, t, o) => Self::Select32(
+                Box::new(recur(c)?),
+                Box::new(recur(t)?),
+                Box::new(recur(o)?),
+            ),
             Self::Signbit32(inner) => Self::Signbit32(Box::new(recur(inner)?)),
             Self::Nonzero32(inner) => Self::Nonzero32(Box::new(recur(inner)?)),
             Self::Fold {
@@ -556,40 +558,24 @@ impl Spec {
                 .lower(inner, len, acc)?
                 .shr32_one()
                 .map_err(|e| e.to_string()),
-            Expr::Add32(l, r) => Bv::add32(
-                &self.lower(l, len, acc)?,
-                &self.lower(r, len, acc)?,
-            )
-            .map_err(|e| e.to_string()),
-            Expr::Sub32(l, r) => Bv::sub32(
-                &self.lower(l, len, acc)?,
-                &self.lower(r, len, acc)?,
-            )
-            .map_err(|e| e.to_string()),
-            Expr::Absdiff32(l, r) => Bv::absdiff32(
-                &self.lower(l, len, acc)?,
-                &self.lower(r, len, acc)?,
-            )
-            .map_err(|e| e.to_string()),
-            Expr::Xor32(l, r) => Bv::xor32(
-                &self.lower(l, len, acc)?,
-                &self.lower(r, len, acc)?,
-            )
-            .map_err(|e| e.to_string()),
+            Expr::Add32(l, r) => Bv::add32(&self.lower(l, len, acc)?, &self.lower(r, len, acc)?)
+                .map_err(|e| e.to_string()),
+            Expr::Sub32(l, r) => Bv::sub32(&self.lower(l, len, acc)?, &self.lower(r, len, acc)?)
+                .map_err(|e| e.to_string()),
+            Expr::Absdiff32(l, r) => {
+                Bv::absdiff32(&self.lower(l, len, acc)?, &self.lower(r, len, acc)?)
+                    .map_err(|e| e.to_string())
+            }
+            Expr::Xor32(l, r) => Bv::xor32(&self.lower(l, len, acc)?, &self.lower(r, len, acc)?)
+                .map_err(|e| e.to_string()),
             Expr::And32(inner, mask) => self
                 .lower(inner, len, acc)?
                 .and32_const(*mask)
                 .map_err(|e| e.to_string()),
-            Expr::Ult32(l, r) => Bv::ult32(
-                &self.lower(l, len, acc)?,
-                &self.lower(r, len, acc)?,
-            )
-            .map_err(|e| e.to_string()),
-            Expr::Ule32(l, r) => Bv::ule32(
-                &self.lower(l, len, acc)?,
-                &self.lower(r, len, acc)?,
-            )
-            .map_err(|e| e.to_string()),
+            Expr::Ult32(l, r) => Bv::ult32(&self.lower(l, len, acc)?, &self.lower(r, len, acc)?)
+                .map_err(|e| e.to_string()),
+            Expr::Ule32(l, r) => Bv::ule32(&self.lower(l, len, acc)?, &self.lower(r, len, acc)?)
+                .map_err(|e| e.to_string()),
             Expr::Select32(c, t, o) => Bv::select32(
                 &self.lower(c, len, acc)?,
                 &self.lower(t, len, acc)?,
@@ -716,41 +702,30 @@ impl Spec {
                 } => {
                     let lo = low.eval(len, loops)?.max(0) as i64;
                     let hi = high.eval_raw(len, loops)?.max(lo);
-                    let mut accumulator =
-                        eval(init, definitions, len, input, loops, frames)?;
+                    let mut accumulator = eval(init, definitions, len, input, loops, frames)?;
                     let mut frames = frames.to_vec();
                     for i in lo..hi {
                         let mut loops = loops.clone();
                         loops.insert(variable.clone(), i);
                         frames.push(Frame::Fold(i, accumulator));
-                        accumulator =
-                            eval(step, definitions, len, input, &loops, &frames)?;
+                        accumulator = eval(step, definitions, len, input, &loops, &frames)?;
                         frames.pop();
                     }
                     Ok(accumulator)
                 }
                 Expr::Repeat32(count, init, body) => {
-                    let mut accumulator =
-                        eval(init, definitions, len, input, loops, frames)?;
+                    let mut accumulator = eval(init, definitions, len, input, loops, frames)?;
                     let mut frames = frames.to_vec();
                     for _ in 0..*count {
                         frames.push(Frame::Repeat(accumulator));
-                        accumulator =
-                            eval(body, definitions, len, input, loops, &frames)?;
+                        accumulator = eval(body, definitions, len, input, loops, &frames)?;
                         frames.pop();
                     }
                     Ok(accumulator)
                 }
             }
         }
-        eval(
-            expr,
-            &self.definitions,
-            len,
-            input,
-            &BTreeMap::new(),
-            &[],
-        )
+        eval(expr, &self.definitions, len, input, &BTreeMap::new(), &[])
     }
 }
 
@@ -1027,14 +1002,13 @@ impl Parser {
                 Ok(Expr::Const32(value as u32))
             }
             Token::Ident(name) => {
-                let unary = |parser: &mut Self,
-                             make: fn(Box<Expr>) -> Expr|
-                 -> Result<Expr, String> {
-                    parser.expect(Token::Open)?;
-                    let inner = parser.expr()?;
-                    parser.expect(Token::Close)?;
-                    Ok(make(Box::new(inner)))
-                };
+                let unary =
+                    |parser: &mut Self, make: fn(Box<Expr>) -> Expr| -> Result<Expr, String> {
+                        parser.expect(Token::Open)?;
+                        let inner = parser.expr()?;
+                        parser.expect(Token::Close)?;
+                        Ok(make(Box::new(inner)))
+                    };
                 let binary = |parser: &mut Self,
                               make: fn(Box<Expr>, Box<Expr>) -> Expr|
                  -> Result<Expr, String> {
@@ -1138,11 +1112,7 @@ impl Parser {
                         self.expect(Token::Comma)?;
                         let body = self.expr()?;
                         self.expect(Token::Close)?;
-                        Ok(Expr::Repeat32(
-                            count as u32,
-                            Box::new(init),
-                            Box::new(body),
-                        ))
+                        Ok(Expr::Repeat32(count as u32, Box::new(init), Box::new(body)))
                     }
                     "add32" => binary(self, Expr::Add32),
                     "sub32" => binary(self, Expr::Sub32),
@@ -1270,7 +1240,9 @@ pub fn parse_spec(text: &str) -> Result<Spec, String> {
                 }
                 let offset = parser.number()?;
                 if offset < 0 || offset >= CAP as i64 {
-                    return Err(format!("state field {name} offset outside the model capacity"));
+                    return Err(format!(
+                        "state field {name} offset outside the model capacity"
+                    ));
                 }
                 if layout.values().any(|seen| *seen == offset as usize) {
                     return Err(format!("state field {name} overlaps an earlier field"));
@@ -1347,7 +1319,9 @@ pub fn parse_spec(text: &str) -> Result<Spec, String> {
                                 _ => return Err("range fills require constant bounds".into()),
                             };
                             if low < 0 || high <= low || high > CAP as i64 {
-                                return Err(format!("output range must satisfy 0 <= low < high <= {CAP}"));
+                                return Err(format!(
+                                    "output range must satisfy 0 <= low < high <= {CAP}"
+                                ));
                             }
                             outputs.push(match fill {
                                 "preserve" => OutputRule::Preserve(low, high),
@@ -1463,7 +1437,11 @@ mod tests {
             for byte in 0..4 {
                 let expr = spec.output(len, byte).expect("lowering succeeds");
                 let value = expr.eval(&input, &[], &output).expect("all atoms in range");
-                assert_eq!(value as u8, (sum >> (8 * byte)) as u8, "len {len} byte {byte}");
+                assert_eq!(
+                    value as u8,
+                    (sum >> (8 * byte)) as u8,
+                    "len {len} byte {byte}"
+                );
             }
             for byte in 4..64 {
                 let expr = spec.output(len, byte).expect("preservation byte lowers");
@@ -1534,9 +1512,15 @@ output[2..64] = preserve
         // the lowered DAG is exactly that byte atom.
         let position = spec.output(5, 0).expect("position output lowers");
         let expected = crate::bits::Bv::atom8(crate::machine::Region::Output, 3);
-        assert_eq!(position, expected, "state field must lower to its output byte");
+        assert_eq!(
+            position, expected,
+            "state field must lower to its output byte"
+        );
         let sum = spec.output(5, 1).expect("sum output lowers");
-        assert_eq!(sum, crate::bits::Bv::atom8(crate::machine::Region::Output, 7));
+        assert_eq!(
+            sum,
+            crate::bits::Bv::atom8(crate::machine::Region::Output, 7)
+        );
     }
 
     #[test]
@@ -1560,9 +1544,11 @@ abi output-input-len
 state a = u32le at 3
 output[0..64] = preserve
 ";
-        assert!(parse_spec(wide).is_err(), "multi-byte fields are not yet supported");
+        assert!(
+            parse_spec(wide).is_err(),
+            "multi-byte fields are not yet supported"
+        );
     }
-
 
     #[test]
     fn header_parse_spec_lowers() {
@@ -1630,9 +1616,8 @@ output[5..64] = preserve
         let begin = std::time::Instant::now();
         for len in spec.lengths() {
             for at in 0..5 {
-                spec.output(len, at).unwrap_or_else(|error| {
-                    panic!("len {len} output {at} must lower: {error}")
-                });
+                spec.output(len, at)
+                    .unwrap_or_else(|error| panic!("len {len} output {at} must lower: {error}"));
             }
         }
         eprintln!("lowered in {:?}", begin.elapsed());
@@ -1876,9 +1861,7 @@ output[5..64] = preserve
                 let expected = oracle_step(chunk, layout);
                 for at in 0..5 {
                     let dag = spec.output(len, at).expect("lowers");
-                    let got = dag
-                        .eval(chunk, &[], &initial)
-                        .expect("evaluatable") as u8;
+                    let got = dag.eval(chunk, &[], &initial).expect("evaluatable") as u8;
                     assert_eq!(
                         got, expected[at],
                         "scenario {scenario_index} len {len} output {at}:                          chunk {chunk:?} state {layout:?}"
@@ -1962,7 +1945,14 @@ output[5..64] = preserve"#####;
             ]);
         }
         scenarios.push(vec![
-            vec![65], vec![77], vec![66], vec![82], vec![9], vec![0], vec![0], vec![43],
+            vec![65],
+            vec![77],
+            vec![66],
+            vec![82],
+            vec![9],
+            vec![0],
+            vec![0],
+            vec![43],
         ]);
         scenarios.push(vec![vec![66, 77, 66, 82, 9, 0, 0, 43]]);
         scenarios.push(vec![vec![65, 77, 66, 81, 9, 0, 0, 42]]);
@@ -2012,7 +2002,15 @@ output[5..64] = preserve"#####;
                 b = b.wrapping_add(a);
             }
             let mut valid = 1u8;
-            let fixed = [0x78u8, 0x01, 0x01, payload_len as u8, 0, 0xff - payload_len as u8, 0xff];
+            let fixed = [
+                0x78u8,
+                0x01,
+                0x01,
+                payload_len as u8,
+                0,
+                0xff - payload_len as u8,
+                0xff,
+            ];
             for (index, expected) in fixed.iter().enumerate() {
                 if data[index] != *expected {
                     valid = 0;
@@ -2031,7 +2029,11 @@ output[5..64] = preserve"#####;
             }
             let mut out = [0u8; 17];
             for p in 0..16 {
-                out[p] = if p < payload_len && valid == 1 { data[7 + p] } else { 0 };
+                out[p] = if p < payload_len && valid == 1 {
+                    data[7 + p]
+                } else {
+                    0
+                };
             }
             out[16] = valid;
             out
@@ -2090,10 +2092,7 @@ output[5..64] = preserve"#####;
         for at in [0usize, 1, 3, 17, 63] {
             let migrated = spec.output(64, at).expect("lowers");
             let builtin = crate::bits::png_average_output(at);
-            assert_eq!(
-                migrated, builtin,
-                "avg gated DAG mismatch at output {at}"
-            );
+            assert_eq!(migrated, builtin, "avg gated DAG mismatch at output {at}");
         }
     }
 
@@ -2249,16 +2248,20 @@ output[0] = trunc8(fold(i, 0, 3, const32(0), add32(acc, fold(j, 0, 2, const32(0)
     #[test]
     fn rows2_spec_line_diagnostic() {
         let body = include_str!("../examples/filter2-rows2-spec-draft.txt");
-        let mut prefix = String::from("length 60..=64
+        let mut prefix = String::from(
+            "length 60..=64
 abi output-input-len
 
-");
+",
+        );
         for (n, line) in body.lines().enumerate() {
             if line.starts_with("length") || line.starts_with("abi") || line.is_empty() {
                 continue;
             }
-            let trial = format!("{prefix}{line}
-");
+            let trial = format!(
+                "{prefix}{line}
+"
+            );
             if line.starts_with("output[") {
                 break;
             }
@@ -2443,7 +2446,10 @@ abi output-input-len
             for at in 0..17usize {
                 let migrated = spec.output(len, at).expect("lowers");
                 let expected = &builtin[scanline_len - 4][at];
-                assert_eq!(migrated, *expected, "paeth up rows2 DAG mismatch at len {len} output {at}");
+                assert_eq!(
+                    migrated, *expected,
+                    "paeth up rows2 DAG mismatch at len {len} output {at}"
+                );
             }
         }
     }
@@ -2458,7 +2464,10 @@ abi output-input-len
             for at in 0..17usize {
                 let migrated = spec.output(len, at).expect("lowers");
                 let expected = &builtin[scanline_len - 4][at];
-                assert_eq!(migrated, *expected, "paeth sub rows2 DAG mismatch at len {len} output {at}");
+                assert_eq!(
+                    migrated, *expected,
+                    "paeth sub rows2 DAG mismatch at len {len} output {at}"
+                );
             }
         }
     }
@@ -2473,7 +2482,10 @@ abi output-input-len
             for at in 0..17usize {
                 let migrated = spec.output(len, at).expect("lowers");
                 let expected = &builtin[scanline_len - 4][at];
-                assert_eq!(migrated, *expected, "sub avg rows2 DAG mismatch at len {len} output {at}");
+                assert_eq!(
+                    migrated, *expected,
+                    "sub avg rows2 DAG mismatch at len {len} output {at}"
+                );
             }
         }
     }
@@ -2488,7 +2500,10 @@ abi output-input-len
             for at in 0..17usize {
                 let migrated = spec.output(len, at).expect("lowers");
                 let expected = &builtin[scanline_len - 4][at];
-                assert_eq!(migrated, *expected, "avg avg rows2 DAG mismatch at len {len} output {at}");
+                assert_eq!(
+                    migrated, *expected,
+                    "avg avg rows2 DAG mismatch at len {len} output {at}"
+                );
             }
         }
     }
@@ -2503,7 +2518,10 @@ abi output-input-len
             for at in 0..17usize {
                 let migrated = spec.output(len, at).expect("lowers");
                 let expected = &builtin[scanline_len - 4][at];
-                assert_eq!(migrated, *expected, "up paeth rows2 DAG mismatch at len {len} output {at}");
+                assert_eq!(
+                    migrated, *expected,
+                    "up paeth rows2 DAG mismatch at len {len} output {at}"
+                );
             }
         }
     }
@@ -2518,7 +2536,10 @@ abi output-input-len
             for at in 0..17usize {
                 let migrated = spec.output(len, at).expect("lowers");
                 let expected = &builtin[scanline_len - 4][at];
-                assert_eq!(migrated, *expected, "sub paeth rows2 DAG mismatch at len {len} output {at}");
+                assert_eq!(
+                    migrated, *expected,
+                    "sub paeth rows2 DAG mismatch at len {len} output {at}"
+                );
             }
         }
     }
@@ -2533,7 +2554,10 @@ abi output-input-len
             for at in 0..17usize {
                 let migrated = spec.output(len, at).expect("lowers");
                 let expected = &builtin[scanline_len - 4][at];
-                assert_eq!(migrated, *expected, "paeth paeth rows2 DAG mismatch at len {len} output {at}");
+                assert_eq!(
+                    migrated, *expected,
+                    "paeth paeth rows2 DAG mismatch at len {len} output {at}"
+                );
             }
         }
     }
@@ -2548,7 +2572,10 @@ abi output-input-len
             for at in 0..17usize {
                 let migrated = spec.output(len, at).expect("lowers");
                 let expected = &builtin[scanline_len - 4][at];
-                assert_eq!(migrated, *expected, "avg paeth rows2 DAG mismatch at len {len} output {at}");
+                assert_eq!(
+                    migrated, *expected,
+                    "avg paeth rows2 DAG mismatch at len {len} output {at}"
+                );
             }
         }
     }
@@ -2563,7 +2590,10 @@ abi output-input-len
             for at in 0..17usize {
                 let migrated = spec.output(len, at).expect("lowers");
                 let expected = &builtin[scanline_len - 4][at];
-                assert_eq!(migrated, *expected, "paeth avg rows2 DAG mismatch at len {len} output {at}");
+                assert_eq!(
+                    migrated, *expected,
+                    "paeth avg rows2 DAG mismatch at len {len} output {at}"
+                );
             }
         }
     }

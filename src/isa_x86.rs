@@ -94,7 +94,10 @@ pub fn add(bv: &mut Bvx, width: u32, a: Ref, b: Ref) -> AluOut {
     let bw = bv.zext(b, 1);
     let wide = bv.add(aw, bw);
     let cf = bit(bv, wide, width);
-    AluOut { result, flags: Flags { cf, ..flags } }
+    AluOut {
+        result,
+        flags: Flags { cf, ..flags },
+    }
 }
 
 /// The OF/AF/SF/ZF/PF computation shared by ADD and INC.
@@ -120,7 +123,14 @@ fn add_flags_preserving_cf(bv: &mut Bvx, width: u32, result: Ref, a: Ref, b: Ref
     let af = bit(bv, af_wide, 4);
     let (sf, zf, pf) = sf_zf_pf(bv, width, result);
     // CF is not computed here; caller responsibility.
-    Flags { cf: zf, of, af, sf, zf, pf }
+    Flags {
+        cf: zf,
+        of,
+        af,
+        sf,
+        zf,
+        pf,
+    }
 }
 
 /// SUB/CMP: `result = a - b` with full flag computation.
@@ -155,7 +165,17 @@ pub fn sub(bv: &mut Bvx, width: u32, a: Ref, b: Ref) -> AluOut {
     let bw = bv.zext(b, 1);
     let wide = bv.sub(aw, bw);
     let cf = bit(bv, wide, width);
-    AluOut { result, flags: Flags { cf, of, af, sf, zf, pf } }
+    AluOut {
+        result,
+        flags: Flags {
+            cf,
+            of,
+            af,
+            sf,
+            zf,
+            pf,
+        },
+    }
 }
 
 /// DEC: `result = a - 1` preserving CF.
@@ -165,7 +185,13 @@ pub fn sub(bv: &mut Bvx, width: u32, a: Ref, b: Ref) -> AluOut {
 pub fn dec(bv: &mut Bvx, width: u32, a: Ref, old_cf: Ref) -> AluOut {
     let one = bv.constant(width, 1);
     let out = sub(bv, width, a, one);
-    AluOut { result: out.result, flags: Flags { cf: old_cf, ..out.flags } }
+    AluOut {
+        result: out.result,
+        flags: Flags {
+            cf: old_cf,
+            ..out.flags
+        },
+    }
 }
 
 /// INC: `result = a + 1` preserving CF.
@@ -174,7 +200,13 @@ pub fn dec(bv: &mut Bvx, width: u32, a: Ref, old_cf: Ref) -> AluOut {
 pub fn inc(bv: &mut Bvx, width: u32, a: Ref, old_cf: Ref) -> AluOut {
     let one = bv.constant(width, 1);
     let out = add(bv, width, a, one);
-    AluOut { result: out.result, flags: Flags { cf: old_cf, ..out.flags } }
+    AluOut {
+        result: out.result,
+        flags: Flags {
+            cf: old_cf,
+            ..out.flags
+        },
+    }
 }
 
 /// Logical operations (AND/OR/XOR and the non-writing TEST): CF and OF are
@@ -193,7 +225,14 @@ pub fn inc(bv: &mut Bvx, width: u32, a: Ref, old_cf: Ref) -> AluOut {
 pub fn logic(bv: &mut Bvx, width: u32, result: Ref, af_undef: Ref) -> Flags {
     let zero = bv.constant(1, 0);
     let (sf, zf, pf) = sf_zf_pf(bv, width, result);
-    Flags { cf: zero, of: zero, af: af_undef, sf, zf, pf }
+    Flags {
+        cf: zero,
+        of: zero,
+        af: af_undef,
+        sf,
+        zf,
+        pf,
+    }
 }
 
 /// SHR by a nonzero immediate count strictly below the operand width - the
@@ -235,7 +274,17 @@ pub fn shr_imm(
         of_undef
     };
     let (sf, zf, pf) = sf_zf_pf(bv, width, result);
-    AluOut { result, flags: Flags { cf, of, af: af_undef, sf, zf, pf } }
+    AluOut {
+        result,
+        flags: Flags {
+            cf,
+            of,
+            af: af_undef,
+            sf,
+            zf,
+            pf,
+        },
+    }
 }
 
 /// Condition-code evaluation over the six flags.
@@ -278,7 +327,6 @@ pub fn eval_cc(bv: &mut Bvx, cc: u32, flags: &Flags) -> Ref {
         }
     }
 }
-
 
 // ---------------------------------------------------------------------------
 // Memory access and partial-width register writes.
@@ -418,7 +466,7 @@ mod mem_tests {
     use super::*;
     use crate::bv::Bvx;
     use crate::csat::{Solver, Verdict};
-    use crate::lrat::{check_unsat, Certificate};
+    use crate::lrat::{Certificate, check_unsat};
 
     #[test]
     fn store_then_load_is_identity_at_width32() {
@@ -446,7 +494,11 @@ mod mem_tests {
         let mut solver = Solver::new(vars, &cnf).expect("valid");
         assert_eq!(solver.solve(), Verdict::Unsat);
         let proof: Vec<Vec<i32>> = solver.proof().iter().map(|(c, _)| c.clone()).collect();
-        let cert = Certificate { vars, input: cnf, proof };
+        let cert = Certificate {
+            vars,
+            input: cnf,
+            proof,
+        };
         check_unsat(&cert).expect("independent check");
     }
 
@@ -477,7 +529,11 @@ mod mem_tests {
         let mut solver = Solver::new(vars, &cnf).expect("valid");
         assert_eq!(solver.solve(), Verdict::Unsat);
         let proof: Vec<Vec<i32>> = solver.proof().iter().map(|(c, _)| c.clone()).collect();
-        let cert = Certificate { vars, input: cnf, proof };
+        let cert = Certificate {
+            vars,
+            input: cnf,
+            proof,
+        };
         check_unsat(&cert).expect("independent check");
     }
 
@@ -505,7 +561,11 @@ mod mem_tests {
         let mut solver = Solver::new(vars, &cnf).expect("valid");
         assert_eq!(solver.solve(), Verdict::Unsat);
         let proof: Vec<Vec<i32>> = solver.proof().iter().map(|(c, _)| c.clone()).collect();
-        let cert = Certificate { vars, input: cnf, proof };
+        let cert = Certificate {
+            vars,
+            input: cnf,
+            proof,
+        };
         check_unsat(&cert).expect("independent check");
     }
 
@@ -536,7 +596,11 @@ mod mem_tests {
         let mut solver = Solver::new(vars, &cnf).expect("valid");
         assert_eq!(solver.solve(), Verdict::Unsat);
         let proof: Vec<Vec<i32>> = solver.proof().iter().map(|(c, _)| c.clone()).collect();
-        let cert = Certificate { vars, input: cnf, proof };
+        let cert = Certificate {
+            vars,
+            input: cnf,
+            proof,
+        };
         check_unsat(&cert).expect("independent check");
     }
 }
@@ -546,7 +610,7 @@ mod tests {
     use super::*;
     use crate::bv::{Blaster, Bvx, Ref};
     use crate::csat::{Solver, Verdict};
-    use crate::lrat::{check_model, check_unsat, Certificate};
+    use crate::lrat::{Certificate, check_model, check_unsat};
 
     /// Encode `e1 != e2` as a constrained CNF: the certificate pipeline.
     /// Returns (vars, clauses).
@@ -573,8 +637,13 @@ mod tests {
         let mut solver = Solver::new(vars, &cnf).expect("valid cnf");
         assert_eq!(solver.solve(), Verdict::Unsat, "{what}: expected a theorem");
         let proof: Vec<Vec<i32>> = solver.proof().iter().map(|(c, _)| c.clone()).collect();
-        let cert = Certificate { vars, input: cnf, proof };
-        check_unsat(&cert).unwrap_or_else(|e| panic!("{what}: independent checker rejects proof: {e}"));
+        let cert = Certificate {
+            vars,
+            input: cnf,
+            proof,
+        };
+        check_unsat(&cert)
+            .unwrap_or_else(|e| panic!("{what}: independent checker rejects proof: {e}"));
     }
 
     /// One-bit assertion: encode the bit expression and constrain it true.

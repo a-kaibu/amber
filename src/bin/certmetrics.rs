@@ -10,14 +10,14 @@
 //! generation milliseconds (encode + solve), checking milliseconds
 //! (independent validation of the reloaded certificate).
 
-use amber_machine_poc::bv::{Blaster, Bvx, Ref};
-use amber_machine_poc::csat::{Solver, Verdict};
 use amber_machine_poc::bits::Bv;
 use amber_machine_poc::bitsbridge::BitsBridge;
 use amber_machine_poc::bv::Bvx as BvxArena;
+use amber_machine_poc::bv::{Blaster, Bvx, Ref};
+use amber_machine_poc::csat::{Solver, Verdict};
 use amber_machine_poc::isa_x86;
+use amber_machine_poc::lrat::{Certificate, check_unsat, trim_certificate};
 use amber_machine_poc::machine::Region;
-use amber_machine_poc::lrat::{check_unsat, trim_certificate, Certificate};
 use std::time::Instant;
 
 struct Measurement {
@@ -35,7 +35,11 @@ struct Measurement {
 }
 
 /// Measure one disequality-unsatisfiable lemma end to end.
-fn measure(name: &str, width: u32, build: impl FnOnce(&mut Bvx) -> (Ref, Ref)) -> Result<Measurement, String> {
+fn measure(
+    name: &str,
+    width: u32,
+    build: impl FnOnce(&mut Bvx) -> (Ref, Ref),
+) -> Result<Measurement, String> {
     let mut bv = Bvx::new();
     let (a, b) = build(&mut bv);
     assert_eq!(bv.width(a), bv.width(b));
@@ -62,7 +66,11 @@ fn measure(name: &str, width: u32, build: impl FnOnce(&mut Bvx) -> (Ref, Ref)) -
     }
     let proof: Vec<Vec<i32>> = solver.proof().iter().map(|(c, _)| c.clone()).collect();
     let gen_ms = gen_start.elapsed().as_millis();
-    let cert = Certificate { vars, input: cnf.clone(), proof };
+    let cert = Certificate {
+        vars,
+        input: cnf.clone(),
+        proof,
+    };
     let serialized = cert.serialize();
     let cert_bytes = serialized.len();
     // The checking side: reparse and validate with no solver present.
@@ -76,7 +84,8 @@ fn measure(name: &str, width: u32, build: impl FnOnce(&mut Bvx) -> (Ref, Ref)) -
     let trim_serialized = trimmed.serialize();
     let trim_cert_bytes = trim_serialized.len();
     let trim_check_start = Instant::now();
-    let trim_reloaded = Certificate::parse(&trim_serialized).map_err(|e| format!("trim parse: {e}"))?;
+    let trim_reloaded =
+        Certificate::parse(&trim_serialized).map_err(|e| format!("trim parse: {e}"))?;
     check_unsat(&trim_reloaded).map_err(|e| format!("trim check: {e}"))?;
     let trim_check_ms = trim_check_start.elapsed().as_millis();
     Ok(Measurement {
@@ -170,7 +179,13 @@ fn main() {
                 let no_cf = bv.not(sub.flags.cf);
                 let sail_side = bv.zext(no_cf, 31);
                 (machine_side, sail_side)
-            }) as Box<dyn FnOnce(&mut BvxArena) -> (amber_machine_poc::bv::Ref, amber_machine_poc::bv::Ref)>,
+            })
+                as Box<
+                    dyn FnOnce(
+                        &mut BvxArena,
+                    )
+                        -> (amber_machine_poc::bv::Ref, amber_machine_poc::bv::Ref),
+                >,
         ),
         (
             "machine-absdiff-paeth",
@@ -194,7 +209,13 @@ fn main() {
                 let bwd = bv.sub(r, l);
                 let reference = bv.ite(le, fwd, bwd);
                 (machine_side, reference)
-            }) as Box<dyn FnOnce(&mut BvxArena) -> (amber_machine_poc::bv::Ref, amber_machine_poc::bv::Ref)>,
+            })
+                as Box<
+                    dyn FnOnce(
+                        &mut BvxArena,
+                    )
+                        -> (amber_machine_poc::bv::Ref, amber_machine_poc::bv::Ref),
+                >,
         ),
     ] {
         let m = measure(name, width, build);
@@ -222,7 +243,13 @@ fn main() {
                 let lhs = bv.sub(p, a);
                 let bc = bv.sub(b, c);
                 (lhs, bc)
-            }) as Box<dyn FnOnce(&mut BvxArena) -> (amber_machine_poc::bv::Ref, amber_machine_poc::bv::Ref)>,
+            })
+                as Box<
+                    dyn FnOnce(
+                        &mut BvxArena,
+                    )
+                        -> (amber_machine_poc::bv::Ref, amber_machine_poc::bv::Ref),
+                >,
         ),
         (
             "zlib-adler-abound",
@@ -240,7 +267,13 @@ fn main() {
                 let within = bv.ult(a, bound);
                 let one = bv.constant(1, 1);
                 (within, one)
-            }) as Box<dyn FnOnce(&mut BvxArena) -> (amber_machine_poc::bv::Ref, amber_machine_poc::bv::Ref)>,
+            })
+                as Box<
+                    dyn FnOnce(
+                        &mut BvxArena,
+                    )
+                        -> (amber_machine_poc::bv::Ref, amber_machine_poc::bv::Ref),
+                >,
         ),
     ] {
         let m = measure(name, width, build);
@@ -250,14 +283,25 @@ fn main() {
         }
     }
 
-    println!("lemma width vars clauses proof_steps gen_ms check_ms cert_bytes trim_steps trim_check_ms trim_cert_bytes");
+    println!(
+        "lemma width vars clauses proof_steps gen_ms check_ms cert_bytes trim_steps trim_check_ms trim_cert_bytes"
+    );
     let mut total_gen = 0u128;
     let mut total_check = 0u128;
     for m in &measurements {
         println!(
             "{} {} {} {} {} {} {} {} {} {} {}",
-            m.name, m.width, m.vars, m.clauses, m.steps, m.gen_ms, m.check_ms, m.cert_bytes,
-            m.trim_steps, m.trim_check_ms, m.trim_cert_bytes
+            m.name,
+            m.width,
+            m.vars,
+            m.clauses,
+            m.steps,
+            m.gen_ms,
+            m.check_ms,
+            m.cert_bytes,
+            m.trim_steps,
+            m.trim_check_ms,
+            m.trim_cert_bytes
         );
         total_gen += m.gen_ms;
         total_check += m.check_ms;

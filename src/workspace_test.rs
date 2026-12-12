@@ -129,11 +129,17 @@ pub fn parse(test: &TestPlan, bytes: &[u8]) -> Answer<TestData> {
                 )?;
                 require(
                     case.result.is_none() || has_result,
-                    format!("{}: case expects a result the contract does not declare", test.name),
+                    format!(
+                        "{}: case expects a result the contract does not declare",
+                        test.name
+                    ),
                 )?;
                 require(
                     case.output.is_none() || writes_output,
-                    format!("{}: case expects output the contract does not write", test.name),
+                    format!(
+                        "{}: case expects output the contract does not write",
+                        test.name
+                    ),
                 )?;
                 if let Some(output) = &case.output {
                     require(
@@ -212,24 +218,25 @@ pub fn run(program: &Program, test: &TestPlan, bytes: &[u8]) -> Answer<usize> {
                     .model_input(&input, FUEL)?
                     .map_err(|failure| format!("{}: {}", test.name, failure.message))?;
                 if let Some(expected) = case.result {
-                    let actual = run
-                        .get("result")
-                        .and_then(Value::as_u64)
-                        .ok_or_else(|| format!("{}: model produced no register result", test.name))?;
+                    let actual = run.get("result").and_then(Value::as_u64).ok_or_else(|| {
+                        format!("{}: model produced no register result", test.name)
+                    })?;
                     require(
                         actual == u64::from(expected),
-                        format!("{}: result {actual} differs from expected {expected}", test.name),
+                        format!(
+                            "{}: result {actual} differs from expected {expected}",
+                            test.name
+                        ),
                     )?;
                 }
                 if let Some(expected) = &case.output {
-                    let actual: Vec<u8> = serde_json::from_value(
-                        run.get("output").cloned().unwrap_or(Value::Null),
-                    )
-                    .map_err(|e| e.to_string())?;
-                require(
-                    &actual == expected,
-                    format!("{}: output memory differs from expectation", test.name),
-                )?;
+                    let actual: Vec<u8> =
+                        serde_json::from_value(run.get("output").cloned().unwrap_or(Value::Null))
+                            .map_err(|e| e.to_string())?;
+                    require(
+                        &actual == expected,
+                        format!("{}: output memory differs from expectation", test.name),
+                    )?;
                 }
             }
             Ok(total)

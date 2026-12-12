@@ -24,9 +24,15 @@ fn sub(a: Term, b: u64) -> Term {
 fn subterm(a: Term, b: Term) -> Term {
     Term::NatSub(Rc::new(a), Rc::new(b))
 }
-fn n() -> Term { var("n") }
-fn src() -> Term { var("src") }
-fn dst() -> Term { var("dst") }
+fn n() -> Term {
+    var("n")
+}
+fn src() -> Term {
+    var("src")
+}
+fn dst() -> Term {
+    var("dst")
+}
 fn srcplus(k: u64) -> Term {
     if k == 0 { src() } else { add(src(), lit(k)) }
 }
@@ -38,7 +44,17 @@ fn bf(reg: u8, value: Term) -> BvFact {
 }
 
 fn fold_with_high(template: &Term, high: Term) -> Term {
-    let Term::Fold { recurrence, memory, low, init, step_var, acc_var, step, .. } = template else {
+    let Term::Fold {
+        recurrence,
+        memory,
+        low,
+        init,
+        step_var,
+        acc_var,
+        step,
+        ..
+    } = template
+    else {
         panic!("expected a fold template: {template:?}");
     };
     Term::Fold {
@@ -53,21 +69,13 @@ fn fold_with_high(template: &Term, high: Term) -> Term {
     }
 }
 
-fn evidence(
-    iter: &'static str,
-    count: Term,
-    nats: Vec<NatFact>,
-    bvs: Vec<BvFact>,
-) -> LoopEvidence {
+fn evidence(iter: &'static str, count: Term, nats: Vec<NatFact>, bvs: Vec<BvFact>) -> LoopEvidence {
     let it = var(iter);
     let measure = subterm(count.clone(), it.clone());
     LoopEvidence {
         head: usize::MAX,
         iter,
-        bounds: vec![
-            NatCmp::Le(lit(0), it.clone()),
-            NatCmp::Lt(it, count),
-        ],
+        bounds: vec![NatCmp::Le(lit(0), it.clone()), NatCmp::Lt(it, count)],
         nats,
         bvs,
         memory: Vec::new(),
@@ -113,10 +121,7 @@ fn run() -> Result<(), String> {
             nf(7, dst()),
             nf(8, scanline.clone()),
         ],
-        vec![
-            bf(0, fold_with_high(&icrc, i.clone())),
-            bf(11, evenseed),
-        ],
+        vec![bf(0, fold_with_high(&icrc, i.clone())), bf(11, evenseed)],
     );
 
     let c = var("c");
@@ -131,10 +136,7 @@ fn run() -> Result<(), String> {
             nf(7, dst()),
             nf(8, stream),
         ],
-        vec![
-            bf(0, fold_with_high(&dcrc, c.clone())),
-            bf(11, w32),
-        ],
+        vec![bf(0, fold_with_high(&dcrc, c.clone())), bf(11, w32)],
     );
 
     let a = var("a");

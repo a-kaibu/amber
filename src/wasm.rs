@@ -398,10 +398,18 @@ fn encode_line(
         "i32.add" => &[0x6a],
         "i32.sub" => &[0x6b],
         "i32.eqz" => &[0x45],
-        "i32.and" if role.is_crc32() || (role.is_png_idat() || role.is_png_zlib_family()) || custom_form(role, "i32.and") => {
+        "i32.and"
+            if role.is_crc32()
+                || (role.is_png_idat() || role.is_png_zlib_family())
+                || custom_form(role, "i32.and") =>
+        {
             &[0x71]
         }
-        "i32.xor" if role.is_crc32() || (role.is_png_idat() || role.is_png_zlib_family()) || custom_form(role, "i32.xor") => {
+        "i32.xor"
+            if role.is_crc32()
+                || (role.is_png_idat() || role.is_png_zlib_family())
+                || custom_form(role, "i32.xor") =>
+        {
             &[0x73]
         }
         "i32.shr_u"
@@ -421,11 +429,7 @@ fn encode_line(
         {
             &[0x4d]
         }
-        "i32.lt_u"
-            if matches!(role, Role::Custom(_)) && custom_form(role, "i32.lt_u") =>
-        {
-            &[0x49]
-        }
+        "i32.lt_u" if matches!(role, Role::Custom(_)) && custom_form(role, "i32.lt_u") => &[0x49],
         "select"
             if role.is_png_paeth()
                 || role.is_zlib_stored()
@@ -989,7 +993,11 @@ fn body(
                 validation.push(Type::I32);
                 Op::I32Eqz
             }
-            0x71 | 0x73 if role.is_crc32() || (role.is_png_idat() || role.is_png_zlib_family()) || custom_form(role, if opcode == 0x71 { "i32.and" } else { "i32.xor" }) => {
+            0x71 | 0x73
+                if role.is_crc32()
+                    || (role.is_png_idat() || role.is_png_zlib_family())
+                    || custom_form(role, if opcode == 0x71 { "i32.and" } else { "i32.xor" }) =>
+            {
                 validation.pop(Type::I32, offset)?;
                 validation.pop(Type::I32, offset)?;
                 validation.push(Type::I32);
@@ -1020,8 +1028,7 @@ fn body(
                 validation.push(Type::I32);
                 Op::I32LeU
             }
-            0x49 if matches!(role, Role::Custom(_)) && custom_form(role, "i32.lt_u") =>
-            {
+            0x49 if matches!(role, Role::Custom(_)) && custom_form(role, "i32.lt_u") => {
                 validation.pop(Type::I32, offset)?;
                 validation.pop(Type::I32, offset)?;
                 validation.push(Type::I32);
@@ -1347,12 +1354,13 @@ mod tests {
         let locals = infer_custom_locals(&body, 3).expect("parameter-only body infers");
         assert_eq!(locals, vec![0], "no additional locals: {locals:?}");
         // Scratch locals still count from the parameter boundary.
-        let body = [
-            line("local.get 0"),
-            line("local.set 3"),
-        ];
+        let body = [line("local.get 0"), line("local.set 3")];
         let locals = infer_custom_locals(&body, 2).expect("scratch body infers");
-        assert_eq!(locals, vec![1, 2, 0x7f], "locals 2 and 3 beyond 2 parameters");
+        assert_eq!(
+            locals,
+            vec![1, 2, 0x7f],
+            "locals 2 and 3 beyond 2 parameters"
+        );
     }
 
     fn section_ids(bytes: &[u8]) -> Vec<u8> {

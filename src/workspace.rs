@@ -1,8 +1,8 @@
 use crate::{
-    spec::Spec,
     common::*,
     elf_component::EXPORTS,
     source::{self, Line, Package},
+    spec::Spec,
 };
 use serde::{Deserialize, Serialize};
 use std::{
@@ -394,10 +394,7 @@ impl Definitions {
                     .ok_or("declare the module before other declarations")?;
                 match tokens.as_slice() {
                     ["contract", local, ":", id, "=", "spec", "{"] => {
-                        require(
-                            open_spec.is_none(),
-                            "nested spec contract declaration",
-                        )?;
+                        require(open_spec.is_none(), "nested spec contract declaration")?;
                         open_spec = Some((
                             current.clone(),
                             (*local).into(),
@@ -765,9 +762,9 @@ fn tests(
                             == Some(qualified.as_str())
                     })
                     .map(|(role, _)| *role);
-                let role = roles.next().ok_or_else(|| {
-                    format!("test contract {qualified} has no selected provider")
-                })?;
+                let role = roles
+                    .next()
+                    .ok_or_else(|| format!("test contract {qualified} has no selected provider"))?;
                 let Role::Custom(name) = role else {
                     return Err(format!("test contract {qualified} selects a built-in role"));
                 };
@@ -888,24 +885,27 @@ fn resolve(path: &Path, contents: &[u8]) -> Answer<(Loaded, Vec<u8>)> {
                     .providers
                     .get(&name)
                     .ok_or_else(|| format!("unknown implementation {}", name.qualified()))?;
-                let contract_name = provider
-                    .contract
-                    .as_ref()
-                    .ok_or_else(|| format!("custom entry {} implements no contract", name.qualified()))?;
+                let contract_name = provider.contract.as_ref().ok_or_else(|| {
+                    format!("custom entry {} implements no contract", name.qualified())
+                })?;
                 let contract = defs
                     .contracts
                     .get(contract_name)
                     .ok_or_else(|| format!("unknown contract {}", contract_name.qualified()))?;
-                let (text, spec) = contract
-                    .spec
-                    .clone()
-                    .ok_or_else(|| format!("custom entry contract {} is not a specification", contract_name.qualified()))?;
+                let (text, spec) = contract.spec.clone().ok_or_else(|| {
+                    format!(
+                        "custom entry contract {} is not a specification",
+                        contract_name.qualified()
+                    )
+                })?;
                 match registered.insert(selection.role, (contract.id.clone(), text, spec)) {
                     None => {}
-                    Some(existing) => return Err(format!(
-                        "custom entry {} selected with conflicting contracts",
-                        entry_name
-                    )),
+                    Some(existing) => {
+                        return Err(format!(
+                            "custom entry {} selected with conflicting contracts",
+                            entry_name
+                        ));
+                    }
                 }
             }
         }
@@ -917,7 +917,9 @@ fn resolve(path: &Path, contents: &[u8]) -> Answer<(Loaded, Vec<u8>)> {
         names.sort();
         let mut entries = Vec::new();
         for role in names {
-            let Role::Custom(entry_name) = role else { unreachable!() };
+            let Role::Custom(entry_name) = role else {
+                unreachable!()
+            };
             let (id, text, spec) = registered[&role].clone();
             let mut native_forms = Vec::new();
             let mut wasm_forms = Vec::new();
@@ -953,7 +955,11 @@ fn resolve(path: &Path, contents: &[u8]) -> Answer<(Loaded, Vec<u8>)> {
         crate::registry::register_package(crate::registry::CustomPackage {
             name: package_name,
             entries,
-            targets: manifest.targets.iter().map(|recipe| recipe.target).collect(),
+            targets: manifest
+                .targets
+                .iter()
+                .map(|recipe| recipe.target)
+                .collect(),
         })?;
         crate::registry::set_context(Some(package_name));
     }

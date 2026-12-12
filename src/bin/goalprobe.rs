@@ -346,20 +346,36 @@ fn run() -> Result<(), String> {
                 Term::NatLit(k) => format!("{k}"),
                 Term::BvLit(_, v) => format!("lit{v}"),
                 Term::Var(name, _) => (*name).to_string(),
-                Term::NatAdd(x, y) => format!("({}+{})", compact(x, depth - 1), compact(y, depth - 1)),
-                Term::NatSub(x, y) => format!("({}-{})", compact(x, depth - 1), compact(y, depth - 1)),
+                Term::NatAdd(x, y) => {
+                    format!("({}+{})", compact(x, depth - 1), compact(y, depth - 1))
+                }
+                Term::NatSub(x, y) => {
+                    format!("({}-{})", compact(x, depth - 1), compact(y, depth - 1))
+                }
                 Term::NatDiv(k, x) => format!("({}/{k})", compact(x, depth - 1)),
                 Term::NatScale(k, x) => format!("({k}*{})", compact(x, depth - 1)),
                 Term::Zext(_, x) => format!("zx({})", compact(x, depth - 1)),
                 Term::Trunc(_, x) => format!("tr({})", compact(x, depth - 1)),
                 Term::NatToBv(_, x) => format!("n2bv({})", compact(x, depth - 1)),
                 Term::BvToNat(x) => format!("bv2n({})", compact(x, depth - 1)),
-                Term::BvAdd(x, y) => format!("({}+b{})", compact(x, depth - 1), compact(y, depth - 1)),
-                Term::BvSub(x, y) => format!("({}-b{})", compact(x, depth - 1), compact(y, depth - 1)),
-                Term::BvXor(x, y) => format!("({}^{})", compact(x, depth - 1), compact(y, depth - 1)),
-                Term::BvAnd(x, y) => format!("({}&{})", compact(x, depth - 1), compact(y, depth - 1)),
-                Term::BvUlt(x, y) => format!("({}<u{})", compact(x, depth - 1), compact(y, depth - 1)),
-                Term::BvUle(x, y) => format!("({}<=u{})", compact(x, depth - 1), compact(y, depth - 1)),
+                Term::BvAdd(x, y) => {
+                    format!("({}+b{})", compact(x, depth - 1), compact(y, depth - 1))
+                }
+                Term::BvSub(x, y) => {
+                    format!("({}-b{})", compact(x, depth - 1), compact(y, depth - 1))
+                }
+                Term::BvXor(x, y) => {
+                    format!("({}^{})", compact(x, depth - 1), compact(y, depth - 1))
+                }
+                Term::BvAnd(x, y) => {
+                    format!("({}&{})", compact(x, depth - 1), compact(y, depth - 1))
+                }
+                Term::BvUlt(x, y) => {
+                    format!("({}<u{})", compact(x, depth - 1), compact(y, depth - 1))
+                }
+                Term::BvUle(x, y) => {
+                    format!("({}<=u{})", compact(x, depth - 1), compact(y, depth - 1))
+                }
                 Term::BvSelect(c, t, e) => format!(
                     "sel({} ? {} : {})",
                     compact(c, depth - 1),
@@ -368,7 +384,12 @@ fn run() -> Result<(), String> {
                 ),
                 Term::BvShr(x, k) => format!("({}>>{k})", compact(x, depth - 1)),
                 Term::Load8(_, x) => format!("ld({})", compact(x, depth - 1)),
-                Term::Fold { recurrence, low, high, .. } => format!(
+                Term::Fold {
+                    recurrence,
+                    low,
+                    high,
+                    ..
+                } => format!(
                     "fold{}({},{})",
                     recurrence,
                     compact(low, depth - 1),
@@ -421,7 +442,13 @@ fn run() -> Result<(), String> {
                 Term::BvShr(x, _) => vec![x],
                 Term::Load8(_, x) => vec![x],
                 Term::BvSelect(c, t, e) => vec![c, t, e],
-                Term::Fold { low, high, init, step, .. } => {
+                Term::Fold {
+                    low,
+                    high,
+                    init,
+                    step,
+                    ..
+                } => {
                     vec![low.as_ref(), high.as_ref(), init.as_ref(), step.as_ref()]
                 }
             }

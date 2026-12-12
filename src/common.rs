@@ -30,7 +30,9 @@ pub fn custom_identifier(name: &str) -> Answer<&str> {
     require(
         !name.is_empty()
             && name.len() <= 64
-            && name.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
+            && name
+                .bytes()
+                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
             && name.bytes().next().is_some_and(|b| b.is_ascii_lowercase()),
         format!("invalid custom identifier {name:?}"),
     )?;
@@ -1021,7 +1023,7 @@ pub fn machine_profiles(stage: Stage) -> Vec<(Target, &'static str, &'static str
             "wasi-preview1-fd-write-2iov-errno-guard-v1",
             "wasm-module-wasi-2iov-errno-guard-v1",
         )],
-            Stage::Custom(_) => vec![
+        Stage::Custom(_) => vec![
             (
                 Target::Native,
                 "amd64-custom-v1",

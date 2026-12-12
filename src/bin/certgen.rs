@@ -15,7 +15,6 @@
 //!   ENTRY: byte_sum | copy_disjoint | copy2_chunked
 //!        | custom ENTRY SOURCE INPUT CERTIFICATE CONTRACT [BODY]
 
-use std::rc::Rc;
 use amber_machine_poc::{
     cert,
     certcbor::{self, CalleeDoc, CompositionDoc},
@@ -23,14 +22,14 @@ use amber_machine_poc::{
     logic::{Sort, Term},
     native, source, stage3, workspace,
 };
+use std::rc::Rc;
 use std::{env, fs, path::PathBuf};
 
 fn extract_linked(
     root: &PathBuf,
     example: &str,
 ) -> Result<(Vec<u8>, Vec<(Role, (usize, usize))>), String> {
-    let source_text =
-        fs::read_to_string(root.join(example)).map_err(|e| e.to_string())?;
+    let source_text = fs::read_to_string(root.join(example)).map_err(|e| e.to_string())?;
     let package = source::parse(&source_text)?;
     let (bytes, spans, _) = native::link(&package)?;
     Ok((bytes, spans.into_iter().collect()))
@@ -49,9 +48,7 @@ fn extract(root: &PathBuf, example: &str, role: Role) -> Result<Vec<u8>, String>
 /// system.  Both paths end at the same `native::link` the build command
 /// uses, so the bytes certgen validates evidence against are exactly the
 /// artifact bytes the certificate later binds.
-fn link_input_at(
-    path: &PathBuf,
-) -> Result<(Vec<u8>, Vec<(Role, (usize, usize))>), String> {
+fn link_input_at(path: &PathBuf) -> Result<(Vec<u8>, Vec<(Role, (usize, usize))>), String> {
     let contents = fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
     let body = std::str::from_utf8(&contents).map_err(|e| e.to_string())?;
     if body.trim_start().starts_with('{') {
@@ -75,9 +72,7 @@ fn extract_at(path: &PathBuf, role: Role) -> Result<Vec<u8>, String> {
 
 /// Link the source at exactly the path given and return the whole text
 /// with every entry span - the compositional extraction shape.
-fn extract_linked_at(
-    path: &PathBuf,
-) -> Result<(Vec<u8>, Vec<(Role, (usize, usize))>), String> {
+fn extract_linked_at(path: &PathBuf) -> Result<(Vec<u8>, Vec<(Role, (usize, usize))>), String> {
     link_input_at(path)
 }
 
@@ -93,9 +88,8 @@ fn custom_input_to_audit(
         || input.output_base.is_some()
         || input.postcondition.is_some()
         || input.memory_postcondition.is_some();
-    let fully_hand_written = input.bindings.is_some()
-        && input.regions.is_some()
-        && input.output_base.is_some();
+    let fully_hand_written =
+        input.bindings.is_some() && input.regions.is_some() && input.output_base.is_some();
     if hand_written && !fully_hand_written {
         return Err(
             "contract fields are all-or-nothing: supply bindings, regions and output_base              together for the hand-written escape hatch, or none of them so the audit              contract is derived from the source spec"
@@ -108,8 +102,11 @@ fn custom_input_to_audit(
         // users write the loop evidence; the system derives everything
         // the spec already declares - ABI bindings, regions, per-byte
         // postconditions or copy-shape memory facts.
-        let registered = amber_machine_poc::registry::entry(entry_name)
-            .ok_or_else(|| format!("entry {entry_name} is not registered - does the source declare its implementation?"))?;
+        let registered = amber_machine_poc::registry::entry(entry_name).ok_or_else(|| {
+            format!(
+                "entry {entry_name} is not registered - does the source declare its implementation?"
+            )
+        })?;
         let derived = amber_machine_poc::spec_audit::derive(&registered.spec)
             .map_err(|e| format!("spec does not translate to an audit contract: {e}"))?;
         return Ok(stage3::EntryAudit {
@@ -205,10 +202,10 @@ fn leaf_input(evidence: amber_machine_poc::proof::LoopEvidence) -> certcbor::Evi
 
 fn run() -> Result<(), String> {
     let mut args = env::args().skip(1);
-    let first = args
-        .next()
-        .ok_or("usage: amber-certgen ENTRY CERTIFICATE CONTRACT
-       amber-certgen custom ENTRY SOURCE INPUT CERTIFICATE CONTRACT [BODY]")?;
+    let first = args.next().ok_or(
+        "usage: amber-certgen ENTRY CERTIFICATE CONTRACT
+       amber-certgen custom ENTRY SOURCE INPUT CERTIFICATE CONTRACT [BODY]",
+    )?;
     if first == "custom" {
         // Third-party evidence entry point: the user writes the invariant,
         // measure and correspondences by hand; certgen extracts the real
@@ -218,7 +215,9 @@ fn run() -> Result<(), String> {
         let entry = args.next().ok_or("custom mode: entry name missing")?;
         let source_file = args.next().ok_or("custom mode: source file missing")?;
         let input_file = args.next().ok_or("custom mode: input file missing")?;
-        let output = args.next().ok_or("custom mode: certificate output missing")?;
+        let output = args
+            .next()
+            .ok_or("custom mode: certificate output missing")?;
         let contract_output = args.next().ok_or("custom mode: contract output missing")?;
         let input_bytes = fs::read(&input_file).map_err(|e| e.to_string())?;
         let input = certcbor::decode_evidence_input(&input_bytes)
@@ -279,8 +278,7 @@ fn run() -> Result<(), String> {
                 }
                 let memory_prefixes = callee_audit.memory_postcondition.clone();
                 let contract = cert::produce_contract(name, &callee_audit, &memory_prefixes)?;
-                let certificate =
-                    cert::produce_certificate(name, &body, &contract, &callee_audit)?;
+                let certificate = cert::produce_certificate(name, &body, &contract, &callee_audit)?;
                 // The caller instantiates what the callee's contract
                 // establishes - derived, never annotated.
                 let parsed = certcbor::decode_contract(&contract)
@@ -343,10 +341,15 @@ fn run() -> Result<(), String> {
             if let Some(body_output) = args.next() {
                 fs::write(&body_output, &text).map_err(|e| e.to_string())?;
             }
-            println!("wrote {output} and {contract_output} (compositional evidence validated by audit)");
+            println!(
+                "wrote {output} and {contract_output} (compositional evidence validated by audit)"
+            );
             return Ok(());
         }
-        let body = extract_at(&PathBuf::from(&source_file), Role::Custom(Box::leak(entry.clone().into_boxed_str())))?;
+        let body = extract_at(
+            &PathBuf::from(&source_file),
+            Role::Custom(Box::leak(entry.clone().into_boxed_str())),
+        )?;
         let audit_input = custom_input_to_audit(body.clone(), &input, &entry)?;
         // Validate before certifying: the same audit the independent
         // checker runs.  Generation must never emit a certificate for
@@ -360,8 +363,7 @@ fn run() -> Result<(), String> {
         }
         let memory_prefixes = audit_input.memory_postcondition.clone();
         let contract = cert::produce_contract(&entry, &audit_input, &memory_prefixes)?;
-        let certificate =
-            cert::produce_certificate(&entry, &body, &contract, &audit_input)?;
+        let certificate = cert::produce_certificate(&entry, &body, &contract, &audit_input)?;
         fs::write(&output, &certificate).map_err(|e| e.to_string())?;
         fs::write(&contract_output, &contract).map_err(|e| e.to_string())?;
         // Optional sixth argument: the exact entry body the certificate
@@ -401,8 +403,7 @@ fn run() -> Result<(), String> {
                 register_postcondition: Vec::new(),
             };
             let contract = cert::produce_contract(&entry, &audit_input, &[])?;
-            let certificate =
-                cert::produce_certificate(&entry, &body, &contract, &audit_input)?;
+            let certificate = cert::produce_certificate(&entry, &body, &contract, &audit_input)?;
             (certificate, contract)
         }
         "copy_disjoint" => {
@@ -429,13 +430,9 @@ fn run() -> Result<(), String> {
                 map_postcondition: Vec::new(),
                 register_postcondition: Vec::new(),
             };
-            let contract = cert::produce_contract(
-                &entry,
-                &audit_input,
-                &stage3::copy_memory_postcondition(),
-            )?;
-            let certificate =
-                cert::produce_certificate(&entry, &body, &contract, &audit_input)?;
+            let contract =
+                cert::produce_contract(&entry, &audit_input, &stage3::copy_memory_postcondition())?;
+            let certificate = cert::produce_certificate(&entry, &body, &contract, &audit_input)?;
             (certificate, contract)
         }
         "copy2_chunked" => {
@@ -486,8 +483,12 @@ fn run() -> Result<(), String> {
                 &callee_input,
                 &stage3::copy_memory_postcondition(),
             )?;
-            let callee_certificate =
-                cert::produce_certificate("copy_chunk", &callee_body, &callee_contract, &callee_input)?;
+            let callee_certificate = cert::produce_certificate(
+                "copy_chunk",
+                &callee_body,
+                &callee_contract,
+                &callee_input,
+            )?;
             // The caller copies 2n bytes as two fixed chunks of 32 — its
             // audit contract is concrete: input and output extents of 64,
             // range equality over both halves.
@@ -513,9 +514,8 @@ fn run() -> Result<(), String> {
                 )
                 .map_err(|e| e.to_string())?,
             ];
-            let plus32 = |base: &Term| {
-                Term::NatAdd(Rc::new(base.clone()), Rc::new(Term::NatLit(32)))
-            };
+            let plus32 =
+                |base: &Term| Term::NatAdd(Rc::new(base.clone()), Rc::new(Term::NatLit(32)));
             let memory_postcondition = vec![
                 amber_machine_poc::proof::MemoryFact {
                     dst: dst.clone(),
@@ -566,7 +566,11 @@ fn run() -> Result<(), String> {
             )?;
             (certificate, contract)
         }
-        other => return Err(format!("unknown entry {other}: byte_sum | copy_disjoint | copy2_chunked | custom")),
+        other => {
+            return Err(format!(
+                "unknown entry {other}: byte_sum | copy_disjoint | copy2_chunked | custom"
+            ));
+        }
     };
     fs::write(&output, &certificate).map_err(|e| e.to_string())?;
     fs::write(&contract_output, &contract).map_err(|e| e.to_string())?;

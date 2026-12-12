@@ -149,12 +149,7 @@ impl<'a> BitsBridge<'a> {
 
     /// The input valuation for `Bvx::eval` corresponding to concrete
     /// memory banks, using the same canonical atom naming.
-    pub fn valuation(
-        &self,
-        input: &[u8],
-        previous: &[u8],
-        output: &[u8],
-    ) -> HashMap<String, u64> {
+    pub fn valuation(&self, input: &[u8], previous: &[u8], output: &[u8]) -> HashMap<String, u64> {
         let mut out = HashMap::new();
         for (atom, _) in &self.atoms {
             let bank = match atom.region {
@@ -263,8 +258,7 @@ pub fn generate_certificate(left: &Bv, right: &Bv) -> Result<String, GenerateFai
             // search-era clauses outside it never enter evidence payloads.
             // Trimming cannot weaken evidence: audit validates the trimmed
             // certificate through the independent checker exactly as before.
-            let cert = crate::lrat::trim_certificate(&cert)
-                .map_err(GenerateFailure::Encoding)?;
+            let cert = crate::lrat::trim_certificate(&cert).map_err(GenerateFailure::Encoding)?;
             Ok(cert.serialize())
         }
     }
@@ -279,7 +273,7 @@ pub fn generate_certificate(left: &Bv, right: &Bv) -> Result<String, GenerateFai
 /// fails the input-clause comparison.  This is the bv_check half of the
 /// design's generate/check split, inside the audit pipeline.
 pub fn validate_certificate(left: &Bv, right: &Bv, certificate_text: &str) -> Result<(), String> {
-    use crate::lrat::{check_unsat, Certificate};
+    use crate::lrat::{Certificate, check_unsat};
     let (vars, clauses) = disequality_cnf(left, right)?;
     let cert = Certificate::parse(certificate_text).map_err(|e| format!("parse: {e}"))?;
     if cert.vars != vars || cert.input != clauses {
@@ -303,7 +297,7 @@ pub fn validate_certificate(left: &Bv, right: &Bv, certificate_text: &str) -> Re
 /// audit pipeline's reasoning power rather than merely restating it.
 pub fn certified_eq(left: &Bv, right: &Bv) -> Result<bool, String> {
     use crate::csat::{Solver, Verdict};
-    use crate::lrat::{check_unsat, Certificate};
+    use crate::lrat::{Certificate, check_unsat};
     if left.width() != right.width() {
         return Ok(false);
     }
@@ -357,7 +351,7 @@ mod tests {
     use crate::bv::Blaster;
     use crate::csat::{Solver, Verdict};
     use crate::isa_x86;
-    use crate::lrat::{check_unsat, Certificate};
+    use crate::lrat::{Certificate, check_unsat};
 
     fn prove_identical(bv: &mut Bvx, a: Ref, b: Ref) -> Result<(), String> {
         assert_eq!(bv.width(a), bv.width(b));
@@ -792,13 +786,15 @@ mod tests {
                 let paeth = png_paeth4_output(at);
                 let values = paeth.eval_all(&input, &previous, &[]).expect("eval");
                 assert_eq!(
-                    *values.last().expect("nonempty") as u8, paeth_out[at],
+                    *values.last().expect("nonempty") as u8,
+                    paeth_out[at],
                     "paeth4 byte {at} trial {trial}"
                 );
                 let avg = png_average4_output(at);
                 let values = avg.eval_all(&input, &previous, &[]).expect("eval");
                 assert_eq!(
-                    *values.last().expect("nonempty") as u8, avg_out[at],
+                    *values.last().expect("nonempty") as u8,
+                    avg_out[at],
                     "average4 byte {at} trial {trial}"
                 );
             }

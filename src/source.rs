@@ -504,7 +504,6 @@ implementation wasm32-core byte_sum implements byte_sum.bytes.v1 {
         assert_eq!(package.stage.roles(Target::Native), vec![role]);
     }
 
-
     /// Declaration order must not influence the registered entry order:
     /// the audit path restores entries from the name-keyed contract-set
     /// map, so registration normalizes to name order — otherwise zeta-then-
@@ -560,13 +559,8 @@ implementation wasm32-core alpha implements order_fixture.alpha.v1 {
     #[test]
     fn custom_entry_order_is_normalized_to_name_order() {
         parse(TWO_ENTRIES_ZETA_FIRST).expect("zeta-first package parses");
-        let package =
-            crate::registry::package("amber-order-fixture").expect("registered package");
-        let names: Vec<&str> = package
-            .entries
-            .iter()
-            .map(|entry| entry.name)
-            .collect();
+        let package = crate::registry::package("amber-order-fixture").expect("registered package");
+        let names: Vec<&str> = package.entries.iter().map(|entry| entry.name).collect();
         assert_eq!(
             names,
             vec!["alpha", "zeta"],

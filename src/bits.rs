@@ -884,7 +884,10 @@ impl Bv {
                     }
                     if matches!(
                         self.nodes[operand],
-                        BvNode::Const64(_) | BvNode::Zext64(_) | BvNode::Add64(..) | BvNode::Sub64(..)
+                        BvNode::Const64(_)
+                            | BvNode::Zext64(_)
+                            | BvNode::Add64(..)
+                            | BvNode::Sub64(..)
                     ) {
                         return Err("noncanonical width-64 truncation".into());
                     }
@@ -954,7 +957,9 @@ impl Bv {
                 }
                 BvNode::Zext32(inner) => values[inner] & 0xff,
                 BvNode::Zext64(inner) => mask32(values[inner]),
-                BvNode::Add32(left, right) => mask32(mask32(values[left]).wrapping_add(mask32(values[right]))),
+                BvNode::Add32(left, right) => {
+                    mask32(mask32(values[left]).wrapping_add(mask32(values[right])))
+                }
                 BvNode::Add64(left, right) => values[left].wrapping_add(values[right]),
                 BvNode::Shr32One(inner) => mask32(values[inner]) >> 1,
                 BvNode::Trunc8(inner) => values[inner] & 0xff,
@@ -970,7 +975,11 @@ impl Bv {
                     u64::from(mask32(values[left]) <= mask32(values[right]))
                 }
                 BvNode::Select32(cond, then, otherwise) => {
-                    if values[cond] != 0 { values[then] } else { values[otherwise] }
+                    if values[cond] != 0 {
+                        values[then]
+                    } else {
+                        values[otherwise]
+                    }
                 }
                 BvNode::Xor32(left, right) => mask32(values[left]) ^ mask32(values[right]),
                 BvNode::And32(left, right) => mask32(values[left]) & mask32(values[right]),
@@ -10126,12 +10135,19 @@ mod tests {
         assert_eq!(lifted.trunc32().unwrap(), atom);
         let folded = Bv::const32(0xdead_beef).zext64().unwrap();
         assert_eq!(folded.constant_value(), Some(0xdead_beef));
-        assert_eq!(folded.trunc32().unwrap().constant_value(), Some(0xdead_beef));
+        assert_eq!(
+            folded.trunc32().unwrap().constant_value(),
+            Some(0xdead_beef)
+        );
 
         // Symbolic width-64 expressions evaluate exactly: input byte at the
         // boundary value increments past bit 31 instead of wrapping.
         let symbolic = Bv::add64(
-            &Bv::atom8(Region::Input, 0).zext32().unwrap().zext64().unwrap(),
+            &Bv::atom8(Region::Input, 0)
+                .zext32()
+                .unwrap()
+                .zext64()
+                .unwrap(),
             &Bv::const64(0xffff_ff00),
         )
         .unwrap();
@@ -10147,10 +10163,16 @@ mod tests {
         // specification expressions across 32-bit-consuming instructions
         // (cmov, compare, narrow arithmetic) — without it, verification
         // fails not because the values differ but because the shapes do.
-        let roundtrip = Bv::add64(&lifted, &Bv::const64(1)).unwrap().trunc32().unwrap();
+        let roundtrip = Bv::add64(&lifted, &Bv::const64(1))
+            .unwrap()
+            .trunc32()
+            .unwrap();
         let direct = Bv::add32(&atom, &Bv::const32(1)).unwrap();
         assert_eq!(roundtrip, direct);
-        let sub_roundtrip = Bv::sub64(&lifted, &Bv::const64(3)).unwrap().trunc32().unwrap();
+        let sub_roundtrip = Bv::sub64(&lifted, &Bv::const64(3))
+            .unwrap()
+            .trunc32()
+            .unwrap();
         let sub_direct = Bv::sub32(&atom, &Bv::const32(3)).unwrap();
         assert_eq!(sub_roundtrip, sub_direct);
 

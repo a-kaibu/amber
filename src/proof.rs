@@ -1091,12 +1091,11 @@ pub fn terms_congruent(a: &Term, b: &Term) -> bool {
 // ---------------------------------------------------------------------------
 // Arena bridge: the production congruence entry points run the arena
 // engine (src/arena_proof.rs), validated differentially against the
-// legacy engine this module still carries.  The arena is thread-local
-// and its lifetime is exactly the hypothesis-basis lifetime: a fresh
-// arena is adopted at every terms_congruent_under boundary (the public
-// reset point), and fixed-hypothesis comparison sequences reuse it, so
-// the id-keyed caches inside the arena never observe a cross-basis or
-// cross-arena collision.
+// legacy engine this module still carries.  The arena is the
+// thread-local construction arena shared with the producers: terms born
+// in machine execution need no import at all, and the id-keyed caches
+// inside the arena keep exactly the legacy hypothesis-basis reset
+// discipline.
 //
 // Operational controls:
 //   AMBER_CONG_LEGACY=1  - kill switch: run the legacy engine only.
@@ -1105,20 +1104,17 @@ pub fn terms_congruent(a: &Term, b: &Term) -> bool {
 //                          behavior unchanged).
 // ---------------------------------------------------------------------------
 
-thread_local! {
-    static BRIDGE_ARENA: std::cell::RefCell<Option<crate::arena::Arena>> =
-        const { std::cell::RefCell::new(None) };
-}
-
 fn arena_bridge_verdict(a: &Term, b: &Term, hypotheses: &[NatCmp], fresh_basis: bool) -> bool {
+    use crate::arena::with_global;
     use crate::arena_logic::ANatCmp;
     use crate::arena_proof::{terms_congruent_under_arena, terms_congruent_within_fixed_hypotheses_arena};
-    BRIDGE_ARENA.with(|slot| {
-        let mut slot = slot.borrow_mut();
-        if fresh_basis || slot.is_none() {
-            *slot = Some(crate::arena::Arena::new());
-        }
-        let arena = slot.as_mut().unwrap();
+    // The thread's construction arena: machine execution builds its
+    // terms here natively (producer migration), so once producers are
+    // arena-native the import below degenerates to the identity for
+    // already-interned terms.  Cache correctness across hypotheses
+    // bases is unchanged - the reset discipline clears the arena-owned
+    // caches at exactly the same boundaries as before.
+    with_global(|arena| {
         let ia = arena.import(a);
         let ib = arena.import(b);
         let hyps: Vec<ANatCmp> = hypotheses

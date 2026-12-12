@@ -23,9 +23,15 @@ pub type Ref = u32;
 pub enum Node {
     /// Constant: little-endian 64-bit limbs, exactly `width` meaningful
     /// bits in total (unused high bits of the top limb are zero).
-    Const { width: u32, limbs: Vec<u64> },
+    Const {
+        width: u32,
+        limbs: Vec<u64>,
+    },
     /// A named input variable of the given width.
-    Var { name: String, width: u32 },
+    Var {
+        name: String,
+        width: u32,
+    },
     Not(Ref),
     And(Ref, Ref),
     Or(Ref, Ref),
@@ -92,13 +98,29 @@ impl Bvx {
 
     pub fn constant(&mut self, width: u32, value: u64) -> Ref {
         assert!(width > 0 && width <= 64, "constant width within a limb");
-        let masked = if width == 64 { value } else { value & ((1u64 << width) - 1) };
-        self.intern(Node::Const { width, limbs: vec![masked] }, width)
+        let masked = if width == 64 {
+            value
+        } else {
+            value & ((1u64 << width) - 1)
+        };
+        self.intern(
+            Node::Const {
+                width,
+                limbs: vec![masked],
+            },
+            width,
+        )
     }
 
     pub fn var(&mut self, name: &str, width: u32) -> Ref {
         assert!(width > 0, "variable width positive");
-        self.intern(Node::Var { name: name.to_string(), width }, width)
+        self.intern(
+            Node::Var {
+                name: name.to_string(),
+                width,
+            },
+            width,
+        )
     }
 
     fn same_width(&self, a: Ref, b: Ref) -> u32 {
@@ -143,7 +165,10 @@ impl Bvx {
     }
 
     pub fn extract(&mut self, a: Ref, hi: u32, lo: u32) -> Ref {
-        assert!(hi >= lo && hi < self.width(a), "extract range within the operand");
+        assert!(
+            hi >= lo && hi < self.width(a),
+            "extract range within the operand"
+        );
         self.intern(Node::Extract(a, hi, lo), hi - lo + 1)
     }
 
@@ -196,7 +221,11 @@ impl Bvx {
 
 impl Bvx {
     fn mask(width: u32) -> u64 {
-        if width >= 64 { u64::MAX } else { (1u64 << width) - 1 }
+        if width >= 64 {
+            u64::MAX
+        } else {
+            (1u64 << width) - 1
+        }
     }
 
     /// Evaluate the expression with concrete input values, returning the
@@ -213,10 +242,19 @@ impl Bvx {
     }
 
     fn mask128(width: u32) -> u128 {
-        if width >= 128 { u128::MAX } else { (1u128 << width) - 1 }
+        if width >= 128 {
+            u128::MAX
+        } else {
+            (1u128 << width) - 1
+        }
     }
 
-    fn eval_rec(&self, r: Ref, inputs: &HashMap<String, u64>, memo: &mut HashMap<Ref, u128>) -> u128 {
+    fn eval_rec(
+        &self,
+        r: Ref,
+        inputs: &HashMap<String, u64>,
+        memo: &mut HashMap<Ref, u128>,
+    ) -> u128 {
         if let Some(&v) = memo.get(&r) {
             return v;
         }
@@ -224,13 +262,19 @@ impl Bvx {
         assert!(w <= 128, "evaluation width scope");
         let v = match self.node(r) {
             Node::Const { limbs, .. } => limbs[0] as u128,
-            Node::Var { name, width } => inputs.get(name).copied().unwrap_or(0) as u128 & Self::mask128(*width),
+            Node::Var { name, width } => {
+                inputs.get(name).copied().unwrap_or(0) as u128 & Self::mask128(*width)
+            }
             Node::Not(a) => !self.eval_rec(*a, inputs, memo),
             Node::And(a, b) => self.eval_rec(*a, inputs, memo) & self.eval_rec(*b, inputs, memo),
             Node::Or(a, b) => self.eval_rec(*a, inputs, memo) | self.eval_rec(*b, inputs, memo),
             Node::Xor(a, b) => self.eval_rec(*a, inputs, memo) ^ self.eval_rec(*b, inputs, memo),
-            Node::Add(a, b) => self.eval_rec(*a, inputs, memo).wrapping_add(self.eval_rec(*b, inputs, memo)),
-            Node::Sub(a, b) => self.eval_rec(*a, inputs, memo).wrapping_sub(self.eval_rec(*b, inputs, memo)),
+            Node::Add(a, b) => self
+                .eval_rec(*a, inputs, memo)
+                .wrapping_add(self.eval_rec(*b, inputs, memo)),
+            Node::Sub(a, b) => self
+                .eval_rec(*a, inputs, memo)
+                .wrapping_sub(self.eval_rec(*b, inputs, memo)),
             Node::Concat(hi, lo) => {
                 let lo_w = self.widths[*lo as usize];
                 (self.eval_rec(*hi, inputs, memo) << lo_w) | self.eval_rec(*lo, inputs, memo)
@@ -250,11 +294,19 @@ impl Bvx {
             }
             Node::Shl(a, amount) => {
                 let shift = self.eval_rec(*amount, inputs, memo);
-                if shift >= w as u128 { 0 } else { self.eval_rec(*a, inputs, memo) << shift }
+                if shift >= w as u128 {
+                    0
+                } else {
+                    self.eval_rec(*a, inputs, memo) << shift
+                }
             }
             Node::Lshr(a, amount) => {
                 let shift = self.eval_rec(*amount, inputs, memo);
-                if shift >= w as u128 { 0 } else { self.eval_rec(*a, inputs, memo) >> shift }
+                if shift >= w as u128 {
+                    0
+                } else {
+                    self.eval_rec(*a, inputs, memo) >> shift
+                }
             }
             Node::Ashr(a, amount) => {
                 let shift = self.eval_rec(*amount, inputs, memo);
@@ -278,8 +330,12 @@ impl Bvx {
                     self.eval_rec(*else_, inputs, memo)
                 }
             }
-            Node::Eq(a, b) => (self.eval_rec(*a, inputs, memo) == self.eval_rec(*b, inputs, memo)) as u128,
-            Node::Ult(a, b) => (self.eval_rec(*a, inputs, memo) < self.eval_rec(*b, inputs, memo)) as u128,
+            Node::Eq(a, b) => {
+                (self.eval_rec(*a, inputs, memo) == self.eval_rec(*b, inputs, memo)) as u128
+            }
+            Node::Ult(a, b) => {
+                (self.eval_rec(*a, inputs, memo) < self.eval_rec(*b, inputs, memo)) as u128
+            }
         };
         let v = v & Self::mask128(w);
         memo.insert(r, v);
@@ -320,7 +376,10 @@ pub struct Cnf {
 
 impl Cnf {
     pub fn new() -> Self {
-        Cnf { vars: 0, clauses: Vec::new() }
+        Cnf {
+            vars: 0,
+            clauses: Vec::new(),
+        }
     }
 
     pub fn clause(&mut self, lits: &[i32]) {
@@ -377,7 +436,10 @@ pub struct Blaster {
 
 impl Blaster {
     pub fn new() -> Self {
-        Blaster { cnf: Cnf::new(), memo: HashMap::new() }
+        Blaster {
+            cnf: Cnf::new(),
+            memo: HashMap::new(),
+        }
     }
 
     fn clause(&mut self, lits: &[Lit]) {
@@ -490,15 +552,17 @@ impl Blaster {
         }
         let width = bv.width(r) as usize;
         let bits: Vec<Lit> = match bv.node(r) {
-            Node::Const { limbs, width: w } => {
-                (0..*w as usize)
-                    .map(|i| {
-                        let limb = i / 64;
-                        let bit = i % 64;
-                        if limbs.len() > limb && (limbs[limb] >> bit) & 1 == 1 { Lit::True } else { Lit::False }
-                    })
-                    .collect()
-            }
+            Node::Const { limbs, width: w } => (0..*w as usize)
+                .map(|i| {
+                    let limb = i / 64;
+                    let bit = i % 64;
+                    if limbs.len() > limb && (limbs[limb] >> bit) & 1 == 1 {
+                        Lit::True
+                    } else {
+                        Lit::False
+                    }
+                })
+                .collect(),
             Node::Var { .. } => (0..width).map(|_| self.fresh_lit()).collect(),
             Node::Not(a) => {
                 let av = self.encode(bv, *a);
@@ -507,17 +571,26 @@ impl Blaster {
             Node::And(a, b) => {
                 let av = self.encode(bv, *a);
                 let bvs = self.encode(bv, *b);
-                av.iter().zip(bvs.iter()).map(|(&x, &y)| self.and_gate(x, y)).collect()
+                av.iter()
+                    .zip(bvs.iter())
+                    .map(|(&x, &y)| self.and_gate(x, y))
+                    .collect()
             }
             Node::Or(a, b) => {
                 let av = self.encode(bv, *a);
                 let bvs = self.encode(bv, *b);
-                av.iter().zip(bvs.iter()).map(|(&x, &y)| self.or_gate(x, y)).collect()
+                av.iter()
+                    .zip(bvs.iter())
+                    .map(|(&x, &y)| self.or_gate(x, y))
+                    .collect()
             }
             Node::Xor(a, b) => {
                 let av = self.encode(bv, *a);
                 let bvs = self.encode(bv, *b);
-                av.iter().zip(bvs.iter()).map(|(&x, &y)| self.xor_gate(x, y)).collect()
+                av.iter()
+                    .zip(bvs.iter())
+                    .map(|(&x, &y)| self.xor_gate(x, y))
+                    .collect()
             }
             Node::Add(a, b) => {
                 let av = self.encode(bv, *a);
@@ -598,7 +671,10 @@ impl Blaster {
                 let tv = self.encode(bv, *then);
                 let ev = self.encode(bv, *else_);
                 let c = cv[0];
-                tv.iter().zip(ev.iter()).map(|(&t, &e)| self.mux_gate(c, t, e)).collect()
+                tv.iter()
+                    .zip(ev.iter())
+                    .map(|(&t, &e)| self.mux_gate(c, t, e))
+                    .collect()
             }
             Node::Eq(a, b) => {
                 let av = self.encode(bv, *a);
@@ -646,23 +722,49 @@ impl Blaster {
     /// unsigned bitvectors; bits above those needed for the width imply a
     /// shift beyond the width, which the SMT-LIB semantics defines as zero
     /// (or sign replication for arithmetic right shift).
-    fn barrel_shift(&mut self, value: Vec<Lit>, amount: &[Lit], width: usize, kind: Shift) -> Vec<Lit> {
-        let stages = if width <= 1 { 0 } else { (usize::BITS - (width - 1).leading_zeros()) as usize };
+    fn barrel_shift(
+        &mut self,
+        value: Vec<Lit>,
+        amount: &[Lit],
+        width: usize,
+        kind: Shift,
+    ) -> Vec<Lit> {
+        let stages = if width <= 1 {
+            0
+        } else {
+            (usize::BITS - (width - 1).leading_zeros()) as usize
+        };
         let mut current = value.clone();
         for stage in 0..stages {
             let distance = 1usize << stage;
-            let control = if stage < amount.len() { amount[stage] } else { Lit::False };
+            let control = if stage < amount.len() {
+                amount[stage]
+            } else {
+                Lit::False
+            };
             let mut next = Vec::with_capacity(width);
             for i in 0..width {
                 let moved = match kind {
                     Shift::Left => {
-                        if i >= distance { current[i - distance] } else { Lit::False }
+                        if i >= distance {
+                            current[i - distance]
+                        } else {
+                            Lit::False
+                        }
                     }
                     Shift::RightLogical => {
-                        if i + distance < width { current[i + distance] } else { Lit::False }
+                        if i + distance < width {
+                            current[i + distance]
+                        } else {
+                            Lit::False
+                        }
                     }
                     Shift::RightArithmetic => {
-                        if i + distance < width { current[i + distance] } else { current[width - 1] }
+                        if i + distance < width {
+                            current[i + distance]
+                        } else {
+                            current[width - 1]
+                        }
                     }
                 };
                 next.push(self.mux_gate(control, moved, current[i]));
@@ -721,8 +823,16 @@ mod tests {
         ];
         for &(x, y) in &cases {
             let env = inputs(&[("a", x), ("b", y)]);
-            assert_eq!(bv.eval(add, &env), x.wrapping_add(y) & 0xFFFF_FFFF, "add {x} {y}");
-            assert_eq!(bv.eval(sub, &env), x.wrapping_sub(y) & 0xFFFF_FFFF, "sub {x} {y}");
+            assert_eq!(
+                bv.eval(add, &env),
+                x.wrapping_add(y) & 0xFFFF_FFFF,
+                "add {x} {y}"
+            );
+            assert_eq!(
+                bv.eval(sub, &env),
+                x.wrapping_sub(y) & 0xFFFF_FFFF,
+                "sub {x} {y}"
+            );
             assert_eq!(bv.eval(xor, &env), (x ^ y) & 0xFFFF_FFFF, "xor {x} {y}");
             assert_eq!(bv.eval(and, &env), x & y & 0xFFFF_FFFF, "and {x} {y}");
             assert_eq!(bv.eval(shl, &env), (x << 1) & 0xFFFF_FFFF, "shl {x} {y}");
@@ -762,7 +872,11 @@ mod tests {
         let mut solver = crate::csat::Solver::new(vars, &cnf).expect("cnf valid");
         assert_eq!(solver.solve(), crate::csat::Verdict::Unsat);
         let proof: Vec<Vec<i32>> = solver.proof().iter().map(|(c, _)| c.clone()).collect();
-        let cert = crate::lrat::Certificate { vars, input: cnf, proof };
+        let cert = crate::lrat::Certificate {
+            vars,
+            input: cnf,
+            proof,
+        };
         crate::lrat::check_unsat(&cert).expect("independent checker validates the proof");
     }
 
@@ -797,7 +911,11 @@ mod tests {
         let mut solver = crate::csat::Solver::new(vars, &cnf).expect("cnf valid");
         assert_eq!(solver.solve(), crate::csat::Verdict::Unsat);
         let proof: Vec<Vec<i32>> = solver.proof().iter().map(|(c, _)| c.clone()).collect();
-        let cert = crate::lrat::Certificate { vars, input: cnf, proof };
+        let cert = crate::lrat::Certificate {
+            vars,
+            input: cnf,
+            proof,
+        };
         crate::lrat::check_unsat(&cert).expect("independent check");
     }
 }

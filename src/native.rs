@@ -161,9 +161,12 @@ impl Op {
             Op::Test(_) | Op::Cmp32(..) | Op::Test32(_) | Op::Store | Op::StoreDisp(_) => None,
             Op::Push(_) | Op::Jump(..) | Op::NearJump(..) | Op::VectorCompare => None,
             Op::VectorJump { .. } | Op::VectorLoad { .. } | Op::VectorStore => None,
-            Op::VectorAdd { .. } | Op::Stream(_) | Op::Call(_) | Op::Ret | Op::Syscall | Op::Nop => {
-                None
-            }
+            Op::VectorAdd { .. }
+            | Op::Stream(_)
+            | Op::Call(_)
+            | Op::Ret
+            | Op::Syscall
+            | Op::Nop => None,
         }
     }
 
@@ -1079,16 +1082,34 @@ fn encode_custom_family(text: &str, role: Role) -> Option<Vec<u8>> {
         // encode with REX.W set, 32-bit names without it, and the extended
         // registers r8-r15 additionally need REX.B in either width.
         let (at, wide) = match operands {
-            "rax" => (0u8, true), "rcx" => (1, true), "rdx" => (2, true),
-            "rbx" => (3, true), "rsi" => (6, true), "rdi" => (7, true),
-            "r8" => (8, true), "r9" => (9, true), "r10" => (10, true),
-            "r11" => (11, true), "r12" => (12, true), "r13" => (13, true),
-            "r14" => (14, true), "r15" => (15, true),
-            "eax" => (0u8, false), "ecx" => (1, false), "edx" => (2, false),
-            "ebx" => (3, false), "esi" => (6, false), "edi" => (7, false),
-            "r8d" => (8, false), "r9d" => (9, false), "r10d" => (10, false),
-            "r11d" => (11, false), "r12d" => (12, false), "r13d" => (13, false),
-            "r14d" => (14, false), "r15d" => (15, false),
+            "rax" => (0u8, true),
+            "rcx" => (1, true),
+            "rdx" => (2, true),
+            "rbx" => (3, true),
+            "rsi" => (6, true),
+            "rdi" => (7, true),
+            "r8" => (8, true),
+            "r9" => (9, true),
+            "r10" => (10, true),
+            "r11" => (11, true),
+            "r12" => (12, true),
+            "r13" => (13, true),
+            "r14" => (14, true),
+            "r15" => (15, true),
+            "eax" => (0u8, false),
+            "ecx" => (1, false),
+            "edx" => (2, false),
+            "ebx" => (3, false),
+            "esi" => (6, false),
+            "edi" => (7, false),
+            "r8d" => (8, false),
+            "r9d" => (9, false),
+            "r10d" => (10, false),
+            "r11d" => (11, false),
+            "r12d" => (12, false),
+            "r13d" => (13, false),
+            "r14d" => (14, false),
+            "r15d" => (15, false),
             _ => return None,
         };
         let group: u8 = if mnemonic == "inc" { 0 } else { 1 };
@@ -1169,7 +1190,11 @@ fn encode_custom_family(text: &str, role: Role) -> Option<Vec<u8>> {
             if value >= 0x8000_0000 {
                 return None;
             }
-            let mut bytes = vec![if index >= 8 { 0x49 } else { 0x48 }, 0xc7, 0xc0 | (index & 7)];
+            let mut bytes = vec![
+                if index >= 8 { 0x49 } else { 0x48 },
+                0xc7,
+                0xc0 | (index & 7),
+            ];
             bytes.extend_from_slice(&value.to_le_bytes());
             return Some(bytes);
         }
@@ -1231,7 +1256,8 @@ fn encode_custom_family(text: &str, role: Role) -> Option<Vec<u8>> {
         if let (Some(to), Some(from)) = (wide(first), wide(second)) {
             let to_enc = reg_encoding(to)?;
             let from_enc = reg_encoding(from)?;
-            let rex = 0x48 | (if from_enc >= 8 { 4u8 } else { 0 }) | (if to_enc >= 8 { 1u8 } else { 0 });
+            let rex =
+                0x48 | (if from_enc >= 8 { 4u8 } else { 0 }) | (if to_enc >= 8 { 1u8 } else { 0 });
             return Some(vec![rex, 0x89, 0xc0 | ((from_enc & 7) << 3) | (to_enc & 7)]);
         }
     }
@@ -1240,10 +1266,20 @@ fn encode_custom_family(text: &str, role: Role) -> Option<Vec<u8>> {
         // register-pair path below covers the 32-bit forms.
         let wide = |name: &str| -> Option<Reg> {
             let narrow = match name {
-                "rax" => "eax", "rcx" => "ecx", "rdx" => "edx", "rsi" => "esi",
-                "rdi" => "edi", "rbx" => "ebx", "r8" => "r8d", "r9" => "r9d",
-                "r10" => "r10d", "r11" => "r11d", "r12" => "r12d", "r13" => "r13d",
-                "r14" => "r14d", "r15" => "r15d",
+                "rax" => "eax",
+                "rcx" => "ecx",
+                "rdx" => "edx",
+                "rsi" => "esi",
+                "rdi" => "edi",
+                "rbx" => "ebx",
+                "r8" => "r8d",
+                "r9" => "r9d",
+                "r10" => "r10d",
+                "r11" => "r11d",
+                "r12" => "r12d",
+                "r13" => "r13d",
+                "r14" => "r14d",
+                "r15" => "r15d",
                 _ => return None,
             };
             reg_from_text(narrow)
@@ -1251,7 +1287,8 @@ fn encode_custom_family(text: &str, role: Role) -> Option<Vec<u8>> {
         if let (Some(to), Some(from)) = (wide(first), wide(second)) {
             let to_enc = reg_encoding(to)?;
             let from_enc = reg_encoding(from)?;
-            let rex = 0x48 | (if from_enc >= 8 { 4u8 } else { 0 }) | (if to_enc >= 8 { 1u8 } else { 0 });
+            let rex =
+                0x48 | (if from_enc >= 8 { 4u8 } else { 0 }) | (if to_enc >= 8 { 1u8 } else { 0 });
             return Some(vec![rex, 0x01, 0xc0 | ((from_enc & 7) << 3) | (to_enc & 7)]);
         }
     }
@@ -1261,9 +1298,7 @@ fn encode_custom_family(text: &str, role: Role) -> Option<Vec<u8>> {
         let (base_text, displacement) = match mem.split_once('+') {
             Some((base, disp)) => (base, disp.parse::<i64>().ok()?),
             None => match mem.split_once('-') {
-                Some((base, disp)) if !base.is_empty() => {
-                    (base, -(disp.parse::<i64>().ok()?))
-                }
+                Some((base, disp)) if !base.is_empty() => (base, -(disp.parse::<i64>().ok()?)),
                 _ => (mem, 0i64),
             },
         };
@@ -1324,10 +1359,20 @@ fn encode_custom_family(text: &str, role: Role) -> Option<Vec<u8>> {
     // silently truncate.
     let wide_index = |name: &str| -> Option<u8> {
         Some(match name {
-            "rax" => 0, "rcx" => 1, "rdx" => 2, "rbx" => 3,
-            "rsi" => 6, "rdi" => 7, "r8" => 8, "r9" => 9,
-            "r10" => 10, "r11" => 11, "r12" => 12, "r13" => 13,
-            "r14" => 14, "r15" => 15,
+            "rax" => 0,
+            "rcx" => 1,
+            "rdx" => 2,
+            "rbx" => 3,
+            "rsi" => 6,
+            "rdi" => 7,
+            "r8" => 8,
+            "r9" => 9,
+            "r10" => 10,
+            "r11" => 11,
+            "r12" => 12,
+            "r13" => 13,
+            "r14" => 14,
+            "r15" => 15,
             _ => return None,
         })
     };
@@ -1341,9 +1386,8 @@ fn encode_custom_family(text: &str, role: Role) -> Option<Vec<u8>> {
             "test" if first == second => (vec![0x85], b64, a64),
             _ => return None,
         };
-        let rex = 0x48
-            | (if reg_field >= 8 { 4u8 } else { 0 })
-            | (if rm_field >= 8 { 1u8 } else { 0 });
+        let rex =
+            0x48 | (if reg_field >= 8 { 4u8 } else { 0 }) | (if rm_field >= 8 { 1u8 } else { 0 });
         let mut bytes = vec![rex];
         bytes.extend_from_slice(&opcode);
         bytes.push(0xc0 | ((reg_field & 7) << 3) | (rm_field & 7));
@@ -1404,7 +1448,11 @@ fn decode_custom_family(bytes: &[u8], role: Role) -> Option<(Op, usize)> {
                 let mnemonic = if opcode & 8 == 0 { "push" } else { "pop" };
                 if declare(format!("{mnemonic} {}", reg_text64(reg))) {
                     return Some((
-                        if opcode & 8 == 0 { Op::Push(reg) } else { Op::Pop(reg) },
+                        if opcode & 8 == 0 {
+                            Op::Push(reg)
+                        } else {
+                            Op::Pop(reg)
+                        },
                         size,
                     ));
                 }
@@ -1574,7 +1622,9 @@ fn decode_custom_family(bytes: &[u8], role: Role) -> Option<(Op, usize)> {
     // inc/dec r32: ff /0 and ff /1 with the register in the rm field.  The
     // 64-bit forms of these encodings decode through the portable literal
     // arms; the 32-bit custom vocabulary uses the same operation.
-    if bytes.first() == Some(&0xff) || (bytes.len() > 1 && (0x40..0x50).contains(&bytes[0]) && bytes[1] == 0xff) {
+    if bytes.first() == Some(&0xff)
+        || (bytes.len() > 1 && (0x40..0x50).contains(&bytes[0]) && bytes[1] == 0xff)
+    {
         let (rex_w, rex_b, rest, rex_len) = if bytes[0] == 0xff {
             (false, false, bytes, 0usize)
         } else {
@@ -1608,7 +1658,12 @@ fn decode_custom_family(bytes: &[u8], role: Role) -> Option<(Op, usize)> {
         let text = if displacement == 0 {
             format!("movzx {}, byte [{}]", reg_text(to), base_text)
         } else {
-            format!("movzx {}, byte [{}+{}]", reg_text(to), base_text, displacement)
+            format!(
+                "movzx {}, byte [{}+{}]",
+                reg_text(to),
+                base_text,
+                displacement
+            )
         };
         if declare(text) {
             return Some((
@@ -1644,7 +1699,8 @@ fn decode_custom_family(bytes: &[u8], role: Role) -> Option<(Op, usize)> {
             if modrm & 0xc0 == 0xc0 && (modrm >> 3) & 7 == 0 {
                 let index = (modrm & 7) | if rex_b { 8 } else { 0 };
                 if let Some(at) = reg_from_encoding(index) {
-                    let value = i32::from_le_bytes([rest[2], rest[3], rest[4], rest[5]]) as i64 as u64;
+                    let value =
+                        i32::from_le_bytes([rest[2], rest[3], rest[4], rest[5]]) as i64 as u64;
                     if declare(format!("mov {}, {}", reg_text64(at), value)) {
                         return Some((Op::Imm(at, value), 7));
                     }
@@ -1772,7 +1828,8 @@ fn decode(bytes: &[u8], start: usize, end: usize, role: Role, sse2: bool) -> Ans
             [0x88, 0x47, displacement, ..]
                 if (role.is_crc32() && (1..=3).contains(displacement))
                     || (matches!(role, Role::AvgSpan | Role::PaethSpan) && *displacement == 1)
-                    || ((1..=16).contains(displacement) && custom_form(role, "mov byte [rdi+imm8], al")) =>
+                    || ((1..=16).contains(displacement)
+                        && custom_form(role, "mov byte [rdi+imm8], al")) =>
             {
                 (Op::StoreDisp(*displacement), 3)
             }
@@ -1908,7 +1965,10 @@ fn decode(bytes: &[u8], start: usize, end: usize, role: Role, sse2: bool) -> Ans
                     0xbe => Reg::S,
                     _ => Reg::D,
                 };
-                (Op::Imm(reg, u64::from(u32::from_le_bytes([*a, *c, *d, *e]))), 5)
+                (
+                    Op::Imm(reg, u64::from(u32::from_le_bytes([*a, *c, *d, *e]))),
+                    5,
+                )
             }
             [0xc3, ..] => (Op::Ret, 1),
             [0x0f, 0x05, ..] => (Op::Syscall, 2),
@@ -1935,9 +1995,10 @@ fn decode(bytes: &[u8], start: usize, end: usize, role: Role, sse2: bool) -> Ans
                     5,
                 )
             }
-            [0x41, 0xb8, a, x, c, d, ..] if role.uses_compact_png_crc() => {
-                (Op::Imm(Reg::R8, u64::from(u32::from_le_bytes([*a, *x, *c, *d]))), 6)
-            }
+            [0x41, 0xb8, a, x, c, d, ..] if role.uses_compact_png_crc() => (
+                Op::Imm(Reg::R8, u64::from(u32::from_le_bytes([*a, *x, *c, *d]))),
+                6,
+            ),
             [0x41, opcode @ (0xba | 0xbb), a, x, c, d, ..]
                 if role.is_zlib_stored() || (role.is_png_idat() || role.is_png_zlib_family()) =>
             {
@@ -2202,12 +2263,18 @@ fn instruction(text: &str, role: Role, sse2: bool) -> Answer<Encoded<'_>> {
         "add eax, r8d" if role.is_png_average() || custom_form(role, "add eax, r8d") => {
             &[0x44, 0x01, 0xc0]
         }
-        "and ecx, 1" if role.is_crc32() || (role.is_png_idat() || role.is_png_zlib_family())
-                || custom_form(role, "and ecx, 1") => {
+        "and ecx, 1"
+            if role.is_crc32()
+                || (role.is_png_idat() || role.is_png_zlib_family())
+                || custom_form(role, "and ecx, 1") =>
+        {
             &[0x83, 0xe1, 0x01]
         }
-        "neg ecx" if role.is_crc32() || (role.is_png_idat() || role.is_png_zlib_family())
-                || custom_form(role, "neg ecx") => {
+        "neg ecx"
+            if role.is_crc32()
+                || (role.is_png_idat() || role.is_png_zlib_family())
+                || custom_form(role, "neg ecx") =>
+        {
             &[0xf7, 0xd9]
         }
         "shr eax, 1"
@@ -2218,12 +2285,18 @@ fn instruction(text: &str, role: Role, sse2: bool) -> Answer<Encoded<'_>> {
         {
             &[0xd1, 0xe8]
         }
-        "xor eax, ecx" if role.is_crc32() || (role.is_png_idat() || role.is_png_zlib_family())
-                || custom_form(role, "xor eax, ecx") => {
+        "xor eax, ecx"
+            if role.is_crc32()
+                || (role.is_png_idat() || role.is_png_zlib_family())
+                || custom_form(role, "xor eax, ecx") =>
+        {
             &[0x31, 0xc8]
         }
-        "not eax" if role.is_crc32() || (role.is_png_idat() || role.is_png_zlib_family())
-                || custom_form(role, "not eax") => {
+        "not eax"
+            if role.is_crc32()
+                || (role.is_png_idat() || role.is_png_zlib_family())
+                || custom_form(role, "not eax") =>
+        {
             &[0xf7, 0xd0]
         }
         "mov byte [rdi+1], al"
@@ -2732,8 +2805,8 @@ mod tests {
             "r14", "r15",
         ];
         let narrow32 = [
-            "eax", "ecx", "edx", "ebx", "esi", "edi", "r8d", "r9d", "r10d", "r11d", "r12d",
-            "r13d", "r14d", "r15d",
+            "eax", "ecx", "edx", "ebx", "esi", "edi", "r8d", "r9d", "r10d", "r11d", "r12d", "r13d",
+            "r14d", "r15d",
         ];
         for mnemonic in ["inc", "dec"] {
             for reg in wide64.iter().chain(narrow32.iter()) {
@@ -2800,7 +2873,10 @@ output[0] = trunc8(const32(0))
             out
         }
         let mut checked = 0;
-        for form in forms.iter().filter(|form| !form.contains("[r12]") && !form.contains("[r12+")) {
+        for form in forms
+            .iter()
+            .filter(|form| !form.contains("[r12]") && !form.contains("[r12+"))
+        {
             let bytes = encode_custom_family(form, role)
                 .unwrap_or_else(|| panic!("{form}: custom encoder accepts the declared form"));
             let mut decoder = Decoder::new(64, &bytes, DecoderOptions::NONE);
@@ -2847,12 +2923,14 @@ output[0] = trunc8(const32(0))
     fn callee_saved_clobber_classification() {
         assert!(Op::Inc64(Reg::R12).clobbers_callee_saved());
         assert!(Op::Mov32(Reg::B, Reg::A).clobbers_callee_saved());
-        assert!(Op::LoadByte {
-            to: Reg::R15,
-            base: Reg::S,
-            displacement: 0,
-        }
-        .clobbers_callee_saved());
+        assert!(
+            Op::LoadByte {
+                to: Reg::R15,
+                base: Reg::S,
+                displacement: 0,
+            }
+            .clobbers_callee_saved()
+        );
         assert!(!Op::Inc64(Reg::R9).clobbers_callee_saved());
         assert!(!Op::Mov(Reg::D, Reg::S).clobbers_callee_saved());
         assert!(!Op::Xor32(Reg::A, Reg::A).clobbers_callee_saved());
@@ -2864,10 +2942,10 @@ output[0] = trunc8(const32(0))
     fn regpair_family_roundtrip() {
         // Known-good vectors lifted from the static tables.
         let cases: &[(&str, Reg, Reg, &[u8])] = &[
-            ("mov", Reg::R9, Reg::A, &[0x41, 0x89, 0xc1]),   // mov r9d, eax
+            ("mov", Reg::R9, Reg::A, &[0x41, 0x89, 0xc1]), // mov r9d, eax
             ("mov", Reg::R8, Reg::R10, &[0x45, 0x89, 0xd0]), // mov r8d, r10d
-            ("mov", Reg::A, Reg::R9, &[0x44, 0x89, 0xc8]),   // mov eax, r9d
-            ("sub", Reg::A, Reg::R8, &[0x44, 0x29, 0xc0]),   // sub eax, r8d
+            ("mov", Reg::A, Reg::R9, &[0x44, 0x89, 0xc8]), // mov eax, r9d
+            ("sub", Reg::A, Reg::R8, &[0x44, 0x29, 0xc0]), // sub eax, r8d
             ("test", Reg::R11, Reg::R11, &[0x45, 0x85, 0xdb]),
             ("cmovae", Reg::A, Reg::C, &[0x0f, 0x43, 0xc1]), // cmovae eax, ecx
             ("cmovnz", Reg::R9, Reg::R10, &[0x45, 0x0f, 0x45, 0xca]),
@@ -2888,7 +2966,11 @@ output[0] = trunc8(const32(0))
             assert_eq!(&got, want, "{mnemonic} encoding");
             let (reg, rm, size) = decode_regpair(&got, &opcode).expect("decodes");
             assert_eq!(size, want.len());
-            assert_eq!(reg_encoding(reg_field).unwrap() & 15, reg | (reg & 8), "reg field bits consistent");
+            assert_eq!(
+                reg_encoding(reg_field).unwrap() & 15,
+                reg | (reg & 8),
+                "reg field bits consistent"
+            );
             assert_eq!(reg_from_encoding(reg), Some(reg_field));
             assert_eq!(reg_from_encoding(rm), Some(rm_field));
         }

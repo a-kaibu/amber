@@ -370,7 +370,13 @@ pub(crate) fn static_archive(text: &[u8], spans: &Spans) -> Vec<u8> {
     archive(text, spans, &EXPORTS)
 }
 
-fn wrap(format: Format, stage: Stage, text: &[u8], spans: &Spans, exports: &[(Role, &str)]) -> Vec<u8> {
+fn wrap(
+    format: Format,
+    stage: Stage,
+    text: &[u8],
+    spans: &Spans,
+    exports: &[(Role, &str)],
+) -> Vec<u8> {
     match format {
         Format::Shared => shared(text, spans, exports, &soname(stage)),
         Format::Static => archive(text, spans, exports),

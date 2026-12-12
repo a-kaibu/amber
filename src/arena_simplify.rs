@@ -69,7 +69,11 @@ fn order_key(arena: &Arena, id: TermId) -> (u8, u64) {
         memo.insert(id, value);
         value
     }
-    fn walk_compute(arena: &Arena, id: TermId, memo: &mut std::collections::HashMap<TermId, u64>) -> u64 {
+    fn walk_compute(
+        arena: &Arena,
+        id: TermId,
+        memo: &mut std::collections::HashMap<TermId, u64>,
+    ) -> u64 {
         // Natural positions hash by their linear form - exact legacy
         // discipline, same string keys, same coefficient stream.
         if arena.sort(id) == Sort::Nat {
@@ -89,7 +93,9 @@ fn order_key(arena: &Arena, id: TermId) -> (u8, u64) {
         let base = h.finish();
         match node {
             Node::NatLit(v) | Node::BvLit(_, v) => combine(base, *v),
-            Node::BvShr(inner, k) => combine(combine(base, walk(arena, *inner, memo)), u64::from(*k)),
+            Node::BvShr(inner, k) => {
+                combine(combine(base, walk(arena, *inner, memo)), u64::from(*k))
+            }
             Node::NatScale(k, inner) | Node::NatDiv(k, inner) => {
                 combine(combine(base, *k), walk(arena, *inner, memo))
             }
@@ -105,7 +111,9 @@ fn order_key(arena: &Arena, id: TermId) -> (u8, u64) {
             | Node::BvXor(a, b)
             | Node::BvAnd(a, b)
             | Node::BvUlt(a, b)
-            | Node::BvUle(a, b) => combine(combine(base, walk(arena, *a, memo)), walk(arena, *b, memo)),
+            | Node::BvUle(a, b) => {
+                combine(combine(base, walk(arena, *a, memo)), walk(arena, *b, memo))
+            }
             Node::BvSelect(c, t, e) => combine(
                 combine(combine(base, walk(arena, *c, memo)), walk(arena, *t, memo)),
                 walk(arena, *e, memo),
@@ -181,7 +189,9 @@ fn simplify_local(arena: &mut Arena, id: TermId) -> TermId {
         // partial in this logic, so it folds only when the mathematical
         // difference exists.
         Node::NatAdd(a, b) => {
-            if let (Node::NatLit(x), Node::NatLit(y)) = (arena.node(a).clone(), arena.node(b).clone()) {
+            if let (Node::NatLit(x), Node::NatLit(y)) =
+                (arena.node(a).clone(), arena.node(b).clone())
+            {
                 if let Some(sum) = x.checked_add(y) {
                     return arena.nat_lit(sum);
                 }
@@ -190,13 +200,17 @@ fn simplify_local(arena: &mut Arena, id: TermId) -> TermId {
             // a time while spec arithmetic phrases the same position as
             // one constant offset.
             if let Node::NatAdd(x, d1) = arena.node(a).clone() {
-                if let (Node::NatLit(c1), Node::NatLit(c2)) = (arena.node(d1).clone(), arena.node(b).clone()) {
+                if let (Node::NatLit(c1), Node::NatLit(c2)) =
+                    (arena.node(d1).clone(), arena.node(b).clone())
+                {
                     let sum = arena.nat_lit(c1 + c2);
                     return arena.nat_add(x, sum);
                 }
             }
             if let Node::NatAdd(x, d1) = arena.node(b).clone() {
-                if let (Node::NatLit(c1), Node::NatLit(c2)) = (arena.node(d1).clone(), arena.node(a).clone()) {
+                if let (Node::NatLit(c1), Node::NatLit(c2)) =
+                    (arena.node(d1).clone(), arena.node(a).clone())
+                {
                     let sum = arena.nat_lit(c1 + c2);
                     return arena.nat_add(x, sum);
                 }
@@ -204,7 +218,9 @@ fn simplify_local(arena: &mut Arena, id: TermId) -> TermId {
             id
         }
         Node::NatSub(a, b) => {
-            if let (Node::NatLit(x), Node::NatLit(y)) = (arena.node(a).clone(), arena.node(b).clone()) {
+            if let (Node::NatLit(x), Node::NatLit(y)) =
+                (arena.node(a).clone(), arena.node(b).clone())
+            {
                 if x >= y {
                     return arena.nat_lit(x - y);
                 }
@@ -212,14 +228,18 @@ fn simplify_local(arena: &mut Arena, id: TermId) -> TermId {
             // (x-a)-b = x-(a+b) for literals: meaningful exactly when
             // x >= a+b on both sides.
             if let Node::NatSub(x, d1) = arena.node(a).clone() {
-                if let (Node::NatLit(c1), Node::NatLit(c2)) = (arena.node(d1).clone(), arena.node(b).clone()) {
+                if let (Node::NatLit(c1), Node::NatLit(c2)) =
+                    (arena.node(d1).clone(), arena.node(b).clone())
+                {
                     let sum = arena.nat_lit(c1 + c2);
                     return arena.nat_sub(x, sum);
                 }
             }
             // (x+a)-b with literals: x+(a-b) when a >= b, x-(b-a) when a < b.
             if let Node::NatAdd(x, d1) = arena.node(a).clone() {
-                if let (Node::NatLit(c1), Node::NatLit(c2)) = (arena.node(d1).clone(), arena.node(b).clone()) {
+                if let (Node::NatLit(c1), Node::NatLit(c2)) =
+                    (arena.node(d1).clone(), arena.node(b).clone())
+                {
                     if c1 >= c2 {
                         let diff = arena.nat_lit(c1 - c2);
                         return arena.nat_add(x, diff);
@@ -338,7 +358,9 @@ fn simplify_local(arena: &mut Arena, id: TermId) -> TermId {
             id
         }
         Node::BvAdd(a, b) => {
-            if let (Node::BvLit(s, x), Node::BvLit(_, y)) = (arena.node(a).clone(), arena.node(b).clone()) {
+            if let (Node::BvLit(s, x), Node::BvLit(_, y)) =
+                (arena.node(a).clone(), arena.node(b).clone())
+            {
                 let mask = width_mask(s.bv_width().unwrap_or(64));
                 let sum = x.wrapping_add(y) & mask;
                 return arena.bv_lit(s, sum);
@@ -351,7 +373,8 @@ fn simplify_local(arena: &mut Arena, id: TermId) -> TermId {
             }
             // Modular ring algebra with literals is exact in every ring.
             for (lit, sub) in [(a, b), (b, a)] {
-                if let (Node::BvLit(ls, k1), Node::BvSub(x, d)) = (arena.node(lit).clone(), arena.node(sub).clone())
+                if let (Node::BvLit(ls, k1), Node::BvSub(x, d)) =
+                    (arena.node(lit).clone(), arena.node(sub).clone())
                 {
                     if let Node::BvLit(_, k2) = arena.node(d).clone() {
                         let w = ls.bv_width().unwrap_or(64);
@@ -365,7 +388,8 @@ fn simplify_local(arena: &mut Arena, id: TermId) -> TermId {
                         return arena.bv_add(x, kl);
                     }
                 }
-                if let (Node::BvLit(ls, k1), Node::BvAdd(x, d)) = (arena.node(lit).clone(), arena.node(sub).clone())
+                if let (Node::BvLit(ls, k1), Node::BvAdd(x, d)) =
+                    (arena.node(lit).clone(), arena.node(sub).clone())
                 {
                     if let Node::BvLit(_, k2) = arena.node(d).clone() {
                         let w = ls.bv_width().unwrap_or(64);
@@ -379,7 +403,9 @@ fn simplify_local(arena: &mut Arena, id: TermId) -> TermId {
             id
         }
         Node::BvSub(a, b) => {
-            if let (Node::BvLit(s, x), Node::BvLit(_, y)) = (arena.node(a).clone(), arena.node(b).clone()) {
+            if let (Node::BvLit(s, x), Node::BvLit(_, y)) =
+                (arena.node(a).clone(), arena.node(b).clone())
+            {
                 let mask = width_mask(s.bv_width().unwrap_or(64));
                 let diff = x.wrapping_sub(y) & mask;
                 return arena.bv_lit(s, diff);
@@ -389,7 +415,9 @@ fn simplify_local(arena: &mut Arena, id: TermId) -> TermId {
             }
             // (x-k1)-k2 = x-(k1+k2) in the modular ring.
             if let Node::BvSub(x, d1) = arena.node(a).clone() {
-                if let (Node::BvLit(ls, k1), Node::BvLit(_, k2)) = (arena.node(d1).clone(), arena.node(b).clone()) {
+                if let (Node::BvLit(ls, k1), Node::BvLit(_, k2)) =
+                    (arena.node(d1).clone(), arena.node(b).clone())
+                {
                     let w = ls.bv_width().unwrap_or(64);
                     let mask = width_mask(w);
                     let sum = (k1 & mask).wrapping_add(k2 & mask) & mask;
@@ -403,7 +431,9 @@ fn simplify_local(arena: &mut Arena, id: TermId) -> TermId {
             id
         }
         Node::BvUlt(a, b) => {
-            if let (Node::BvLit(s, x), Node::BvLit(_, y)) = (arena.node(a).clone(), arena.node(b).clone()) {
+            if let (Node::BvLit(s, x), Node::BvLit(_, y)) =
+                (arena.node(a).clone(), arena.node(b).clone())
+            {
                 let mask = width_mask(s.bv_width().unwrap_or(64));
                 let bit = u64::from((x & mask) < (y & mask));
                 return arena.bv_lit(s, bit);
@@ -415,7 +445,9 @@ fn simplify_local(arena: &mut Arena, id: TermId) -> TermId {
             id
         }
         Node::BvUle(a, b) => {
-            if let (Node::BvLit(s, x), Node::BvLit(_, y)) = (arena.node(a).clone(), arena.node(b).clone()) {
+            if let (Node::BvLit(s, x), Node::BvLit(_, y)) =
+                (arena.node(a).clone(), arena.node(b).clone())
+            {
                 let mask = width_mask(s.bv_width().unwrap_or(64));
                 let bit = u64::from((x & mask) <= (y & mask));
                 return arena.bv_lit(s, bit);
@@ -452,7 +484,10 @@ fn simplify_local(arena: &mut Arena, id: TermId) -> TermId {
                         let else_zero = ev & mask == 0;
                         if then_one
                             && else_zero
-                            && matches!(arena.node(condition).clone(), Node::BvUlt(..) | Node::BvUle(..))
+                            && matches!(
+                                arena.node(condition).clone(),
+                                Node::BvUlt(..) | Node::BvUle(..)
+                            )
                         {
                             return condition;
                         }
@@ -514,7 +549,8 @@ fn simplify_local(arena: &mut Arena, id: TermId) -> TermId {
                     && !matches!(arena.node(nb).clone(), Node::Trunc(..));
                 let target_width = sort.bv_width().unwrap_or(64);
                 let width_of = |arena: &Arena, t: TermId| arena.sort(t).bv_width().unwrap_or(64);
-                let fire = fire || (width_of(arena, na) <= target_width && width_of(arena, nb) <= target_width);
+                let fire = fire
+                    || (width_of(arena, na) <= target_width && width_of(arena, nb) <= target_width);
                 if fire {
                     return match op {
                         0 => arena.bv_add(na, nb),
@@ -538,7 +574,8 @@ fn simplify_local(arena: &mut Arena, id: TermId) -> TermId {
                     && !matches!(arena.node(ne).clone(), Node::Trunc(..));
                 let target_width = sort.bv_width().unwrap_or(64);
                 let width_of = |arena: &Arena, t: TermId| arena.sort(t).bv_width().unwrap_or(64);
-                let fire = fire || (width_of(arena, nt) <= target_width && width_of(arena, ne) <= target_width);
+                let fire = fire
+                    || (width_of(arena, nt) <= target_width && width_of(arena, ne) <= target_width);
                 if fire {
                     return arena.bv_select(condition, nt, ne);
                 }
@@ -834,7 +871,10 @@ mod tests {
         // the composed spec shape: 11+(nat2bv(n)-56) joins with nat2bv(n)-45
         let sub2 = Term::NatSub(n.clone(), Rc::new(Term::NatLit(56)));
         let nb = Term::NatToBv(Sort::Bv64, Rc::new(sub2));
-        differential(&Term::BvAdd(Rc::new(Term::BvLit(Sort::Bv64, 11)), Rc::new(nb)));
+        differential(&Term::BvAdd(
+            Rc::new(Term::BvLit(Sort::Bv64, 11)),
+            Rc::new(nb),
+        ));
     }
 
     #[test]
