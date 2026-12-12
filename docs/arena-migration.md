@@ -341,19 +341,29 @@ Landed since (branch arena-symexec):
 - d951049: contract surface - EntryAudit bindings/postcondition/
   output_base/register_postcondition and spec_audit's DerivedContract
   carry TermId; cert.rs/certgen convert at the document boundary.
-- (in progress) spec internals: the derivation machinery interns during
-  elaboration - index_term/expr_term/fold_term build ids bottom-up,
-  nat_add preserves its left-nested reassociation exactly (structural
-  congruence depends on it), symbol interning replaces every Box::leak
-  in the translation, and definition_memo survives only as an
-  elaboration-work cache since hash-consing makes sharing automatic.
+- 5628e8f: spec internals - the derivation machinery interns during
+  elaboration exactly as designed above.
+- (in progress) legacy cluster deletion: 2255 production lines excised.
+  The symexec legacy simplify copy (944 lines) and the logic.rs decision
+  machinery (LinearForm, hypothesis-directed normalization, NatCmp
+  decide chain, fm_unsatisfiable - 1311 lines) are gone.  Production
+  inventory after the excision: symexec carries 1 legacy Term use,
+  spec_audit/proof/evidence zero.  The migration oracles retired with
+  the machinery: differential test helpers now pin mathematically
+  evident verdicts, assert idempotence and sort preservation, and
+  smoke-execute the adversarial corpus (termination and internal
+  invariants), while the acceptance gates carry end-to-end protection.
 
 Remaining arcs, in dependency order:
 
-1. The legacy cluster deletion: logic.rs decision machinery
-   (production-dead, tests only), the legacy simplify copy in symexec
-   (production-dead, contractprobe's diagnostic use excepted),
-   LinearForm, the legacy NatCmp type.
+1. certcbor document layer: ContractDoc and its fact docs carry legacy
+   Rc<Term> at rest - intern_term/reconstruct walkers duplicate what
+   intern_global/reconstruct_global do directly.  Converting the docs
+   to TermId deletes the legacy walkers and reverses the cert.rs
+   boundary conversions away.
+2. stage3 evidence fixture constructors (byte_sum_evidence,
+   copy_evidence) still build legacy syntax then import - direct arena
+   construction is mechanical.
 2. The legacy cluster deletion: logic.rs decision machinery
    (production-dead, tests only), the legacy simplify copy in symexec
    (production-dead, contractprobe's diagnostic use excepted),

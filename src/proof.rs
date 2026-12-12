@@ -22,7 +22,7 @@ use crate::arena_proof::{
     terms_congruent_under_global, terms_congruent_within_fixed_hypotheses_global,
 };
 use crate::logic::{Decision, NatCmp, Sort, Term};
-use crate::symexec::{State, simplify};
+use crate::symexec::State;
 use crate::x86::{Cfg, Insn, Placed, build_cfg};
 use std::collections::BTreeMap;
 use std::rc::Rc;
@@ -574,20 +574,10 @@ pub fn execute_path(
                     other => {
                         count += 1;
                         if debug && count % 50 == 0 {
-                            use std::sync::atomic::Ordering::Relaxed;
                             eprintln!(
-                                "  exec block {block} instruction {count} at {:#x} elapsed {:?} simp_calls={} hits={} misses={} simp_ms={}",
+                                "  exec block {block} instruction {count} at {:#x} elapsed {:?}",
                                 placed.offset,
                                 started.elapsed(),
-                                crate::symexec::SIMP_CALLS.load(Relaxed),
-                                crate::symexec::SIMP_HITS.load(Relaxed),
-                                crate::symexec::SIMP_MISSES.load(Relaxed),
-                                crate::symexec::SIMP_NANOS.load(Relaxed) / 1_000_000,
-                            );
-                            eprintln!(
-                                "    natcmp_calls={} natcmp_ms={}",
-                                crate::logic::NATCMP_CALLS.load(Relaxed),
-                                crate::logic::NATCMP_NANOS.load(Relaxed) / 1_000_000,
                             );
                         }
                         state.step(other, placed.offset, &accumulated)?;

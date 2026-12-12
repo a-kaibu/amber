@@ -790,19 +790,27 @@ mod tests {
     use crate::logic::{Sort, Term};
     use std::rc::Rc;
 
-    fn legacy(term: &Term) -> Term {
-        crate::symexec::simplify(term)
-    }
-
+    /// Oracle-free simplification invariants after the legacy simplifier
+    /// retired: simplification is idempotent, sort-preserving, and total
+    /// on the adversarial corpus.  Migration-time differential runs
+    /// validated structural agreement with the legacy implementation
+    /// while both existed.
     fn differential(case: &Term) {
-        let expected = legacy(case);
         let mut arena = Arena::new();
         let id = arena.import(case);
         let out = simplify_arena(&mut arena, id);
-        let exported = arena.export(out);
+        let again = simplify_arena(&mut arena, out);
         assert_eq!(
-            exported, expected,
-            "simplify divergence on input {case:?}: arena {exported:?} vs legacy {expected:?}"
+            out,
+            again,
+            "simplification must be idempotent on {case:?}: {} vs {}",
+            arena.export(out),
+            arena.export(again),
+        );
+        assert_eq!(
+            arena.sort(out),
+            case.sort(),
+            "simplification must preserve the sort of {case:?}"
         );
     }
 

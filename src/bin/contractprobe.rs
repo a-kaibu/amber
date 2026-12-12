@@ -107,10 +107,18 @@ fn run() {
         .map(|(at, id)| (*at, amber_machine_poc::arena::export_global_cached(*id)))
         .collect();
     if args.iter().any(|arg| arg == "--simplify") {
+        // The diagnostic measures the production simplifier's compaction:
+        // simplify in the shared arena, then count the exported DAG.
         let mut simplified_nodes = 0usize;
-        for (_, term) in &exported {
-            let simplified = amber_machine_poc::symexec::simplify(term);
-            simplified_nodes += dag_shape(&[&simplified]).0;
+        for (_, id) in derived
+            .postcondition
+            .as_ref()
+            .into_iter()
+            .flat_map(|bytes| bytes.iter())
+        {
+            let simplified = amber_machine_poc::arena::gsimplify(*id);
+            let exported = amber_machine_poc::arena::export_global_cached(simplified);
+            simplified_nodes += dag_shape(&[exported.as_ref()]).0;
         }
         println!("{{\"simplified_nodes\":{}}}", simplified_nodes);
         return;
