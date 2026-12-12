@@ -1088,6 +1088,74 @@ pub fn terms_congruent(a: &Term, b: &Term) -> bool {
     terms_congruent_under(a, b, &[])
 }
 
+// ---------------------------------------------------------------------------
+// Arena bridge: the production congruence entry points run the arena
+// engine (src/arena_proof.rs), validated differentially against the
+// legacy engine this module still carries.  The arena is thread-local
+// and its lifetime is exactly the hypothesis-basis lifetime: a fresh
+// arena is adopted at every terms_congruent_under boundary (the public
+// reset point), and fixed-hypothesis comparison sequences reuse it, so
+// the id-keyed caches inside the arena never observe a cross-basis or
+// cross-arena collision.
+//
+// Operational controls:
+//   AMBER_CONG_LEGACY=1  - kill switch: run the legacy engine only.
+//   AMBER_CONG_DUAL=1    - validation: run both, print divergence,
+//                          return the legacy verdict (production
+//                          behavior unchanged).
+// ---------------------------------------------------------------------------
+
+thread_local! {
+    static BRIDGE_ARENA: std::cell::RefCell<Option<crate::arena::Arena>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+fn arena_bridge_verdict(a: &Term, b: &Term, hypotheses: &[NatCmp], fresh_basis: bool) -> bool {
+    use crate::arena_logic::ANatCmp;
+    use crate::arena_proof::{terms_congruent_under_arena, terms_congruent_within_fixed_hypotheses_arena};
+    BRIDGE_ARENA.with(|slot| {
+        let mut slot = slot.borrow_mut();
+        if fresh_basis || slot.is_none() {
+            *slot = Some(crate::arena::Arena::new());
+        }
+        let arena = slot.as_mut().unwrap();
+        let ia = arena.import(a);
+        let ib = arena.import(b);
+        let hyps: Vec<ANatCmp> = hypotheses
+            .iter()
+            .map(|h| ANatCmp::import(arena, h))
+            .collect();
+        if fresh_basis {
+            terms_congruent_under_arena(arena, ia, ib, &hyps)
+        } else {
+            terms_congruent_within_fixed_hypotheses_arena(arena, ia, ib, &hyps)
+        }
+    })
+}
+
+fn congruence_verdict(
+    legacy: impl FnOnce() -> bool,
+    a: &Term,
+    b: &Term,
+    hypotheses: &[NatCmp],
+    fresh_basis: bool,
+) -> bool {
+    if std::env::var("AMBER_CONG_LEGACY").is_ok() {
+        return legacy();
+    }
+    if std::env::var("AMBER_CONG_DUAL").is_ok() {
+        let legacy_verdict = legacy();
+        let arena_verdict = arena_bridge_verdict(a, b, hypotheses, fresh_basis);
+        if legacy_verdict != arena_verdict {
+            eprintln!(
+                "CONG-DIVERGENCE: legacy {legacy_verdict} arena {arena_verdict} (fresh_basis {fresh_basis})"
+            );
+        }
+        return legacy_verdict;
+    }
+    arena_bridge_verdict(a, b, hypotheses, fresh_basis)
+}
+
 /// Hypothesis-scoped congruence: exit reasoning needs the loop-exit
 /// equation in scope when comparing final values against postconditions.
 /// Deep empty-fold elimination: rewrite every fold subterm whose range
@@ -2396,22 +2464,38 @@ pub fn terms_congruent_within_fixed_hypotheses(a: &Term, b: &Term, hypotheses: &
     // across every output byte starved the last comparisons of fuel after
     // the earlier checksum joins had consumed it - a cost artifact, not a
     // proof obligation.
-    let budget = std::env::var("AMBER_CONG_FUEL")
-        .ok()
-        .and_then(|v| v.parse::<u64>().ok())
-        .unwrap_or(2_000_000);
-    CONG_FUEL.with(|fuel| fuel.set(budget));
-    terms_congruent_under_body(a, b, hypotheses)
+    congruence_verdict(
+        || {
+            let budget = std::env::var("AMBER_CONG_FUEL")
+                .ok()
+                .and_then(|v| v.parse::<u64>().ok())
+                .unwrap_or(2_000_000);
+            CONG_FUEL.with(|fuel| fuel.set(budget));
+            terms_congruent_under_body(a, b, hypotheses)
+        },
+        a,
+        b,
+        hypotheses,
+        false,
+    )
 }
 
 pub fn terms_congruent_under(a: &Term, b: &Term, hypotheses: &[NatCmp]) -> bool {
-    let budget = std::env::var("AMBER_CONG_FUEL")
-        .ok()
-        .and_then(|v| v.parse::<u64>().ok())
-        .unwrap_or(2_000_000);
-    CONG_FUEL.with(|fuel| fuel.set(budget));
-    congruence_reset_hypothesis_caches();
-    terms_congruent_under_body(a, b, hypotheses)
+    congruence_verdict(
+        || {
+            let budget = std::env::var("AMBER_CONG_FUEL")
+                .ok()
+                .and_then(|v| v.parse::<u64>().ok())
+                .unwrap_or(2_000_000);
+            CONG_FUEL.with(|fuel| fuel.set(budget));
+            congruence_reset_hypothesis_caches();
+            terms_congruent_under_body(a, b, hypotheses)
+        },
+        a,
+        b,
+        hypotheses,
+        true,
+    )
 }
 
 fn terms_congruent_under_body(a: &Term, b: &Term, hypotheses: &[NatCmp]) -> bool {
@@ -4038,10 +4122,7 @@ mod tests {
         // the unification this state silently fell through to initial
         // memory instead, which happened to be right here and would have
         // been wrong for overlapping regions.
-        body.separation = vec![
-            (src.clone(), n.clone()),
-            (dst.clone(), n.clone()),
-        ];
+        body.separation = vec![(src.clone(), n.clone()), (dst.clone(), n.clone())];
         let hypotheses = evidence.hypotheses(&i);
         let body_arrival =
             execute_path(&cfg, preservation, &mut body, &hypotheses).expect("body exec");

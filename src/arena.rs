@@ -80,6 +80,15 @@ pub struct Arena {
     cons: HashMap<Node, TermId>,
     symbols: Vec<Box<str>>,
     symcons: HashMap<Box<str>, SymbolId>,
+    /// Hypothesis-scoped congruence verdict cache.  Owned by the arena
+    /// because bare ids are only meaningful within one arena: a
+    /// thread-local cache keyed by ids would collide across arena
+    /// instances - unsound positive hits on unrelated terms.  Reset
+    /// discipline is unchanged: cleared exactly where the legacy
+    /// thread-local was cleared.
+    pub(crate) cong_cache: std::cell::RefCell<HashMap<(TermId, TermId), bool>>,
+    /// The rewrite_empty_folds memo, same ownership argument.
+    pub(crate) rewrite_cache: std::cell::RefCell<HashMap<TermId, TermId>>,
 }
 
 impl Arena {
@@ -431,11 +440,9 @@ impl Arena {
                 Node::BvAnd(a, b) => Term::BvAnd(lookup(&memo, *a), lookup(&memo, *b)),
                 Node::BvUlt(a, b) => Term::BvUlt(lookup(&memo, *a), lookup(&memo, *b)),
                 Node::BvUle(a, b) => Term::BvUle(lookup(&memo, *a), lookup(&memo, *b)),
-                Node::BvSelect(c, a, b) => Term::BvSelect(
-                    lookup(&memo, *c),
-                    lookup(&memo, *a),
-                    lookup(&memo, *b),
-                ),
+                Node::BvSelect(c, a, b) => {
+                    Term::BvSelect(lookup(&memo, *c), lookup(&memo, *a), lookup(&memo, *b))
+                }
                 Node::BvToNat(x) => Term::BvToNat(lookup(&memo, *x)),
                 Node::BvShr(x, k) => Term::BvShr(lookup(&memo, *x), *k),
                 Node::Load8(memory, x) => {
@@ -474,8 +481,12 @@ impl Arena {
     /// `Term::sort`.
     pub fn sort(&self, id: TermId) -> Sort {
         match self.node(id) {
-            Node::NatLit(_) | Node::NatAdd(_, _) | Node::NatSub(_, _) | Node::NatScale(_, _)
-            | Node::NatDiv(_, _) | Node::BvToNat(_) => Sort::Nat,
+            Node::NatLit(_)
+            | Node::NatAdd(_, _)
+            | Node::NatSub(_, _)
+            | Node::NatScale(_, _)
+            | Node::NatDiv(_, _)
+            | Node::BvToNat(_) => Sort::Nat,
             Node::BvLit(sort, _) | Node::Var(_, sort) => *sort,
             Node::Zext(sort, _) | Node::Trunc(sort, _) | Node::NatToBv(sort, _) => *sort,
             Node::BvAdd(a, _)
@@ -628,10 +639,7 @@ impl Arena {
                     let mut step_owned = step;
                     let mut renamed: Vec<(SymbolId, SymbolId, Sort)> = Vec::new();
                     for (binder, binder_sort) in step_binder_sorts {
-                        if free
-                            .iter()
-                            .any(|(v, s)| *v == binder && *s == binder_sort)
-                        {
+                        if free.iter().any(|(v, s)| *v == binder && *s == binder_sort) {
                             let fresh_name = format!(
                                 "{}$f{}",
                                 self.symbol(binder),
@@ -997,9 +1005,7 @@ fn clone_shallow(term: &Rc<Term>) -> Term {
         Term::BvAnd(a, b) => Term::BvAnd(a.clone(), b.clone()),
         Term::BvUlt(a, b) => Term::BvUlt(a.clone(), b.clone()),
         Term::BvUle(a, b) => Term::BvUle(a.clone(), b.clone()),
-        Term::BvSelect(c, a, b) => {
-            Term::BvSelect(c.clone(), a.clone(), b.clone())
-        }
+        Term::BvSelect(c, a, b) => Term::BvSelect(c.clone(), a.clone(), b.clone()),
         Term::BvToNat(x) => Term::BvToNat(x.clone()),
         Term::BvShr(x, k) => Term::BvShr(x.clone(), *k),
         Term::Load8(memory, x) => Term::Load8(memory, x.clone()),
@@ -1037,10 +1043,7 @@ mod tests {
         let addr = Term::NatAdd(Rc::new(Term::var("src", Sort::Nat)), i.clone());
         let byte = Term::Load8("mem0", Rc::new(addr));
         let wide = Term::Zext(Sort::Bv64, Rc::new(byte));
-        let sum = Term::BvAdd(
-            Rc::new(wide),
-            Rc::new(Term::BvLit(Sort::Bv64, 7)),
-        );
+        let sum = Term::BvAdd(Rc::new(wide), Rc::new(Term::BvLit(Sort::Bv64, 7)));
         Term::Fold {
             recurrence: "sum64",
             memory: "mem0",
@@ -1137,11 +1140,7 @@ mod tests {
         let imported = arena.import(input);
         let var_sym = arena.intern_symbol(var);
         let value_id = arena.import(value);
-        let legacy = input.substitute(
-            Box::leak(var.to_string().into_boxed_str()),
-            sort,
-            value,
-        );
+        let legacy = input.substitute(Box::leak(var.to_string().into_boxed_str()), sort, value);
         let legacy_id = arena.import(&legacy);
         let arena_result = arena.substitute(imported, var_sym, sort, value_id);
         assert!(

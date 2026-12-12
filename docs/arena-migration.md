@@ -40,29 +40,27 @@ Continuation state - exact dependency order for the next slice:
 4. After the decision cluster - LANDED in 6712f41 as src/arena_logic.rs
    (renderings, ALinearForm, the full ANatCmp decision procedure,
    normalize layer, all differentially validated).
-5. NEXT: the congruence engine in proof.rs.  Dependency map, measured:
-   - terms_equal_dag (proof.rs:2260) - trivial in the arena: id equality
-     IS the answer, the whole function disappears;
-   - rewrite_with_equalities (proof.rs:1218) - moderate, uses
-     substitute_nat_linear-style rewriting already ported;
-   - simplify (symexec.rs:612/813, simplify_once_rc + the thread-local
-     memo) - THE large dependency: the bitwise/natural simplifier, must
-     port before congruence since congruence calls it at the boundary;
-   - refold_step_applications(+fixpoint) (proof.rs:2012/2343) and the
-     unfold machinery - the fold algebra, moderate;
-   - terms_congruent_core/core_uncached/congruence_deep
-     (proof.rs:2559/2591/2676) - the recursion itself; CONG_CACHE and
-     REWRITE_CACHE become id-keyed and CONG_OWNERS disappears entirely -
-     the owner-retention discipline exists only because pointers dangle,
-     and ids cannot;
-   - terms_congruent_under_body (proof.rs:2417) - the boundary pipeline.
-   Differential-validation harness for it: congruence is positive-only
-   and deterministic, so verdicts must match exactly on a corpus of the
-   machine's real comparison shapes (wide bitwise chains, fold
-   frontiers, division arithmetic); the existing AMBER_DEBUG_CONG
-   instrumentation shows the pipeline stages to compare against.
-6. Then consumers in the order symexec -> proof/stage3/spec_audit ->
-   certcbor direct table adoption, per the strategy below.
+5. LANDED: the congruence engine (703d0f4 simplify, 885cc9e the
+   engine itself).  src/arena_proof.rs carries the full cluster -
+   equality rewriting, empty-fold elimination, the template matcher,
+   refolding, the deep recursion - differentially validated on verdict
+   equality.  terms_equal_dag collapsed to id equality; CONG_OWNERS and
+   MATCH_OWNERS ceased to exist.  IMPORTANT design correction made
+   during the port: the verdict/rewrite caches live INSIDE the Arena
+   struct, not thread-locals - bare ids are only meaningful within one
+   arena instance, so thread-local caches keyed by ids would be unsound
+   across arenas.  The match cache survives as a thread-local because
+   its lifetime is one top-level match, which never spans arenas.
+   PRODUCTION STATUS: the proof.rs congruence entry points now bridge
+   into the arena engine by default (fresh arena per hypothesis basis,
+   thread-local).  Controls: AMBER_CONG_LEGACY=1 kill switch,
+   AMBER_CONG_DUAL=1 dual-run validation returning the legacy verdict.
+   Validated: lib suite 462/462 with the arena engine active, DUAL mode
+   zero divergences on byte_sum_inductive and twoloop_certgen.
+6. Remaining consumers: symexec constructs terms natively in the arena
+   (the deep producer migration), then proof/stage3/spec_audit state
+   plumbing drops the conversion boundary, then certcbor direct table
+   adoption.
 
 Freshness naming discipline is already replicated in the arena
 substitution (`{binder}$f{N}` global counter).  Deep-chain conversions

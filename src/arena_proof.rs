@@ -65,11 +65,11 @@ pub fn unfold_step_once_arena(arena: &mut Arena, fold: TermId) -> Option<(TermId
 // ---------------------------------------------------------------------------
 
 pub fn rewrite_empty_folds(arena: &mut Arena, id: TermId, hypotheses: &[ANatCmp]) -> TermId {
-    if let Some(hit) = REWRITE_CACHE.with(|cache| cache.borrow().get(&id).copied()) {
+    if let Some(hit) = arena.rewrite_cache.borrow().get(&id).copied() {
         return hit;
     }
     let result = rewrite_empty_folds_uncached(arena, id, hypotheses);
-    REWRITE_CACHE.with(|cache| cache.borrow_mut().insert(id, result));
+    arena.rewrite_cache.borrow_mut().insert(id, result);
     result
 }
 
@@ -1111,23 +1111,23 @@ pub fn refold_step_applications_fixpoint(arena: &mut Arena, id: TermId) -> TermI
 // ---------------------------------------------------------------------------
 
 thread_local! {
+    // Fuel is a property of the search, not the arena - it stays
+    // thread-local.  The verdict and rewrite caches moved into the
+    // arena: bare ids are only meaningful within one arena instance, so
+    // a thread-local cache keyed by ids would be unsound across arenas.
     static CONG_FUEL: std::cell::Cell<u64> = std::cell::Cell::new(0);
-    static CONG_CACHE: std::cell::RefCell<std::collections::HashMap<(TermId, TermId), bool>> =
-        std::cell::RefCell::new(std::collections::HashMap::new());
-    static REWRITE_CACHE: std::cell::RefCell<std::collections::HashMap<TermId, TermId>> =
-        std::cell::RefCell::new(std::collections::HashMap::new());
     static CONG_FUEL_EXHAUSTIONS: std::cell::Cell<u64> = std::cell::Cell::new(0);
 }
 
 /// Reset the hypothesis-scoped congruence caches - exact legacy boundary.
-pub fn congruence_reset_hypothesis_caches() {
+pub fn congruence_reset_hypothesis_caches(arena: &Arena) {
     let budget = std::env::var("AMBER_CONG_FUEL")
         .ok()
         .and_then(|v| v.parse::<u64>().ok())
         .unwrap_or(2_000_000);
     CONG_FUEL.with(|fuel| fuel.set(budget));
-    CONG_CACHE.with(|cache| cache.borrow_mut().clear());
-    REWRITE_CACHE.with(|cache| cache.borrow_mut().clear());
+    arena.cong_cache.borrow_mut().clear();
+    arena.rewrite_cache.borrow_mut().clear();
 }
 
 fn congruence_fuel_exhausted() -> bool {
@@ -1154,7 +1154,7 @@ fn terms_congruent_core(arena: &mut Arena, a: TermId, b: TermId, hypotheses: &[A
         return true;
     }
     let key = (a, b);
-    if let Some(hit) = CONG_CACHE.with(|cache| cache.borrow().get(&key).copied()) {
+    if let Some(hit) = arena.cong_cache.borrow().get(&key).copied() {
         return hit;
     }
     if congruence_fuel_exhausted() {
@@ -1167,7 +1167,7 @@ fn terms_congruent_core(arena: &mut Arena, a: TermId, b: TermId, hypotheses: &[A
     // their subsearch.
     let tainted = !result && CONG_FUEL_EXHAUSTIONS.with(|events| events.get()) != epoch;
     if !tainted {
-        CONG_CACHE.with(|cache| cache.borrow_mut().insert(key, result));
+        arena.cong_cache.borrow_mut().insert(key, result);
     }
     result
 }
@@ -1500,7 +1500,7 @@ pub fn terms_congruent_under_arena(
         .and_then(|v| v.parse::<u64>().ok())
         .unwrap_or(2_000_000);
     CONG_FUEL.with(|fuel| fuel.set(budget));
-    congruence_reset_hypothesis_caches();
+    congruence_reset_hypothesis_caches(arena);
     terms_congruent_under_body(arena, a, b, hypotheses)
 }
 
@@ -1863,7 +1863,7 @@ mod tests {
         // arena sequence
         let mut arena = Arena::new();
         let hyps: Vec<ANatCmp> = hyp.iter().map(|h| ANatCmp::import(&mut arena, h)).collect();
-        congruence_reset_hypothesis_caches();
+        congruence_reset_hypothesis_caches(&arena);
         let ia1 = arena.import(&a1);
         let ii = arena.import(&i());
         let ia2 = arena.import(&a2);
