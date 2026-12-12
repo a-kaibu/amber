@@ -129,15 +129,15 @@ fn custom_input_to_audit(
     }
     let mut bindings = Vec::new();
     for (reg, term) in input.bindings.as_ref().expect("hand-written checked") {
-        bindings.push((*reg, amber_machine_poc::arena::import_global_cached(term)));
+        bindings.push((*reg, *term));
     }
     let mut regions = Vec::new();
     for region in input.regions.as_ref().expect("hand-written checked") {
         regions.push(
             amber_machine_poc::region::Region::new(
                 cert::intern(&region.memory),
-                amber_machine_poc::arena::import_global_cached(&region.base),
-                amber_machine_poc::arena::import_global_cached(&region.length),
+                region.base,
+                region.length,
                 amber_machine_poc::region::Permissions {
                     readable: region.readable,
                     writable: region.writable,
@@ -150,20 +150,15 @@ fn custom_input_to_audit(
     let postcondition = input.postcondition.as_ref().map(|bytes| {
         bytes
             .iter()
-            .map(|(offset, term)| {
-                (
-                    *offset,
-                    amber_machine_poc::arena::import_global_cached(term),
-                )
-            })
+            .map(|(offset, term)| (*offset, *term))
             .collect()
     });
     let mut memory_postcondition = Vec::new();
     for fact in input.memory_postcondition.iter().flatten() {
         memory_postcondition.push(amber_machine_poc::proof::MemoryFact {
-            dst: amber_machine_poc::arena::import_global_cached(&fact.dst),
-            src: amber_machine_poc::arena::import_global_cached(&fact.src),
-            len: amber_machine_poc::arena::import_global_cached(&fact.len),
+            dst: fact.dst,
+            src: fact.src,
+            len: fact.len,
         });
     }
     Ok(stage3::EntryAudit {
@@ -174,9 +169,7 @@ fn custom_input_to_audit(
         bindings,
         regions,
         postcondition,
-        output_base: amber_machine_poc::arena::import_global_cached(
-            input.output_base.as_ref().expect("hand-written checked"),
-        ),
+        output_base: *input.output_base.as_ref().expect("hand-written checked"),
         text: None,
         entry_span: None,
         callee_spans: Vec::new(),

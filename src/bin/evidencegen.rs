@@ -9,48 +9,46 @@ use amber_machine_poc::logic::{NatCmp, Sort, Term};
 use amber_machine_poc::proof::{BvFact, LoopEvidence, NatFact};
 use std::rc::Rc;
 
-fn var(name: &'static str) -> Term {
-    Term::var(name, Sort::Nat)
+use amber_machine_poc::arena::TermId;
+
+fn var(name: &'static str) -> TermId {
+    amber_machine_poc::arena::gvar(name, Sort::Nat)
 }
-fn lit(value: u64) -> Term {
-    Term::NatLit(value)
+fn lit(value: u64) -> TermId {
+    amber_machine_poc::arena::gnat_lit(value)
 }
-fn add(a: Term, b: Term) -> Term {
-    Term::NatAdd(Rc::new(a), Rc::new(b))
+fn add(a: TermId, b: TermId) -> TermId {
+    amber_machine_poc::arena::gnat_add(a, b)
 }
-fn sub(a: Term, b: u64) -> Term {
-    Term::NatSub(Rc::new(a), Rc::new(lit(b)))
+fn sub(a: TermId, b: u64) -> TermId {
+    amber_machine_poc::arena::gnat_sub(a, lit(b))
 }
-fn subterm(a: Term, b: Term) -> Term {
-    Term::NatSub(Rc::new(a), Rc::new(b))
+fn subterm(a: TermId, b: TermId) -> TermId {
+    amber_machine_poc::arena::gnat_sub(a, b)
 }
-fn n() -> Term {
+fn n() -> TermId {
     var("n")
 }
-fn src() -> Term {
+fn src() -> TermId {
     var("src")
 }
-fn dst() -> Term {
+fn dst() -> TermId {
     var("dst")
 }
-fn srcplus(k: u64) -> Term {
+fn srcplus(k: u64) -> TermId {
     if k == 0 { src() } else { add(src(), lit(k)) }
 }
-fn nf(reg: u8, value: Term) -> NatFact {
-    NatFact {
-        reg,
-        value: amber_machine_poc::arena::import_global_cached(&std::rc::Rc::new(value)),
-    }
+fn nf(reg: u8, value: TermId) -> NatFact {
+    NatFact { reg, value }
 }
-fn bf(reg: u8, value: Term) -> BvFact {
-    BvFact {
-        reg,
-        value: amber_machine_poc::arena::import_global_cached(&std::rc::Rc::new(value)),
-    }
+fn bf(reg: u8, value: TermId) -> BvFact {
+    BvFact { reg, value }
 }
 
-fn fold_with_high(template: &Term, high: Term) -> Term {
-    let Term::Fold {
+/// Rebuild a fold template with a different upper bound: the arena node
+/// carries every field, and hash-consing shares the untouched parts.
+fn fold_with_high(template: TermId, high: TermId) -> TermId {
+    let amber_machine_poc::arena::Node::Fold {
         recurrence,
         memory,
         low,
@@ -59,38 +57,43 @@ fn fold_with_high(template: &Term, high: Term) -> Term {
         acc_var,
         step,
         ..
-    } = template
+    } = amber_machine_poc::arena::gnode(template)
     else {
-        panic!("expected a fold template: {template:?}");
+        panic!("expected a fold template");
     };
-    Term::Fold {
-        recurrence,
-        memory,
-        low: low.clone(),
-        high: Rc::new(high),
-        init: init.clone(),
-        step_var,
-        acc_var,
-        step: step.clone(),
-    }
+    amber_machine_poc::arena::gfold(
+        &amber_machine_poc::arena::gsymbol_text(recurrence),
+        &amber_machine_poc::arena::gsymbol_text(memory),
+        low,
+        high,
+        init,
+        &amber_machine_poc::arena::gsymbol_text(step_var),
+        &amber_machine_poc::arena::gsymbol_text(acc_var),
+        step,
+    )
 }
 
-fn evidence(iter: &'static str, count: Term, nats: Vec<NatFact>, bvs: Vec<BvFact>) -> LoopEvidence {
+fn evidence(
+    iter: &'static str,
+    count: TermId,
+    nats: Vec<NatFact>,
+    bvs: Vec<BvFact>,
+) -> LoopEvidence {
     let it = var(iter);
     let measure = subterm(count.clone(), it.clone());
     LoopEvidence {
         head: usize::MAX,
         iter,
         bounds: vec![
-            amber_machine_poc::proof::anatcmp_of(&NatCmp::Le(lit(0), it.clone())),
-            amber_machine_poc::proof::anatcmp_of(&NatCmp::Lt(it, count)),
+            amber_machine_poc::arena_logic::ANatCmp::Le(lit(0), it),
+            amber_machine_poc::arena_logic::ANatCmp::Lt(it, count),
         ],
         nats,
         bvs,
         memory: Vec::new(),
         maps: Vec::new(),
-        measure: amber_machine_poc::arena::import_global_cached(&std::rc::Rc::new(measure.clone())),
-        measure_lower: amber_machine_poc::proof::anatcmp_of(&NatCmp::Le(lit(0), measure)),
+        measure,
+        measure_lower: amber_machine_poc::arena_logic::ANatCmp::Le(lit(0), measure),
     }
 }
 
@@ -105,41 +108,13 @@ fn run() -> Result<(), String> {
         .ok_or("filter2_rows2_stream entry missing")?;
     let spec = &registered.spec;
 
-    let evenseed = amber_machine_poc::spec_audit::definition_term(spec, "evenseed").map(|id| {
-        amber_machine_poc::arena::export_global_cached(id)
-            .as_ref()
-            .clone()
-    })?;
-    let w32 = amber_machine_poc::spec_audit::definition_term(spec, "w32").map(|id| {
-        amber_machine_poc::arena::export_global_cached(id)
-            .as_ref()
-            .clone()
-    })?;
-    let w53 = amber_machine_poc::spec_audit::definition_term(spec, "w53").map(|id| {
-        amber_machine_poc::arena::export_global_cached(id)
-            .as_ref()
-            .clone()
-    })?;
-    let icrc = amber_machine_poc::spec_audit::definition_term(spec, "icrc_fin").map(|id| {
-        amber_machine_poc::arena::export_global_cached(id)
-            .as_ref()
-            .clone()
-    })?;
-    let dcrc = amber_machine_poc::spec_audit::definition_term(spec, "dcrc_fin").map(|id| {
-        amber_machine_poc::arena::export_global_cached(id)
-            .as_ref()
-            .clone()
-    })?;
-    let afin = amber_machine_poc::spec_audit::definition_term(spec, "a_fin").map(|id| {
-        amber_machine_poc::arena::export_global_cached(id)
-            .as_ref()
-            .clone()
-    })?;
-    let bfin = amber_machine_poc::spec_audit::definition_term(spec, "b_fin").map(|id| {
-        amber_machine_poc::arena::export_global_cached(id)
-            .as_ref()
-            .clone()
-    })?;
+    let evenseed = amber_machine_poc::spec_audit::definition_term(spec, "evenseed")?;
+    let w32 = amber_machine_poc::spec_audit::definition_term(spec, "w32")?;
+    let w53 = amber_machine_poc::spec_audit::definition_term(spec, "w53")?;
+    let icrc = amber_machine_poc::spec_audit::definition_term(spec, "icrc_fin")?;
+    let dcrc = amber_machine_poc::spec_audit::definition_term(spec, "dcrc_fin")?;
+    let afin = amber_machine_poc::spec_audit::definition_term(spec, "a_fin")?;
+    let bfin = amber_machine_poc::spec_audit::definition_term(spec, "b_fin")?;
 
     let scanline = sub(n(), 56);
     let stream = sub(n(), 45);
@@ -158,7 +133,7 @@ fn run() -> Result<(), String> {
             nf(7, dst()),
             nf(8, scanline.clone()),
         ],
-        vec![bf(0, fold_with_high(&icrc, i.clone())), bf(11, evenseed)],
+        vec![bf(0, fold_with_high(icrc, i.clone())), bf(11, evenseed)],
     );
 
     let c = var("c");
@@ -173,7 +148,7 @@ fn run() -> Result<(), String> {
             nf(7, dst()),
             nf(8, stream),
         ],
-        vec![bf(0, fold_with_high(&dcrc, c.clone())), bf(11, w32)],
+        vec![bf(0, fold_with_high(dcrc, c.clone())), bf(11, w32)],
     );
 
     let a = var("a");
@@ -189,8 +164,8 @@ fn run() -> Result<(), String> {
             nf(8, scanline.clone()),
         ],
         vec![
-            bf(2, fold_with_high(&afin, a.clone())),
-            bf(10, fold_with_high(&bfin, a)),
+            bf(2, fold_with_high(afin, a.clone())),
+            bf(10, fold_with_high(bfin, a)),
             bf(11, w53),
         ],
     );

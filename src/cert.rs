@@ -129,7 +129,7 @@ pub fn produce_contract(
         abi: audit_input
             .bindings
             .iter()
-            .map(|(reg, value)| (*reg, crate::arena::export_global_cached(*value)))
+            .map(|(reg, value)| (*reg, *value))
             .collect(),
         length_domain: audit_input
             .length_domain
@@ -138,49 +138,49 @@ pub fn produce_contract(
                 min_len: domain.min_len,
                 max_len: domain.max_len,
                 len_step: domain.len_step,
-                length: crate::arena::export_global_cached(domain.length),
+                length: domain.length,
             }),
         regions: audit_input
             .regions
             .iter()
             .map(|region| RegionDoc {
                 memory: region.memory.to_string(),
-                base: crate::arena::export_global_cached(region.base),
-                length: crate::arena::export_global_cached(region.length),
+                base: region.base,
+                length: region.length,
                 readable: region.permissions.readable,
                 writable: region.permissions.writable,
                 initialized: region.initialized,
             })
             .collect(),
-        output_base: crate::arena::export_global_cached(audit_input.output_base),
+        output_base: audit_input.output_base,
         output_bytes: audit_input.postcondition.as_ref().map(|bytes| {
             bytes
                 .iter()
-                .map(|(offset, value)| (*offset, crate::arena::export_global_cached(*value)))
+                .map(|(offset, value)| (*offset, *value))
                 .collect()
         }),
         output_prefixes: memory_prefixes
             .iter()
             .map(|fact| MemoryFactDoc {
-                dst: crate::arena::export_global_cached(fact.dst),
-                src: crate::arena::export_global_cached(fact.src),
-                len: crate::arena::export_global_cached(fact.len),
+                dst: fact.dst,
+                src: fact.src,
+                len: fact.len,
             })
             .collect(),
         output_maps: audit_input
             .map_postcondition
             .iter()
             .map(|fact| MapFactDoc {
-                dst: crate::arena::export_global_cached(fact.dst),
-                len: crate::arena::export_global_cached(fact.len),
+                dst: fact.dst,
+                len: fact.len,
                 var: fact.var.to_string(),
-                expr: crate::arena::export_global_cached(fact.expr),
+                expr: fact.expr,
             })
             .collect(),
         register_results: audit_input
             .register_postcondition
             .iter()
-            .map(|(reg, value)| (*reg, crate::arena::export_global_cached(*value)))
+            .map(|(reg, value)| (*reg, *value))
             .collect(),
     };
     certcbor::encode_contract(&doc)
@@ -233,29 +233,28 @@ fn contract_semantics(
             if domain.max_len < domain.min_len || domain.len_step == 0 {
                 return Err("contract length domain is empty".into());
             }
-            let length = domain.length.as_ref().clone();
-            if length.sort() != Sort::Nat {
+            if crate::arena::gsort(domain.length) != Sort::Nat {
                 return Err("contract length domain length is not natural".into());
             }
             Some(LengthDomain {
                 min_len: domain.min_len,
                 max_len: domain.max_len,
                 len_step: domain.len_step,
-                length: crate::arena::import_global_cached(&Rc::new(length)),
+                length: domain.length,
             })
         }
         None => None,
     };
     let mut bindings = Vec::new();
     for (reg, value) in &goal.abi {
-        bindings.push((*reg, crate::arena::import_global_cached(value)));
+        bindings.push((*reg, *value));
     }
     let mut regions = Vec::new();
     for region in &goal.regions {
         regions.push(Region::new(
             intern(&region.memory),
-            crate::arena::import_global_cached(&region.base),
-            crate::arena::import_global_cached(&region.length),
+            region.base,
+            region.length,
             Permissions {
                 readable: region.readable,
                 writable: region.writable,
@@ -266,29 +265,29 @@ fn contract_semantics(
     let postcondition = goal.output_bytes.as_ref().map(|bytes| {
         bytes
             .iter()
-            .map(|(offset, value)| (*offset, crate::arena::import_global_cached(value)))
+            .map(|(offset, value)| (*offset, *value))
             .collect()
     });
     let mut memory_postcondition = Vec::new();
     for fact in &goal.output_prefixes {
         memory_postcondition.push(MemoryFact {
-            dst: crate::arena::import_global_cached(&fact.dst),
-            src: crate::arena::import_global_cached(&fact.src),
-            len: crate::arena::import_global_cached(&fact.len),
+            dst: fact.dst,
+            src: fact.src,
+            len: fact.len,
         });
     }
     let mut map_postcondition = Vec::new();
     for fact in &goal.output_maps {
         map_postcondition.push(MapFact {
-            dst: crate::arena::import_global_cached(&fact.dst),
-            len: crate::arena::import_global_cached(&fact.len),
+            dst: fact.dst,
+            len: fact.len,
             var: intern(&fact.var),
-            expr: crate::arena::import_global_cached(&fact.expr),
+            expr: fact.expr,
         });
     }
     let mut register_postcondition = Vec::new();
     for (reg, value) in &goal.register_results {
-        register_postcondition.push((*reg, crate::arena::import_global_cached(value)));
+        register_postcondition.push((*reg, *value));
     }
     Ok((
         length_domain,
@@ -298,7 +297,7 @@ fn contract_semantics(
         memory_postcondition,
         map_postcondition,
         register_postcondition,
-        crate::arena::import_global_cached(&goal.output_base),
+        goal.output_base,
     ))
 }
 
@@ -440,16 +439,22 @@ fn audit_certificate_at(
 /// what the compositional checker can instantiate, hence unsupported
 /// rather than approximated.
 pub fn derive_callee_effect(goal: &ContractDoc) -> Result<crate::stage3::CalleeEffect, String> {
-    let reg_of = |term: &Term| -> Result<u8, String> {
+    let reg_of = |term: crate::arena::TermId| -> Result<u8, String> {
+        // Hash-consing makes id equality exactly structural equality.
         goal.abi
             .iter()
-            .find_map(|(reg, bound)| (bound.as_ref() == term).then_some(*reg))
-            .ok_or_else(|| format!("term {term} is not a bare ABI parameter"))
+            .find_map(|(reg, bound)| (*bound == term).then_some(*reg))
+            .ok_or_else(|| {
+                format!(
+                    "term {} is not a bare ABI parameter",
+                    crate::arena::export_global_cached(term)
+                )
+            })
     };
     let mut reads = Vec::new();
     let mut writes = Vec::new();
     for region in &goal.regions {
-        let pair = (reg_of(&region.base)?, reg_of(&region.length)?);
+        let pair = (reg_of(region.base)?, reg_of(region.length)?);
         if region.readable {
             reads.push(pair);
         }
@@ -459,7 +464,7 @@ pub fn derive_callee_effect(goal: &ContractDoc) -> Result<crate::stage3::CalleeE
     }
     let copy_effect = match goal.output_prefixes.as_slice() {
         [] => None,
-        [fact] => Some((reg_of(&fact.dst)?, reg_of(&fact.src)?, reg_of(&fact.len)?)),
+        [fact] => Some((reg_of(fact.dst)?, reg_of(fact.src)?, reg_of(fact.len)?)),
         _ => {
             return Err(
                 "multiple output prefixes are outside the compositional effect language"
@@ -479,13 +484,14 @@ pub fn derive_callee_effect(goal: &ContractDoc) -> Result<crate::stage3::CalleeE
     // outside this compositional slice.
     let mut param_vars = Vec::new();
     for (bind_reg, bound) in &goal.abi {
-        match bound.as_ref() {
-            crate::logic::Term::Var(name, crate::logic::Sort::Nat) => {
-                param_vars.push((*bind_reg, *name))
+        match crate::arena::gnode(*bound) {
+            crate::arena::Node::Var(symbol, crate::logic::Sort::Nat) => {
+                param_vars.push((*bind_reg, intern(&crate::arena::gsymbol_text(symbol))))
             }
-            other => {
+            _ => {
                 return Err(format!(
-                    "ABI binding {other} is not a bare variable - contract instantiation cannot map actuals"
+                    "ABI binding {} is not a bare variable - contract instantiation cannot map actuals",
+                    crate::arena::export_global_cached(*bound)
                 ));
             }
         }
@@ -494,7 +500,7 @@ pub fn derive_callee_effect(goal: &ContractDoc) -> Result<crate::stage3::CalleeE
     // callee's contract variables.
     let result = match goal.register_results.as_slice() {
         [] => None,
-        [(reg, wire)] => Some((*reg, wire.as_ref().clone())),
+        [(reg, wire)] => Some((*reg, *wire)),
         _ => {
             return Err(
                 "multiple register results are outside the compositional effect language"
@@ -513,7 +519,7 @@ pub fn derive_callee_effect(goal: &ContractDoc) -> Result<crate::stage3::CalleeE
             min_len: domain.min_len,
             max_len: domain.max_len,
             len_step: domain.len_step,
-            length: crate::arena::import_global_cached(&Rc::new(domain.length.as_ref().clone())),
+            length: domain.length,
         });
     Ok(crate::stage3::CalleeEffect {
         reads,

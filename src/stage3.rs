@@ -108,7 +108,7 @@ pub struct CalleeEffect {
     /// audit substitutes the parameter variables with the caller's actual
     /// register contents and assigns the result exactly - the callee's
     /// verified postcondition is what the register holds, never a havoc.
-    pub result: Option<(u8, Term)>,
+    pub result: Option<(u8, TermId)>,
     /// ABI parameter mapping `(register, variable name)` for template
     /// instantiation: which caller register feeds each contract variable.
     pub param_vars: Vec<(u8, &'static str)>,
@@ -802,73 +802,58 @@ pub fn byte_sum_evidence() -> (
     Vec<(u64, TermId)>,
     TermId,
 ) {
-    let i = Term::var("i", Sort::Nat);
-    let n = Term::var("n", Sort::Nat);
-    let src = Term::var("src", Sort::Nat);
-    let dst = Term::var("dst", Sort::Nat);
-    let fold = |high: Term| Term::Fold {
-        recurrence: "sum32",
-        memory: "mem0",
-        low: Rc::new(src.clone()),
-        high: Rc::new(high),
-        init: Rc::new(Term::BvLit(Sort::Bv32, 0)),
-        step_var: "j",
-        acc_var: "acc",
-        step: Rc::new(Term::BvAdd(
-            Rc::new(Term::Var("acc", Sort::Bv32)),
-            Rc::new(Term::Zext(
-                Sort::Bv32,
-                Rc::new(Term::Load8("mem0", Rc::new(Term::var("j", Sort::Nat)))),
-            )),
-        )),
+    let i = crate::arena::gvar("i", Sort::Nat);
+    let n = crate::arena::gvar("n", Sort::Nat);
+    let src = crate::arena::gvar("src", Sort::Nat);
+    let dst = crate::arena::gvar("dst", Sort::Nat);
+    let step = crate::arena::gbv_add(
+        crate::arena::gvar("acc", Sort::Bv32),
+        crate::arena::gzext(
+            Sort::Bv32,
+            crate::arena::gload8("mem0", crate::arena::gvar("j", Sort::Nat)),
+        ),
+    );
+    let fold = |high: TermId| {
+        crate::arena::gfold(
+            "sum32",
+            "mem0",
+            src,
+            high,
+            crate::arena::gbv_lit(Sort::Bv32, 0),
+            "j",
+            "acc",
+            step,
+        )
     };
     let evidence = LoopEvidence {
         head: usize::MAX,
         iter: "i",
         bounds: vec![
-            crate::proof::anatcmp_of(&NatCmp::Le(Term::NatLit(0), i.clone())),
-            crate::proof::anatcmp_of(&NatCmp::Lt(i.clone(), n.clone())),
+            crate::arena_logic::ANatCmp::Le(crate::arena::gnat_lit(0), i),
+            crate::arena_logic::ANatCmp::Lt(i, n),
         ],
         nats: vec![
             NatFact {
                 reg: 2,
-                value: import_global_cached(&Rc::new(Term::NatSub(
-                    Rc::new(n.clone()),
-                    Rc::new(i.clone()),
-                ))),
+                value: crate::arena::gnat_sub(n, i),
             },
             NatFact {
                 reg: 6,
-                value: import_global_cached(&Rc::new(Term::NatAdd(
-                    Rc::new(src.clone()),
-                    Rc::new(i.clone()),
-                ))),
+                value: crate::arena::gnat_add(src, i),
             },
-            NatFact {
-                reg: 7,
-                value: import_global_cached(&Rc::new(dst.clone())),
-            },
+            NatFact { reg: 7, value: dst },
         ],
         bvs: vec![BvFact {
             reg: 0,
-            value: import_global_cached(&Rc::new(fold(Term::NatAdd(
-                Rc::new(src.clone()),
-                Rc::new(i.clone()),
-            )))),
+            value: fold(crate::arena::gnat_add(src, i)),
         }],
         memory: vec![],
         maps: vec![],
-        measure: crate::arena::import_global_cached(&Rc::new(Term::NatSub(
-            Rc::new(n.clone()),
-            Rc::new(i.clone()),
-        ))),
-        measure_lower: crate::proof::anatcmp_of(&NatCmp::Le(
-            Term::NatLit(0),
-            Term::NatSub(
-                Rc::new(Term::var("n", Sort::Nat)),
-                Rc::new(Term::var("i", Sort::Nat)),
-            ),
-        )),
+        measure: crate::arena::gnat_sub(n, i),
+        measure_lower: crate::arena_logic::ANatCmp::Le(
+            crate::arena::gnat_lit(0),
+            crate::arena::gnat_sub(n, i),
+        ),
     };
     let bindings = vec![
         (2u8, crate::arena::gvar("n", Sort::Nat)),
@@ -893,19 +878,19 @@ pub fn byte_sum_evidence() -> (
         )
         .expect("region"),
     ];
-    let full_sum = fold(Term::NatAdd(Rc::new(src.clone()), Rc::new(n.clone())));
+    let full_sum = fold(crate::arena::gnat_add(src, n));
     let postcondition: Vec<(u64, TermId)> = (0..4u64)
         .map(|k| {
             (
                 k,
-                import_global_cached(&Rc::new(Term::Trunc(
+                crate::arena::gtrunc(
                     Sort::Bv8,
-                    Rc::new(if k == 0 {
-                        full_sum.clone()
+                    if k == 0 {
+                        full_sum
                     } else {
-                        Term::BvShr(Rc::new(full_sum.clone()), (k as u32) * 8)
-                    }),
-                ))),
+                        crate::arena::gbv_shr(full_sum, (k as u32) * 8)
+                    },
+                ),
             )
         })
         .collect();
@@ -930,38 +915,29 @@ pub fn copy_memory_postcondition() -> Vec<MemoryFact> {
 
 /// The copy_disjoint evidence.
 pub fn copy_evidence() -> (LoopEvidence, Vec<(u8, TermId)>, Vec<Region>) {
-    let i = Term::var("i", Sort::Nat);
-    let n = Term::var("n", Sort::Nat);
-    let src = Term::var("src", Sort::Nat);
-    let dst = Term::var("dst", Sort::Nat);
+    let i = crate::arena::gvar("i", Sort::Nat);
+    let n = crate::arena::gvar("n", Sort::Nat);
+    let src = crate::arena::gvar("src", Sort::Nat);
+    let dst = crate::arena::gvar("dst", Sort::Nat);
     let evidence = LoopEvidence {
         head: usize::MAX,
         iter: "i",
         bounds: vec![
-            crate::proof::anatcmp_of(&NatCmp::Le(Term::NatLit(0), i.clone())),
-            crate::proof::anatcmp_of(&NatCmp::Lt(i.clone(), n.clone())),
+            crate::arena_logic::ANatCmp::Le(crate::arena::gnat_lit(0), i),
+            crate::arena_logic::ANatCmp::Lt(i, n),
         ],
         nats: vec![
             NatFact {
                 reg: 2,
-                value: import_global_cached(&Rc::new(Term::NatSub(
-                    Rc::new(n.clone()),
-                    Rc::new(i.clone()),
-                ))),
+                value: crate::arena::gnat_sub(n, i),
             },
             NatFact {
                 reg: 6,
-                value: import_global_cached(&Rc::new(Term::NatAdd(
-                    Rc::new(src.clone()),
-                    Rc::new(i.clone()),
-                ))),
+                value: crate::arena::gnat_add(src, i),
             },
             NatFact {
                 reg: 7,
-                value: import_global_cached(&Rc::new(Term::NatAdd(
-                    Rc::new(dst.clone()),
-                    Rc::new(i.clone()),
-                ))),
+                value: crate::arena::gnat_add(dst, i),
             },
         ],
         bvs: vec![],
@@ -971,17 +947,11 @@ pub fn copy_evidence() -> (LoopEvidence, Vec<(u8, TermId)>, Vec<Region>) {
             len: crate::arena::gvar("i", Sort::Nat),
         }],
         maps: vec![],
-        measure: crate::arena::import_global_cached(&Rc::new(Term::NatSub(
-            Rc::new(n.clone()),
-            Rc::new(i.clone()),
-        ))),
-        measure_lower: crate::proof::anatcmp_of(&NatCmp::Le(
-            Term::NatLit(0),
-            Term::NatSub(
-                Rc::new(Term::var("n", Sort::Nat)),
-                Rc::new(Term::var("i", Sort::Nat)),
-            ),
-        )),
+        measure: crate::arena::gnat_sub(n, i),
+        measure_lower: crate::arena_logic::ANatCmp::Le(
+            crate::arena::gnat_lit(0),
+            crate::arena::gnat_sub(n, i),
+        ),
     };
     let bindings = vec![
         (2u8, crate::arena::gvar("n", Sort::Nat)),
@@ -1041,10 +1011,7 @@ fn install_contracts(
                 writes: effect.writes.clone(),
                 copy_effect: effect.copy_effect,
                 clobber: crate::symexec::clobber_of(&callee_slice),
-                result: effect
-                    .result
-                    .as_ref()
-                    .map(|(reg, t)| (*reg, import_global_cached(&Rc::new(t.clone())))),
+                result: effect.result,
                 param_vars: effect.param_vars.clone(),
                 length_domain: effect.length_domain.clone(),
             },
@@ -2718,7 +2685,10 @@ mod tests {
                 reads: vec![(7, 6)],
                 writes: Vec::new(),
                 copy_effect: None,
-                result: Some((0, fold)),
+                result: Some((
+                    0,
+                    crate::arena::import_global_cached(&Rc::new(fold.clone())),
+                )),
                 param_vars: vec![(6, "n"), (7, "src")],
                 length_domain: None,
             }],
@@ -3057,7 +3027,7 @@ mod tests {
                     copy_effect: None,
                     result: Some((0, {
                         let whole = Term::NatAdd(Rc::new(src.clone()), Rc::new(n.clone()));
-                        sum32_fold(whole)
+                        crate::arena::import_global_cached(&Rc::new(sum32_fold(whole)))
                     })),
                     param_vars: vec![(6, "n"), (7, "src")],
                     length_domain: None,
@@ -3357,7 +3327,7 @@ mod tests {
                 copy_effect: None,
                 result: Some((0, {
                     let whole = Term::NatAdd(Rc::new(src.clone()), Rc::new(n.clone()));
-                    sum32_fold(whole)
+                    crate::arena::import_global_cached(&Rc::new(sum32_fold(whole)))
                 })),
                 param_vars: vec![(6, "n"), (7, "src")],
                 length_domain: None,

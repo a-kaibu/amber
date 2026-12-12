@@ -311,130 +311,6 @@ impl Assembler {
         }
     }
 
-    /// Intern a term and everything below it, returning the root node
-    /// index.  Iterative post-order: certificate terms can be thousands
-    /// deep and this codec must not add a recursion hazard of its own.
-    pub fn intern_term(&mut self, root: &Term) -> u64 {
-        enum Work<'a> {
-            Visit(&'a Term),
-            Build(&'a Term),
-        }
-        let mut memo: HashMap<*const Term, u64> = HashMap::new();
-        let mut stack: Vec<Work> = vec![Work::Visit(root)];
-        while let Some(work) = stack.pop() {
-            match work {
-                Work::Visit(term) => {
-                    if memo.contains_key(&(term as *const Term)) {
-                        continue;
-                    }
-                    stack.push(Work::Build(term));
-                    match term {
-                        Term::NatLit(_) | Term::BvLit(_, _) | Term::Var(_, _) => {}
-                        Term::NatAdd(a, b)
-                        | Term::NatSub(a, b)
-                        | Term::BvAdd(a, b)
-                        | Term::BvSub(a, b)
-                        | Term::BvXor(a, b)
-                        | Term::BvAnd(a, b)
-                        | Term::BvUlt(a, b)
-                        | Term::BvUle(a, b) => {
-                            stack.push(Work::Visit(a));
-                            stack.push(Work::Visit(b));
-                        }
-                        Term::NatScale(_, a)
-                        | Term::NatDiv(_, a)
-                        | Term::Zext(_, a)
-                        | Term::Trunc(_, a)
-                        | Term::NatToBv(_, a)
-                        | Term::BvToNat(a)
-                        | Term::BvShr(a, _)
-                        | Term::Load8(_, a) => stack.push(Work::Visit(a)),
-                        Term::BvSelect(c, t, e) => {
-                            stack.push(Work::Visit(c));
-                            stack.push(Work::Visit(t));
-                            stack.push(Work::Visit(e));
-                        }
-                        Term::Fold {
-                            low,
-                            high,
-                            init,
-                            step,
-                            ..
-                        } => {
-                            stack.push(Work::Visit(low));
-                            stack.push(Work::Visit(high));
-                            stack.push(Work::Visit(init));
-                            stack.push(Work::Visit(step));
-                        }
-                    }
-                }
-                Work::Build(term) => {
-                    if memo.contains_key(&(term as *const Term)) {
-                        continue;
-                    }
-                    let child = |t: &Term| -> u64 {
-                        *memo
-                            .get(&(t as *const Term))
-                            .expect("post-order: children interned first")
-                    };
-                    let operands: Vec<u64> = match term {
-                        Term::NatLit(v) => vec![OP_NATLIT, *v],
-                        Term::BvLit(sort, v) => vec![OP_BVLIT, sort_id(*sort), *v],
-                        Term::Var(name, sort) => {
-                            vec![OP_VAR, self.intern_symbol(name), sort_id(*sort)]
-                        }
-                        Term::NatScale(k, a) => vec![OP_NATSCALE, *k, child(a)],
-                        Term::NatDiv(k, a) => vec![OP_NATDIV, *k, child(a)],
-                        Term::Zext(sort, a) => vec![OP_ZEXT, sort_id(*sort), child(a)],
-                        Term::Trunc(sort, a) => vec![OP_TRUNC, sort_id(*sort), child(a)],
-                        Term::NatToBv(sort, a) => vec![OP_NATTOBV, sort_id(*sort), child(a)],
-                        Term::BvToNat(a) => vec![OP_BVTONAT, child(a)],
-                        Term::BvShr(a, k) => vec![OP_BVSHR, child(a), *k as u64],
-                        Term::Load8(memory, index) => {
-                            vec![OP_LOAD8, self.intern_symbol(memory), child(index)]
-                        }
-                        Term::NatAdd(a, b) => vec![OP_NATADD, child(a), child(b)],
-                        Term::NatSub(a, b) => vec![OP_NATSUB, child(a), child(b)],
-                        Term::BvAdd(a, b) => vec![OP_BVADD, child(a), child(b)],
-                        Term::BvSub(a, b) => vec![OP_BVSUB, child(a), child(b)],
-                        Term::BvXor(a, b) => vec![OP_BVXOR, child(a), child(b)],
-                        Term::BvAnd(a, b) => vec![OP_BVAND, child(a), child(b)],
-                        Term::BvUlt(a, b) => vec![OP_BVULT, child(a), child(b)],
-                        Term::BvUle(a, b) => vec![OP_BVULE, child(a), child(b)],
-                        Term::BvSelect(c, t, e) => {
-                            vec![OP_BVSELECT, child(c), child(t), child(e)]
-                        }
-                        Term::Fold {
-                            recurrence,
-                            memory,
-                            low,
-                            high,
-                            init,
-                            step_var,
-                            acc_var,
-                            step,
-                        } => vec![
-                            OP_FOLD,
-                            self.intern_symbol(recurrence),
-                            self.intern_symbol(memory),
-                            child(low),
-                            child(high),
-                            child(init),
-                            self.intern_symbol(step_var),
-                            self.intern_symbol(acc_var),
-                            child(step),
-                        ],
-                    };
-                    let index = self.intern_node(operands);
-                    memo.insert(term as *const Term, index);
-                }
-            }
-        }
-        *memo
-            .get(&(root as *const Term))
-            .expect("the root is always interned")
-    }
-
     /// Encode the tables as CBOR values — the shared shape of every
     /// document in the family.
     pub fn symbols_value(&self) -> Value {
@@ -590,75 +466,6 @@ impl Tables {
             }
         }
         Ok(Tables { symbols, nodes })
-    }
-
-    /// Reconstruct an in-memory term, sharing structure exactly as the
-    /// table does — the decode side of hash-consing, so size blows up
-    /// in neither direction.
-    pub fn reconstruct(&self, root: u64) -> Result<Rc<Term>, String> {
-        if root as usize >= self.nodes.len() {
-            return Err(format!("term node {root} missing"));
-        }
-        let mut built: Vec<Option<Rc<Term>>> = vec![None; self.nodes.len()];
-        // Topological order means a plain forward sweep has every child
-        // ready when its parent is built.
-        for index in 0..self.nodes.len() {
-            let node = &self.nodes[index];
-            let spec = op_spec(node[0]).expect("validated op");
-            let mut children: Vec<Rc<Term>> = Vec::new();
-            let mut immediates: Vec<u64> = Vec::new();
-            let mut syms: Vec<&str> = Vec::new();
-            let mut sorts: Vec<Sort> = Vec::new();
-            for (kind, operand) in spec.operands.iter().zip(node[1..].iter()) {
-                match kind {
-                    Operand::Child => children.push(
-                        built[*operand as usize]
-                            .clone()
-                            .expect("topological: child built first"),
-                    ),
-                    Operand::Imm => immediates.push(*operand),
-                    Operand::Sym => syms.push(&self.symbols[*operand as usize]),
-                    Operand::Sort => sorts.push(sort_from_id(*operand)?),
-                }
-            }
-            let mut child_iter = children.into_iter();
-            let mut next_child = &mut || child_iter.next().expect("operand count validated");
-            let term = match node[0] {
-                OP_NATLIT => Term::NatLit(immediates[0]),
-                OP_BVLIT => Term::BvLit(sorts[0], immediates[0]),
-                OP_VAR => Term::Var(crate::cert::intern(syms[0]), sorts[0]),
-                OP_NATSCALE => Term::NatScale(immediates[0], next_child()),
-                OP_NATDIV => Term::NatDiv(immediates[0], next_child()),
-                OP_ZEXT => Term::Zext(sorts[0], next_child()),
-                OP_TRUNC => Term::Trunc(sorts[0], next_child()),
-                OP_NATTOBV => Term::NatToBv(sorts[0], next_child()),
-                OP_BVTONAT => Term::BvToNat(next_child()),
-                OP_BVSHR => Term::BvShr(next_child(), immediates[0] as u32),
-                OP_LOAD8 => Term::Load8(crate::cert::intern(syms[0]), next_child()),
-                OP_NATADD => Term::NatAdd(next_child(), next_child()),
-                OP_NATSUB => Term::NatSub(next_child(), next_child()),
-                OP_BVADD => Term::BvAdd(next_child(), next_child()),
-                OP_BVSUB => Term::BvSub(next_child(), next_child()),
-                OP_BVXOR => Term::BvXor(next_child(), next_child()),
-                OP_BVAND => Term::BvAnd(next_child(), next_child()),
-                OP_BVULT => Term::BvUlt(next_child(), next_child()),
-                OP_BVULE => Term::BvUle(next_child(), next_child()),
-                OP_BVSELECT => Term::BvSelect(next_child(), next_child(), next_child()),
-                OP_FOLD => Term::Fold {
-                    recurrence: crate::cert::intern(syms[0]),
-                    memory: crate::cert::intern(syms[1]),
-                    low: next_child(),
-                    high: next_child(),
-                    init: next_child(),
-                    step_var: crate::cert::intern(syms[2]),
-                    acc_var: crate::cert::intern(syms[3]),
-                    step: next_child(),
-                },
-                other => unreachable!("validated op {other}"),
-            };
-            built[index] = Some(Rc::new(term));
-        }
-        Ok(built[root as usize].clone().expect("root built"))
     }
 
     /// Reconstruct directly into the global construction arena - the
@@ -1254,8 +1061,8 @@ fn reconstruct_evidence(idx: &EvidenceIdx, tables: &Tables) -> Result<LoopEviden
 
 fn encode_region(assembly: &mut Assembler, region: &RegionDoc) -> Value {
     let memory = assembly.intern_symbol(&region.memory);
-    let base = assembly.intern_term(&region.base);
-    let length = assembly.intern_term(&region.length);
+    let base = assembly.intern_global(region.base);
+    let length = assembly.intern_global(region.length);
     Value::Map(vec![
         (Value::Uint(1), Value::Uint(memory)),
         (Value::Uint(2), Value::Uint(base)),
@@ -1271,8 +1078,8 @@ fn encode_region(assembly: &mut Assembler, region: &RegionDoc) -> Value {
 #[derive(Clone)]
 pub struct RegionDoc {
     pub memory: String,
-    pub base: Rc<Term>,
-    pub length: Rc<Term>,
+    pub base: crate::arena::TermId,
+    pub length: crate::arena::TermId,
     pub readable: bool,
     pub writable: bool,
     pub initialized: bool,
@@ -1312,8 +1119,8 @@ fn reconstruct_region(idx: &RegionIdx, tables: &Tables) -> Result<RegionDoc, Str
         .clone();
     Ok(RegionDoc {
         memory,
-        base: tables.reconstruct(idx.base)?,
-        length: tables.reconstruct(idx.length)?,
+        base: tables.reconstruct_global(idx.base)?,
+        length: tables.reconstruct_global(idx.length)?,
         readable: idx.readable,
         writable: idx.writable,
         initialized: idx.initialized,
@@ -1323,18 +1130,18 @@ fn reconstruct_region(idx: &RegionIdx, tables: &Tables) -> Result<RegionDoc, Str
 /// A memory fact with shared-rc terms — the document layer's uniform shape.
 #[derive(Clone)]
 pub struct MemoryFactDoc {
-    pub dst: Rc<Term>,
-    pub src: Rc<Term>,
-    pub len: Rc<Term>,
+    pub dst: crate::arena::TermId,
+    pub src: crate::arena::TermId,
+    pub len: crate::arena::TermId,
 }
 
 /// A map fact with shared-rc terms.
 #[derive(Clone)]
 pub struct MapFactDoc {
-    pub dst: Rc<Term>,
-    pub len: Rc<Term>,
+    pub dst: crate::arena::TermId,
+    pub len: crate::arena::TermId,
     pub var: String,
-    pub expr: Rc<Term>,
+    pub expr: crate::arena::TermId,
 }
 
 // ---- the certificate document ----
@@ -1530,14 +1337,14 @@ pub fn decode_certificate(bytes: &[u8]) -> Result<CertificateDoc, String> {
 #[derive(Clone)]
 pub struct ContractDoc {
     pub entry: String,
-    pub abi: Vec<(u8, Rc<Term>)>,
+    pub abi: Vec<(u8, crate::arena::TermId)>,
     pub length_domain: Option<LengthDomainDoc>,
     pub regions: Vec<RegionDoc>,
-    pub output_base: Rc<Term>,
-    pub output_bytes: Option<Vec<(u64, Rc<Term>)>>,
+    pub output_base: crate::arena::TermId,
+    pub output_bytes: Option<Vec<(u64, crate::arena::TermId)>>,
     pub output_prefixes: Vec<MemoryFactDoc>,
     pub output_maps: Vec<MapFactDoc>,
-    pub register_results: Vec<(u8, Rc<Term>)>,
+    pub register_results: Vec<(u8, crate::arena::TermId)>,
 }
 
 #[derive(Clone)]
@@ -1545,27 +1352,30 @@ pub struct LengthDomainDoc {
     pub min_len: u64,
     pub max_len: u64,
     pub len_step: u64,
-    pub length: Rc<Term>,
+    pub length: crate::arena::TermId,
 }
 
-fn encode_reg_term_list(assembly: &mut Assembler, items: &[(u8, Rc<Term>)]) -> Value {
+fn encode_reg_term_list(assembly: &mut Assembler, items: &[(u8, crate::arena::TermId)]) -> Value {
     Value::Array(
         items
             .iter()
             .map(|(reg, term)| {
-                let node = assembly.intern_term(term);
+                let node = assembly.intern_global(*term);
                 Value::Array(vec![Value::Uint(*reg as u64), Value::Uint(node)])
             })
             .collect(),
     )
 }
 
-fn encode_offset_term_list(assembly: &mut Assembler, items: &[(u64, Rc<Term>)]) -> Value {
+fn encode_offset_term_list(
+    assembly: &mut Assembler,
+    items: &[(u64, crate::arena::TermId)],
+) -> Value {
     Value::Array(
         items
             .iter()
             .map(|(offset, term)| {
-                let node = assembly.intern_term(term);
+                let node = assembly.intern_global(*term);
                 Value::Array(vec![Value::Uint(*offset), Value::Uint(node)])
             })
             .collect(),
@@ -1573,17 +1383,17 @@ fn encode_offset_term_list(assembly: &mut Assembler, items: &[(u64, Rc<Term>)]) 
 }
 
 fn intern_memory_fact_doc(assembly: &mut Assembler, fact: &MemoryFactDoc) -> Value {
-    let dst = assembly.intern_term(&fact.dst);
-    let src = assembly.intern_term(&fact.src);
-    let len = assembly.intern_term(&fact.len);
+    let dst = assembly.intern_global(fact.dst);
+    let src = assembly.intern_global(fact.src);
+    let len = assembly.intern_global(fact.len);
     Value::Array(vec![Value::Uint(dst), Value::Uint(src), Value::Uint(len)])
 }
 
 fn intern_map_fact_doc(assembly: &mut Assembler, fact: &MapFactDoc) -> Value {
-    let dst = assembly.intern_term(&fact.dst);
-    let len = assembly.intern_term(&fact.len);
+    let dst = assembly.intern_global(fact.dst);
+    let len = assembly.intern_global(fact.len);
     let var = assembly.intern_symbol(&fact.var);
-    let expr = assembly.intern_term(&fact.expr);
+    let expr = assembly.intern_global(fact.expr);
     Value::Array(vec![
         Value::Uint(dst),
         Value::Uint(len),
@@ -1597,7 +1407,7 @@ pub fn encode_contract(doc: &ContractDoc) -> Result<Vec<u8>, String> {
     let entry = assembly.intern_symbol(&doc.entry);
     let abi = encode_reg_term_list(&mut assembly, &doc.abi);
     let length_domain = doc.length_domain.as_ref().map(|domain| {
-        let length = assembly.intern_term(&domain.length);
+        let length = assembly.intern_global(domain.length);
         Value::Map(vec![
             (Value::Uint(1), Value::Uint(domain.min_len)),
             (Value::Uint(2), Value::Uint(domain.max_len)),
@@ -1611,7 +1421,7 @@ pub fn encode_contract(doc: &ContractDoc) -> Result<Vec<u8>, String> {
             .map(|region| encode_region(&mut assembly, region))
             .collect(),
     );
-    let output_base = assembly.intern_term(&doc.output_base);
+    let output_base = assembly.intern_global(doc.output_base);
     let output_bytes = doc
         .output_bytes
         .as_ref()
@@ -1789,14 +1599,14 @@ pub fn decode_contract(bytes: &[u8]) -> Result<ContractDoc, String> {
         .clone();
     let mut abi = Vec::new();
     for (reg, node) in &abi_idx {
-        abi.push((*reg as u8, tables.reconstruct(*node)?));
+        abi.push((*reg as u8, tables.reconstruct_global(*node)?));
     }
     let length_domain = match length_domain_idx {
         Some((min_len, max_len, len_step, length)) => Some(LengthDomainDoc {
             min_len,
             max_len,
             len_step,
-            length: tables.reconstruct(length)?,
+            length: tables.reconstruct_global(length)?,
         }),
         None => None,
     };
@@ -1808,7 +1618,7 @@ pub fn decode_contract(bytes: &[u8]) -> Result<ContractDoc, String> {
         Some(bytes) => {
             let mut out = Vec::new();
             for (offset, node) in bytes {
-                out.push((offset, tables.reconstruct(node)?));
+                out.push((offset, tables.reconstruct_global(node)?));
             }
             Some(out)
         }
@@ -1817,34 +1627,34 @@ pub fn decode_contract(bytes: &[u8]) -> Result<ContractDoc, String> {
     let mut output_prefixes = Vec::new();
     for (dst, src, len) in &prefixes_idx {
         output_prefixes.push(MemoryFactDoc {
-            dst: tables.reconstruct(*dst)?,
-            src: tables.reconstruct(*src)?,
-            len: tables.reconstruct(*len)?,
+            dst: tables.reconstruct_global(*dst)?,
+            src: tables.reconstruct_global(*src)?,
+            len: tables.reconstruct_global(*len)?,
         });
     }
     let mut output_maps = Vec::new();
     for (dst, len, var, expr) in &maps_idx {
         output_maps.push(MapFactDoc {
-            dst: tables.reconstruct(*dst)?,
-            len: tables.reconstruct(*len)?,
+            dst: tables.reconstruct_global(*dst)?,
+            len: tables.reconstruct_global(*len)?,
             var: tables
                 .symbols
                 .get(*var as usize)
                 .ok_or("output map variable symbol missing")?
                 .clone(),
-            expr: tables.reconstruct(*expr)?,
+            expr: tables.reconstruct_global(*expr)?,
         });
     }
     let mut register_results = Vec::new();
     for (reg, node) in &register_results_idx {
-        register_results.push((*reg as u8, tables.reconstruct(*node)?));
+        register_results.push((*reg as u8, tables.reconstruct_global(*node)?));
     }
     Ok(ContractDoc {
         entry,
         abi,
         length_domain,
         regions,
-        output_base: tables.reconstruct(output_base)?,
+        output_base: tables.reconstruct_global(output_base)?,
         output_bytes,
         output_prefixes,
         output_maps,
@@ -1861,10 +1671,10 @@ pub fn decode_contract(bytes: &[u8]) -> Result<ContractDoc, String> {
 pub struct EvidenceInputDoc {
     pub evidence: LoopEvidence,
     pub additional_evidence: Vec<LoopEvidence>,
-    pub bindings: Option<Vec<(u8, Rc<Term>)>>,
+    pub bindings: Option<Vec<(u8, crate::arena::TermId)>>,
     pub regions: Option<Vec<RegionDoc>>,
-    pub postcondition: Option<Vec<(u64, Rc<Term>)>>,
-    pub output_base: Option<Rc<Term>>,
+    pub postcondition: Option<Vec<(u64, crate::arena::TermId)>>,
+    pub output_base: Option<crate::arena::TermId>,
     pub memory_postcondition: Option<Vec<MemoryFactDoc>>,
     /// Compositional callees, sorted by entry name.
     pub callees: Vec<(String, LoopEvidence)>,
@@ -1909,7 +1719,7 @@ pub fn encode_evidence_input(doc: &EvidenceInputDoc) -> Result<Vec<u8>, String> 
         ));
     }
     if let Some(base) = &doc.output_base {
-        let node = assembly.intern_term(base);
+        let node = assembly.intern_global(*base);
         entries.push((Value::Uint(9), Value::Uint(node)));
     }
     if let Some(facts) = &doc.memory_postcondition {
@@ -2078,7 +1888,7 @@ pub fn decode_evidence_input(bytes: &[u8]) -> Result<EvidenceInputDoc, String> {
         Some(idx) => {
             let mut out = Vec::new();
             for (reg, node) in idx {
-                out.push((reg as u8, tables.reconstruct(node)?));
+                out.push((reg as u8, tables.reconstruct_global(node)?));
             }
             Some(out)
         }
@@ -2097,14 +1907,14 @@ pub fn decode_evidence_input(bytes: &[u8]) -> Result<EvidenceInputDoc, String> {
         Some(idx) => {
             let mut out = Vec::new();
             for (offset, node) in idx {
-                out.push((offset, tables.reconstruct(node)?));
+                out.push((offset, tables.reconstruct_global(node)?));
             }
             Some(out)
         }
         None => None,
     };
     let output_base = match output_base {
-        Some(node) => Some(tables.reconstruct(node)?),
+        Some(node) => Some(tables.reconstruct_global(node)?),
         None => None,
     };
     let memory_postcondition = match memory_idx {
@@ -2112,9 +1922,9 @@ pub fn decode_evidence_input(bytes: &[u8]) -> Result<EvidenceInputDoc, String> {
             let mut out = Vec::new();
             for (dst, src, len) in facts {
                 out.push(MemoryFactDoc {
-                    dst: tables.reconstruct(dst)?,
-                    src: tables.reconstruct(src)?,
-                    len: tables.reconstruct(len)?,
+                    dst: tables.reconstruct_global(dst)?,
+                    src: tables.reconstruct_global(src)?,
+                    len: tables.reconstruct_global(len)?,
                 });
             }
             Some(out)
@@ -2148,13 +1958,18 @@ mod tests {
     #[test]
     fn interning_shares_structurally_across_terms() {
         let mut assembly = Assembler::new();
-        let shared = Rc::new(Term::NatAdd(Rc::new(Term::Var("n", Sort::Nat)), nat(1)));
-        // Two structurally identical but separately allocated subterms.
-        let twin = Rc::new(Term::NatAdd(Rc::new(Term::Var("n", Sort::Nat)), nat(1)));
-        let first = Rc::new(Term::NatAdd(shared, nat(7)));
-        let second = Rc::new(Term::NatAdd(twin, nat(7)));
-        let a = assembly.intern_term(&first);
-        let b = assembly.intern_term(&second);
+        // Hash-consing unifies structurally identical subterms at
+        // construction, so the two roots are literally the same id; the
+        // table must encode exactly the shared DAG.
+        let shared_inner = crate::arena::gnat_add(
+            crate::arena::gvar("n", Sort::Nat),
+            crate::arena::gnat_lit(1),
+        );
+        let first = crate::arena::gnat_add(shared_inner, crate::arena::gnat_lit(7));
+        let second = crate::arena::gnat_add(shared_inner, crate::arena::gnat_lit(7));
+        assert_eq!(first, second, "hash-consing unifies identical structures");
+        let a = assembly.intern_global(first);
+        let b = assembly.intern_global(second);
         assert_eq!(a, b, "structurally identical terms must share one node");
         // Nodes: n, 1, n+1, 7, (n+1)+7 — five, not seven.
         assert_eq!(assembly.nodes.len(), 5);
@@ -2163,11 +1978,11 @@ mod tests {
     #[test]
     fn children_precede_parents() {
         let mut assembly = Assembler::new();
-        let term = Rc::new(Term::BvXor(
-            Rc::new(Term::Var("x", Sort::Bv32)),
-            Rc::new(Term::BvLit(Sort::Bv32, 0xffffffff)),
-        ));
-        let root = assembly.intern_term(&term);
+        let term = crate::arena::gbv_xor(
+            crate::arena::gvar("x", Sort::Bv32),
+            crate::arena::gbv_lit(Sort::Bv32, 0xffffffff),
+        );
+        let root = assembly.intern_global(term);
         assert_eq!(root as usize, assembly.nodes.len() - 1);
     }
 
@@ -2190,7 +2005,8 @@ mod tests {
                 )),
             )),
         });
-        let root = assembly.intern_term(&original);
+        let imported = crate::arena::import_global_cached(&original);
+        let root = assembly.intern_global(imported);
         let tables = Tables::validate(
             assembly.symbols.clone(),
             assembly.nodes.clone(),
@@ -2198,15 +2014,18 @@ mod tests {
             &[],
         )
         .expect("self-produced tables must validate");
-        let rebuilt = tables.reconstruct(root).expect("reconstruct");
-        assert_eq!(format!("{:?}", rebuilt), format!("{:?}", original));
+        let rebuilt = tables.reconstruct_global(root).expect("reconstruct");
+        assert_eq!(
+            rebuilt, imported,
+            "the roundtrip must recover the identical hash-consed id"
+        );
     }
 
     #[test]
     fn validation_rejects_noncanonical() {
         let mut assembly = Assembler::new();
-        let term = Rc::new(Term::NatAdd(nat(1), nat(2)));
-        let root = assembly.intern_term(&term);
+        let term = crate::arena::gnat_add(crate::arena::gnat_lit(1), crate::arena::gnat_lit(2));
+        let root = assembly.intern_global(term);
         let symbols = assembly.symbols.clone();
         let nodes = assembly.nodes.clone();
 
@@ -2323,36 +2142,33 @@ mod tests {
 
     #[test]
     fn contract_document_roundtrip() {
-        let n = Rc::new(Term::Var("n", Sort::Nat));
+        let n = crate::arena::gvar("n", Sort::Nat);
         let doc = ContractDoc {
             entry: "demo".into(),
-            abi: vec![(0, n.clone())],
+            abi: vec![(0, n)],
             length_domain: Some(LengthDomainDoc {
                 min_len: 60,
                 max_len: 64,
                 len_step: 1,
-                length: n.clone(),
+                length: n,
             }),
             regions: vec![RegionDoc {
                 memory: "mem0".into(),
-                base: Rc::new(Term::NatLit(0)),
-                length: n.clone(),
+                base: crate::arena::gnat_lit(0),
+                length: n,
                 readable: true,
                 writable: false,
                 initialized: true,
             }],
-            output_base: Rc::new(Term::Var("out", Sort::Nat)),
+            output_base: crate::arena::gvar("out", Sort::Nat),
             output_bytes: Some(vec![(
                 0,
-                Rc::new(Term::Trunc(
-                    Sort::Bv8,
-                    Rc::new(Term::NatToBv(Sort::Bv32, n.clone())),
-                )),
+                crate::arena::gtrunc(Sort::Bv8, crate::arena::gnat_to_bv(Sort::Bv32, n)),
             )]),
             output_prefixes: vec![MemoryFactDoc {
-                dst: Rc::new(Term::Var("dst", Sort::Nat)),
-                src: Rc::new(Term::Var("src", Sort::Nat)),
-                len: n.clone(),
+                dst: crate::arena::gvar("dst", Sort::Nat),
+                src: crate::arena::gvar("src", Sort::Nat),
+                len: n,
             }],
             output_maps: Vec::new(),
             register_results: Vec::new(),
@@ -2378,12 +2194,12 @@ mod tests {
         std::thread::Builder::new()
             .stack_size(64 * 1024 * 1024)
             .spawn(|| {
-                let mut term = nat(0);
+                let mut term = crate::arena::gnat_lit(0);
                 for _ in 0..10_000 {
-                    term = Rc::new(Term::NatAdd(term, nat(1)));
+                    term = crate::arena::gnat_add(term, crate::arena::gnat_lit(1));
                 }
                 let mut assembly = Assembler::new();
-                let root = assembly.intern_term(&term);
+                let root = assembly.intern_global(term);
                 assert_eq!(assembly.nodes.len(), 10_002);
                 assert_eq!(root as usize, 10_001);
                 let tables = Tables::validate(
@@ -2393,7 +2209,7 @@ mod tests {
                     &[],
                 )
                 .expect("validate");
-                let _ = tables.reconstruct(root).expect("reconstruct");
+                let _ = tables.reconstruct_global(root).expect("reconstruct");
             })
             .expect("spawn")
             .join()
