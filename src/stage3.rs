@@ -20,7 +20,6 @@ use crate::proof::{
 };
 use crate::region::{Access, Permissions, Region, RegionSet};
 use crate::symexec::State;
-use std::rc::Rc;
 
 pub use crate::symexec::LengthDomain;
 use crate::x86::{build_cfg, decode_all};
@@ -621,9 +620,8 @@ fn check_exit_goals(
     arrival: &[crate::arena_logic::ANatCmp],
     bridge_nats: &[NatFact],
 ) -> Option<AuditReport> {
-    use crate::arena::TermId;
-    use crate::arena::{Node, gload8, gnat_add, gnat_lit, gnode, gtrunc};
-    use crate::arena::{gsimplify, gzext};
+    use crate::arena::gsimplify;
+    use crate::arena::{gload8, gnat_add, gnat_lit, gtrunc};
     use crate::arena_logic::ANatCmp;
     use crate::arena_proof::{
         collapse_trunc_zext_global, rewrite_with_equalities_global, terms_congruent_under_global,

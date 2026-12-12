@@ -22,7 +22,6 @@ use amber_machine_poc::{
     logic::Sort,
     native, source, stage3, workspace,
 };
-use std::rc::Rc;
 use std::{env, fs, path::PathBuf};
 
 fn extract_linked(

@@ -6,7 +6,6 @@
 
 use serde::Serialize;
 use std::collections::HashSet;
-use std::rc::Rc;
 
 #[derive(Serialize)]
 struct ProbeStats {

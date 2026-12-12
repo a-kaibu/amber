@@ -27,7 +27,6 @@ use crate::proof::MemoryFact;
 use crate::region::{Permissions, Region};
 use crate::spec::{Abi, Expr, Index, OutputRule, Spec};
 use std::collections::HashMap;
-use std::rc::Rc;
 
 /// The audit-contract pieces derivable from a spec: everything except the
 /// loop evidence, which stays user-written in this slice.

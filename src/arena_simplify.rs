@@ -785,10 +785,7 @@ pub fn simplify_arena(arena: &mut Arena, id: TermId) -> TermId {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
-    use crate::arena::Arena;
     use crate::logic::Sort;
-    use std::rc::Rc;
 
     /// Oracle-free simplification invariants after the legacy simplifier
     /// retired: simplification is idempotent, sort-preserving, and total

@@ -1788,7 +1788,6 @@ mod normalize_tests {
 
     #[test]
     fn shallow_normalization_matches_on_cancellable_noise() {
-        use std::rc::Rc;
         // The boundary-canonicalization shape from the lane readback:
         // (dst + (i - bpp)) - dst with the guard i >= bpp.
         let bpp = var("bpp");
@@ -1808,7 +1807,6 @@ mod normalize_tests {
 
     #[test]
     fn deep_normalization_matches_through_nested_positions() {
-        use std::rc::Rc;
         let inner = crate::arena::gnat_sub(crate::arena::gnat_add(var("x"), var("y")), var("y"));
         let nested = crate::arena::gnat_add(inner, crate::arena::gnat_scale(2, var("z")));
         check_deep(nested, &[]);
@@ -1823,7 +1821,6 @@ mod normalize_tests {
 
     #[test]
     fn deep_normalization_matches_inside_fold_scope() {
-        use std::rc::Rc;
         // A fold whose step binder spelling collides with hypothesis
         // variables: the scope filter decides what rewrites inside.
         let fold = crate::arena::gfold(
@@ -1843,7 +1840,6 @@ mod normalize_tests {
 
     #[test]
     fn normalization_matches_on_unguarded_subtractions() {
-        use std::rc::Rc;
         // No hypothesis discharges the guard: the candidate must be
         // rejected in both implementations identically.
         let unguarded =

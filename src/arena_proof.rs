@@ -1575,9 +1575,7 @@ pub fn refold_step_applications_fixpoint_global(id: TermId) -> TermId {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::arena::Arena;
     use crate::logic::Sort;
-    use std::rc::Rc;
 
     // The legacy oracle completed its validation and was excised with
     // the producer migration; these tests now pin the validated verdicts

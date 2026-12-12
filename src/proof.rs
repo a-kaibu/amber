@@ -21,7 +21,7 @@ use crate::arena_logic::ANatCmp;
 use crate::arena_proof::terms_congruent_under_global;
 use crate::logic::{Decision, Sort};
 use crate::symexec::State;
-use crate::x86::{Cfg, Insn, Placed, build_cfg};
+use crate::x86::{Cfg, Insn};
 use std::collections::BTreeMap;
 
 /// A register fact in an invariant or contract: the register's unsigned
@@ -123,8 +123,7 @@ pub struct EntryBindings {
 pub fn rewrite_head_leaf_bridges(term: TermId, nats: &[NatFact]) -> TermId {
     use crate::arena::{
         Node, gbv_add, gbv_and, gbv_select, gbv_shr, gbv_sub, gbv_to_nat, gbv_ule, gbv_ult,
-        gbv_xor, gintern_symbol, gload8, gnat_add, gnat_div, gnat_scale, gnat_sub, gnat_to_bv,
-        gnode, gtrunc, gzext,
+        gbv_xor, gnat_add, gnat_div, gnat_scale, gnat_sub, gnat_to_bv, gnode, gtrunc, gzext,
     };
     match gnode(term) {
         Node::Trunc(Sort::Bv32, inner) => {
@@ -920,7 +919,7 @@ pub fn map_fact_holds(
     expr: TermId,
     hypotheses: &[ANatCmp],
 ) -> Result<Decision, String> {
-    use crate::arena::{gintern_symbol, gnat_add, gnat_lit, gnat_sub, gsimplify, gsubstitute};
+    use crate::arena::{gintern_symbol, gnat_lit, gnat_sub, gsimplify, gsubstitute};
     // Rule 1: an identical summary is already in scope.
     for prefix in &state.map_prefixes {
         let same = terms_congruent_under_global(prefix.dst, dst, hypotheses)
@@ -996,7 +995,7 @@ pub fn memory_fact_holds(
     len: TermId,
     hypotheses: &[ANatCmp],
 ) -> Result<Decision, String> {
-    use crate::arena::{gbv_to_nat, gload8, gnat_add, gnat_lit, gnat_sub, gsimplify};
+    use crate::arena::{gload8, gnat_add, gnat_lit, gnat_sub, gsimplify};
     // Rule 1: an identical summary is already in scope.
     for prefix in &state.prefixes {
         let same = terms_congruent_under_global(prefix.dst, dst, hypotheses)
@@ -1139,6 +1138,7 @@ pub enum Verdict {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::x86::build_cfg;
 
     /// Test construction is arena-native: this helper is the identity
     /// left over from the import era, kept so the fixture call sites

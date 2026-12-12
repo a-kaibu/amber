@@ -11,7 +11,6 @@
 use crate::arena::{TermId, gnat_add, gsort};
 use crate::arena_logic::{ALinearForm, ANatCmp};
 use crate::logic::{Decision, Sort};
-use std::rc::Rc;
 
 /// Access permissions of a region.  Read and write are independent; write
 /// implies exclusive ownership for the purposes of this model (shared

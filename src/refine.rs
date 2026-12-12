@@ -19,10 +19,8 @@
 //! matters.  The refinement here is exactly on what symexec assumes: the
 //! result register value.  Nothing more is claimed.
 
-use crate::bridge::term_to_bv_global;
 use crate::bv::{Blaster, Bvx, Ref};
 use crate::csat::{Solver, Verdict};
-use crate::isa_x86;
 use crate::lrat::{Certificate, check_unsat};
 
 /// Prove two same-width expressions identical everywhere: encode their
@@ -69,6 +67,8 @@ pub fn prove_identical(bv: &mut Bvx, a: Ref, b: Ref) -> Result<Certificate, Stri
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::bridge::term_to_bv_global;
+    use crate::isa_x86;
     use crate::symexec::State;
     use crate::x86::Insn;
 
