@@ -106,7 +106,7 @@ impl<'a> Parser<'a> {
         self.expect(b',')
     }
 
-    fn term(&mut self) -> Result<Term, String> {
+    fn term(&mut self) -> Result<amber_machine_poc::arena::TermId, String> {
         self.skip_ws();
         let name = self.ident()?;
         if name == "Fold" {
@@ -142,112 +142,112 @@ impl<'a> Parser<'a> {
                     self.pos += 1;
                 }
             }
-            return Ok(Term::Fold {
-                recurrence: recurrence.ok_or("fold recurrence missing")?,
-                memory: memory.ok_or("fold memory missing")?,
-                low: Rc::new(low.ok_or("fold low missing")?),
-                high: Rc::new(high.ok_or("fold high missing")?),
-                init: Rc::new(init.ok_or("fold init missing")?),
-                step_var: step_var.ok_or("fold step_var missing")?,
-                acc_var: acc_var.ok_or("fold acc_var missing")?,
-                step: Rc::new(step.ok_or("fold step missing")?),
-            });
+            return Ok(amber_machine_poc::arena::gfold(
+                recurrence.ok_or("fold recurrence missing")?,
+                memory.ok_or("fold memory missing")?,
+                low.ok_or("fold low missing")?,
+                high.ok_or("fold high missing")?,
+                init.ok_or("fold init missing")?,
+                step_var.ok_or("fold step_var missing")?,
+                acc_var.ok_or("fold acc_var missing")?,
+                step.ok_or("fold step missing")?,
+            ));
         }
         self.expect(b'(')?;
         let node = match name.as_str() {
-            "NatLit" => Term::NatLit(self.number()?),
+            "NatLit" => amber_machine_poc::arena::gnat_lit(self.number()?),
             "BvLit" => {
                 let s = self.sort()?;
                 self.comma()?;
-                Term::BvLit(s, self.number()?)
+                amber_machine_poc::arena::gbv_lit(s, self.number()?)
             }
             "Var" => {
                 let v = self.quoted()?;
                 self.comma()?;
-                Term::Var(v, self.sort()?)
+                amber_machine_poc::arena::gvar(v, self.sort()?)
             }
             "NatAdd" => {
                 let x = self.term()?;
                 self.comma()?;
-                Term::NatAdd(Rc::new(x), Rc::new(self.term()?))
+                amber_machine_poc::arena::gnat_add(x, self.term()?)
             }
             "NatSub" => {
                 let x = self.term()?;
                 self.comma()?;
-                Term::NatSub(Rc::new(x), Rc::new(self.term()?))
+                amber_machine_poc::arena::gnat_sub(x, self.term()?)
             }
             "NatScale" => {
                 let k = self.number()?;
                 self.comma()?;
-                Term::NatScale(k, Rc::new(self.term()?))
+                amber_machine_poc::arena::gnat_scale(k, self.term()?)
             }
             "NatDiv" => {
                 let k = self.number()?;
                 self.comma()?;
-                Term::NatDiv(k, Rc::new(self.term()?))
+                amber_machine_poc::arena::gnat_div(k, self.term()?)
             }
             "Zext" => {
                 let s = self.sort()?;
                 self.comma()?;
-                Term::Zext(s, Rc::new(self.term()?))
+                amber_machine_poc::arena::gzext(s, self.term()?)
             }
             "Trunc" => {
                 let s = self.sort()?;
                 self.comma()?;
-                Term::Trunc(s, Rc::new(self.term()?))
+                amber_machine_poc::arena::gtrunc(s, self.term()?)
             }
             "NatToBv" => {
                 let s = self.sort()?;
                 self.comma()?;
-                Term::NatToBv(s, Rc::new(self.term()?))
+                amber_machine_poc::arena::gnat_to_bv(s, self.term()?)
             }
-            "BvToNat" => Term::BvToNat(Rc::new(self.term()?)),
+            "BvToNat" => amber_machine_poc::arena::gbv_to_nat(self.term()?),
             "BvAdd" => {
                 let x = self.term()?;
                 self.comma()?;
-                Term::BvAdd(Rc::new(x), Rc::new(self.term()?))
+                amber_machine_poc::arena::gbv_add(x, self.term()?)
             }
             "BvSub" => {
                 let x = self.term()?;
                 self.comma()?;
-                Term::BvSub(Rc::new(x), Rc::new(self.term()?))
+                amber_machine_poc::arena::gbv_sub(x, self.term()?)
             }
             "BvXor" => {
                 let x = self.term()?;
                 self.comma()?;
-                Term::BvXor(Rc::new(x), Rc::new(self.term()?))
+                amber_machine_poc::arena::gbv_xor(x, self.term()?)
             }
             "BvAnd" => {
                 let x = self.term()?;
                 self.comma()?;
-                Term::BvAnd(Rc::new(x), Rc::new(self.term()?))
+                amber_machine_poc::arena::gbv_and(x, self.term()?)
             }
             "BvUlt" => {
                 let x = self.term()?;
                 self.comma()?;
-                Term::BvUlt(Rc::new(x), Rc::new(self.term()?))
+                amber_machine_poc::arena::gbv_ult(x, self.term()?)
             }
             "BvUle" => {
                 let x = self.term()?;
                 self.comma()?;
-                Term::BvUle(Rc::new(x), Rc::new(self.term()?))
+                amber_machine_poc::arena::gbv_ule(x, self.term()?)
             }
             "BvSelect" => {
                 let c = self.term()?;
                 self.comma()?;
                 let t = self.term()?;
                 self.comma()?;
-                Term::BvSelect(Rc::new(c), Rc::new(t), Rc::new(self.term()?))
+                amber_machine_poc::arena::gbv_select(c, t, self.term()?)
             }
             "BvShr" => {
                 let x = self.term()?;
                 self.comma()?;
-                Term::BvShr(Rc::new(x), self.number()? as u32)
+                amber_machine_poc::arena::gbv_shr(x, self.number()? as u32)
             }
             "Load8" => {
                 let m = self.quoted()?;
                 self.comma()?;
-                Term::Load8(m, Rc::new(self.term()?))
+                amber_machine_poc::arena::gload8(m, self.term()?)
             }
             other => return Err(format!("unknown constructor {other}")),
         };
@@ -274,30 +274,30 @@ fn run() -> Result<(), String> {
     }
     .term()?;
     eprintln!("parsed both terms");
-    use amber_machine_poc::logic::NatCmp;
-    use amber_machine_poc::logic::Term as T;
-    let natvar = |name: &'static str| T::var(name, Sort::Nat);
-    let mut hypotheses: Vec<NatCmp> = Vec::new();
+    use amber_machine_poc::arena::{gbv_lit, gnat_add, gnat_lit, gnat_sub, gvar};
+    use amber_machine_poc::arena_logic::ANatCmp;
+    let natvar = |name: &'static str| gvar(name, Sort::Nat);
+    let mut ahypotheses: Vec<ANatCmp> = Vec::new();
     // Hypothesis presets reconstructed from the loop-exit structure, for
     // iterating on which arrival equalities the byte-0 join actually needs.
     // Each is opt-in via environment because the honest capture comes from
     // the certgen goal dump itself.
     if std::env::var("PROBE_EQ_N_57A").is_ok() {
-        hypotheses.push(NatCmp::Eq(
+        ahypotheses.push(ANatCmp::Eq(
             natvar("n"),
-            T::NatAdd(Rc::new(T::NatLit(57)), Rc::new(natvar("a"))),
+            gnat_add(gnat_lit(57), natvar("a")),
         ));
     }
     if std::env::var("PROBE_EQ_N1_57A").is_ok() {
-        hypotheses.push(NatCmp::Eq(
-            T::NatAdd(Rc::new(natvar("n")), Rc::new(T::NatLit(1))),
-            T::NatAdd(Rc::new(T::NatLit(57)), Rc::new(natvar("a"))),
+        ahypotheses.push(ANatCmp::Eq(
+            gnat_add(natvar("n"), gnat_lit(1)),
+            gnat_add(gnat_lit(57), natvar("a")),
         ));
     }
     if std::env::var("PROBE_EQ_N_56A").is_ok() {
-        hypotheses.push(NatCmp::Eq(
+        ahypotheses.push(ANatCmp::Eq(
             natvar("n"),
-            T::NatAdd(Rc::new(T::NatLit(56)), Rc::new(natvar("a"))),
+            gnat_add(gnat_lit(56), natvar("a")),
         ));
     }
     if std::env::var("PROBE_REAL").is_ok() {
@@ -305,217 +305,176 @@ fn run() -> Result<(), String> {
         // from the instrumented certgen goal dump: the length domain, the
         // loop-counter range, and the exit equality pinning a = n - 57
         // (the machine peels the final scanline byte after the loop).
-        let lit = |k: u64| T::NatLit(k);
-        let sub = |x: T, y: T| T::NatSub(Rc::new(x), Rc::new(y));
-        hypotheses.push(NatCmp::Le(lit(60), natvar("n")));
-        hypotheses.push(NatCmp::Le(natvar("n"), lit(64)));
-        hypotheses.push(NatCmp::Le(lit(0), natvar("a")));
-        hypotheses.push(NatCmp::Lt(natvar("a"), sub(natvar("n"), lit(56))));
-        hypotheses.push(NatCmp::Eq(
+        let lit = gnat_lit;
+        let sub = gnat_sub;
+        ahypotheses.push(ANatCmp::Le(lit(60), natvar("n")));
+        ahypotheses.push(ANatCmp::Le(natvar("n"), lit(64)));
+        ahypotheses.push(ANatCmp::Le(lit(0), natvar("a")));
+        ahypotheses.push(ANatCmp::Lt(natvar("a"), sub(natvar("n"), lit(56))));
+        ahypotheses.push(ANatCmp::Eq(
             sub(sub(sub(natvar("n"), lit(56)), natvar("a")), lit(1)),
             lit(0),
         ));
     }
     if std::env::var("PROBE_LEN_RANGE").is_ok() {
-        hypotheses.push(NatCmp::Le(T::NatLit(60), natvar("n")));
-        hypotheses.push(NatCmp::Le(natvar("n"), T::NatLit(64)));
+        ahypotheses.push(ANatCmp::Le(gnat_lit(60), natvar("n")));
+        ahypotheses.push(ANatCmp::Le(natvar("n"), gnat_lit(64)));
     }
-    eprintln!("hypotheses: {}", hypotheses.len());
-    // The legacy construction above is the input format of this
-    // diagnostic tool; the machinery under test is arena-native, so
-    // convert once here at the boundary.
-    let ahypotheses: Vec<amber_machine_poc::arena_logic::ANatCmp> = hypotheses
-        .iter()
-        .map(|h| {
-            let conv = |t: &Term| {
-                amber_machine_poc::arena::import_global_cached(&std::rc::Rc::new(t.clone()))
-            };
-            match h {
-                NatCmp::Le(a, b) => amber_machine_poc::arena_logic::ANatCmp::Le(conv(a), conv(b)),
-                NatCmp::Lt(a, b) => amber_machine_poc::arena_logic::ANatCmp::Lt(conv(a), conv(b)),
-                NatCmp::Eq(a, b) => amber_machine_poc::arena_logic::ANatCmp::Eq(conv(a), conv(b)),
-            }
-        })
-        .collect();
-    let a_id = amber_machine_poc::arena::import_global_cached(&std::rc::Rc::new(a.clone()));
-    let b_id = amber_machine_poc::arena::import_global_cached(&std::rc::Rc::new(b.clone()));
+    let _ = gbv_lit; // keep the constructor import set stable for presets
+    eprintln!("hypotheses: {}", ahypotheses.len());
+    let a_id = a;
+    let b_id = b;
     if std::env::var("PROBE_SKELETON").is_ok() {
         // Structural divergence probe: simplify both sides exactly as the
         // congruence pipeline does, then parallel-walk the simplified DAGs
         // and report the first constructor divergences with a compact
         // rendering of each side.  Pointer-pair memoization keeps the walk
         // linear in the DAG size.
+        use amber_machine_poc::arena::{Node, TermId, gnode, gsymbol_text};
         use std::collections::HashSet;
-        let sa = amber_machine_poc::arena::export_global_cached(
-            amber_machine_poc::arena::gsimplify(a_id),
-        )
-        .as_ref()
-        .clone();
-        let sb = amber_machine_poc::arena::export_global_cached(
-            amber_machine_poc::arena::gsimplify(b_id),
-        )
-        .as_ref()
-        .clone();
-        let ra = amber_machine_poc::arena::export_global_cached(
-            amber_machine_poc::arena_proof::rewrite_with_equalities_global(
-                amber_machine_poc::arena::import_global_cached(&std::rc::Rc::new(sa.clone())),
-                &ahypotheses,
-            ),
-        )
-        .as_ref()
-        .clone();
-        let rb = amber_machine_poc::arena::export_global_cached(
-            amber_machine_poc::arena_proof::rewrite_with_equalities_global(
-                amber_machine_poc::arena::import_global_cached(&std::rc::Rc::new(sb.clone())),
-                &ahypotheses,
-            ),
-        )
-        .as_ref()
-        .clone();
-        let sa =
-            amber_machine_poc::arena::export_global_cached(amber_machine_poc::arena::gsimplify(
-                amber_machine_poc::arena::import_global_cached(&std::rc::Rc::new(ra)),
-            ))
-            .as_ref()
-            .clone();
-        let sb =
-            amber_machine_poc::arena::export_global_cached(amber_machine_poc::arena::gsimplify(
-                amber_machine_poc::arena::import_global_cached(&std::rc::Rc::new(rb)),
-            ))
-            .as_ref()
-            .clone();
-        fn compact(term: &Term, depth: usize) -> String {
+        // Everything stays in the arena: simplify, rewrite, simplify -
+        // no export round-trips.  Id equality is structural equality
+        // under hash-consing, which makes the memoized parallel walk
+        // exact rather than pointer-approximate.
+        let sa = amber_machine_poc::arena::gsimplify(a_id);
+        let sb = amber_machine_poc::arena::gsimplify(b_id);
+        let ra = amber_machine_poc::arena_proof::rewrite_with_equalities_global(sa, &ahypotheses);
+        let rb = amber_machine_poc::arena_proof::rewrite_with_equalities_global(sb, &ahypotheses);
+        let sa = amber_machine_poc::arena::gsimplify(ra);
+        let sb = amber_machine_poc::arena::gsimplify(rb);
+        fn compact(id: TermId, depth: usize) -> String {
+            let node = gnode(id);
             if depth == 0 {
-                return format!("{:?}", std::mem::discriminant(term))
+                return format!("{:?}", std::mem::discriminant(&node))
                     .split('(')
                     .next()
                     .unwrap_or("?")
                     .to_string();
             }
-            match term {
-                Term::NatLit(k) => format!("{k}"),
-                Term::BvLit(_, v) => format!("lit{v}"),
-                Term::Var(name, _) => (*name).to_string(),
-                Term::NatAdd(x, y) => {
+            match node {
+                Node::NatLit(k) => format!("{k}"),
+                Node::BvLit(_, v) => format!("lit{v}"),
+                Node::Var(name, _) => gsymbol_text(name),
+                Node::NatAdd(x, y) => {
                     format!("({}+{})", compact(x, depth - 1), compact(y, depth - 1))
                 }
-                Term::NatSub(x, y) => {
+                Node::NatSub(x, y) => {
                     format!("({}-{})", compact(x, depth - 1), compact(y, depth - 1))
                 }
-                Term::NatDiv(k, x) => format!("({}/{k})", compact(x, depth - 1)),
-                Term::NatScale(k, x) => format!("({k}*{})", compact(x, depth - 1)),
-                Term::Zext(_, x) => format!("zx({})", compact(x, depth - 1)),
-                Term::Trunc(_, x) => format!("tr({})", compact(x, depth - 1)),
-                Term::NatToBv(_, x) => format!("n2bv({})", compact(x, depth - 1)),
-                Term::BvToNat(x) => format!("bv2n({})", compact(x, depth - 1)),
-                Term::BvAdd(x, y) => {
+                Node::NatDiv(k, x) => format!("({}/{k})", compact(x, depth - 1)),
+                Node::NatScale(k, x) => format!("({k}*{})", compact(x, depth - 1)),
+                Node::Zext(_, x) => format!("zx({})", compact(x, depth - 1)),
+                Node::Trunc(_, x) => format!("tr({})", compact(x, depth - 1)),
+                Node::NatToBv(_, x) => format!("n2bv({})", compact(x, depth - 1)),
+                Node::BvToNat(x) => format!("bv2n({})", compact(x, depth - 1)),
+                Node::BvAdd(x, y) => {
                     format!("({}+b{})", compact(x, depth - 1), compact(y, depth - 1))
                 }
-                Term::BvSub(x, y) => {
+                Node::BvSub(x, y) => {
                     format!("({}-b{})", compact(x, depth - 1), compact(y, depth - 1))
                 }
-                Term::BvXor(x, y) => {
+                Node::BvXor(x, y) => {
                     format!("({}^{})", compact(x, depth - 1), compact(y, depth - 1))
                 }
-                Term::BvAnd(x, y) => {
+                Node::BvAnd(x, y) => {
                     format!("({}&{})", compact(x, depth - 1), compact(y, depth - 1))
                 }
-                Term::BvUlt(x, y) => {
+                Node::BvUlt(x, y) => {
                     format!("({}<u{})", compact(x, depth - 1), compact(y, depth - 1))
                 }
-                Term::BvUle(x, y) => {
+                Node::BvUle(x, y) => {
                     format!("({}<=u{})", compact(x, depth - 1), compact(y, depth - 1))
                 }
-                Term::BvSelect(c, t, e) => format!(
+                Node::BvSelect(c, t, e) => format!(
                     "sel({} ? {} : {})",
                     compact(c, depth - 1),
                     compact(t, depth - 1),
                     compact(e, depth - 1)
                 ),
-                Term::BvShr(x, k) => format!("({}>>{k})", compact(x, depth - 1)),
-                Term::Load8(_, x) => format!("ld({})", compact(x, depth - 1)),
-                Term::Fold {
+                Node::BvShr(x, k) => format!("({}>>{k})", compact(x, depth - 1)),
+                Node::Load8(_, x) => format!("ld({})", compact(x, depth - 1)),
+                Node::Fold {
                     recurrence,
                     low,
                     high,
                     ..
                 } => format!(
                     "fold{}({},{})",
-                    recurrence,
+                    gsymbol_text(recurrence),
                     compact(low, depth - 1),
                     compact(high, depth - 1)
                 ),
             }
         }
-        fn ctor(term: &Term) -> &'static str {
-            match term {
-                Term::NatLit(_) => "NatLit",
-                Term::BvLit(..) => "BvLit",
-                Term::Var(..) => "Var",
-                Term::NatAdd(..) => "NatAdd",
-                Term::NatSub(..) => "NatSub",
-                Term::NatDiv(..) => "NatDiv",
-                Term::NatScale(..) => "NatScale",
-                Term::Zext(..) => "Zext",
-                Term::Trunc(..) => "Trunc",
-                Term::NatToBv(..) => "NatToBv",
-                Term::BvToNat(_) => "BvToNat",
-                Term::BvAdd(..) => "BvAdd",
-                Term::BvSub(..) => "BvSub",
-                Term::BvXor(..) => "BvXor",
-                Term::BvAnd(..) => "BvAnd",
-                Term::BvUlt(..) => "BvUlt",
-                Term::BvUle(..) => "BvUle",
-                Term::BvSelect(..) => "BvSelect",
-                Term::BvShr(..) => "BvShr",
-                Term::Load8(..) => "Load8",
-                Term::Fold { .. } => "Fold",
+        fn ctor(id: TermId) -> &'static str {
+            match gnode(id) {
+                Node::NatLit(_) => "NatLit",
+                Node::BvLit(..) => "BvLit",
+                Node::Var(..) => "Var",
+                Node::NatAdd(..) => "NatAdd",
+                Node::NatSub(..) => "NatSub",
+                Node::NatDiv(..) => "NatDiv",
+                Node::NatScale(..) => "NatScale",
+                Node::Zext(..) => "Zext",
+                Node::Trunc(..) => "Trunc",
+                Node::NatToBv(..) => "NatToBv",
+                Node::BvToNat(_) => "BvToNat",
+                Node::BvAdd(..) => "BvAdd",
+                Node::BvSub(..) => "BvSub",
+                Node::BvXor(..) => "BvXor",
+                Node::BvAnd(..) => "BvAnd",
+                Node::BvUlt(..) => "BvUlt",
+                Node::BvUle(..) => "BvUle",
+                Node::BvSelect(..) => "BvSelect",
+                Node::BvShr(..) => "BvShr",
+                Node::Load8(..) => "Load8",
+                Node::Fold { .. } => "Fold",
             }
         }
-        fn children(term: &Term) -> Vec<&Term> {
-            match term {
-                Term::NatLit(_) | Term::BvLit(..) | Term::Var(..) => vec![],
-                Term::NatAdd(x, y)
-                | Term::NatSub(x, y)
-                | Term::BvAdd(x, y)
-                | Term::BvSub(x, y)
-                | Term::BvXor(x, y)
-                | Term::BvAnd(x, y)
-                | Term::BvUlt(x, y)
-                | Term::BvUle(x, y) => vec![x, y],
-                Term::NatDiv(_, x)
-                | Term::NatScale(_, x)
-                | Term::Zext(_, x)
-                | Term::Trunc(_, x)
-                | Term::NatToBv(_, x)
-                | Term::BvToNat(x) => vec![x],
-                Term::BvShr(x, _) => vec![x],
-                Term::Load8(_, x) => vec![x],
-                Term::BvSelect(c, t, e) => vec![c, t, e],
-                Term::Fold {
+        fn children(id: TermId) -> Vec<TermId> {
+            match gnode(id) {
+                Node::NatLit(_) | Node::BvLit(..) | Node::Var(..) => vec![],
+                Node::NatAdd(x, y)
+                | Node::NatSub(x, y)
+                | Node::BvAdd(x, y)
+                | Node::BvSub(x, y)
+                | Node::BvXor(x, y)
+                | Node::BvAnd(x, y)
+                | Node::BvUlt(x, y)
+                | Node::BvUle(x, y) => vec![x, y],
+                Node::NatDiv(_, x)
+                | Node::NatScale(_, x)
+                | Node::Zext(_, x)
+                | Node::Trunc(_, x)
+                | Node::NatToBv(_, x)
+                | Node::BvToNat(x) => vec![x],
+                Node::BvShr(x, _) => vec![x],
+                Node::Load8(_, x) => vec![x],
+                Node::BvSelect(c, t, e) => vec![c, t, e],
+                Node::Fold {
                     low,
                     high,
                     init,
                     step,
                     ..
                 } => {
-                    vec![low.as_ref(), high.as_ref(), init.as_ref(), step.as_ref()]
+                    vec![low, high, init, step]
                 }
             }
         }
         let mut reported = 0usize;
-        let mut seen: HashSet<(usize, usize)> = HashSet::new();
+        let mut seen: HashSet<(TermId, TermId)> = HashSet::new();
         fn diff(
-            x: &Term,
-            y: &Term,
+            x: TermId,
+            y: TermId,
             path: &str,
-            seen: &mut HashSet<(usize, usize)>,
+            seen: &mut HashSet<(TermId, TermId)>,
             reported: &mut usize,
         ) {
             if *reported >= 12 {
                 return;
             }
-            if !seen.insert((x as *const Term as usize, y as *const Term as usize)) {
+            if !seen.insert((x, y)) {
                 return;
             }
             if x == y {
@@ -531,10 +490,10 @@ fn run() -> Result<(), String> {
             let cx = children(x);
             let cy = children(y);
             for (i, (a, b)) in cx.iter().zip(cy.iter()).enumerate() {
-                diff(a, b, &format!("{path}/{i}"), seen, reported);
+                diff(*a, *b, &format!("{path}/{i}"), seen, reported);
             }
         }
-        diff(&sa, &sb, "", &mut seen, &mut reported);
+        diff(sa, sb, "", &mut seen, &mut reported);
         eprintln!("skeleton diff done, {reported} divergences");
         return Ok(());
     }

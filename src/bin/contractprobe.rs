@@ -4,7 +4,6 @@
 //! the contract independently from the registered spec.  For the CBOR
 //! document rendering, use `amber-machine inspect` on the emitted contract.
 
-use amber_machine_poc::logic::Term;
 use serde::Serialize;
 use std::collections::HashSet;
 use std::rc::Rc;
@@ -17,59 +16,50 @@ struct ProbeStats {
     largest_output_dag_nodes: usize,
 }
 
-fn dag_shape(roots: &[&Term]) -> (usize, usize) {
-    fn visit(term: &Term, seen: &mut HashSet<*const Term>, edges: &mut usize) {
-        if !seen.insert(term as *const Term) {
-            return;
-        }
-        let mut child = |rc: &Rc<Term>| {
-            *edges += 1;
-            visit(rc, seen, edges);
-        };
-        match term {
-            Term::NatLit(_) | Term::BvLit(_, _) | Term::Var(_, _) => {}
-            Term::NatAdd(a, b)
-            | Term::NatSub(a, b)
-            | Term::BvAdd(a, b)
-            | Term::BvSub(a, b)
-            | Term::BvXor(a, b)
-            | Term::BvAnd(a, b)
-            | Term::BvUlt(a, b)
-            | Term::BvUle(a, b) => {
-                child(a);
-                child(b);
-            }
-            Term::NatScale(_, a)
-            | Term::NatDiv(_, a)
-            | Term::Zext(_, a)
-            | Term::Trunc(_, a)
-            | Term::NatToBv(_, a)
-            | Term::BvToNat(a)
-            | Term::BvShr(a, _)
-            | Term::Load8(_, a) => child(a),
-            Term::BvSelect(c, t, e) => {
-                child(c);
-                child(t);
-                child(e);
-            }
-            Term::Fold {
+/// The exact DAG measurement, free in a hash-consed arena: every
+/// structurally distinct subterm is one node, so reachable-id counting
+/// is the true shared-DAG size the legacy pointer walk approximated.
+fn dag_shape(roots: &[amber_machine_poc::arena::TermId]) -> (usize, usize) {
+    use amber_machine_poc::arena::{Node, gnode};
+    fn children(node: &Node) -> Vec<amber_machine_poc::arena::TermId> {
+        match node {
+            Node::NatLit(_) | Node::BvLit(_, _) | Node::Var(_, _) => vec![],
+            Node::NatAdd(a, b)
+            | Node::NatSub(a, b)
+            | Node::BvAdd(a, b)
+            | Node::BvSub(a, b)
+            | Node::BvXor(a, b)
+            | Node::BvAnd(a, b)
+            | Node::BvUlt(a, b)
+            | Node::BvUle(a, b) => vec![*a, *b],
+            Node::NatScale(_, a)
+            | Node::NatDiv(_, a)
+            | Node::Zext(_, a)
+            | Node::Trunc(_, a)
+            | Node::NatToBv(_, a)
+            | Node::BvToNat(a)
+            | Node::BvShr(a, _)
+            | Node::Load8(_, a) => vec![*a],
+            Node::BvSelect(c, t, e) => vec![*c, *t, *e],
+            Node::Fold {
                 low,
                 high,
                 init,
                 step,
                 ..
-            } => {
-                child(low);
-                child(high);
-                child(init);
-                child(step);
-            }
+            } => vec![*low, *high, *init, *step],
         }
     }
     let mut seen = HashSet::new();
     let mut edges = 0usize;
-    for root in roots {
-        visit(root, &mut seen, &mut edges);
+    let mut stack: Vec<amber_machine_poc::arena::TermId> = roots.to_vec();
+    while let Some(id) = stack.pop() {
+        if !seen.insert(id) {
+            continue;
+        }
+        let cs = children(&gnode(id));
+        edges += cs.len();
+        stack.extend(cs);
     }
     (seen.len(), edges)
 }
@@ -99,39 +89,32 @@ fn run() {
         eprintln!("derive failed: {err}");
         std::process::exit(1);
     });
-    let exported: Vec<(u64, std::rc::Rc<Term>)> = derived
+    let output: Vec<amber_machine_poc::arena::TermId> = derived
         .postcondition
         .as_ref()
         .into_iter()
         .flat_map(|bytes| bytes.iter())
-        .map(|(at, id)| (*at, amber_machine_poc::arena::export_global_cached(*id)))
+        .map(|(_, id)| *id)
         .collect();
     if args.iter().any(|arg| arg == "--simplify") {
         // The diagnostic measures the production simplifier's compaction:
-        // simplify in the shared arena, then count the exported DAG.
+        // simplify in the shared arena, then count the reachable ids.
         let mut simplified_nodes = 0usize;
-        for (_, id) in derived
-            .postcondition
-            .as_ref()
-            .into_iter()
-            .flat_map(|bytes| bytes.iter())
-        {
+        for id in &output {
             let simplified = amber_machine_poc::arena::gsimplify(*id);
-            let exported = amber_machine_poc::arena::export_global_cached(simplified);
-            simplified_nodes += dag_shape(&[exported.as_ref()]).0;
+            simplified_nodes += dag_shape(&[simplified]).0;
         }
         println!("{{\"simplified_nodes\":{}}}", simplified_nodes);
         return;
     }
-    let output_terms: Vec<&Term> = exported.iter().map(|(_, term)| term.as_ref()).collect();
-    let (nodes, edges) = dag_shape(&output_terms);
-    let largest = exported
+    let (nodes, edges) = dag_shape(&output);
+    let largest = output
         .iter()
-        .map(|(_, term)| dag_shape(&[term.as_ref()]).0)
+        .map(|id| dag_shape(&[*id]).0)
         .max()
         .unwrap_or(0);
     let stats = ProbeStats {
-        output_bytes: output_terms.len(),
+        output_bytes: output.len(),
         output_dag_nodes: nodes,
         output_dag_edges: edges,
         largest_output_dag_nodes: largest,

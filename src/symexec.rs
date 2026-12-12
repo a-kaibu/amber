@@ -465,10 +465,6 @@ pub struct State {
     pub separation: Vec<(TermId, TermId)>,
 }
 
-fn bv64_lit(value: u64) -> Term {
-    Term::BvLit(Sort::Bv64, value)
-}
-
 /// Arena-native construction shorthand: one scoped borrow per
 /// operation, the discipline documented in arena.rs.
 use crate::arena::{
