@@ -16,7 +16,7 @@
 use crate::arena::{TermId, with_global};
 use crate::arena_logic::{ANatCmp, normalize_nat_under_arena};
 use crate::arena_simplify::simplify_arena;
-use crate::logic::{Decision, NatCmp, Sort, Term};
+use crate::logic::{Decision, Sort};
 use crate::x86::{CmovCondition, Insn};
 use std::rc::Rc;
 
@@ -468,10 +468,9 @@ pub struct State {
 /// Arena-native construction shorthand: one scoped borrow per
 /// operation, the discipline documented in arena.rs.
 use crate::arena::{
-    Node, export_global_cached, gbv_add, gbv_and, gbv_lit, gbv_select, gbv_shr, gbv_sub,
-    gbv_to_nat, gbv_ule, gbv_ult, gbv_xor, gfold, gintern_symbol, gload8, gnat_add, gnat_div,
-    gnat_lit, gnat_scale, gnat_sub, gnat_to_bv, gnode, gsimplify, gsort, gsubstitute, gtrunc, gvar,
-    gzext, import_global_cached,
+    Node, gbv_add, gbv_and, gbv_lit, gbv_select, gbv_shr, gbv_sub, gbv_to_nat, gbv_ule, gbv_ult,
+    gbv_xor, gfold, gintern_symbol, gload8, gnat_add, gnat_div, gnat_lit, gnat_scale, gnat_sub,
+    gnat_to_bv, gnode, gsimplify, gsort, gsubstitute, gtrunc, gvar, gzext,
 };
 
 fn bv64_lit_a(value: u64) -> TermId {

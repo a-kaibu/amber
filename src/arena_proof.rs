@@ -1576,7 +1576,7 @@ pub fn refold_step_applications_fixpoint_global(id: TermId) -> TermId {
 mod tests {
     use super::*;
     use crate::arena::Arena;
-    use crate::logic::{NatCmp, Sort, Term};
+    use crate::logic::Sort;
     use std::rc::Rc;
 
     // The legacy oracle completed its validation and was excised with

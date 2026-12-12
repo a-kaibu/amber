@@ -10,9 +10,9 @@
 //! entry-specific data, exactly as a proof certificate would be; the
 //! checking machinery is fully general.
 
-use crate::arena::{TermId, import_global_cached};
+use crate::arena::TermId;
 use crate::arena_logic::ANatCmp;
-use crate::logic::{Decision, NatCmp, Sort, Term};
+use crate::logic::{Decision, Sort};
 use crate::proof::{
     BvFact, LoopEvidence, MemoryFact, NatFact, PathKind, SequentialPathKind, Verdict,
     assume_invariant, classify_sequential_path, enumerate_paths, execute_path,
@@ -622,9 +622,7 @@ fn check_exit_goals(
     bridge_nats: &[NatFact],
 ) -> Option<AuditReport> {
     use crate::arena::TermId;
-    use crate::arena::{
-        Node, export_global_cached, gload8, gnat_add, gnat_lit, gnode, gtrunc, import_global_cached,
-    };
+    use crate::arena::{Node, gload8, gnat_add, gnat_lit, gnode, gtrunc};
     use crate::arena::{gsimplify, gzext};
     use crate::arena_logic::ANatCmp;
     use crate::arena_proof::{

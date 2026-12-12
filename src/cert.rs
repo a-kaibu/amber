@@ -19,13 +19,12 @@ use crate::certcbor::{
     self, CertificateDoc, CompositionDoc, ContractDoc, MapFactDoc, MemoryFactDoc, RegionDoc,
 };
 use crate::common::digest;
-use crate::logic::{Sort, Term};
+use crate::logic::Sort;
 use crate::proof::Verdict;
 use crate::proof::{MapFact, MemoryFact};
 use crate::region::{Permissions, Region};
 use crate::stage3::{AuditReport, EntryAudit, LengthDomain};
 use std::collections::HashSet;
-use std::rc::Rc;
 use std::sync::{Mutex, OnceLock};
 
 /// Identity of the instruction-model the evidence was produced against.

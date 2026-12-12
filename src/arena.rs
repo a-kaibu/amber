@@ -16,9 +16,8 @@
 //! This module carries representation and conversions only; the logical
 //! operations migrate call-site by call-site against this substrate.
 
-use crate::logic::{Sort, Term};
+use crate::logic::Sort;
 use std::collections::HashMap;
-use std::rc::Rc;
 
 /// Stable identity of a term node inside one arena.  `Copy`, `Eq` by
 /// integer equality - which IS structural equality, because construction
@@ -275,231 +274,6 @@ impl Arena {
             acc_var,
             step,
         })
-    }
-
-    /// Import a `Term` tree: the exact same structure, interned.  The
-    /// traversal is iterative post-order because the machine builds
-    /// chains tens of thousands deep - the recursion depth of a naive
-    /// walker is a stack overflow there, and the wire codec already
-    /// carries the same discipline.
-    pub fn import(&mut self, term: &Term) -> TermId {
-        // Explicit work stack; `expanded` records whether a frame's
-        // children have been pushed.  Results are memoized by pointer
-        // identity of the source tree ONLY for the duration of this one
-        // import - the memo never escapes, so the ephemeral keying is
-        // exact here (unlike the long-lived caches this module exists
-        // to replace).
-        let mut memo: HashMap<*const Term, TermId> = HashMap::new();
-        let mut stack: Vec<(&Term, bool)> = vec![(term, false)];
-        while let Some((node, expanded)) = stack.pop() {
-            let key = node as *const Term;
-            if memo.contains_key(&key) {
-                continue;
-            }
-            if !expanded {
-                stack.push((node, true));
-                for child in node.children() {
-                    let ck = &**child as *const Term;
-                    if !memo.contains_key(&ck) {
-                        stack.push((&**child, false));
-                    }
-                }
-                continue;
-            }
-            let lookup = |memo: &HashMap<*const Term, TermId>, child: &Rc<Term>| -> TermId {
-                memo[&(&**child as *const Term)]
-            };
-            let interned = match node {
-                Term::NatLit(v) => self.intern(Node::NatLit(*v)),
-                Term::BvLit(sort, v) => self.intern(Node::BvLit(*sort, *v)),
-                Term::Var(name, sort) => {
-                    let sym = self.intern_symbol(name);
-                    self.intern(Node::Var(sym, *sort))
-                }
-                Term::NatAdd(a, b) => {
-                    let (a, b) = (lookup(&memo, a), lookup(&memo, b));
-                    self.intern(Node::NatAdd(a, b))
-                }
-                Term::NatSub(a, b) => {
-                    let (a, b) = (lookup(&memo, a), lookup(&memo, b));
-                    self.intern(Node::NatSub(a, b))
-                }
-                Term::NatScale(k, x) => {
-                    let x = lookup(&memo, x);
-                    self.intern(Node::NatScale(*k, x))
-                }
-                Term::NatDiv(k, x) => {
-                    let x = lookup(&memo, x);
-                    self.intern(Node::NatDiv(*k, x))
-                }
-                Term::Zext(sort, x) => {
-                    let x = lookup(&memo, x);
-                    self.intern(Node::Zext(*sort, x))
-                }
-                Term::Trunc(sort, x) => {
-                    let x = lookup(&memo, x);
-                    self.intern(Node::Trunc(*sort, x))
-                }
-                Term::NatToBv(sort, x) => {
-                    let x = lookup(&memo, x);
-                    self.intern(Node::NatToBv(*sort, x))
-                }
-                Term::BvAdd(a, b) => {
-                    let (a, b) = (lookup(&memo, a), lookup(&memo, b));
-                    self.intern(Node::BvAdd(a, b))
-                }
-                Term::BvSub(a, b) => {
-                    let (a, b) = (lookup(&memo, a), lookup(&memo, b));
-                    self.intern(Node::BvSub(a, b))
-                }
-                Term::BvXor(a, b) => {
-                    let (a, b) = (lookup(&memo, a), lookup(&memo, b));
-                    self.intern(Node::BvXor(a, b))
-                }
-                Term::BvAnd(a, b) => {
-                    let (a, b) = (lookup(&memo, a), lookup(&memo, b));
-                    self.intern(Node::BvAnd(a, b))
-                }
-                Term::BvUlt(a, b) => {
-                    let (a, b) = (lookup(&memo, a), lookup(&memo, b));
-                    self.intern(Node::BvUlt(a, b))
-                }
-                Term::BvUle(a, b) => {
-                    let (a, b) = (lookup(&memo, a), lookup(&memo, b));
-                    self.intern(Node::BvUle(a, b))
-                }
-                Term::BvSelect(c, a, b) => {
-                    let (c, a, b) = (lookup(&memo, c), lookup(&memo, a), lookup(&memo, b));
-                    self.intern(Node::BvSelect(c, a, b))
-                }
-                Term::BvToNat(x) => {
-                    let x = lookup(&memo, x);
-                    self.intern(Node::BvToNat(x))
-                }
-                Term::BvShr(x, k) => {
-                    let x = lookup(&memo, x);
-                    self.intern(Node::BvShr(x, *k))
-                }
-                Term::Load8(memory, x) => {
-                    let x = lookup(&memo, x);
-                    let sym = self.intern_symbol(memory);
-                    self.intern(Node::Load8(sym, x))
-                }
-                Term::Fold {
-                    recurrence,
-                    memory,
-                    low,
-                    high,
-                    init,
-                    step_var,
-                    acc_var,
-                    step,
-                } => {
-                    let (low, high, init, step) = (
-                        lookup(&memo, low),
-                        lookup(&memo, high),
-                        lookup(&memo, init),
-                        lookup(&memo, step),
-                    );
-                    let recurrence = self.intern_symbol(recurrence);
-                    let memory = self.intern_symbol(memory);
-                    let step_var = self.intern_symbol(step_var);
-                    let acc_var = self.intern_symbol(acc_var);
-                    self.intern(Node::Fold {
-                        recurrence,
-                        memory,
-                        low,
-                        high,
-                        init,
-                        step_var,
-                        acc_var,
-                        step,
-                    })
-                }
-            };
-            memo.insert(key, interned);
-        }
-        memo[&(term as *const Term)]
-    }
-
-    /// Export an id back to the legacy `Term` tree.  Transitional: the
-    /// end state has no export because no consumer remains on `Rc`.
-    /// Memoized on ids - maximal sharing in the arena means the export
-    /// is a dag walk, not a tree expansion - and iterative for the same
-    /// depth discipline as the import.
-    pub fn export(&self, root: TermId) -> Term {
-        let mut memo: HashMap<TermId, Rc<Term>> = HashMap::new();
-        let mut stack: Vec<(TermId, bool)> = vec![(root, false)];
-        while let Some((id, expanded)) = stack.pop() {
-            if memo.contains_key(&id) {
-                continue;
-            }
-            let node = self.node(id);
-            let children = node_children(node);
-            if !expanded {
-                stack.push((id, true));
-                for child in children {
-                    if !memo.contains_key(&child) {
-                        stack.push((child, false));
-                    }
-                }
-                continue;
-            }
-            let lookup = |memo: &HashMap<TermId, Rc<Term>>, child: TermId| -> Rc<Term> {
-                memo[&child].clone()
-            };
-            let exported = match node {
-                Node::NatLit(v) => Term::NatLit(*v),
-                Node::BvLit(sort, v) => Term::BvLit(*sort, *v),
-                Node::Var(sym, sort) => Term::Var(leak_name(self.symbol(*sym)), *sort),
-                Node::NatAdd(a, b) => Term::NatAdd(lookup(&memo, *a), lookup(&memo, *b)),
-                Node::NatSub(a, b) => Term::NatSub(lookup(&memo, *a), lookup(&memo, *b)),
-                Node::NatScale(k, x) => Term::NatScale(*k, lookup(&memo, *x)),
-                Node::NatDiv(k, x) => Term::NatDiv(*k, lookup(&memo, *x)),
-                Node::Zext(sort, x) => Term::Zext(*sort, lookup(&memo, *x)),
-                Node::Trunc(sort, x) => Term::Trunc(*sort, lookup(&memo, *x)),
-                Node::NatToBv(sort, x) => Term::NatToBv(*sort, lookup(&memo, *x)),
-                Node::BvAdd(a, b) => Term::BvAdd(lookup(&memo, *a), lookup(&memo, *b)),
-                Node::BvSub(a, b) => Term::BvSub(lookup(&memo, *a), lookup(&memo, *b)),
-                Node::BvXor(a, b) => Term::BvXor(lookup(&memo, *a), lookup(&memo, *b)),
-                Node::BvAnd(a, b) => Term::BvAnd(lookup(&memo, *a), lookup(&memo, *b)),
-                Node::BvUlt(a, b) => Term::BvUlt(lookup(&memo, *a), lookup(&memo, *b)),
-                Node::BvUle(a, b) => Term::BvUle(lookup(&memo, *a), lookup(&memo, *b)),
-                Node::BvSelect(c, a, b) => {
-                    Term::BvSelect(lookup(&memo, *c), lookup(&memo, *a), lookup(&memo, *b))
-                }
-                Node::BvToNat(x) => Term::BvToNat(lookup(&memo, *x)),
-                Node::BvShr(x, k) => Term::BvShr(lookup(&memo, *x), *k),
-                Node::Load8(memory, x) => {
-                    Term::Load8(leak_name(self.symbol(*memory)), lookup(&memo, *x))
-                }
-                Node::Fold {
-                    recurrence,
-                    memory,
-                    low,
-                    high,
-                    init,
-                    step_var,
-                    acc_var,
-                    step,
-                } => Term::Fold {
-                    recurrence: leak_name(self.symbol(*recurrence)),
-                    memory: leak_name(self.symbol(*memory)),
-                    low: lookup(&memo, *low),
-                    high: lookup(&memo, *high),
-                    init: lookup(&memo, *init),
-                    step_var: leak_name(self.symbol(*step_var)),
-                    acc_var: leak_name(self.symbol(*acc_var)),
-                    step: lookup(&memo, *step),
-                },
-            };
-            memo.insert(id, Rc::new(exported));
-        }
-        let root_rc = memo[&root].clone();
-        // Rc::try_unwrap is out - the memo holds a clone - so clone the
-        // structure shallowly: the root node itself is rebuilt, children
-        // shared.  Cheap and exact.
-        clone_shallow(&root_rc)
     }
 
     /// The sort of an interned node - same classification as
@@ -968,10 +742,6 @@ fn same_payload(x: &Node, y: &Node) -> bool {
     }
 }
 
-/// The immediate child ids in the same fixed order as
-/// `Term::children` - the single enumeration every structural recursion
-/// over arena nodes is built on.
-
 // ---------------------------------------------------------------------------
 // The process-wide construction arena.  Producer migration architecture:
 // machine execution, invariant construction and evidence decoding build
@@ -1008,59 +778,6 @@ pub fn gnode(id: TermId) -> Node {
 /// The sort of a global-arena term.
 pub fn gsort(id: TermId) -> Sort {
     with_global(|arena| arena.sort(id))
-}
-
-// ---------------------------------------------------------------------------
-// Memoized boundary conversions.  During the producer migration the
-// legacy `Rc<Term>` and the arena coexist, and conversion sits on hot
-// paths (invariant application reads state fields repeatedly).  Both
-// directions memoize:
-//
-// - export_cache is keyed by TermId - trivially sound, ids are stable
-//   and immutable in the append-only arena.
-// - import_cache is keyed by the legacy node pointer with owner
-//   retention, exactly the discipline the legacy engine already
-//   documents: the retained Rc keeps the entire source tree alive, so
-//   the key can neither dangle nor be reused while the entry lives.
-//   This cache is transitional by design - it leaves with the legacy
-//   representation.  Entries never invalidate because terms are
-//   immutable.
-// ---------------------------------------------------------------------------
-
-thread_local! {
-    static EXPORT_CACHE: std::cell::RefCell<HashMap<TermId, Rc<Term>>> =
-        std::cell::RefCell::new(HashMap::new());
-    static IMPORT_CACHE: std::cell::RefCell<HashMap<*const Term, TermId>> =
-        std::cell::RefCell::new(HashMap::new());
-    static IMPORT_OWNERS: std::cell::RefCell<Vec<Rc<Term>>> =
-        std::cell::RefCell::new(Vec::new());
-}
-
-/// Import into the global arena with memoization across calls.  The
-/// memo key is the root pointer; retaining a shallow clone keeps the
-/// whole tree alive (cloning a Term bumps the reference counts of its
-/// immediate Rc children transitively).
-pub fn import_global_cached(term: &Rc<Term>) -> TermId {
-    let key = Rc::as_ptr(term);
-    if let Some(hit) = IMPORT_CACHE.with(|c| c.borrow().get(&key).copied()) {
-        return hit;
-    }
-    let id = with_global(|arena| arena.import(term));
-    IMPORT_OWNERS.with(|o| o.borrow_mut().push(term.clone()));
-    IMPORT_CACHE.with(|c| c.borrow_mut().insert(key, id));
-    id
-}
-
-/// Export a global-arena term as a legacy tree, memoized.  The output
-/// is a shared immutable structure, so handing out the same Rc to
-/// every caller is exact.
-pub fn export_global_cached(id: TermId) -> Rc<Term> {
-    if let Some(hit) = EXPORT_CACHE.with(|c| c.borrow().get(&id).cloned()) {
-        return hit;
-    }
-    let exported = Rc::new(with_global(|arena| arena.export(id)));
-    EXPORT_CACHE.with(|c| c.borrow_mut().insert(id, exported.clone()));
-    exported
 }
 
 // ---------------------------------------------------------------------------
@@ -1165,6 +882,9 @@ pub fn gsimplify(id: TermId) -> TermId {
     with_global(|ar| crate::arena_simplify::simplify_arena(ar, id))
 }
 
+/// The immediate child ids in the same fixed order as the retired legacy
+/// tree walker - the single enumeration every structural recursion over
+/// arena nodes is built on.
 pub fn node_children(node: &Node) -> Vec<TermId> {
     match node {
         Node::NatLit(_) | Node::BvLit(_, _) | Node::Var(_, _) => Vec::new(),
@@ -1200,154 +920,10 @@ pub fn node_children(node: &Node) -> Vec<TermId> {
 /// representation itself and disappears with it; interning through the
 /// arena means each distinct text leaks at most once per export
 /// process, matching the legacy discipline.
-fn leak_name(name: &str) -> &'static str {
-    Box::leak(name.to_string().into_boxed_str())
-}
-
-/// Clone the root node shallowly - children shared - so the export
-/// returns an owned `Term` rather than a reference into a memo entry.
-fn clone_shallow(term: &Rc<Term>) -> Term {
-    match &**term {
-        Term::NatLit(v) => Term::NatLit(*v),
-        Term::BvLit(sort, v) => Term::BvLit(*sort, *v),
-        Term::Var(name, sort) => Term::Var(name, *sort),
-        Term::NatAdd(a, b) => Term::NatAdd(a.clone(), b.clone()),
-        Term::NatSub(a, b) => Term::NatSub(a.clone(), b.clone()),
-        Term::NatScale(k, x) => Term::NatScale(*k, x.clone()),
-        Term::NatDiv(k, x) => Term::NatDiv(*k, x.clone()),
-        Term::Zext(sort, x) => Term::Zext(*sort, x.clone()),
-        Term::Trunc(sort, x) => Term::Trunc(*sort, x.clone()),
-        Term::NatToBv(sort, x) => Term::NatToBv(*sort, x.clone()),
-        Term::BvAdd(a, b) => Term::BvAdd(a.clone(), b.clone()),
-        Term::BvSub(a, b) => Term::BvSub(a.clone(), b.clone()),
-        Term::BvXor(a, b) => Term::BvXor(a.clone(), b.clone()),
-        Term::BvAnd(a, b) => Term::BvAnd(a.clone(), b.clone()),
-        Term::BvUlt(a, b) => Term::BvUlt(a.clone(), b.clone()),
-        Term::BvUle(a, b) => Term::BvUle(a.clone(), b.clone()),
-        Term::BvSelect(c, a, b) => Term::BvSelect(c.clone(), a.clone(), b.clone()),
-        Term::BvToNat(x) => Term::BvToNat(x.clone()),
-        Term::BvShr(x, k) => Term::BvShr(x.clone(), *k),
-        Term::Load8(memory, x) => Term::Load8(memory, x.clone()),
-        Term::Fold {
-            recurrence,
-            memory,
-            low,
-            high,
-            init,
-            step_var,
-            acc_var,
-            step,
-        } => Term::Fold {
-            recurrence,
-            memory,
-            low: low.clone(),
-            high: high.clone(),
-            init: init.clone(),
-            step_var,
-            acc_var,
-            step: step.clone(),
-        },
-    }
-}
 
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    fn sample_term() -> Term {
-        // A representative mix: arithmetic, bitvector ops, a load and a
-        // fold - every construction shape the roundtrip must preserve.
-        let i = Rc::new(Term::var("i", Sort::Nat));
-        let len = Rc::new(Term::var("len", Sort::Nat));
-        let addr = Term::NatAdd(Rc::new(Term::var("src", Sort::Nat)), i.clone());
-        let byte = Term::Load8("mem0", Rc::new(addr));
-        let wide = Term::Zext(Sort::Bv64, Rc::new(byte));
-        let sum = Term::BvAdd(Rc::new(wide), Rc::new(Term::BvLit(Sort::Bv64, 7)));
-        Term::Fold {
-            recurrence: "sum64",
-            memory: "mem0",
-            low: Rc::new(Term::NatLit(0)),
-            high: len,
-            init: Rc::new(Term::BvLit(Sort::Bv64, 0)),
-            step_var: "k",
-            acc_var: "acc",
-            step: Rc::new(sum),
-        }
-    }
-
-    #[test]
-    fn interning_is_maximal_sharing() {
-        let mut arena = Arena::new();
-        let a = arena.var("x", Sort::Nat);
-        let b = arena.var("x", Sort::Nat);
-        assert_eq!(a, b, "structurally identical nodes must share one id");
-        let one1 = arena.nat_lit(1);
-        let one2 = arena.nat_lit(1);
-        let sum1 = arena.nat_add(a, one1);
-        let sum2 = arena.nat_add(b, one2);
-        assert_eq!(sum1, sum2, "equal parents of equal children share");
-        // Different structures never share.
-        let diff = arena.nat_add(a, sum1);
-        assert_ne!(sum1, diff);
-    }
-
-    #[test]
-    fn import_export_roundtrip_reinterns_to_same_id() {
-        let mut arena = Arena::new();
-        let term = sample_term();
-        let id = arena.import(&term);
-        let exported = arena.export(id);
-        let id2 = arena.import(&exported);
-        assert_eq!(
-            id, id2,
-            "import-export-import must land on the same id: the conversion is exact"
-        );
-    }
-
-    #[test]
-    fn import_preserves_maximal_sharing_of_shared_subtrees() {
-        let mut arena = Arena::new();
-        // `shared` appears twice in the tree; the import must intern one
-        // node, and the exported tree must reuse the same Rc at both
-        // positions - structural positions share, exactly like the
-        // source dag.
-        let shared = Rc::new(Term::var("shared", Sort::Nat));
-        let tree = Term::NatAdd(shared.clone(), shared.clone());
-        let id = arena.import(&tree);
-        let exported = arena.export(id);
-        match &exported {
-            Term::NatAdd(a, b) => {
-                assert!(
-                    Rc::ptr_eq(a, b),
-                    "export must preserve the sharing of equal subtrees"
-                );
-            }
-            other => panic!("unexpected export shape: {other:?}"),
-        }
-    }
-
-    #[test]
-    fn deep_chains_import_and_export_iteratively() {
-        // 50k-deep addition chains.  The conversions themselves are
-        // iterative, but the legacy tree's recursive *drop* needs the
-        // same big-stack discipline the production binaries use.
-        std::thread::Builder::new()
-            .stack_size(64 * 1024 * 1024)
-            .spawn(|| {
-                let mut arena = Arena::new();
-                let mut term = Term::NatLit(0);
-                for _ in 0..50_000 {
-                    term = Term::NatAdd(Rc::new(term), Rc::new(Term::NatLit(1)));
-                }
-                let id = arena.import(&term);
-                let exported = arena.export(id);
-                let id2 = arena.import(&exported);
-                assert_eq!(id, id2);
-            })
-            .unwrap()
-            .join()
-            .unwrap();
-    }
 
     /// Oracle-free substitution validation after the legacy walker
     /// retired: the migration-time differential runs validated agreement

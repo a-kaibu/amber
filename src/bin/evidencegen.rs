@@ -5,7 +5,7 @@
 //! hand-paraphrased into JSON.
 
 use amber_machine_poc::certcbor::{self, EvidenceInputDoc};
-use amber_machine_poc::logic::{NatCmp, Sort, Term};
+use amber_machine_poc::logic::Sort;
 use amber_machine_poc::proof::{BvFact, LoopEvidence, NatFact};
 use std::rc::Rc;
 

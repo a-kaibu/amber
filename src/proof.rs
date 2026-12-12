@@ -18,14 +18,11 @@
 
 use crate::arena::TermId;
 use crate::arena_logic::ANatCmp;
-use crate::arena_proof::{
-    terms_congruent_under_global, terms_congruent_within_fixed_hypotheses_global,
-};
+use crate::arena_proof::terms_congruent_under_global;
 use crate::logic::{Decision, Sort};
 use crate::symexec::State;
 use crate::x86::{Cfg, Insn, Placed, build_cfg};
 use std::collections::BTreeMap;
-use std::rc::Rc;
 
 /// A register fact in an invariant or contract: the register's unsigned
 /// value equals this natural term, parameterized by the iteration variable.

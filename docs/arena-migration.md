@@ -365,11 +365,26 @@ Landed since (branch arena-symexec):
 - cff8480: development probes arena-native.  Production construction is
   legacy-free outside the import machinery and the enum definition.
 
-Remaining arcs, in dependency order:
+- 686b0a6: test corpus arena-native end to end.  The ~1000 legacy
+  construction sites in the test modules convert to direct arena
+  construction; oracle-bearing tests convert semantically - substitution
+  differentials pin alpha-equivalent expectations (the capture-avoidance
+  binding structure is exactly what the pins discriminate), the renderer
+  corpus pins golden Debug/Display strings captured from the live oracle
+  (byte-exact stability stays load-bearing because equality elimination
+  parses the renderings back), and linear-equality verdicts pin the
+  mathematically evident outcomes.  Production residuals clear in the
+  same pass: the dead anatcmp_of shim is removed and error-path rendering
+  positions use the arena-native display renderer.
+- final slice: the legacy representation itself retires.
+  The Term and NatCmp enums, their tree walkers (sort, check,
+  substitute, free_vars, children, renderers), the import/export
+  boundary machinery in arena.rs (iterative walkers, memoized global
+  conversions, leak_name/clone_shallow), ANatCmp::import, and the
+  boundary self-tests are excised - logic.rs falls to the Sort/Decision
+  vocabulary at 60 lines from 877.  Every remaining `Term::` hit in the
+  tree is either a comment or the unrelated stream_proof/BitTerm types.
 
-1. Test fixture syntax: ~1000 legacy Term construction sites across the
-   test modules.  Conversion is mechanical per file; the enum survives
-   until these die.
-2. Term enum removal: possible only after the test syntax dies, since
-   the fixtures construct legacy syntax trees.  The import/export
-   machinery in arena.rs retires in the same commit.
+The migration is complete: terms exist only as hash-consed nodes in the
+global construction arena, and the canonical certificate wire format is
+the sole serialization the system admits.

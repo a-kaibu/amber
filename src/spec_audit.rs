@@ -22,7 +22,7 @@
 //! - Every unsupported form is a precise error; the hand-written custom
 //!   evidence input remains the escape hatch.
 
-use crate::logic::{Sort, Term};
+use crate::logic::Sort;
 use crate::proof::MemoryFact;
 use crate::region::{Permissions, Region};
 use crate::spec::{Abi, Expr, Index, OutputRule, Spec};

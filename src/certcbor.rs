@@ -10,7 +10,6 @@
 use crate::cbor::Value;
 use crate::logic::Sort;
 use std::collections::HashMap;
-use std::rc::Rc;
 
 // ---------------------------------------------------------------------------
 // Operation identifiers — the fixed persistent assignment of

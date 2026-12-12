@@ -20,7 +20,6 @@
 
 use crate::bv::{Bvx, Ref};
 use crate::logic::Sort;
-use std::rc::Rc;
 
 /// The arena-native encoder: the same modular homomorphism, walking the
 /// hash-consed node structure directly.  Shared subterms are re-encoded

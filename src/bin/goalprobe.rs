@@ -5,7 +5,7 @@
 //!
 //! Usage: goalprobe VALUE_TXT EXPECTED_TXT
 
-use amber_machine_poc::logic::{Sort, Term};
+use amber_machine_poc::logic::Sort;
 use std::rc::Rc;
 
 struct Parser<'a> {

@@ -12,10 +12,9 @@
 //! arena nodes and differentially validated; replacing keys by ids is
 //! a semantic delta, not a migration.
 
-use crate::arena::{Arena, Node, TermId, node_children};
-use crate::logic::{Decision, NatCmp, Sort, Term};
+use crate::arena::{Arena, Node, TermId};
+use crate::logic::{Decision, Sort};
 use std::collections::BTreeMap;
-use std::rc::Rc;
 
 /// Exact reproduction of `Term`'s derived `Debug` format on arena
 /// nodes: tuple-style variants, struct-style fold, string literals
@@ -637,24 +636,6 @@ impl ANatCmp {
     fn operands(&self) -> (TermId, TermId) {
         match self {
             ANatCmp::Le(a, b) | ANatCmp::Lt(a, b) | ANatCmp::Eq(a, b) => (*a, *b),
-        }
-    }
-
-    /// Import a legacy comparison together with its operands.
-    pub fn import(arena: &mut Arena, cmp: &NatCmp) -> Self {
-        match cmp {
-            NatCmp::Le(a, b) => {
-                let (ia, ib) = (arena.import(a), arena.import(b));
-                ANatCmp::Le(ia, ib)
-            }
-            NatCmp::Lt(a, b) => {
-                let (ia, ib) = (arena.import(a), arena.import(b));
-                ANatCmp::Lt(ia, ib)
-            }
-            NatCmp::Eq(a, b) => {
-                let (ia, ib) = (arena.import(a), arena.import(b));
-                ANatCmp::Eq(ia, ib)
-            }
         }
     }
 

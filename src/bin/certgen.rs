@@ -19,7 +19,7 @@ use amber_machine_poc::{
     cert,
     certcbor::{self, CalleeDoc, CompositionDoc},
     common::Role,
-    logic::{Sort, Term},
+    logic::Sort,
     native, source, stage3, workspace,
 };
 use std::rc::Rc;
