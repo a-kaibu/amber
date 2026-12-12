@@ -321,6 +321,24 @@ fn run() -> Result<(), String> {
         hypotheses.push(NatCmp::Le(natvar("n"), T::NatLit(64)));
     }
     eprintln!("hypotheses: {}", hypotheses.len());
+    // The legacy construction above is the input format of this
+    // diagnostic tool; the machinery under test is arena-native, so
+    // convert once here at the boundary.
+    let ahypotheses: Vec<amber_machine_poc::arena_logic::ANatCmp> = hypotheses
+        .iter()
+        .map(|h| {
+            let conv = |t: &Term| {
+                amber_machine_poc::arena::import_global_cached(&std::rc::Rc::new(t.clone()))
+            };
+            match h {
+                NatCmp::Le(a, b) => amber_machine_poc::arena_logic::ANatCmp::Le(conv(a), conv(b)),
+                NatCmp::Lt(a, b) => amber_machine_poc::arena_logic::ANatCmp::Lt(conv(a), conv(b)),
+                NatCmp::Eq(a, b) => amber_machine_poc::arena_logic::ANatCmp::Eq(conv(a), conv(b)),
+            }
+        })
+        .collect();
+    let a_id = amber_machine_poc::arena::import_global_cached(&std::rc::Rc::new(a.clone()));
+    let b_id = amber_machine_poc::arena::import_global_cached(&std::rc::Rc::new(b.clone()));
     if std::env::var("PROBE_SKELETON").is_ok() {
         // Structural divergence probe: simplify both sides exactly as the
         // congruence pipeline does, then parallel-walk the simplified DAGs
@@ -328,12 +346,46 @@ fn run() -> Result<(), String> {
         // rendering of each side.  Pointer-pair memoization keeps the walk
         // linear in the DAG size.
         use std::collections::HashSet;
-        let sa = amber_machine_poc::symexec::simplify(&a);
-        let sb = amber_machine_poc::symexec::simplify(&b);
-        let ra = amber_machine_poc::proof::rewrite_with_equalities(&sa, &hypotheses);
-        let rb = amber_machine_poc::proof::rewrite_with_equalities(&sb, &hypotheses);
-        let sa = amber_machine_poc::symexec::simplify(&ra);
-        let sb = amber_machine_poc::symexec::simplify(&rb);
+        let sa = amber_machine_poc::arena::export_global_cached(
+            amber_machine_poc::arena::gsimplify(a_id),
+        )
+        .as_ref()
+        .clone();
+        let sb = amber_machine_poc::arena::export_global_cached(
+            amber_machine_poc::arena::gsimplify(b_id),
+        )
+        .as_ref()
+        .clone();
+        let ra = amber_machine_poc::arena::export_global_cached(
+            amber_machine_poc::arena_proof::rewrite_with_equalities_global(
+                amber_machine_poc::arena::import_global_cached(&std::rc::Rc::new(sa.clone())),
+                &ahypotheses,
+            ),
+        )
+        .as_ref()
+        .clone();
+        let rb = amber_machine_poc::arena::export_global_cached(
+            amber_machine_poc::arena_proof::rewrite_with_equalities_global(
+                amber_machine_poc::arena::import_global_cached(&std::rc::Rc::new(sb.clone())),
+                &ahypotheses,
+            ),
+        )
+        .as_ref()
+        .clone();
+        let sa = amber_machine_poc::arena::export_global_cached(
+            amber_machine_poc::arena::gsimplify(
+                amber_machine_poc::arena::import_global_cached(&std::rc::Rc::new(ra)),
+            ),
+        )
+        .as_ref()
+        .clone();
+        let sb = amber_machine_poc::arena::export_global_cached(
+            amber_machine_poc::arena::gsimplify(
+                amber_machine_poc::arena::import_global_cached(&std::rc::Rc::new(rb)),
+            ),
+        )
+        .as_ref()
+        .clone();
         fn compact(term: &Term, depth: usize) -> String {
             if depth == 0 {
                 return format!("{:?}", std::mem::discriminant(term))
@@ -489,7 +541,7 @@ fn run() -> Result<(), String> {
         return Ok(());
     }
     let start = std::time::Instant::now();
-    let verdict = amber_machine_poc::proof::terms_congruent_under(&a, &b, &hypotheses);
+    let verdict = amber_machine_poc::arena_proof::terms_congruent_under_global(a_id, b_id, &ahypotheses);
     eprintln!("verdict: {verdict} in {:?}", start.elapsed());
     Ok(())
 }

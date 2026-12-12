@@ -37,10 +37,16 @@ fn srcplus(k: u64) -> Term {
     if k == 0 { src() } else { add(src(), lit(k)) }
 }
 fn nf(reg: u8, value: Term) -> NatFact {
-    NatFact { reg, value }
+    NatFact {
+        reg,
+        value: amber_machine_poc::arena::import_global_cached(&std::rc::Rc::new(value)),
+    }
 }
 fn bf(reg: u8, value: Term) -> BvFact {
-    BvFact { reg, value }
+    BvFact {
+        reg,
+        value: amber_machine_poc::arena::import_global_cached(&std::rc::Rc::new(value)),
+    }
 }
 
 fn fold_with_high(template: &Term, high: Term) -> Term {

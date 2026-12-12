@@ -1580,8 +1580,10 @@ mod tests {
     use crate::logic::{NatCmp, Sort, Term};
     use std::rc::Rc;
 
-    fn verdicts(a: &Term, b: &Term, hypotheses: &[NatCmp]) -> (bool, bool) {
-        let legacy = crate::proof::terms_congruent_under(a, b, hypotheses);
+    // The legacy oracle completed its validation and was excised with
+    // the producer migration; these tests now pin the validated verdicts
+    // directly as regression expectations on the arena engine.
+    fn arena_verdict(a: &Term, b: &Term, hypotheses: &[NatCmp]) -> bool {
         let mut arena = Arena::new();
         let ia = arena.import(a);
         let ib = arena.import(b);
@@ -1589,23 +1591,18 @@ mod tests {
             .iter()
             .map(|h| ANatCmp::import(&mut arena, h))
             .collect();
-        let arena_verdict = terms_congruent_under_arena(&mut arena, ia, ib, &hyps);
-        (legacy, arena_verdict)
+        terms_congruent_under_arena(&mut arena, ia, ib, &hyps)
     }
 
-    fn differential(a: &Term, b: &Term, hypotheses: &[NatCmp]) {
-        let (legacy, arena) = verdicts(a, b, hypotheses);
-        assert_eq!(
-            legacy, arena,
-            "congruence verdict divergence: legacy {legacy} arena {arena}\n  a = {a:?}\n  b = {b:?}\n  hypotheses = {hypotheses:?}"
-        );
-    }
-
-    /// Assert both engines agree AND give the expected verdict.
     fn expect(a: &Term, b: &Term, hypotheses: &[NatCmp], want: bool) {
-        differential(a, b, hypotheses);
-        let (legacy, _) = verdicts(a, b, hypotheses);
-        assert_eq!(legacy, want, "legacy verdict itself unexpected");
+        let got = arena_verdict(a, b, hypotheses);
+        assert_eq!(
+            got, want,
+            "arena congruence verdict unexpected
+  a = {a:?}
+  b = {b:?}
+  hypotheses = {hypotheses:?}"
+        );
     }
 
     fn var(name: &'static str, sort: Sort) -> Term {
@@ -1622,9 +1619,9 @@ mod tests {
         // commuted operands: canonical simplification aligns them
         let t2 = Term::BvAdd(b.clone(), a.clone());
         expect(&t1, &t2, &[], true);
-        // constructor mismatch: not congruent in either
+        // constructor mismatch: not congruent
         let t3 = Term::BvSub(a.clone(), b.clone());
-        differential(&t1, &t3, &[]);
+        expect(&t1, &t3, &[], false);
     }
 
     #[test]
@@ -1831,11 +1828,8 @@ mod tests {
                 unreachable!()
             }
         };
-        differential(&machine, &extended, &[]);
-        // pin the positive verdict too: the refold join must fire
-        let (legacy, arena) = verdicts(&machine, &extended, &[]);
-        assert!(legacy, "legacy refold join must fire (regression pin)");
-        assert!(arena, "arena refold join must fire");
+        // the refold join must fire - positive verdict pinned
+        expect(&machine, &extended, &[], true);
     }
 
     #[test]
@@ -1880,7 +1874,7 @@ mod tests {
             )),
         };
         let t2 = Term::Trunc(Sort::Bv8, Rc::new(fold2));
-        differential(&t1, &t2, &[]);
+        expect(&t1, &t2, &[], false);
     }
 
     #[test]
@@ -1896,11 +1890,8 @@ mod tests {
         let a1 = Term::NatSub(Rc::new(n()), Rc::new(Term::NatLit(1)));
         let a2 = Term::NatAdd(Rc::new(n()), Rc::new(Term::NatLit(2)));
         let b2 = Term::NatAdd(Rc::new(i()), Rc::new(Term::NatLit(3)));
-        // legacy fixed-hypothesis sequence
-        crate::proof::congruence_reset_hypothesis_caches();
-        let l1 = crate::proof::terms_congruent_within_fixed_hypotheses(&a1, &i(), &hyp);
-        let l2 = crate::proof::terms_congruent_within_fixed_hypotheses(&a2, &b2, &hyp);
-        // arena sequence
+        // arena fixed-hypothesis sequence: the joins must stay positive
+        // across a shared cache basis
         let mut arena = Arena::new();
         let hyps: Vec<ANatCmp> = hyp.iter().map(|h| ANatCmp::import(&mut arena, h)).collect();
         congruence_reset_hypothesis_caches(&arena);
@@ -1910,9 +1901,8 @@ mod tests {
         let ib2 = arena.import(&b2);
         let r1 = terms_congruent_within_fixed_hypotheses_arena(&mut arena, ia1, ii, &hyps);
         let r2 = terms_congruent_within_fixed_hypotheses_arena(&mut arena, ia2, ib2, &hyps);
-        assert_eq!(l1, r1, "first comparison diverges");
-        assert_eq!(l2, r2, "cached-basis comparison diverges");
-        assert!(l1 && l2, "the joins themselves must be positive");
+        assert!(r1, "first join must be positive");
+        assert!(r2, "cached-basis join must be positive");
     }
 
     #[test]
@@ -1926,11 +1916,15 @@ mod tests {
         );
         let zexted = Term::Zext(Sort::Bv64, Rc::new(chain));
         let input = Term::Trunc(Sort::Bv32, Rc::new(zexted));
-        let legacy = crate::proof::collapse_trunc_zext(&input);
+        // trunc32(zext64(x)) collapses to x exactly
         let mut arena = Arena::new();
         let id = arena.import(&input);
         let out = collapse_trunc_zext(&mut arena, id);
-        assert_eq!(arena.export(out), legacy, "collapse divergence on chain");
+        assert_eq!(
+            arena.export(out),
+            chain,
+            "collapse must strip the zext/trunc wrapper pair"
+        );
         // nested: trunc inside select arms and shifts
         let nested = Term::BvSelect(
             Rc::new(Term::BvLit(Sort::Bv64, 1)),
@@ -1940,11 +1934,16 @@ mod tests {
                 3,
             )),
         );
-        let legacy2 = crate::proof::collapse_trunc_zext(&nested);
         let mut arena2 = Arena::new();
         let id2 = arena2.import(&nested);
         let out2 = collapse_trunc_zext(&mut arena2, id2);
-        assert_eq!(arena2.export(out2), legacy2, "collapse divergence on nested");
+        // both wrapped positions collapse to the bare chain variable
+        let expected2 = Term::BvSelect(
+            Rc::new(Term::BvLit(Sort::Bv64, 1)),
+            x.clone(),
+            Rc::new(Term::BvShr(x.clone(), 3)),
+        );
+        assert_eq!(arena2.export(out2), expected2, "nested collapse shape");
     }
 
     #[test]
@@ -1957,12 +1956,17 @@ mod tests {
             Term::NatAdd(Rc::new(i()), Rc::new(Term::NatLit(1))),
         )];
         let target = Term::NatAdd(Rc::new(n()), Rc::new(Term::Load8("mem0", Rc::new(n()))));
-        let legacy = crate::proof::rewrite_with_equalities(&target, &hyp);
         let mut arena = Arena::new();
         let hyps: Vec<ANatCmp> = hyp.iter().map(|h| ANatCmp::import(&mut arena, h)).collect();
         let id = arena.import(&target);
         let out = rewrite_with_equalities(&mut arena, id, &hyps);
         let exported = arena.export(out);
-        assert_eq!(exported, legacy, "rewrite output divergence");
+        // n rewrites to i+1 under the hypothesis, at both positions
+        let iplus = Term::NatAdd(Rc::new(i()), Rc::new(Term::NatLit(1)));
+        let expected = Term::NatAdd(
+            Rc::new(iplus.clone()),
+            Rc::new(Term::Load8("mem0", Rc::new(iplus))),
+        );
+        assert_eq!(exported, expected, "rewrite output shape");
     }
 }
