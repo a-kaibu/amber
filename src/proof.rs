@@ -687,8 +687,13 @@ pub fn upper32_zero_holds(actual: TermId, hypotheses: &[ANatCmp]) -> bool {
     // collapses trunc-of-zext chains, and a same-width truncation left
     // behind by the collapse is the identity — strip it or the re-extension
     // differs structurally from the original term for no semantic reason.
+    // The truncation must be built BEFORE the collapse borrow opens:
+    // construction helpers borrow the global arena per operation and a
+    // nested borrow panics.  This is the reentrancy discipline of the
+    // shared arena - ids in, engine inside, nothing else.
+    let truncated = gtrunc(Sort::Bv32, actual);
     let low = crate::arena::with_global(|ar| {
-        crate::arena_proof::collapse_trunc_zext(ar, gtrunc(Sort::Bv32, actual))
+        crate::arena_proof::collapse_trunc_zext(ar, truncated)
     });
     let low = match gnode(low) {
         Node::Trunc(sort, inner) if sort == crate::arena::gsort(inner) => inner,
@@ -1154,6 +1159,23 @@ pub enum Verdict {
 mod tests {
     use super::*;
 
+    /// Test construction stays in the legacy surface syntax (dense and
+    /// familiar); every term crosses into the arena exactly once through
+    /// this helper at evidence-fact construction.
+    fn imp(t: Term) -> crate::arena::TermId {
+        crate::arena::import_global_cached(&Rc::new(t))
+    }
+
+    fn natcmp_le(a: Term, b: Term) -> ANatCmp {
+        natcmp_le(imp(a), imp(b))
+    }
+    fn natcmp_lt(a: Term, b: Term) -> ANatCmp {
+        natcmp_lt(imp(a), imp(b))
+    }
+    fn natcmp_eq(a: Term, b: Term) -> ANatCmp {
+        natcmp_eq(imp(a), imp(b))
+    }
+
     /// The upper-zero boundary check: zero-extension shapes pass by
     /// construction, a width-64 value of unknown provenance never does,
     /// and the check must not be fooled by truncations of the value
@@ -1167,7 +1189,7 @@ mod tests {
             Rc::new(Term::var("x", Sort::Bv32)),
             Rc::new(Term::BvLit(Sort::Bv32, 7)),
         );
-        // zext64 of a width-32 value: zero in the upper half by construction.
+        // zext64 of a width-32 value: imp(zero in the upper half by construction.)
         let zexted = Term::Zext(Sort::Bv64, Rc::new(payload.clone()));
         assert!(upper32_zero_holds(&zexted, &[]));
         // The same payload at full width with no extension discipline:
@@ -1216,7 +1238,7 @@ mod tests {
                         Rc::new(dst.clone()),
                         Rc::new(Term::NatLit(position as u64)),
                     )),
-                    value: crate::symexec::simplify(&content),
+                    value: imp(crate::symexec::simplify(&content)),
                     region: None,
                 });
             }
@@ -1278,14 +1300,14 @@ mod tests {
             "undecided range must not unfold"
         );
         // m == 0 proven: the fold is 1, still not the zero step shape.
-        let empty = [ANatCmp::Eq(m(), Term::NatLit(0))];
+        let empty = [natcmp_eq(m(), Term::NatLit(0))];
         assert!(
             !fold_congruent(&zero, &fold, &empty),
             "empty range is the initial value, not the step"
         );
         // 0 < m proven: the one-step expansion of a constant-zero step is
         // exactly zero, so the congruence holds.
-        let nonempty = [ANatCmp::Lt(Term::NatLit(0), m())];
+        let nonempty = [natcmp_lt(Term::NatLit(0), m())];
         assert!(
             fold_congruent(&zero, &fold, &nonempty),
             "proven non-empty range unfolds soundly"
@@ -1427,13 +1449,13 @@ mod tests {
     fn hypotheses_infeasible_requires_an_exact_contradiction() {
         let n = Term::var("n", Sort::Nat);
         let impossible = [
-            ANatCmp::Eq(n.clone(), Term::NatLit(0)),
-            ANatCmp::Lt(Term::NatLit(0), n.clone()),
+            natcmp_eq(n.clone(), Term::NatLit(0)),
+            natcmp_lt(Term::NatLit(0), n.clone()),
         ];
         assert!(hypotheses_infeasible(&impossible));
         let possible = [
-            ANatCmp::Eq(n.clone(), Term::NatLit(0)),
-            ANatCmp::Le(Term::NatLit(0), n),
+            natcmp_eq(n.clone(), Term::NatLit(0)),
+            natcmp_le(Term::NatLit(0), n),
         ];
         assert!(!hypotheses_infeasible(&possible));
     }
@@ -1454,11 +1476,11 @@ mod tests {
             chain = sub(chain, 1);
         }
         let hyps = vec![
-            ANatCmp::Le(Term::NatLit(60), n.clone()),
-            ANatCmp::Le(n.clone(), Term::NatLit(64)),
-            ANatCmp::Le(Term::NatLit(0), c.clone()),
-            ANatCmp::Lt(c.clone(), sub(n.clone(), 41)),
-            ANatCmp::Eq(
+            natcmp_le(Term::NatLit(60), n.clone()),
+            natcmp_le(n.clone(), Term::NatLit(64)),
+            natcmp_le(Term::NatLit(0), c.clone()),
+            natcmp_lt(c.clone(), sub(n.clone(), 41)),
+            natcmp_eq(
                 Term::NatSub(
                     Rc::new(Term::NatSub(
                         Rc::new(sub(n.clone(), 41)),
@@ -1468,7 +1490,7 @@ mod tests {
                 ),
                 Term::NatLit(0),
             ),
-            ANatCmp::Eq(chain, Term::NatLit(0)),
+            natcmp_eq(chain, Term::NatLit(0)),
         ];
         assert!(hypotheses_infeasible(&hyps));
     }
@@ -1527,24 +1549,24 @@ mod tests {
             head: 1,
             iter: "i",
             bounds: vec![
-                ANatCmp::Le(Term::NatLit(0), Term::var("i", Sort::Nat)),
-                ANatCmp::Le(Term::var("i", Sort::Nat), Term::var("n", Sort::Nat)),
+                natcmp_le(Term::NatLit(0), Term::var("i", Sort::Nat)),
+                natcmp_le(Term::var("i", Sort::Nat), Term::var("n", Sort::Nat)),
             ],
             nats: vec![NatFact {
                 reg: 2,
-                value: Term::NatSub(
+                value: imp(Term::NatSub(
                     Rc::new(Term::var("n", Sort::Nat)),
                     Rc::new(Term::var("i", Sort::Nat)),
-                ),
+                )),
             }],
             bvs: vec![],
             memory: vec![],
             maps: vec![],
-            measure: Term::NatSub(
+            measure: imp(Term::NatSub(
                 Rc::new(Term::var("n", Sort::Nat)),
                 Rc::new(Term::var("i", Sort::Nat)),
-            ),
-            measure_lower: ANatCmp::Le(
+            )),
+            measure_lower: natcmp_le(
                 Term::NatLit(0),
                 Term::NatSub(
                     Rc::new(Term::var("n", Sort::Nat)),
@@ -1590,32 +1612,32 @@ mod tests {
             head,
             iter: "i",
             bounds: vec![
-                ANatCmp::Le(Term::NatLit(0), i.clone()),
-                ANatCmp::Lt(i.clone(), n.clone()),
+                natcmp_le(Term::NatLit(0), i.clone()),
+                natcmp_lt(i.clone(), n.clone()),
             ],
             nats: vec![
                 NatFact {
                     reg: 2,
-                    value: Term::NatSub(Rc::new(n.clone()), Rc::new(i.clone())),
+                    value: imp(Term::NatSub(Rc::new(n.clone()), Rc::new(i.clone()))),
                 },
                 NatFact {
                     reg: 6,
-                    value: Term::NatAdd(Rc::new(src.clone()), Rc::new(i.clone())),
+                    value: imp(Term::NatAdd(Rc::new(src.clone()), Rc::new(i.clone()))),
                 },
                 // Frame fact: the output pointer is loop-invariant.
                 NatFact {
                     reg: 7,
-                    value: Term::var("dst", Sort::Nat),
+                    value: imp(Term::var("dst", Sort::Nat)),
                 },
             ],
             bvs: vec![BvFact {
                 reg: 0,
-                value: fold(Term::NatAdd(Rc::new(src.clone()), Rc::new(i.clone()))),
+                value: imp(fold(Term::NatAdd(Rc::new(src.clone()), Rc::new(i.clone())))),
             }],
             memory: vec![],
             maps: vec![],
-            measure: Term::NatSub(Rc::new(n), Rc::new(i)),
-            measure_lower: ANatCmp::Le(
+            measure: imp(Term::NatSub(Rc::new(n), Rc::new(i))),
+            measure_lower: natcmp_le(
                 Term::NatLit(0),
                 Term::NatSub(
                     Rc::new(Term::var("n", Sort::Nat)),
@@ -1662,8 +1684,8 @@ mod tests {
         );
         let spec = fold(n41.clone());
         let hypotheses = vec![
-            ANatCmp::Le(Term::NatLit(60), n.clone()),
-            ANatCmp::Eq(
+            natcmp_le(Term::NatLit(60), n.clone()),
+            natcmp_eq(
                 Term::NatSub(
                     Rc::new(Term::NatSub(Rc::new(n41.clone()), Rc::new(c.clone()))),
                     Rc::new(Term::NatLit(1)),
@@ -2094,8 +2116,8 @@ mod tests {
         let n41 = Term::NatSub(Rc::new(n.clone()), Rc::new(Term::NatLit(41)));
         let spec = fold(n41.clone());
         let hypotheses = vec![
-            ANatCmp::Le(Term::NatLit(60), n.clone()),
-            ANatCmp::Eq(
+            natcmp_le(Term::NatLit(60), n.clone()),
+            natcmp_eq(
                 Term::NatSub(
                     Rc::new(Term::NatSub(Rc::new(n41.clone()), Rc::new(c.clone()))),
                     Rc::new(Term::NatLit(1)),
@@ -2176,21 +2198,21 @@ mod tests {
             head,
             iter: "i",
             bounds: vec![
-                ANatCmp::Le(Term::NatLit(0), i.clone()),
-                ANatCmp::Lt(i.clone(), n.clone()),
+                natcmp_le(Term::NatLit(0), i.clone()),
+                natcmp_lt(i.clone(), n.clone()),
             ],
             nats: vec![
                 NatFact {
                     reg: 2,
-                    value: Term::NatSub(Rc::new(n.clone()), Rc::new(i.clone())),
+                    value: imp(Term::NatSub(Rc::new(n.clone()), Rc::new(i.clone()))),
                 },
                 NatFact {
                     reg: 6,
-                    value: Term::NatAdd(Rc::new(src.clone()), Rc::new(i.clone())),
+                    value: imp(Term::NatAdd(Rc::new(src.clone()), Rc::new(i.clone()))),
                 },
                 NatFact {
                     reg: 7,
-                    value: Term::NatAdd(Rc::new(dst.clone()), Rc::new(i.clone())),
+                    value: imp(Term::NatAdd(Rc::new(dst.clone()), Rc::new(i.clone()))),
                 },
             ],
             bvs: vec![],
@@ -2200,8 +2222,8 @@ mod tests {
                 len: i.clone(),
             }],
             maps: vec![],
-            measure: Term::NatSub(Rc::new(n), Rc::new(i)),
-            measure_lower: ANatCmp::Le(
+            measure: imp(Term::NatSub(Rc::new(n), Rc::new(i))),
+            measure_lower: natcmp_le(
                 Term::NatLit(0),
                 Term::NatSub(
                     Rc::new(Term::var("n", Sort::Nat)),
@@ -2304,7 +2326,7 @@ mod tests {
         let measure_now = evidence.measure.substitute("i", Sort::Nat, &i);
         let measure_next = evidence.measure.substitute("i", Sort::Nat, &next);
         assert_eq!(
-            ANatCmp::Lt(measure_next, measure_now)
+            natcmp_lt(measure_next, measure_now)
                 .decide_under(&hypotheses)
                 .unwrap(),
             Decision::True
@@ -2419,7 +2441,7 @@ mod tests {
             execute_path(&cfg, exit_path, &mut tail, &hypotheses).expect("exit execution");
         // The exit hypothesis must pin n = i + 1.
         assert!(
-            exit_hypotheses.iter().any(|h| matches!(h, ANatCmp::Eq(..))),
+            exit_hypotheses.iter().any(|h| matches!(h, natcmp_eq(..))),
             "the loop-exit edge must contribute its zero-test equality"
         );
         // The full sum the postcondition refers to.
@@ -2455,7 +2477,7 @@ mod tests {
             let mut matched = false;
             for write in tail.writes.iter().rev() {
                 if matches!(
-                    ANatCmp::Eq(write.address.clone(), address.clone())
+                    natcmp_eq(write.address.clone(), address.clone())
                         .decide_under(&exit_hypotheses),
                     Ok(Decision::True)
                 ) {
@@ -2507,33 +2529,33 @@ mod tests {
             head: cfg.loops[0].head,
             iter: "i",
             bounds: vec![
-                ANatCmp::Le(Term::NatLit(0), Term::var("i", Sort::Nat)),
-                ANatCmp::Lt(Term::var("i", Sort::Nat), Term::var("n", Sort::Nat)),
+                natcmp_le(Term::NatLit(0), Term::var("i", Sort::Nat)),
+                natcmp_lt(Term::var("i", Sort::Nat), Term::var("n", Sort::Nat)),
             ],
             nats: vec![
                 NatFact {
                     reg: 2,
-                    value: Term::NatSub(
+                    value: imp(Term::NatSub(
                         Rc::new(Term::var("n", Sort::Nat)),
                         Rc::new(Term::var("i", Sort::Nat)),
-                    ),
+                    )),
                 },
                 NatFact {
                     reg: 6,
-                    value: Term::NatAdd(
+                    value: imp(Term::NatAdd(
                         Rc::new(Term::var("src", Sort::Nat)),
                         Rc::new(Term::var("i", Sort::Nat)),
-                    ),
+                    )),
                 },
             ],
             bvs: vec![],
             memory: vec![],
             maps: vec![],
-            measure: Term::NatSub(
+            measure: imp(Term::NatSub(
                 Rc::new(Term::var("n", Sort::Nat)),
                 Rc::new(Term::var("i", Sort::Nat)),
-            ),
-            measure_lower: ANatCmp::Le(
+            )),
+            measure_lower: natcmp_le(
                 Term::NatLit(0),
                 Term::NatSub(
                     Rc::new(Term::var("n", Sort::Nat)),
@@ -2557,7 +2579,7 @@ mod tests {
         let measure_now = evidence.measure.substitute("i", Sort::Nat, &i);
         let measure_next = evidence.measure.substitute("i", Sort::Nat, &next);
         assert_eq!(
-            ANatCmp::Lt(measure_next, measure_now)
+            natcmp_lt(measure_next, measure_now)
                 .decide_under(&hypotheses)
                 .unwrap(),
             Decision::True,
@@ -2572,7 +2594,7 @@ mod tests {
         // exactly one of the atoms, leaving both sides phrased in the
         // same basis - the congruence then decides arithmetic positions
         // that were incommensurable before.
-        let hyp = [ANatCmp::Eq(
+        let hyp = [natcmp_eq(
             Term::NatSub(
                 Rc::new(Term::NatSub(
                     Rc::new(Term::var("n", Sort::Nat)),
@@ -2614,7 +2636,7 @@ mod tests {
             Rc::new(Term::var("src", Sort::Nat)),
             Rc::new(Term::var("n", Sort::Nat)),
         );
-        let hyp = [ANatCmp::Lt(
+        let hyp = [natcmp_lt(
             Term::var("i", Sort::Nat),
             Term::var("n", Sort::Nat),
         )];
@@ -2622,7 +2644,7 @@ mod tests {
         // Inequalities are not rewriting rules - an equality-shaped claim
         // that does not solve must not rewrite either.  2*n = 4 has no
         // unit-coefficient atom and stays untouched.
-        let nonunit = [ANatCmp::Eq(
+        let nonunit = [natcmp_eq(
             Term::NatScale(2, Rc::new(Term::var("n", Sort::Nat))),
             Term::NatLit(4),
         )];
