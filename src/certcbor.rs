@@ -172,13 +172,142 @@ impl Assembler {
         index
     }
 
-    /// Intern a comparison's operands and return the wire triple
-    /// `(cmpop, a, b)` in node indices.
-    pub fn intern_cmp(&mut self, cmp: &NatCmp) -> (u64, u64, u64) {
+    /// Intern an arena term directly - the producer-side encode path.
+    /// Same iterative post-order and same node operands as the legacy
+    /// walker, so the emitted table is byte-identical for the same
+    /// structure; memoization keys on ids, which is structural equality
+    /// exactly, so sharing is maximal by construction.
+    pub fn intern_global(&mut self, root: crate::arena::TermId) -> u64 {
+        use crate::arena::Node;
+        enum Work {
+            Visit(crate::arena::TermId),
+            Build(crate::arena::TermId),
+        }
+        let mut memo: HashMap<crate::arena::TermId, u64> = HashMap::new();
+        let mut stack: Vec<Work> = vec![Work::Visit(root)];
+        while let Some(work) = stack.pop() {
+            match work {
+                Work::Visit(id) => {
+                    if memo.contains_key(&id) {
+                        continue;
+                    }
+                    stack.push(Work::Build(id));
+                    let node = crate::arena::gnode(id);
+                    match node {
+                        Node::NatLit(_) | Node::BvLit(_, _) | Node::Var(_, _) => {}
+                        Node::NatAdd(a, b)
+                        | Node::NatSub(a, b)
+                        | Node::BvAdd(a, b)
+                        | Node::BvSub(a, b)
+                        | Node::BvXor(a, b)
+                        | Node::BvAnd(a, b)
+                        | Node::BvUlt(a, b)
+                        | Node::BvUle(a, b) => {
+                            stack.push(Work::Visit(a));
+                            stack.push(Work::Visit(b));
+                        }
+                        Node::NatScale(_, a)
+                        | Node::NatDiv(_, a)
+                        | Node::Zext(_, a)
+                        | Node::Trunc(_, a)
+                        | Node::NatToBv(_, a)
+                        | Node::BvToNat(a)
+                        | Node::BvShr(a, _)
+                        | Node::Load8(_, a) => stack.push(Work::Visit(a)),
+                        Node::BvSelect(c, t, e) => {
+                            stack.push(Work::Visit(c));
+                            stack.push(Work::Visit(t));
+                            stack.push(Work::Visit(e));
+                        }
+                        Node::Fold {
+                            low,
+                            high,
+                            init,
+                            step,
+                            ..
+                        } => {
+                            stack.push(Work::Visit(low));
+                            stack.push(Work::Visit(high));
+                            stack.push(Work::Visit(init));
+                            stack.push(Work::Visit(step));
+                        }
+                    }
+                }
+                Work::Build(id) => {
+                    if memo.contains_key(&id) {
+                        continue;
+                    }
+                    let child = |t: crate::arena::TermId| -> u64 {
+                        *memo.get(&t).expect("post-order: children interned first")
+                    };
+                    let node = crate::arena::gnode(id);
+                    let operands: Vec<u64> = match node {
+                        Node::NatLit(v) => vec![OP_NATLIT, v],
+                        Node::BvLit(sort, v) => vec![OP_BVLIT, sort_id(sort), v],
+                        Node::Var(sym, sort) => vec![
+                            OP_VAR,
+                            self.intern_symbol(&crate::arena::gsymbol_text(sym)),
+                            sort_id(sort),
+                        ],
+                        Node::NatScale(k, a) => vec![OP_NATSCALE, k, child(a)],
+                        Node::NatDiv(k, a) => vec![OP_NATDIV, k, child(a)],
+                        Node::Zext(sort, a) => vec![OP_ZEXT, sort_id(sort), child(a)],
+                        Node::Trunc(sort, a) => vec![OP_TRUNC, sort_id(sort), child(a)],
+                        Node::NatToBv(sort, a) => vec![OP_NATTOBV, sort_id(sort), child(a)],
+                        Node::BvToNat(a) => vec![OP_BVTONAT, child(a)],
+                        Node::BvShr(a, k) => vec![OP_BVSHR, child(a), k as u64],
+                        Node::Load8(memory, index) => vec![
+                            OP_LOAD8,
+                            self.intern_symbol(&crate::arena::gsymbol_text(memory)),
+                            child(index),
+                        ],
+                        Node::NatAdd(a, b) => vec![OP_NATADD, child(a), child(b)],
+                        Node::NatSub(a, b) => vec![OP_NATSUB, child(a), child(b)],
+                        Node::BvAdd(a, b) => vec![OP_BVADD, child(a), child(b)],
+                        Node::BvSub(a, b) => vec![OP_BVSUB, child(a), child(b)],
+                        Node::BvXor(a, b) => vec![OP_BVXOR, child(a), child(b)],
+                        Node::BvAnd(a, b) => vec![OP_BVAND, child(a), child(b)],
+                        Node::BvUlt(a, b) => vec![OP_BVULT, child(a), child(b)],
+                        Node::BvUle(a, b) => vec![OP_BVULE, child(a), child(b)],
+                        Node::BvSelect(c, t, e) => {
+                            vec![OP_BVSELECT, child(c), child(t), child(e)]
+                        }
+                        Node::Fold {
+                            recurrence,
+                            memory,
+                            low,
+                            high,
+                            init,
+                            step_var,
+                            acc_var,
+                            step,
+                        } => vec![
+                            OP_FOLD,
+                            self.intern_symbol(&crate::arena::gsymbol_text(recurrence)),
+                            self.intern_symbol(&crate::arena::gsymbol_text(memory)),
+                            child(low),
+                            child(high),
+                            child(init),
+                            self.intern_symbol(&crate::arena::gsymbol_text(step_var)),
+                            self.intern_symbol(&crate::arena::gsymbol_text(acc_var)),
+                            child(step),
+                        ],
+                    };
+                    let index = self.intern_node(operands);
+                    memo.insert(id, index);
+                }
+            }
+        }
+        *memo.get(&root).expect("the root is always interned")
+    }
+
+    /// Arena-native comparison interning: same wire triple.
+    pub fn intern_cmp_global(&mut self, cmp: &crate::arena_logic::ANatCmp) -> (u64, u64, u64) {
+        use crate::arena_logic::ANatCmp;
         match cmp {
-            NatCmp::Le(a, b) => (CMP_LE, self.intern_term(a), self.intern_term(b)),
-            NatCmp::Lt(a, b) => (CMP_LT, self.intern_term(a), self.intern_term(b)),
-            NatCmp::Eq(a, b) => (CMP_EQ, self.intern_term(a), self.intern_term(b)),
+            ANatCmp::Le(a, b) => (CMP_LE, self.intern_global(*a), self.intern_global(*b)),
+            ANatCmp::Lt(a, b) => (CMP_LT, self.intern_global(*a), self.intern_global(*b)),
+            ANatCmp::Eq(a, b) => (CMP_EQ, self.intern_global(*a), self.intern_global(*b)),
         }
     }
 
@@ -532,14 +661,85 @@ impl Tables {
         Ok(built[root as usize].clone().expect("root built"))
     }
 
-    /// Decode a comparison triple.
-    pub fn reconstruct_cmp(&self, cmpop: u64, a: u64, b: u64) -> Result<NatCmp, String> {
-        let a = self.reconstruct(a)?.as_ref().clone();
-        let b = self.reconstruct(b)?.as_ref().clone();
+    /// Reconstruct directly into the global construction arena - the
+    /// audit-side decode path.  The constructors are pure hash-consing
+    /// (never simplification), so the reconstruction is exact, and
+    /// maximal sharing in the table lands as shared ids.
+    pub fn reconstruct_global(&self, root: u64) -> Result<crate::arena::TermId, String> {
+        if root as usize >= self.nodes.len() {
+            return Err(format!("term node {root} missing"));
+        }
+        let mut built: Vec<Option<crate::arena::TermId>> = vec![None; self.nodes.len()];
+        for index in 0..self.nodes.len() {
+            let node = &self.nodes[index];
+            let spec = op_spec(node[0]).expect("validated op");
+            let mut children: Vec<crate::arena::TermId> = Vec::new();
+            let mut immediates: Vec<u64> = Vec::new();
+            let mut syms: Vec<&str> = Vec::new();
+            let mut sorts: Vec<Sort> = Vec::new();
+            for (kind, operand) in spec.operands.iter().zip(node[1..].iter()) {
+                match kind {
+                    Operand::Child => children
+                        .push(built[*operand as usize].expect("topological: child built first")),
+                    Operand::Imm => immediates.push(*operand),
+                    Operand::Sym => syms.push(&self.symbols[*operand as usize]),
+                    Operand::Sort => sorts.push(sort_from_id(*operand)?),
+                }
+            }
+            let mut child_iter = children.into_iter();
+            let mut next_child = &mut || child_iter.next().expect("operand count validated");
+            let id = match node[0] {
+                OP_NATLIT => crate::arena::gnat_lit(immediates[0]),
+                OP_BVLIT => crate::arena::gbv_lit(sorts[0], immediates[0]),
+                OP_VAR => crate::arena::gvar(syms[0], sorts[0]),
+                OP_NATSCALE => crate::arena::gnat_scale(immediates[0], next_child()),
+                OP_NATDIV => crate::arena::gnat_div(immediates[0], next_child()),
+                OP_ZEXT => crate::arena::gzext(sorts[0], next_child()),
+                OP_TRUNC => crate::arena::gtrunc(sorts[0], next_child()),
+                OP_NATTOBV => crate::arena::gnat_to_bv(sorts[0], next_child()),
+                OP_BVTONAT => crate::arena::gbv_to_nat(next_child()),
+                OP_BVSHR => crate::arena::gbv_shr(next_child(), immediates[0] as u32),
+                OP_LOAD8 => crate::arena::gload8(syms[0], next_child()),
+                OP_NATADD => crate::arena::gnat_add(next_child(), next_child()),
+                OP_NATSUB => crate::arena::gnat_sub(next_child(), next_child()),
+                OP_BVADD => crate::arena::gbv_add(next_child(), next_child()),
+                OP_BVSUB => crate::arena::gbv_sub(next_child(), next_child()),
+                OP_BVXOR => crate::arena::gbv_xor(next_child(), next_child()),
+                OP_BVAND => crate::arena::gbv_and(next_child(), next_child()),
+                OP_BVULT => crate::arena::gbv_ult(next_child(), next_child()),
+                OP_BVULE => crate::arena::gbv_ule(next_child(), next_child()),
+                OP_BVSELECT => crate::arena::gbv_select(next_child(), next_child(), next_child()),
+                OP_FOLD => crate::arena::gfold(
+                    syms[0],
+                    syms[1],
+                    next_child(),
+                    next_child(),
+                    next_child(),
+                    syms[2],
+                    syms[3],
+                    next_child(),
+                ),
+                other => unreachable!("validated op {other}"),
+            };
+            built[index] = Some(id);
+        }
+        built[root as usize].ok_or_else(|| format!("term node {root} missing"))
+    }
+
+    /// Decode a comparison triple directly into the arena form.
+    pub fn reconstruct_cmp_global(
+        &self,
+        cmpop: u64,
+        a: u64,
+        b: u64,
+    ) -> Result<crate::arena_logic::ANatCmp, String> {
+        use crate::arena_logic::ANatCmp;
+        let x = self.reconstruct_global(a)?;
+        let y = self.reconstruct_global(b)?;
         match cmpop {
-            CMP_LE => Ok(NatCmp::Le(a, b)),
-            CMP_LT => Ok(NatCmp::Lt(a, b)),
-            CMP_EQ => Ok(NatCmp::Eq(a, b)),
+            CMP_LE => Ok(ANatCmp::Le(x, y)),
+            CMP_LT => Ok(ANatCmp::Lt(x, y)),
+            CMP_EQ => Ok(ANatCmp::Eq(x, y)),
             other => Err(format!("unknown comparison op {other}")),
         }
     }
@@ -778,17 +978,17 @@ fn digest_bytes(value: &Value, what: &str) -> Result<[u8; 32], String> {
 // ---- loop evidence ----
 
 fn intern_memory_fact(assembly: &mut Assembler, fact: &MemoryFact) -> Value {
-    let dst = assembly.intern_term(&fact.dst);
-    let src = assembly.intern_term(&fact.src);
-    let len = assembly.intern_term(&fact.len);
+    let dst = assembly.intern_global(fact.dst);
+    let src = assembly.intern_global(fact.src);
+    let len = assembly.intern_global(fact.len);
     Value::Array(vec![Value::Uint(dst), Value::Uint(src), Value::Uint(len)])
 }
 
 fn intern_map_fact(assembly: &mut Assembler, fact: &MapFact) -> Value {
-    let dst = assembly.intern_term(&fact.dst);
-    let len = assembly.intern_term(&fact.len);
+    let dst = assembly.intern_global(fact.dst);
+    let len = assembly.intern_global(fact.len);
     let var = assembly.intern_symbol(fact.var);
-    let expr = assembly.intern_term(&fact.expr);
+    let expr = assembly.intern_global(fact.expr);
     Value::Array(vec![
         Value::Uint(dst),
         Value::Uint(len),
@@ -797,26 +997,13 @@ fn intern_map_fact(assembly: &mut Assembler, fact: &MapFact) -> Value {
     ])
 }
 
-/// Arena-side evidence comparisons cross the wire boundary as legacy
-/// comparisons: the canonical format is unchanged, so conversion is a
-/// structural export per side.  The direct-table adoption arc removes
-/// this shim by interning ids without the legacy roundtrip.
-fn legacy_cmp(cmp: &crate::arena_logic::ANatCmp) -> NatCmp {
-    let ex = |t: crate::arena::TermId| crate::arena::export_global_cached(t).as_ref().clone();
-    match cmp {
-        crate::arena_logic::ANatCmp::Le(a, b) => NatCmp::Le(ex(*a), ex(*b)),
-        crate::arena_logic::ANatCmp::Lt(a, b) => NatCmp::Lt(ex(*a), ex(*b)),
-        crate::arena_logic::ANatCmp::Eq(a, b) => NatCmp::Eq(ex(*a), ex(*b)),
-    }
-}
-
 fn intern_evidence(assembly: &mut Assembler, evidence: &LoopEvidence) -> Value {
     let iter = assembly.intern_symbol(evidence.iter);
     let bounds: Vec<Value> = evidence
         .bounds
         .iter()
         .map(|cmp| {
-            let (op, a, b) = assembly.intern_cmp(&legacy_cmp(cmp));
+            let (op, a, b) = assembly.intern_cmp_global(cmp);
             cmp_value(op, a, b)
         })
         .collect();
@@ -824,7 +1011,7 @@ fn intern_evidence(assembly: &mut Assembler, evidence: &LoopEvidence) -> Value {
         .nats
         .iter()
         .map(|fact| {
-            let node = assembly.intern_term(&crate::arena::export_global_cached(fact.value));
+            let node = assembly.intern_global(fact.value);
             Value::Array(vec![Value::Uint(fact.reg as u64), Value::Uint(node)])
         })
         .collect();
@@ -832,7 +1019,7 @@ fn intern_evidence(assembly: &mut Assembler, evidence: &LoopEvidence) -> Value {
         .bvs
         .iter()
         .map(|fact| {
-            let node = assembly.intern_term(&crate::arena::export_global_cached(fact.value));
+            let node = assembly.intern_global(fact.value);
             Value::Array(vec![Value::Uint(fact.reg as u64), Value::Uint(node)])
         })
         .collect();
@@ -846,8 +1033,8 @@ fn intern_evidence(assembly: &mut Assembler, evidence: &LoopEvidence) -> Value {
         .iter()
         .map(|fact| intern_map_fact(assembly, fact))
         .collect();
-    let measure = assembly.intern_term(&crate::arena::export_global_cached(evidence.measure));
-    let (lop, la, lb) = assembly.intern_cmp(&legacy_cmp(&evidence.measure_lower));
+    let measure = assembly.intern_global(evidence.measure);
+    let (lop, la, lb) = assembly.intern_cmp_global(&evidence.measure_lower);
     Value::Map(vec![
         (Value::Uint(1), Value::Uint(evidence.head as u64)),
         (Value::Uint(2), Value::Uint(iter)),
@@ -1002,8 +1189,6 @@ fn parse_evidence_idx(value: &Value) -> Result<EvidenceIdx, String> {
 }
 
 fn reconstruct_evidence(idx: &EvidenceIdx, tables: &Tables) -> Result<LoopEvidence, String> {
-    let term =
-        |node: u64| -> Result<Term, String> { Ok(tables.reconstruct(node)?.as_ref().clone()) };
     let iter_sym = tables
         .symbols
         .get(idx.iter as usize)
@@ -1011,30 +1196,28 @@ fn reconstruct_evidence(idx: &EvidenceIdx, tables: &Tables) -> Result<LoopEviden
     let iter: &'static str = crate::cert::intern(iter_sym);
     let mut bounds = Vec::new();
     for (op, a, b) in &idx.bounds {
-        bounds.push(crate::proof::anatcmp_of(
-            &tables.reconstruct_cmp(*op, *a, *b)?,
-        ));
+        bounds.push(tables.reconstruct_cmp_global(*op, *a, *b)?);
     }
     let mut nats = Vec::new();
     for (reg, node) in &idx.nats {
         nats.push(NatFact {
             reg: *reg as u8,
-            value: crate::arena::import_global_cached(&Rc::new(term(*node)?)),
+            value: tables.reconstruct_global(*node)?,
         });
     }
     let mut bvs = Vec::new();
     for (reg, node) in &idx.bvs {
         bvs.push(BvFact {
             reg: *reg as u8,
-            value: crate::arena::import_global_cached(&Rc::new(term(*node)?)),
+            value: tables.reconstruct_global(*node)?,
         });
     }
     let mut memory = Vec::new();
     for (dst, src, len) in &idx.memory {
         memory.push(MemoryFact {
-            dst: term(*dst)?,
-            src: term(*src)?,
-            len: term(*len)?,
+            dst: tables.reconstruct_global(*dst)?,
+            src: tables.reconstruct_global(*src)?,
+            len: tables.reconstruct_global(*len)?,
         });
     }
     let mut maps = Vec::new();
@@ -1044,10 +1227,10 @@ fn reconstruct_evidence(idx: &EvidenceIdx, tables: &Tables) -> Result<LoopEviden
             .get(*var as usize)
             .ok_or("evidence map variable symbol missing")?;
         maps.push(MapFact {
-            dst: term(*dst)?,
-            len: term(*len)?,
+            dst: tables.reconstruct_global(*dst)?,
+            len: tables.reconstruct_global(*len)?,
             var: crate::cert::intern(var_sym),
-            expr: term(*expr)?,
+            expr: tables.reconstruct_global(*expr)?,
         });
     }
     Ok(LoopEvidence {
@@ -1058,12 +1241,12 @@ fn reconstruct_evidence(idx: &EvidenceIdx, tables: &Tables) -> Result<LoopEviden
         bvs,
         memory,
         maps,
-        measure: crate::arena::import_global_cached(&Rc::new(term(idx.measure)?)),
-        measure_lower: crate::proof::anatcmp_of(&tables.reconstruct_cmp(
+        measure: tables.reconstruct_global(idx.measure)?,
+        measure_lower: tables.reconstruct_cmp_global(
             idx.measure_lower.0,
             idx.measure_lower.1,
             idx.measure_lower.2,
-        )?),
+        )?,
     })
 }
 
@@ -2076,9 +2259,9 @@ mod tests {
                 ))),
             }],
             memory: vec![MemoryFact {
-                dst: Term::Var("dst", Sort::Nat),
-                src: Term::Var("src", Sort::Nat),
-                len: i.as_ref().clone(),
+                dst: crate::arena::import_global_cached(&Rc::new(Term::Var("dst", Sort::Nat))),
+                src: crate::arena::import_global_cached(&Rc::new(Term::Var("src", Sort::Nat))),
+                len: crate::arena::import_global_cached(&Rc::new(i.as_ref().clone())),
             }],
             maps: Vec::new(),
             measure: crate::arena::import_global_cached(&Rc::new(Term::NatSub(

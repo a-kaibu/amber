@@ -830,10 +830,10 @@ pub fn derive(spec: &Spec) -> Result<DerivedContract, String> {
             &mut definition_memo,
         )?;
         let fact = crate::proof::MapFact {
-            dst: dst(),
-            len: n(),
+            dst: crate::arena::import_global_cached(&std::rc::Rc::new(dst())),
+            len: crate::arena::import_global_cached(&std::rc::Rc::new(n())),
             var: leaked,
-            expr: term,
+            expr: crate::arena::import_global_cached(&std::rc::Rc::new(term)),
         };
         return Ok(DerivedContract {
             length_domain,
@@ -849,9 +849,9 @@ pub fn derive(spec: &Spec) -> Result<DerivedContract, String> {
         (
             None,
             vec![MemoryFact {
-                dst: dst(),
-                src: src(),
-                len: n(),
+                dst: crate::arena::import_global_cached(&std::rc::Rc::new(dst())),
+                src: crate::arena::import_global_cached(&std::rc::Rc::new(src())),
+                len: crate::arena::import_global_cached(&std::rc::Rc::new(n())),
             }],
         )
     } else {
@@ -1105,8 +1105,14 @@ mod tests {
         let derived = derive(&spec).expect("up-filter spec derives");
         assert_eq!(derived.map_postcondition.len(), 1);
         let fact = &derived.map_postcondition[0];
-        assert_eq!(fact.dst, Term::var("dst", Sort::Nat));
-        assert_eq!(fact.len, Term::var("n", Sort::Nat));
+        assert_eq!(
+            crate::arena::export_global_cached(fact.dst).as_ref(),
+            &Term::var("dst", Sort::Nat)
+        );
+        assert_eq!(
+            crate::arena::export_global_cached(fact.len).as_ref(),
+            &Term::var("n", Sort::Nat)
+        );
         assert_eq!(fact.var, "k");
         // The exact content expression: trunc8(zext32(mem0[src+k]) + zext32(mem0[prev+k])).
         let k = Term::var("k", Sort::Nat);
@@ -1126,7 +1132,11 @@ mod tests {
                 Rc::new(read(Term::var("prev", Sort::Nat))),
             )),
         );
-        assert_eq!(fact.expr, expected, "positional content expression");
+        assert_eq!(
+            crate::arena::export_global_cached(fact.expr).as_ref(),
+            &expected,
+            "positional content expression"
+        );
         assert!(derived.memory_postcondition.is_empty());
         assert!(derived.postcondition.is_none());
         // The output region is length-dependent exactly like the copy shape.
@@ -1198,7 +1208,7 @@ mod tests {
         };
         let _ = (step, fact);
         // Compare against the derived positional content fold step.
-        let content = format!("{:?}", fact.expr);
+        let content = format!("{:?}", crate::arena::export_global_cached(fact.expr));
         let expected = format!(
             "{:?}",
             Term::Trunc(
@@ -1293,7 +1303,8 @@ mod tests {
                 1,
             )),
         );
-        let Term::Trunc(_, inner) = &fact.expr else {
+        let __expr_export = crate::arena::export_global_cached(fact.expr);
+        let Term::Trunc(_, inner) = __expr_export.as_ref() else {
             panic!(
                 "positional content must be trunc8 of the lane fold: {:?}",
                 fact.expr
@@ -1588,7 +1599,8 @@ output[1..64] = preserve
         let spec = crate::spec::parse_spec(spec_text).expect("parse");
         let derived = crate::spec_audit::derive(&spec).expect("strided lane derives");
         let fact = derived.map_postcondition.first().expect("a map fact");
-        let Term::Trunc(_, lane) = &fact.expr else {
+        let __expr_export = crate::arena::export_global_cached(fact.expr);
+        let Term::Trunc(_, lane) = __expr_export.as_ref() else {
             panic!(
                 "strided lane content must be the truncated lane fold, got {:?}",
                 fact.expr
@@ -1684,7 +1696,8 @@ output[1..64] = preserve
         let spec = crate::spec::parse_spec(spec_text).expect("edge-forward parses");
         let derived = crate::spec_audit::derive(&spec).expect("edge-forward derives");
         let fact = derived.map_postcondition.first().expect("a map fact");
-        let Term::Trunc(_, lane) = &fact.expr else {
+        let __expr_export = crate::arena::export_global_cached(fact.expr);
+        let Term::Trunc(_, lane) = __expr_export.as_ref() else {
             panic!("lane content must be truncated, got {:?}", fact.expr);
         };
         let Term::Fold { high, step, .. } = lane.as_ref() else {

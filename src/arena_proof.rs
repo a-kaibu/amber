@@ -1947,10 +1947,7 @@ mod tests {
         let expected2 = Term::BvSelect(
             Rc::new(Term::BvLit(Sort::Bv64, 1)),
             Rc::new(Term::Trunc(Sort::Bv32, x.clone())),
-            Rc::new(Term::BvShr(
-                Rc::new(Term::Trunc(Sort::Bv32, x.clone())),
-                3,
-            )),
+            Rc::new(Term::BvShr(Rc::new(Term::Trunc(Sort::Bv32, x.clone())), 3)),
         );
         assert_eq!(arena2.export(out2), expected2, "nested collapse shape");
     }

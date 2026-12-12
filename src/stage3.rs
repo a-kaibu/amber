@@ -766,9 +766,9 @@ fn check_exit_goals(
         }
     }
     for fact in &entry.memory_postcondition {
-        let flen = import_global_cached(&Rc::new(fact.len.clone()));
-        let fdst = import_global_cached(&Rc::new(fact.dst.clone()));
-        let fsrc = import_global_cached(&Rc::new(fact.src.clone()));
+        let flen = fact.len;
+        let fdst = fact.dst;
+        let fsrc = fact.src;
         // A zero-length requirement under this path's hypotheses is
         // vacuous — the empty input bypass of a copy is exactly this case.
         if matches!(
@@ -792,9 +792,9 @@ fn check_exit_goals(
         }
     }
     for fact in &entry.map_postcondition {
-        let flen = import_global_cached(&Rc::new(fact.len.clone()));
-        let fdst = import_global_cached(&Rc::new(fact.dst.clone()));
-        let fexpr = import_global_cached(&Rc::new(fact.expr.clone()));
+        let flen = fact.len;
+        let fdst = fact.dst;
+        let fexpr = fact.expr;
         // The same vacuity discipline as copy prefixes: a zero-length
         // requirement under this path's hypotheses is trivially satisfied.
         if matches!(
@@ -929,9 +929,9 @@ pub fn byte_sum_evidence() -> (
 /// to the output at exit.  Zero-length is vacuous on the bypass.
 pub fn copy_memory_postcondition() -> Vec<MemoryFact> {
     vec![MemoryFact {
-        dst: Term::var("dst", Sort::Nat),
-        src: Term::var("src", Sort::Nat),
-        len: Term::var("n", Sort::Nat),
+        dst: crate::arena::gvar("dst", Sort::Nat),
+        src: crate::arena::gvar("src", Sort::Nat),
+        len: crate::arena::gvar("n", Sort::Nat),
     }]
 }
 
@@ -973,9 +973,9 @@ pub fn copy_evidence() -> (LoopEvidence, Vec<(u8, Term)>, Vec<Region>) {
         ],
         bvs: vec![],
         memory: vec![MemoryFact {
-            dst: dst.clone(),
-            src: src.clone(),
-            len: i.clone(),
+            dst: crate::arena::gvar("dst", Sort::Nat),
+            src: crate::arena::gvar("src", Sort::Nat),
+            len: crate::arena::gvar("i", Sort::Nat),
         }],
         maps: vec![],
         measure: crate::arena::import_global_cached(&Rc::new(Term::NatSub(
@@ -1825,14 +1825,20 @@ mod tests {
             callee_effects: template.callee_effects.clone(),
             memory_postcondition: vec![
                 MemoryFact {
-                    dst: dst.clone(),
-                    src: src.clone(),
-                    len: n.clone(),
+                    dst: crate::arena::import_global_cached(&Rc::new(dst.clone())),
+                    src: crate::arena::import_global_cached(&Rc::new(src.clone())),
+                    len: crate::arena::import_global_cached(&Rc::new(n.clone())),
                 },
                 MemoryFact {
-                    dst: Term::NatAdd(Rc::new(dst.clone()), Rc::new(n.clone())),
-                    src: Term::NatAdd(Rc::new(src.clone()), Rc::new(n.clone())),
-                    len: n.clone(),
+                    dst: crate::arena::import_global_cached(&Rc::new(Term::NatAdd(
+                        Rc::new(dst.clone()),
+                        Rc::new(n.clone()),
+                    ))),
+                    src: crate::arena::import_global_cached(&Rc::new(Term::NatAdd(
+                        Rc::new(src.clone()),
+                        Rc::new(n.clone()),
+                    ))),
+                    len: crate::arena::import_global_cached(&Rc::new(n.clone())),
                 },
             ],
             map_postcondition: Vec::new(),
@@ -2062,10 +2068,10 @@ mod tests {
             bvs: vec![],
             memory: vec![],
             maps: vec![crate::proof::MapFact {
-                dst: dst.clone(),
-                len: i.clone(),
+                dst: crate::arena::import_global_cached(&Rc::new(dst.clone())),
+                len: crate::arena::import_global_cached(&Rc::new(i.clone())),
                 var: "k",
-                expr: up_expr(),
+                expr: crate::arena::import_global_cached(&Rc::new(up_expr())),
             }],
             measure: crate::arena::import_global_cached(&Rc::new(Term::NatSub(
                 Rc::new(n.clone()),
@@ -2110,10 +2116,10 @@ mod tests {
             callee_effects: Vec::new(),
             memory_postcondition: Vec::new(),
             map_postcondition: vec![crate::proof::MapFact {
-                dst: dst.clone(),
-                len: n.clone(),
+                dst: crate::arena::import_global_cached(&Rc::new(dst.clone())),
+                len: crate::arena::import_global_cached(&Rc::new(n.clone())),
                 var: "k",
-                expr: up_expr(),
+                expr: crate::arena::import_global_cached(&Rc::new(up_expr())),
             }],
             register_postcondition: Vec::new(),
         });
@@ -2148,7 +2154,7 @@ mod tests {
             Rc::new(Term::BvSub(Rc::new(read(&src)), Rc::new(read(&prev)))),
         );
         for fact in &mut evidence.maps {
-            fact.expr = wrong.clone();
+            fact.expr = crate::arena::import_global_cached(&Rc::new(wrong.clone()));
         }
         let n = Term::var("n", Sort::Nat);
         let dst = Term::var("dst", Sort::Nat);
@@ -2167,10 +2173,10 @@ mod tests {
             callee_effects: Vec::new(),
             memory_postcondition: Vec::new(),
             map_postcondition: vec![crate::proof::MapFact {
-                dst: dst.clone(),
-                len: n.clone(),
+                dst: crate::arena::import_global_cached(&Rc::new(dst.clone())),
+                len: crate::arena::import_global_cached(&Rc::new(n.clone())),
                 var: "k",
-                expr: wrong,
+                expr: crate::arena::import_global_cached(&Rc::new(wrong)),
             }],
             register_postcondition: Vec::new(),
         });
@@ -2533,14 +2539,20 @@ mod tests {
             }],
             memory_postcondition: vec![
                 MemoryFact {
-                    dst: dst.clone(),
-                    src: src.clone(),
-                    len: n.clone(),
+                    dst: crate::arena::import_global_cached(&Rc::new(dst.clone())),
+                    src: crate::arena::import_global_cached(&Rc::new(src.clone())),
+                    len: crate::arena::import_global_cached(&Rc::new(n.clone())),
                 },
                 MemoryFact {
-                    dst: Term::NatAdd(Rc::new(dst.clone()), Rc::new(n.clone())),
-                    src: Term::NatAdd(Rc::new(src.clone()), Rc::new(n.clone())),
-                    len: n.clone(),
+                    dst: crate::arena::import_global_cached(&Rc::new(Term::NatAdd(
+                        Rc::new(dst.clone()),
+                        Rc::new(n.clone()),
+                    ))),
+                    src: crate::arena::import_global_cached(&Rc::new(Term::NatAdd(
+                        Rc::new(src.clone()),
+                        Rc::new(n.clone()),
+                    ))),
+                    len: crate::arena::import_global_cached(&Rc::new(n.clone())),
                 },
             ],
             map_postcondition: Vec::new(),
@@ -2774,9 +2786,9 @@ mod tests {
                 length_domain: None,
             }],
             memory_postcondition: vec![crate::proof::MemoryFact {
-                dst: output.clone(),
-                src: input.clone(),
-                len: n.clone(),
+                dst: crate::arena::import_global_cached(&Rc::new(output.clone())),
+                src: crate::arena::import_global_cached(&Rc::new(input.clone())),
+                len: crate::arena::import_global_cached(&Rc::new(n.clone())),
             }],
             map_postcondition: Vec::new(),
             register_postcondition: Vec::new(),
@@ -3041,9 +3053,12 @@ mod tests {
             Rc::new(Term::NatAdd(Rc::new(n.clone()), Rc::new(n.clone()))),
         );
         input.memory_postcondition = vec![crate::proof::MemoryFact {
-            dst: output,
-            src: Term::NatAdd(Rc::new(arena), Rc::new(Term::NatLit(1))),
-            len: n,
+            dst: crate::arena::import_global_cached(&Rc::new(output)),
+            src: crate::arena::import_global_cached(&Rc::new(Term::NatAdd(
+                Rc::new(arena),
+                Rc::new(Term::NatLit(1)),
+            ))),
+            len: crate::arena::import_global_cached(&Rc::new(n)),
         }];
         let report = audit(&input);
         assert!(
@@ -3368,9 +3383,9 @@ mod tests {
             Rc::new(Term::NatAdd(Rc::new(n.clone()), Rc::new(n.clone()))),
         );
         input.memory_postcondition.push(MemoryFact {
-            dst: two_n_dst,
-            src: two_n_src,
-            len: n,
+            dst: crate::arena::import_global_cached(&Rc::new(two_n_dst)),
+            src: crate::arena::import_global_cached(&Rc::new(two_n_src)),
+            len: crate::arena::import_global_cached(&Rc::new(n)),
         });
         let report = audit(&input);
         assert!(

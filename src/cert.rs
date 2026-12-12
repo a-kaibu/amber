@@ -162,19 +162,19 @@ pub fn produce_contract(
         output_prefixes: memory_prefixes
             .iter()
             .map(|fact| MemoryFactDoc {
-                dst: rc(&fact.dst),
-                src: rc(&fact.src),
-                len: rc(&fact.len),
+                dst: crate::arena::export_global_cached(fact.dst),
+                src: crate::arena::export_global_cached(fact.src),
+                len: crate::arena::export_global_cached(fact.len),
             })
             .collect(),
         output_maps: audit_input
             .map_postcondition
             .iter()
             .map(|fact| MapFactDoc {
-                dst: rc(&fact.dst),
-                len: rc(&fact.len),
+                dst: crate::arena::export_global_cached(fact.dst),
+                len: crate::arena::export_global_cached(fact.len),
                 var: fact.var.to_string(),
-                expr: rc(&fact.expr),
+                expr: crate::arena::export_global_cached(fact.expr),
             })
             .collect(),
         register_results: audit_input
@@ -272,18 +272,18 @@ fn contract_semantics(
     let mut memory_postcondition = Vec::new();
     for fact in &goal.output_prefixes {
         memory_postcondition.push(MemoryFact {
-            dst: fact.dst.as_ref().clone(),
-            src: fact.src.as_ref().clone(),
-            len: fact.len.as_ref().clone(),
+            dst: crate::arena::import_global_cached(&fact.dst),
+            src: crate::arena::import_global_cached(&fact.src),
+            len: crate::arena::import_global_cached(&fact.len),
         });
     }
     let mut map_postcondition = Vec::new();
     for fact in &goal.output_maps {
         map_postcondition.push(MapFact {
-            dst: fact.dst.as_ref().clone(),
-            len: fact.len.as_ref().clone(),
+            dst: crate::arena::import_global_cached(&fact.dst),
+            len: crate::arena::import_global_cached(&fact.len),
             var: intern(&fact.var),
-            expr: fact.expr.as_ref().clone(),
+            expr: crate::arena::import_global_cached(&fact.expr),
         });
     }
     let mut register_postcondition = Vec::new();
@@ -716,14 +716,20 @@ mod tests {
         ];
         let memory_postcondition = vec![
             TestMemoryFact {
-                dst: dst.clone(),
-                src: src.clone(),
-                len: n.clone(),
+                dst: crate::arena::import_global_cached(&Rc::new(dst.clone())),
+                src: crate::arena::import_global_cached(&Rc::new(src.clone())),
+                len: crate::arena::import_global_cached(&Rc::new(n.clone())),
             },
             TestMemoryFact {
-                dst: Term::NatAdd(Rc::new(dst.clone()), Rc::new(n.clone())),
-                src: Term::NatAdd(Rc::new(src.clone()), Rc::new(n.clone())),
-                len: n.clone(),
+                dst: crate::arena::import_global_cached(&Rc::new(Term::NatAdd(
+                    Rc::new(dst.clone()),
+                    Rc::new(n.clone()),
+                ))),
+                src: crate::arena::import_global_cached(&Rc::new(Term::NatAdd(
+                    Rc::new(src.clone()),
+                    Rc::new(n.clone()),
+                ))),
+                len: crate::arena::import_global_cached(&Rc::new(n.clone())),
             },
         ];
         let audit_input = EntryAudit {

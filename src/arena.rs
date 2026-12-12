@@ -1153,6 +1153,12 @@ pub fn gsubstitute(
 pub fn gintern_symbol(name: &str) -> crate::arena::SymbolId {
     with_global(|ar| ar.intern_symbol(name))
 }
+
+/// The text behind a symbol id in the global arena - the encode side of
+/// the certificate codec needs names, not ids.
+pub fn gsymbol_text(id: crate::arena::SymbolId) -> String {
+    with_global(|ar| ar.symbol(id).to_string())
+}
 /// Simplify in the global arena - the production simplifier for
 /// arena-native producers.
 pub fn gsimplify(id: TermId) -> TermId {

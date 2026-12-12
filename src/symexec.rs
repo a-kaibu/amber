@@ -3081,7 +3081,7 @@ wide: {wide:?}"
             dst,
             len: i,
             var: fact.var,
-            expr: crate::arena::import_global_cached(&Rc::new(fact.expr.clone())),
+            expr: fact.expr,
         });
         let read_address = gnat_add(dst.clone(), minus4);
         let readback = state
@@ -3093,14 +3093,14 @@ wide: {wide:?}"
             gzext(crate::logic::Sort::Bv32, readback),
         );
         let stored = gtrunc(crate::logic::Sort::Bv8, sum);
-        // The map-fact expression is the evidence surface (legacy at
-        // rest); the comparison crosses once here.
-        let i_legacy = crate::arena::export_global_cached(i);
-        let expected = crate::arena::import_global_cached(&Rc::new(fact.expr.substitute(
-            fact.var,
+        // The fact expression is arena-side; the position variable is
+        // substituted directly in the shared arena.
+        let expected = crate::arena::gsubstitute(
+            fact.expr,
+            crate::arena::gintern_symbol(fact.var),
             crate::logic::Sort::Nat,
-            i_legacy.as_ref(),
-        )));
+            i,
+        );
         assert!(
             crate::arena_proof::terms_congruent_under_global(stored, expected, &hyps),
             "readback sum must join the edge-forward lane

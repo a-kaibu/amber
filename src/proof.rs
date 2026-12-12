@@ -45,12 +45,13 @@ pub struct BvFact {
 
 /// A memory fact in an invariant: the copied prefix `[dst, dst+len)` of
 /// current memory equals `[src, src+len)` of the initial memory, with the
-/// length parameterized by the iteration variable.
+/// length parameterized by the iteration variable.  Arena-side end to
+/// end: the ids live in the shared construction arena.
 #[derive(Debug, Clone, Eq, PartialEq)]
 pub struct MemoryFact {
-    pub dst: Term,
-    pub src: Term,
-    pub len: Term,
+    pub dst: TermId,
+    pub src: TermId,
+    pub len: TermId,
 }
 
 /// A pointwise map fact: for every position k in `[0, len)`, the byte at
@@ -64,13 +65,13 @@ pub struct MemoryFact {
 /// not by runtime check.
 #[derive(Debug, Clone, Eq, PartialEq)]
 pub struct MapFact {
-    pub dst: Term,
-    pub len: Term,
+    pub dst: TermId,
+    pub len: TermId,
     /// Position variable name bound inside expr.
     pub var: &'static str,
     /// Byte content at the position - a bitvector term over initial
     /// memory reads (`Load8(mem0, ...)`) at addresses involving var.
-    pub expr: Term,
+    pub expr: TermId,
 }
 
 /// Loop-invariant evidence, parameterized by the iteration variable `iter`
@@ -652,28 +653,23 @@ pub fn assume_invariant(
         state.regs[fact.reg as usize] = gzext(Sort::Bv64, fact.value);
     }
     for fact in &evidence.memory {
-        let dst = import_global_cached(&Rc::new(fact.dst.clone()));
-        let src = import_global_cached(&Rc::new(fact.src.clone()));
-        let len = import_global_cached(&Rc::new(fact.len.clone()));
         state.prefixes.push(crate::symexec::PrefixCopy {
-            dst: gsubstitute(dst, iter_sym, Sort::Nat, iter_id),
-            src: gsubstitute(src, iter_sym, Sort::Nat, iter_id),
-            len: gsubstitute(len, iter_sym, Sort::Nat, iter_id),
+            dst: gsubstitute(fact.dst, iter_sym, Sort::Nat, iter_id),
+            src: gsubstitute(fact.src, iter_sym, Sort::Nat, iter_id),
+            len: gsubstitute(fact.len, iter_sym, Sort::Nat, iter_id),
         });
     }
     for fact in &evidence.maps {
-        let dst = import_global_cached(&Rc::new(fact.dst.clone()));
-        let len = import_global_cached(&Rc::new(fact.len.clone()));
         state.map_prefixes.push(crate::symexec::PrefixMap {
-            dst: gsubstitute(dst, iter_sym, Sort::Nat, iter_id),
-            len: gsubstitute(len, iter_sym, Sort::Nat, iter_id),
+            dst: gsubstitute(fact.dst, iter_sym, Sort::Nat, iter_id),
+            len: gsubstitute(fact.len, iter_sym, Sort::Nat, iter_id),
             var: fact.var,
             // The content expression is over initial memory at positions
             // of the position variable - it does not mention the loop
             // iteration variable, so no substitution applies.  (The
             // position variable and the iteration variable are distinct
             // binders by construction.)
-            expr: import_global_cached(&Rc::new(fact.expr.clone())),
+            expr: fact.expr,
         });
     }
     state
@@ -829,14 +825,11 @@ pub fn invariant_holds(
         unknown = true;
     }
     let iter_sym = crate::arena::gintern_symbol(evidence.iter);
-    let mem_sub = |t: &Term| {
-        let base = import_global_cached(&Rc::new(t.clone()));
-        crate::arena::gsubstitute(base, iter_sym, Sort::Nat, iter)
-    };
+    let mem_sub = |t: crate::arena::TermId| crate::arena::gsubstitute(t, iter_sym, Sort::Nat, iter);
     for fact in &evidence.memory {
-        let len = mem_sub(&fact.len);
-        let dst = mem_sub(&fact.dst);
-        let src = mem_sub(&fact.src);
+        let len = mem_sub(fact.len);
+        let dst = mem_sub(fact.dst);
+        let src = mem_sub(fact.src);
         match memory_fact_holds(state, dst, src, len, hypotheses)? {
             Decision::True => {}
             Decision::False => return Ok(Decision::False),
@@ -844,9 +837,9 @@ pub fn invariant_holds(
         }
     }
     for fact in &evidence.maps {
-        let len = mem_sub(&fact.len);
-        let dst = mem_sub(&fact.dst);
-        let expr = import_global_cached(&Rc::new(fact.expr.clone()));
+        let len = mem_sub(fact.len);
+        let dst = mem_sub(fact.dst);
+        let expr = fact.expr;
         match map_fact_holds(state, dst, len, fact.var, expr, hypotheses)? {
             Decision::True => {}
             Decision::False => return Ok(Decision::False),
@@ -2184,9 +2177,9 @@ mod tests {
             ],
             bvs: vec![],
             memory: vec![MemoryFact {
-                dst: dst.clone(),
-                src: src.clone(),
-                len: i.clone(),
+                dst: imp(dst.clone()),
+                src: imp(src.clone()),
+                len: imp(i.clone()),
             }],
             maps: vec![],
             measure: imp(Term::NatSub(Rc::new(n), Rc::new(i))),
