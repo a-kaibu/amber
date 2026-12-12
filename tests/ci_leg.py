@@ -77,6 +77,7 @@ LEGS = {
         harness("sub4-filter-certgen-linux", "sub4_filter_certgen.py"),
         harness("avg-filter-certgen-linux", "avg_filter_certgen.py"),
         harness("twoloop-certgen-linux", "twoloop_certgen.py"),
+        harness("filter2-certgen-linux", "filter2_certgen.py"),
         harness("workspace-custom-linux", "workspace_custom.py"),
     ],
     "rows2-a": [rows2(n) for n in

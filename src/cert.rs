@@ -32,7 +32,15 @@ use std::sync::{Mutex, OnceLock};
 /// The decoder, the symbolic semantics, and the proof rules together form
 /// the model; any semantic change must change this string, which stale
 /// certificates are then rejected by.
-pub const MODEL_ID: &str = "amber-x86-64-restricted-v2";
+///
+/// v3: the 32-bit cmovcc false arm now zeroes the upper half (IA-32e
+/// discipline), register results and invariant positions discharge
+/// upper32-zero obligations, composition propagates transitive clobber
+/// sets and callee length domains, fold binders are scope-protected in
+/// normalization, and zero/preserve output rules convert into byte
+/// obligations.  Certificates issued against the v2 meanings of any of
+/// these are not re-checkable under v3 and must be regenerated.
+pub const MODEL_ID: &str = "amber-x86-64-restricted-v3";
 
 /// Intern a string as `&'static str`, deduplicated through a global pool.
 /// Certificates are few and small; the pool bounds memory to the distinct
@@ -459,27 +467,34 @@ pub fn derive_callee_effect(goal: &ContractDoc) -> Result<crate::stage3::CalleeE
             );
         }
     };
-    // Integer-result template: the register postcondition travels in the
-    // callee's contract variables; the ABI bindings must be bare variables
-    // so the call site can substitute them with actuals.
+    // Parameter bindings are contract-wide, not result-specific: every
+    // contract condition phrased in the callee's logical variables —
+    // the length domain, the register postcondition, the memory effect
+    // extents — instantiates them with the caller's actuals through this
+    // one mapping.  Building it only for register-result callees left
+    // memory-output-only contracts unable to instantiate their length
+    // domain at the call site.  The bindings must be bare variables so
+    // the substitution has something to key on; a binding that is a
+    // computed term is a precondition about the entry state, which is
+    // outside this compositional slice.
     let mut param_vars = Vec::new();
+    for (bind_reg, bound) in &goal.abi {
+        match bound.as_ref() {
+            crate::logic::Term::Var(name, crate::logic::Sort::Nat) => {
+                param_vars.push((*bind_reg, *name))
+            }
+            other => {
+                return Err(format!(
+                    "ABI binding {other} is not a bare variable - contract instantiation cannot map actuals"
+                ));
+            }
+        }
+    }
+    // Integer-result template: the register postcondition travels in the
+    // callee's contract variables.
     let result = match goal.register_results.as_slice() {
         [] => None,
-        [(reg, wire)] => {
-            for (bind_reg, bound) in &goal.abi {
-                match bound.as_ref() {
-                    crate::logic::Term::Var(name, crate::logic::Sort::Nat) => {
-                        param_vars.push((*bind_reg, *name))
-                    }
-                    other => {
-                        return Err(format!(
-                            "ABI binding {other} is not a bare variable - result                              instantiation cannot map actuals"
-                        ));
-                    }
-                }
-            }
-            Some((*reg, wire.as_ref().clone()))
-        }
+        [(reg, wire)] => Some((*reg, wire.as_ref().clone())),
         _ => {
             return Err(
                 "multiple register results are outside the compositional effect language"

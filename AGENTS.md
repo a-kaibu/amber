@@ -156,3 +156,25 @@ Certificates, audit contracts, and evidence inputs are deterministic CBOR (RFC 8
 - Human/LLM inspection: `amber-machine inspect FILE` renders any document as table-preserving JSON (nodes stay `%n` references, never tree-expanded).
 - Negative tests must mutate the logical document through certdoc and re-encode — bit-flipping CBOR mostly tests canonicity rejection, not semantic corruption.
 - Outputs are exact bytes: never append newlines or re-serialize; the digest binding covers the file byte for byte, and equality assertions compare bytes.
+
+## MODEL_ID bumps and certificate regeneration
+
+`src/cert.rs::MODEL_ID` is hashed into every certificate; validation rejects
+certificates whose model digest differs from the current build.  Any change
+to the decoder, the symbolic semantics, the proof rules, composition, or the
+spec-to-contract translation MUST bump the version string (see the comment
+on the constant), and the committed artifacts must then be regenerated in
+the same commit:
+
+```sh
+cargo build --release --locked --bin amber-certgen
+./target/release/amber-certgen.exe byte_sum examples/byte-sum-certificate.cbor examples/byte-sum-audit-contract.cbor
+./target/release/amber-certgen.exe copy_disjoint examples/copy-disjoint-certificate.cbor examples/copy-disjoint-audit-contract.cbor
+./target/release/amber-certgen.exe copy2_chunked examples/copy2-chunked-certificate.cbor examples/copy2-chunked-audit-contract.cbor
+```
+
+certgen validates the evidence by full audit before writing, so a
+successful regeneration is itself the positive check.  The harnesses
+(`byte_sum_inductive.py`, `certgen_custom.py`, `copy2_acceptance.py`)
+consume the committed certificates as fixtures and verify byte-identity of
+regeneration — they fail until the artifacts are refreshed.

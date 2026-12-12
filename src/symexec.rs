@@ -1978,14 +1978,32 @@ impl State {
                 };
                 // 1. Memory obligations the callee's own audit discharged
                 //    parametrically: the caller must show its actuals stay
-                //    inside its own footprint.
-                for (base_reg, len_reg) in contract.reads.iter().chain(contract.writes.iter()) {
-                    let write = contract.writes.contains(&(*base_reg, *len_reg));
+                //    inside its own footprint.  Reads and writes are
+                //    distinct preconditions and must not merge: a read
+                //    requires read permission over initialized memory,
+                //    because the callee's own proof assumed exactly that
+                //    when it read initial contents; a write requires write
+                //    permission only.  Classifying by write-set membership
+                //    typed every obligation of a read-write region as a
+                //    write, silently dropping the initialization
+                //    requirement the callee's reads depend on.
+                for (base_reg, len_reg) in &contract.reads {
                     self.accesses.push(AccessObligation {
                         memory: self.memory,
                         address: nat_of(*base_reg),
                         length: nat_of(*len_reg),
-                        write,
+                        write: false,
+                        proven_written: false,
+                        hypotheses: hypotheses.to_vec(),
+                        at,
+                    });
+                }
+                for (base_reg, len_reg) in &contract.writes {
+                    self.accesses.push(AccessObligation {
+                        memory: self.memory,
+                        address: nat_of(*base_reg),
+                        length: nat_of(*len_reg),
+                        write: true,
                         proven_written: false,
                         hypotheses: hypotheses.to_vec(),
                         at,
@@ -2482,6 +2500,40 @@ pub fn bvs_agree(a: &Term, b: &Term) -> Decision {
 
 #[cfg(test)]
 mod tests {
+    /// A region the callee both reads and writes is two distinct
+    /// preconditions at the call site: the read requires initialized,
+    /// readable memory (the callee's own proof assumed exactly that when
+    /// it read initial contents), the write requires write permission.
+    /// Classifying obligations by write-set membership typed both as
+    /// writes and silently dropped the initialization requirement.
+    #[test]
+    fn call_site_read_write_region_emits_read_and_write_obligations() {
+        let mut state = State::entry("mem0");
+        state.calls.insert(
+            0usize,
+            crate::symexec::CallContract {
+                reads: vec![(7, 6)],
+                writes: vec![(7, 6)],
+                copy_effect: None,
+                clobber: vec![0],
+                result: None,
+                param_vars: vec![(6, "n"), (7, "dst")],
+                length_domain: None,
+            },
+        );
+        state
+            .step(&crate::x86::Insn::Call { target: 0 }, 0, &[])
+            .expect("call steps");
+        let reads = state.accesses.iter().filter(|a| !a.write).count();
+        let writes = state.accesses.iter().filter(|a| a.write).count();
+        assert_eq!(
+            reads, 1,
+            "the read aspect of a read-write region is a read obligation"
+        );
+        assert_eq!(writes, 1, "the write aspect is a write obligation");
+    }
+
+
     /// Memory dependencies must surface through every transparent
     /// constructor: a callee result template whose load hides inside a
     /// comparison, a select arm, or a division is still a memory

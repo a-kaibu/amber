@@ -14,8 +14,11 @@
 //! - spec folds iterate an index variable over `[low, high)`; audit folds
 //!   iterate an address variable `j` over `[src+low, src+high)`, so
 //!   `input(i)` inside a step becomes exactly `Load8(mem0, j)`.
-//! - Contiguous `output[k] = trunc8(input(k))` enumerations become
-//!   memory-prefix facts rather than per-byte equations.
+//! - Copies are copies because the spec says so: `output[0..len] = input`
+//!   derives memory-prefix facts, while per-byte equations - even a
+//!   contiguous copy-shaped enumeration - stay per-byte obligations.
+//!   Silent promotion would equate fixed positions with a symbolic-length
+//!   claim the spec never made.
 //! - Every unsupported form is a precise error; the hand-written custom
 //!   evidence input remains the escape hatch.
 
@@ -545,8 +548,9 @@ fn fold_term(
     })
 }
 
-/// Detect the copy shape: a contiguous enumeration
-/// `output[k] = trunc8(input(k))` covering exactly `0..prefix` and nothing
+/// Detect the explicit copy shape: an `output[0..len] = input` rule and
+/// nothing it cannot combine with.  Per-byte enumerations are deliberately
+/// NOT promoted to copies — see the function tail for the discipline.
 /// else.  Copy-shaped contracts carry memory-prefix facts instead of
 /// The canonical ranged-map shape: exactly one map rule output[0..len] =
 /// map(k, expr) - the up-filter form.  Constant-bounded zero fills may
@@ -597,9 +601,10 @@ fn map_shape(spec: &Spec) -> Result<Option<(String, Expr)>, String> {
     Ok(found)
 }
 
-/// per-byte equations, because positional byte obligations cannot match
-/// writes inside a symbolic-length loop.
-fn copy_shape(spec: &Spec, prefix: u64) -> Result<bool, String> {
+/// Explicit-copy detection only: the translation never promotes per-byte
+/// enumerations into symbolic-length copies, so no write-prefix argument
+/// is needed here.
+fn copy_shape(spec: &Spec) -> Result<bool, String> {
     let mut copy_rules = 0usize;
     let mut expr_rules = 0usize;
     let mut zero_preserve = 0usize;
@@ -645,27 +650,15 @@ fn copy_shape(spec: &Spec, prefix: u64) -> Result<bool, String> {
         }
         return Ok(true);
     }
-    // Backward-compatible enumeration detection: contiguous
-    // output[k] = trunc8(input(k)) covering the whole write prefix.
-    let mut covered = vec![false; prefix as usize];
-    let mut equations = 0usize;
-    for rule in spec.output_rules() {
-        match rule {
-            OutputRule::Expr(Index::Const(at), Expr::Trunc8(inner))
-                if matches!(inner.as_ref(), Expr::Input(Index::Const(input_at)) if input_at == at)
-                    && *at >= 0
-                    && (*at as u64) < prefix =>
-            {
-                covered[*at as usize] = true;
-                equations += 1;
-            }
-            OutputRule::Expr(..) => return Ok(false),
-            OutputRule::Copy(..) => unreachable!("copy rules handled above"),
-            OutputRule::Map(..) => return Ok(false),
-            OutputRule::Zero(..) | OutputRule::Preserve(..) => {}
-        }
-    }
-    Ok(equations == prefix as usize && equations > 0 && covered.iter().all(|seen| *seen))
+    // No implicit copy detection: a contiguous enumeration of per-byte
+    // equations `output[k] = trunc8(input(k))` is NOT silently rewritten
+    // into a length-dependent copy prefix.  The enumeration assigns fixed
+    // constant positions; the copy prefix is a claim about every position
+    // below the symbolic length, and the two are equivalent only under a
+    // length coincidence the translation would have to invent.  Specs
+    // that mean a copy say so explicitly with `output[0..len] = input`;
+    // per-byte equations translate as per-byte obligations.
+    Ok(false)
 }
 
 /// The length-independent write prefix: one past the highest byte any
@@ -745,7 +738,7 @@ pub fn derive(spec: &Spec) -> Result<DerivedContract, String> {
     };
     let prefix = write_prefix(spec)?;
     let map = map_shape(spec)?;
-    let copy = copy_shape(spec, prefix)?;
+    let copy = copy_shape(spec)?;
     let output_length = if copy || map.is_some() {
         n()
     } else {
@@ -1316,24 +1309,47 @@ mod tests {
         assert_eq!(step.as_ref(), &expected_step, "halved-lane step shape");
     }
 
+    /// A contiguous enumeration of copy-shaped byte equations is NOT
+    /// promoted to a memory-prefix fact: the equations assign fixed
+    /// constant positions, and the translation must not invent the
+    /// symbolic-length coincidence that would make the shapes agree.
+    /// Each equation becomes its own byte obligation; a spec that means
+    /// a copy says `output[0..len] = input` explicitly.
     #[test]
-    fn copy_enumeration_derives_memory_prefix_facts() {
-        let mut text = String::from("length 64..=64\nabi output-input-len\n");
+    fn copy_enumeration_stays_per_byte_obligations() {
+        let mut text = String::from("length 64..=64
+abi output-input-len
+");
         for k in 0..64 {
-            text.push_str(&format!("output[{k}] = trunc8(input({k}))\n"));
+            text.push_str(&format!("output[{k}] = trunc8(input({k}))
+"));
         }
         let spec = spec_of(&text);
-        let derived = derive(&spec).expect("copy spec derives");
-        assert_eq!(derived.postcondition, None);
-        assert_eq!(
-            derived.memory_postcondition,
-            crate::stage3::copy_memory_postcondition()
+        let derived = derive(&spec).expect("enumeration spec derives");
+        assert!(
+            derived.memory_postcondition.is_empty(),
+            "no copy-prefix fact may be invented for an enumeration"
         );
-        // Regions and bindings match the hand-written copy evidence exactly:
-        // the symbolic-length output extent is what the loop writes.
-        let (_, bindings, regions) = crate::stage3::copy_evidence();
-        assert_eq!(derived.bindings, bindings);
-        assert_eq!(derived.regions, regions);
+        let bytes = derived
+            .postcondition
+            .as_ref()
+            .expect("per-byte obligations");
+        assert_eq!(bytes.len(), 64);
+        for (at, term) in bytes {
+            let Term::Trunc(_, inner) = term else {
+                panic!("byte {at} must stay a trunc8 equation: {term}");
+            };
+            let Term::Load8(memory, index) = inner.as_ref() else {
+                panic!("byte {at} must read input memory: {term}");
+            };
+            assert_eq!(*memory, "mem0");
+            let expected_index = nat_add(src(), Term::NatLit(*at));
+            assert_eq!(
+                index.as_ref(),
+                &expected_index,
+                "byte {at} reads the matching input position"
+            );
+        }
     }
 
     /// Failure discipline: length-dependent output positions are a precise

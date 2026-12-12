@@ -16,10 +16,10 @@ Guards against:
     never yield a certificate),
   * the independent checker drifting from generation-time validation.
 
-Generation and audit are the real cost of this artifact - minutes each
-on a fast host, plausibly past the 25-minute CI leg budget on a shared
-runner.  The gate is therefore a local acceptance gate, not a CI leg;
-the timeouts reflect the honest cost.
+Generation and audit are the real cost of this artifact.  The dag-aware
+proof machinery brings the whole run to about ninety seconds on a fast
+host, so the gate is a CI leg like the rest of the certgen family; the
+timeouts still reflect the honest cost headroom for shared runners.
 """
 import copy
 import json
