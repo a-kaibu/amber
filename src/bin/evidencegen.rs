@@ -105,13 +105,41 @@ fn run() -> Result<(), String> {
         .ok_or("filter2_rows2_stream entry missing")?;
     let spec = &registered.spec;
 
-    let evenseed = amber_machine_poc::spec_audit::definition_term(spec, "evenseed")?;
-    let w32 = amber_machine_poc::spec_audit::definition_term(spec, "w32")?;
-    let w53 = amber_machine_poc::spec_audit::definition_term(spec, "w53")?;
-    let icrc = amber_machine_poc::spec_audit::definition_term(spec, "icrc_fin")?;
-    let dcrc = amber_machine_poc::spec_audit::definition_term(spec, "dcrc_fin")?;
-    let afin = amber_machine_poc::spec_audit::definition_term(spec, "a_fin")?;
-    let bfin = amber_machine_poc::spec_audit::definition_term(spec, "b_fin")?;
+    let evenseed = amber_machine_poc::spec_audit::definition_term(spec, "evenseed").map(|id| {
+        amber_machine_poc::arena::export_global_cached(id)
+            .as_ref()
+            .clone()
+    })?;
+    let w32 = amber_machine_poc::spec_audit::definition_term(spec, "w32").map(|id| {
+        amber_machine_poc::arena::export_global_cached(id)
+            .as_ref()
+            .clone()
+    })?;
+    let w53 = amber_machine_poc::spec_audit::definition_term(spec, "w53").map(|id| {
+        amber_machine_poc::arena::export_global_cached(id)
+            .as_ref()
+            .clone()
+    })?;
+    let icrc = amber_machine_poc::spec_audit::definition_term(spec, "icrc_fin").map(|id| {
+        amber_machine_poc::arena::export_global_cached(id)
+            .as_ref()
+            .clone()
+    })?;
+    let dcrc = amber_machine_poc::spec_audit::definition_term(spec, "dcrc_fin").map(|id| {
+        amber_machine_poc::arena::export_global_cached(id)
+            .as_ref()
+            .clone()
+    })?;
+    let afin = amber_machine_poc::spec_audit::definition_term(spec, "a_fin").map(|id| {
+        amber_machine_poc::arena::export_global_cached(id)
+            .as_ref()
+            .clone()
+    })?;
+    let bfin = amber_machine_poc::spec_audit::definition_term(spec, "b_fin").map(|id| {
+        amber_machine_poc::arena::export_global_cached(id)
+            .as_ref()
+            .clone()
+    })?;
 
     let scanline = sub(n(), 56);
     let stream = sub(n(), 45);

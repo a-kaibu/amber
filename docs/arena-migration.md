@@ -338,17 +338,22 @@ Landed since (branch arena-symexec):
   split legality decide through ANatCmp::decide_under_global, the
   per-access memory-safety hot path drops its export conversions, and
   export_hypotheses is dead and removed.  Validated end to end.
-- (in progress) contract surface: EntryAudit bindings/postcondition/
+- d951049: contract surface - EntryAudit bindings/postcondition/
   output_base/register_postcondition and spec_audit's DerivedContract
   carry TermId; cert.rs/certgen convert at the document boundary.
+- (in progress) spec internals: the derivation machinery interns during
+  elaboration - index_term/expr_term/fold_term build ids bottom-up,
+  nat_add preserves its left-nested reassociation exactly (structural
+  congruence depends on it), symbol interning replaces every Box::leak
+  in the translation, and definition_memo survives only as an
+  elaboration-work cache since hash-consing makes sharing automatic.
 
 Remaining arcs, in dependency order:
 
-1. spec internals: the derivation machinery in spec_audit is
-   legacy-shaped construction logic (n()/src()/dst() helpers, nat_add
-   canonicalization, fold elaboration).  It produces arena output
-   through boundary imports now; full migration interns during
-   elaboration instead.
+1. The legacy cluster deletion: logic.rs decision machinery
+   (production-dead, tests only), the legacy simplify copy in symexec
+   (production-dead, contractprobe's diagnostic use excepted),
+   LinearForm, the legacy NatCmp type.
 2. The legacy cluster deletion: logic.rs decision machinery
    (production-dead, tests only), the legacy simplify copy in symexec
    (production-dead, contractprobe's diagnostic use excepted),
