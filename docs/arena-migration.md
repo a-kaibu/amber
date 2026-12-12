@@ -343,33 +343,33 @@ Landed since (branch arena-symexec):
   carry TermId; cert.rs/certgen convert at the document boundary.
 - 5628e8f: spec internals - the derivation machinery interns during
   elaboration exactly as designed above.
-- (in progress) legacy cluster deletion: 2255 production lines excised.
+- e4a32c7: legacy cluster deletion - 2806 production lines excised.
   The symexec legacy simplify copy (944 lines) and the logic.rs decision
   machinery (LinearForm, hypothesis-directed normalization, NatCmp
-  decide chain, fm_unsatisfiable - 1311 lines) are gone.  Production
-  inventory after the excision: symexec carries 1 legacy Term use,
-  spec_audit/proof/evidence zero.  The migration oracles retired with
-  the machinery: differential test helpers now pin mathematically
-  evident verdicts, assert idempotence and sort preservation, and
-  smoke-execute the adversarial corpus (termination and internal
-  invariants), while the acceptance gates carry end-to-end protection.
+  decide chain, fm_unsatisfiable - 1311 lines) are gone.  The migration
+  oracles retired with the machinery: differential test helpers now pin
+  mathematically evident verdicts, assert idempotence and sort
+  preservation, and smoke-execute the adversarial corpus, while the
+  acceptance gates carry end-to-end protection.
+- 36e7d85: certcbor document layer arena-native - ContractDoc and its
+  fact docs carry TermId at rest, the codec interns and reconstructs
+  directly in the global arena, and the retired legacy walkers
+  (intern_term, reconstruct) are excised.  cert.rs boundary conversions
+  disappear in both directions.  Evidence construction joins the same
+  discipline: the byte_sum/copy fixtures and evidencegen build directly
+  with the global constructors.  Validated by the full six-gate set
+  including corrupted-certificate rejection.
+- e5d3c06: refinement bridge arena-native - term_to_bv_global walks
+  hash-consed nodes directly, refine.rs drops every export round-trip,
+  the legacy term_to_bv walker is excised.
+- cff8480: development probes arena-native.  Production construction is
+  legacy-free outside the import machinery and the enum definition.
 
 Remaining arcs, in dependency order:
 
-1. certcbor document layer: ContractDoc and its fact docs carry legacy
-   Rc<Term> at rest - intern_term/reconstruct walkers duplicate what
-   intern_global/reconstruct_global do directly.  Converting the docs
-   to TermId deletes the legacy walkers and reverses the cert.rs
-   boundary conversions away.
-2. stage3 evidence fixture constructors (byte_sum_evidence,
-   copy_evidence) still build legacy syntax then import - direct arena
-   construction is mechanical.
-2. The legacy cluster deletion: logic.rs decision machinery
-   (production-dead, tests only), the legacy simplify copy in symexec
-   (production-dead, contractprobe's diagnostic use excepted),
-   LinearForm, the legacy NatCmp type.
-3. certcbor document layer: ContractDoc and its fact docs are the
-   wire payload representation, legacy at rest by design - they can
-   adopt TermId once nothing constructs them through legacy syntax.
-4. Term enum removal: possible only after 1-3, since the spec parser
-   and doc layer construct legacy syntax trees.
+1. Test fixture syntax: ~1000 legacy Term construction sites across the
+   test modules.  Conversion is mechanical per file; the enum survives
+   until these die.
+2. Term enum removal: possible only after the test syntax dies, since
+   the fixtures construct legacy syntax trees.  The import/export
+   machinery in arena.rs retires in the same commit.
