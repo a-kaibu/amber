@@ -1010,7 +1010,6 @@ pub fn gsort(id: TermId) -> Sort {
     with_global(|arena| arena.sort(id))
 }
 
-
 // ---------------------------------------------------------------------------
 // Memoized boundary conversions.  During the producer migration the
 // legacy `Rc<Term>` and the arena coexist, and conversion sits on hot
@@ -1063,7 +1062,6 @@ pub fn export_global_cached(id: TermId) -> Rc<Term> {
     EXPORT_CACHE.with(|c| c.borrow_mut().insert(id, exported.clone()));
     exported
 }
-
 
 // ---------------------------------------------------------------------------
 // Global-arena construction helpers: one scoped borrow per operation.
@@ -1144,7 +1142,12 @@ pub fn gfold(
 ) -> TermId {
     with_global(|ar| ar.fold(recurrence, memory, low, high, init, step_var, acc_var, step))
 }
-pub fn gsubstitute(root: TermId, name: crate::arena::SymbolId, sort: Sort, value: TermId) -> TermId {
+pub fn gsubstitute(
+    root: TermId,
+    name: crate::arena::SymbolId,
+    sort: Sort,
+    value: TermId,
+) -> TermId {
     with_global(|ar| ar.substitute(root, name, sort, value))
 }
 pub fn gintern_symbol(name: &str) -> crate::arena::SymbolId {

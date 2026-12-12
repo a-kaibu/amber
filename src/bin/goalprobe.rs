@@ -372,20 +372,18 @@ fn run() -> Result<(), String> {
         )
         .as_ref()
         .clone();
-        let sa = amber_machine_poc::arena::export_global_cached(
-            amber_machine_poc::arena::gsimplify(
+        let sa =
+            amber_machine_poc::arena::export_global_cached(amber_machine_poc::arena::gsimplify(
                 amber_machine_poc::arena::import_global_cached(&std::rc::Rc::new(ra)),
-            ),
-        )
-        .as_ref()
-        .clone();
-        let sb = amber_machine_poc::arena::export_global_cached(
-            amber_machine_poc::arena::gsimplify(
+            ))
+            .as_ref()
+            .clone();
+        let sb =
+            amber_machine_poc::arena::export_global_cached(amber_machine_poc::arena::gsimplify(
                 amber_machine_poc::arena::import_global_cached(&std::rc::Rc::new(rb)),
-            ),
-        )
-        .as_ref()
-        .clone();
+            ))
+            .as_ref()
+            .clone();
         fn compact(term: &Term, depth: usize) -> String {
             if depth == 0 {
                 return format!("{:?}", std::mem::discriminant(term))
@@ -541,7 +539,8 @@ fn run() -> Result<(), String> {
         return Ok(());
     }
     let start = std::time::Instant::now();
-    let verdict = amber_machine_poc::arena_proof::terms_congruent_under_global(a_id, b_id, &ahypotheses);
+    let verdict =
+        amber_machine_poc::arena_proof::terms_congruent_under_global(a_id, b_id, &ahypotheses);
     eprintln!("verdict: {verdict} in {:?}", start.elapsed());
     Ok(())
 }

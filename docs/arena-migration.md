@@ -283,3 +283,58 @@ arena lands, against the concrete shape of the migrated engine.
   boundary.
 - **Recursion depth** - iterative export/import where the CBOR codec
   already proved the pattern (10k-deep chains).
+
+## Producer migration (branch arena-symexec, commits 42ba560..ongoing)
+
+The symbolic-execution producer and proof consumers now operate on the
+shared construction arena end to end:
+
+- `symexec::State` carries `TermId` registers, natural correspondences,
+  write/prefix/map/shadow extents and `ANatCmp` hypotheses throughout;
+  instruction stepping, byte resolution, copy/map forwarding, fold
+  relocation and the call-composition machinery construct through the
+  global helpers (`gnat_add`, `gbv_xor`, `gsimplify`, ...).
+- The hypothesis pipeline is `ANatCmp` everywhere inside the engines;
+  legacy `NatCmp` survives only at the region/contract/wire boundary
+  (`region.rs` is still legacy at rest) with `export_hypotheses` as the
+  one conversion point.
+- `LoopEvidence` is arena-side for bounds/measure/facts; certcbor
+  converts once at encode/decode (`legacy_cmp`, `anatcmp_of`).  The
+  canonical wire format is unchanged - this is representation, not
+  schema.
+- The legacy congruence engine in proof.rs is EXCISED, not deprecated:
+  `terms_congruent_under_global` and the rewrite/collapse/refold family
+  in `arena_proof.rs` are the only implementation.  The
+  AMBER_CONG_LEGACY/AMBER_CONG_DUAL operational controls are gone with
+  the oracle; the arena_proof regression tests pin the validated
+  verdicts directly.
+- REENTRANCY DISCIPLINE: construction helpers borrow the global arena
+  per operation.  Never evaluate a g-helper inside a `with_global`
+  closure - hoist construction out.  upper32_zero_holds nested exactly
+  this way and panicked on the certgen register-result path; the
+  backtrace pinpointed it and the fix is the documented pattern.
+
+Validation of the producer migration:
+
+- byte_sum acceptance green end to end (x86-64 and wasm verification,
+  4160 obligations each, mutation refutation).
+- filter2_certgen green (certificate emission, independent audit, both
+  corruption refusals) - the heaviest stage-3 composition gate.
+- certgen_custom, twoloop_certgen, byte_sum_inductive, sub4_filter all
+  green including negative controls.
+- lib suite conversion: the test corpus compiles against the arena
+  pipeline; regression tests pin oracle-validated outputs where the
+  differential oracle completed its work and was excised.
+
+Remaining arcs, in dependency order:
+
+1. certcbor direct tables: intern arena ids without the legacy
+   roundtrip (Assembler::intern_term/reconstruct operate on legacy
+   trees today).  The conversion shims at the evidence boundary mark
+   exactly where the direct tables land.  Wire format unchanged.
+2. MemoryFact/MapFact fields are legacy at rest; the same conversion
+   discipline applies when they migrate.
+3. Rc<Term> removal: region.rs is the last legacy-at-rest consumer of
+   consequence, then contract/spec outer surfaces, then the legacy
+   decision machinery in logic.rs and the dead legacy simplify copy in
+   symexec.rs.

@@ -14,7 +14,7 @@
 //! side condition emits it as an obligation rather than assuming it.
 
 use crate::arena::{TermId, with_global};
-use crate::arena_logic::{normalize_nat_under_arena, ANatCmp};
+use crate::arena_logic::{ANatCmp, normalize_nat_under_arena};
 use crate::arena_simplify::simplify_arena;
 use crate::logic::{Decision, NatCmp, Sort, Term};
 use crate::x86::{CmovCondition, Insn};
@@ -225,11 +225,9 @@ pub fn relocate_folds(
             let mut relocated_low = low;
             let mut relocated_high = high;
             for prefix in prefixes {
-                let same_low =
-                    ANatCmp::Eq(low, prefix.dst).decide_under_global(hypotheses)?;
+                let same_low = ANatCmp::Eq(low, prefix.dst).decide_under_global(hypotheses)?;
                 let prefix_high = gnat_add(prefix.dst, prefix.len);
-                let same_high =
-                    ANatCmp::Eq(high, prefix_high).decide_under_global(hypotheses)?;
+                let same_high = ANatCmp::Eq(high, prefix_high).decide_under_global(hypotheses)?;
                 if same_low == Decision::True && same_high == Decision::True {
                     relocated_low = prefix.src;
                     relocated_high = gnat_add(prefix.src, prefix.len);
@@ -244,7 +242,9 @@ pub fn relocate_folds(
             // discipline - and the names are positional in the arena too,
             // so the symbol ids are reused as-is.
             with_global(|ar| {
-                ar.fold_reuse(recurrence, memory, rlow, rhigh, rinit, step_var, acc_var, step)
+                ar.fold_reuse(
+                    recurrence, memory, rlow, rhigh, rinit, step_var, acc_var, step,
+                )
             })
         }
         Node::Zext(sort, inner) => gzext(sort, relocate_folds(inner, prefixes, hypotheses)?),
@@ -262,9 +262,7 @@ pub fn relocate_folds(
             relocate_folds(a, prefixes, hypotheses)?,
             relocate_folds(b, prefixes, hypotheses)?,
         ),
-        Node::NatScale(k, inner) => {
-            gnat_scale(k, relocate_folds(inner, prefixes, hypotheses)?)
-        }
+        Node::NatScale(k, inner) => gnat_scale(k, relocate_folds(inner, prefixes, hypotheses)?),
         Node::NatDiv(k, inner) => gnat_div(k, relocate_folds(inner, prefixes, hypotheses)?),
         Node::BvAdd(a, b) => gbv_add(
             relocate_folds(a, prefixes, hypotheses)?,
@@ -300,7 +298,6 @@ pub fn relocate_folds(
     })
 }
 
-
 /// The length domain a function is verified under: the exact arithmetic
 /// precondition on the length parameter — bounds and stride.  Lives here
 /// because the compositional call contract carries it and the call site
@@ -331,10 +328,7 @@ impl LengthDomain {
             } else {
                 gnat_sub(self.length, gnat_lit(self.min_len))
             };
-            let steps = gnat_scale(
-                self.len_step,
-                gnat_div(self.len_step, offset),
-            );
+            let steps = gnat_scale(self.len_step, gnat_div(self.len_step, offset));
             let reconstructed = if self.min_len == 0 {
                 steps
             } else {
@@ -478,11 +472,10 @@ fn bv64_lit(value: u64) -> Term {
 /// Arena-native construction shorthand: one scoped borrow per
 /// operation, the discipline documented in arena.rs.
 use crate::arena::{
-    export_global_cached, gbv_add, gbv_and, gbv_lit, gbv_select, gbv_shr, gbv_sub, gbv_to_nat,
-    gbv_ule, gbv_ult, gbv_xor, gfold, gload8, gnat_add, gnat_div, gnat_lit, gnat_scale,
-    gintern_symbol, gnat_sub, gnat_to_bv, gnode, gsort, gsubstitute, gtrunc, gvar, gzext,
-    gsimplify,
-    import_global_cached, Node,
+    Node, export_global_cached, gbv_add, gbv_and, gbv_lit, gbv_select, gbv_shr, gbv_sub,
+    gbv_to_nat, gbv_ule, gbv_ult, gbv_xor, gfold, gintern_symbol, gload8, gnat_add, gnat_div,
+    gnat_lit, gnat_scale, gnat_sub, gnat_to_bv, gnode, gsimplify, gsort, gsubstitute, gtrunc, gvar,
+    gzext, import_global_cached,
 };
 
 fn bv64_lit_a(value: u64) -> TermId {
@@ -1529,10 +1522,7 @@ impl State {
                 }
             }
             Insn::Test64 { a, b } => {
-                let value = gsimplify(gbv_and(
-                    self.regs[*a as usize],
-                    self.regs[*b as usize],
-                ));
+                let value = gsimplify(gbv_and(self.regs[*a as usize], self.regs[*b as usize]));
                 let nat = if a == b {
                     self.nats[*a as usize].clone()
                 } else {
@@ -1567,10 +1557,7 @@ impl State {
             Insn::Cmp32 { left, right } => {
                 let leftv = low32a(self.regs[*left as usize]);
                 let rightv = low32a(self.regs[*right as usize]);
-                let value = gsimplify(gbv_sub(
-                    leftv.clone(),
-                    rightv.clone(),
-                ));
+                let value = gsimplify(gbv_sub(leftv.clone(), rightv.clone()));
                 self.cf_clear = Some(gbv_ule(rightv, leftv));
                 self.sf = Some(value.clone());
                 self.zf = Some(ZfSource {
@@ -1660,18 +1647,15 @@ impl State {
                 self.write32(*dst, selected);
             }
             Insn::MovzxLoad8 { dst32, base, disp } => {
-                let base_address = self.nats[*base as usize].clone().unwrap_or_else(|| {
-                    gsimplify(gbv_to_nat(self.regs[*base as usize]))
-                });
+                let base_address = self.nats[*base as usize]
+                    .clone()
+                    .unwrap_or_else(|| gsimplify(gbv_to_nat(self.regs[*base as usize])));
                 let address = if *disp == 0 {
                     base_address
                 } else if *disp > 0 {
                     gnat_add(base_address, gnat_lit(*disp as u64))
                 } else {
-                    gnat_sub(
-                        base_address,
-                        gnat_lit((-*disp) as u64),
-                    )
+                    gnat_sub(base_address, gnat_lit((-*disp) as u64))
                 };
                 let (byte, proven_written) = self.read_byte_provenance(address, hypotheses)?;
                 self.accesses.push(AccessObligation {
@@ -1740,10 +1724,7 @@ impl State {
                     // decrement: m must be nonzero so m-1 stays a natural
                     // the register can hold.
                     let condition = if increment {
-                        ANatCmp::Le(
-                            gnat_add(nat.clone(), gnat_lit(1)),
-                            gnat_lit(u64::MAX),
-                        )
+                        ANatCmp::Le(gnat_add(nat.clone(), gnat_lit(1)), gnat_lit(u64::MAX))
                     } else {
                         ANatCmp::Le(gnat_lit(1), nat.clone())
                     };
@@ -1832,10 +1813,7 @@ impl State {
             }
             Insn::Shr32 { reg, imm } => {
                 let prior = self.nats[*reg as usize].clone();
-                let value = gsimplify(gbv_shr(
-                    low32a(self.regs[*reg as usize]),
-                    u32::from(*imm),
-                ));
+                let value = gsimplify(gbv_shr(low32a(self.regs[*reg as usize]), u32::from(*imm)));
                 self.write32(*reg, value.clone());
                 let nat = if let Some(nat) = prior {
                     if ANatCmp::Le(nat.clone(), gnat_lit(0xffff_ffff))
@@ -1858,10 +1836,7 @@ impl State {
                 });
             }
             Insn::Shr64 { reg, imm } => {
-                let value = gsimplify(gbv_shr(
-                    self.regs[*reg as usize],
-                    u32::from(*imm),
-                ));
+                let value = gsimplify(gbv_shr(self.regs[*reg as usize], u32::from(*imm)));
                 self.write64(*reg, value.clone());
                 // The full-width shift carries an UNCONDITIONAL natural
                 // correspondence: the tracked nat is the exact value of the
@@ -1870,8 +1845,7 @@ impl State {
                 // unlike the 32-bit shift, which truncates first and would
                 // need the value to fit.
                 if let Some(nat) = self.nats[*reg as usize].clone() {
-                    self.nats[*reg as usize] =
-                        Some(gnat_div(1u64 << u32::from(*imm), nat));
+                    self.nats[*reg as usize] = Some(gnat_div(1u64 << u32::from(*imm), nat));
                 }
                 self.sf = Some(value.clone());
                 self.cf_clear = None;
@@ -1881,9 +1855,9 @@ impl State {
                 });
             }
             Insn::Store8 { base, disp, src8 } => {
-                let base_nat = self.nats[*base as usize].clone().unwrap_or_else(|| {
-                    gsimplify(gbv_to_nat(self.regs[*base as usize]))
-                });
+                let base_nat = self.nats[*base as usize]
+                    .clone()
+                    .unwrap_or_else(|| gsimplify(gbv_to_nat(self.regs[*base as usize])));
                 let address = if *disp == 0 {
                     base_nat
                 } else if *disp > 0 {
@@ -1935,10 +1909,7 @@ impl State {
             Insn::Add64 { dst, src } => {
                 let prior = self.nats[*dst as usize].clone();
                 let addend = self.nats[*src as usize].clone();
-                let value = gsimplify(gbv_add(
-                    self.regs[*dst as usize],
-                    self.regs[*src as usize],
-                ));
+                let value = gsimplify(gbv_add(self.regs[*dst as usize], self.regs[*src as usize]));
                 self.write64(*dst, value.clone());
                 // Exact natural correspondence when both operands have
                 // one — conditional on the recorded no-wrap obligation,
@@ -2001,9 +1972,9 @@ impl State {
                 // Actuals are the caller's register contents BEFORE the
                 // havoc — compute every instantiated term first.
                 let nat_of = |reg: u8| -> TermId {
-                    self.nats[reg as usize].clone().unwrap_or_else(|| {
-                        gsimplify(gbv_to_nat(self.regs[reg as usize]))
-                    })
+                    self.nats[reg as usize]
+                        .clone()
+                        .unwrap_or_else(|| gsimplify(gbv_to_nat(self.regs[reg as usize])))
                 };
                 // 1. Memory obligations the callee's own audit discharged
                 //    parametrically: the caller must show its actuals stay
@@ -2051,8 +2022,8 @@ impl State {
                 for prior in self.writes.iter() {
                     let mut shadowed = false;
                     for (base, len) in &extents {
-                        let inside_low = ANatCmp::Le(*base, prior.address)
-                            .decide_under_global(hypotheses)?;
+                        let inside_low =
+                            ANatCmp::Le(*base, prior.address).decide_under_global(hypotheses)?;
                         let end = gnat_add(*base, *len);
                         let inside_high =
                             ANatCmp::Lt(prior.address, end).decide_under_global(hypotheses)?;
@@ -2101,14 +2072,12 @@ impl State {
                     let src = nat_of(src_reg);
                     let len = nat_of(len_reg);
                     if self.strict_provenance {
-                        let dst_end =
-                            gsimplify(gnat_add(dst, len));
-                        let src_end =
-                            gsimplify(gnat_add(src, len));
-                        let dst_below = ANatCmp::Le(dst_end, src)
-                            .decide_under_global(hypotheses)?;
-                        let src_below = ANatCmp::Le(src_end, dst)
-                            .decide_under_global(hypotheses)?;
+                        let dst_end = gsimplify(gnat_add(dst, len));
+                        let src_end = gsimplify(gnat_add(src, len));
+                        let dst_below =
+                            ANatCmp::Le(dst_end, src).decide_under_global(hypotheses)?;
+                        let src_below =
+                            ANatCmp::Le(src_end, dst).decide_under_global(hypotheses)?;
                         if dst_below != Decision::True && src_below != Decision::True {
                             return Err(
                                 "copy arguments are not provably disjoint - the callee's                                  disjointness precondition does not transfer to overlapping                                  actuals; arena layouts make this decidable"
@@ -2118,10 +2087,10 @@ impl State {
                     }
                     let mut anchored = None;
                     for prefix in &self.prefixes {
-                        let same_base = ANatCmp::Eq(src, prefix.dst)
-                            .decide_under_global(hypotheses)?;
-                        let same_len = ANatCmp::Eq(len, prefix.len)
-                            .decide_under_global(hypotheses)?;
+                        let same_base =
+                            ANatCmp::Eq(src, prefix.dst).decide_under_global(hypotheses)?;
+                        let same_len =
+                            ANatCmp::Eq(len, prefix.len).decide_under_global(hypotheses)?;
                         if same_base == Decision::True && same_len == Decision::True {
                             anchored = Some(PrefixCopy {
                                 dst,
@@ -2135,14 +2104,12 @@ impl State {
                         // The source must be provably pristine: disjoint
                         // from every byte store, every opaque call shadow
                         // and every prefix-described write since entry.
-                        let src_end =
-                            gsimplify(gnat_add(src, len));
+                        let src_end = gsimplify(gnat_add(src, len));
                         let overlaps = |base: TermId, extent: TermId| -> Result<bool, String> {
                             let end = gsimplify(gnat_add(base, extent));
-                            let below = ANatCmp::Le(src_end, base)
-                                .decide_under_global(hypotheses)?;
-                            let above = ANatCmp::Le(end, src)
-                                .decide_under_global(hypotheses)?;
+                            let below =
+                                ANatCmp::Le(src_end, base).decide_under_global(hypotheses)?;
+                            let above = ANatCmp::Le(end, src).decide_under_global(hypotheses)?;
                             Ok(below != Decision::True && above != Decision::True)
                         };
                         for write in &self.writes {
@@ -2199,7 +2166,10 @@ impl State {
                         length: instantiated_length,
                     };
                     for obligation in instantiated.hypotheses() {
-                        if !matches!(obligation.decide_under_global(hypotheses), Ok(Decision::True)) {
+                        if !matches!(
+                            obligation.decide_under_global(hypotheses),
+                            Ok(Decision::True)
+                        ) {
                             return Err(format!(
                                 "the callee's length-domain precondition {obligation:?} is not established at this call site"
                             ));
@@ -2224,12 +2194,8 @@ impl State {
                 let result_reg = if let Some((reg, template)) = &contract.result {
                     let mut substituted = *template;
                     for (reg, name) in &contract.param_vars {
-                        substituted = gsubstitute(
-                            substituted,
-                            gintern_symbol(name),
-                            Sort::Nat,
-                            nat_of(*reg),
-                        );
+                        substituted =
+                            gsubstitute(substituted, gintern_symbol(name), Sort::Nat, nat_of(*reg));
                     }
                     // Ranges matching a prefix exactly relocate; the rest
                     // must be provably pristine.
@@ -2238,13 +2204,9 @@ impl State {
                         .map(|(low, high)| {
                             let mut covered = false;
                             for prefix in &self.prefixes {
-                                let same_low =
-                                    ANatCmp::Eq(low.clone(), prefix.dst.clone())
-                                        .decide_under_global(hypotheses)?;
-                                let prefix_high = gnat_add(
-                                    prefix.dst.clone(),
-                                    prefix.len.clone(),
-                                );
+                                let same_low = ANatCmp::Eq(low.clone(), prefix.dst.clone())
+                                    .decide_under_global(hypotheses)?;
+                                let prefix_high = gnat_add(prefix.dst.clone(), prefix.len.clone());
                                 let same_high = ANatCmp::Eq(high.clone(), prefix_high)
                                     .decide_under_global(hypotheses)?;
                                 if same_low == Decision::True && same_high == Decision::True {
@@ -2266,10 +2228,8 @@ impl State {
                                              what: &str|
                          -> Result<(), String> {
                             let end = gsimplify(gnat_add(base, extent));
-                            let below = ANatCmp::Le(*high, base)
-                                .decide_under_global(hypotheses)?;
-                            let above = ANatCmp::Le(end, *low)
-                                .decide_under_global(hypotheses)?;
+                            let below = ANatCmp::Le(*high, base).decide_under_global(hypotheses)?;
+                            let above = ANatCmp::Le(end, *low).decide_under_global(hypotheses)?;
                             if below != Decision::True && above != Decision::True {
                                 return Err(format!(
                                     "memory the callee result reads at {low} may overlap {what} - \
@@ -2346,7 +2306,11 @@ impl State {
     /// Which separation extent a byte address is provably inside, if any.
     /// Membership is the length-one containment test under the hypotheses
     /// in scope; undecided is None, never a guess.
-    fn extent_index(&self, address: TermId, hypotheses: &[ANatCmp]) -> Result<Option<usize>, String> {
+    fn extent_index(
+        &self,
+        address: TermId,
+        hypotheses: &[ANatCmp],
+    ) -> Result<Option<usize>, String> {
         for (idx, (base, len)) in self.separation.iter().enumerate() {
             let lower = ANatCmp::Le(*base, address).decide_under_global(hypotheses)?;
             if lower != Decision::True {
@@ -2384,8 +2348,7 @@ impl State {
                     continue;
                 }
             }
-            let equality =
-                ANatCmp::Eq(write.address, address).decide_under_global(hypotheses)?;
+            let equality = ANatCmp::Eq(write.address, address).decide_under_global(hypotheses)?;
             match equality {
                 // Newest-first: the first exact match is the newest write
                 // to this address - exact forwarding.
@@ -2417,24 +2380,16 @@ impl State {
                     continue;
                 }
             }
-            let inside_low = ANatCmp::Le(prefix.dst, address)
-                .decide_under_global(hypotheses)?;
+            let inside_low = ANatCmp::Le(prefix.dst, address).decide_under_global(hypotheses)?;
             let end = gnat_add(prefix.dst.clone(), prefix.len.clone());
-            let inside_high =
-                ANatCmp::Lt(address, end).decide_under_global(hypotheses)?;
+            let inside_high = ANatCmp::Lt(address, end).decide_under_global(hypotheses)?;
             match (inside_low, inside_high) {
                 (Decision::True, Decision::True) => {
                     let shifted = gnat_add(
                         prefix.src.clone(),
-                        gnat_sub(
-                            address.clone(),
-                            prefix.dst.clone(),
-                        ),
+                        gnat_sub(address.clone(), prefix.dst.clone()),
                     );
-                    return Ok(ByteResolution::Written(gload8(
-                        self.memory,
-                        shifted,
-                    )));
+                    return Ok(ByteResolution::Written(gload8(self.memory, shifted)));
                 }
                 (Decision::False, _) | (_, Decision::False) => {}
                 _ => undecided_membership = true,
@@ -2452,15 +2407,12 @@ impl State {
                     continue;
                 }
             }
-            let inside_low = ANatCmp::Le(prefix.dst, address)
-                .decide_under_global(hypotheses)?;
+            let inside_low = ANatCmp::Le(prefix.dst, address).decide_under_global(hypotheses)?;
             let end = gnat_add(prefix.dst.clone(), prefix.len.clone());
-            let inside_high =
-                ANatCmp::Lt(address, end).decide_under_global(hypotheses)?;
+            let inside_high = ANatCmp::Lt(address, end).decide_under_global(hypotheses)?;
             match (inside_low, inside_high) {
                 (Decision::True, Decision::True) => {
-                    let raw_position =
-                        gnat_sub(address, prefix.dst);
+                    let raw_position = gnat_sub(address, prefix.dst);
                     // Canonicalize before capture-avoiding substitution:
                     // the raw address arithmetic often is
                     // `(dst + (i-bpp)) - dst`.  Substituting that noise
@@ -2468,7 +2420,9 @@ impl State {
                     // makes structural congruence needlessly fail; the
                     // guarded linear normalization computes the same
                     // position once, at the boundary.
-                    let position = crate::arena::with_global(|ar| normalize_nat_under_arena(ar, raw_position, hypotheses));
+                    let position = crate::arena::with_global(|ar| {
+                        normalize_nat_under_arena(ar, raw_position, hypotheses)
+                    });
                     return Ok(ByteResolution::Written(gsubstitute(
                         prefix.expr,
                         gintern_symbol(prefix.var),
@@ -2544,9 +2498,7 @@ impl State {
     ) -> Result<(TermId, bool), String> {
         match self.resolve_byte(address, hypotheses)? {
             ByteResolution::Written(value) => Ok((value, true)),
-            ByteResolution::Initial => {
-                Ok((gload8(self.memory, address), false))
-            }
+            ByteResolution::Initial => Ok((gload8(self.memory, address), false)),
             ByteResolution::Shadowed => Err(format!(
                 "load reads memory written opaquely by a call - unsupported"
             )),
@@ -2564,13 +2516,11 @@ impl State {
             return Ok(Decision::Unknown);
         };
         if let Node::BvLit(sort, value) = gnode(zf.bv) {
-            return Ok(
-                if value & width_mask(sort.bv_width().unwrap_or(64)) == 0 {
-                    Decision::True
-                } else {
-                    Decision::False
-                },
-            );
+            return Ok(if value & width_mask(sort.bv_width().unwrap_or(64)) == 0 {
+                Decision::True
+            } else {
+                Decision::False
+            });
         }
         if let Some(nat) = &zf.nat {
             return ANatCmp::Eq(*nat, gnat_lit(0)).decide_under_global(hypotheses);
@@ -2651,21 +2601,15 @@ mod tests {
     #[test]
     fn memory_ranges_reach_under_comparisons_selects_and_divisions() {
         let load = gload8("mem0", gvar("addr", Sort::Nat));
-        let cases: Vec<Term> = vec![
+        let cases: Vec<TermId> = vec![
             // under BvUlt / BvUle comparisons
             gbv_select(
-                gbv_ult(
-                    gzext(Sort::Bv32, load.clone()),
-                    gbv_lit(Sort::Bv32, 9),
-                ),
+                gbv_ult(gzext(Sort::Bv32, load.clone()), gbv_lit(Sort::Bv32, 9)),
                 gbv_lit(Sort::Bv32, 1),
                 gbv_lit(Sort::Bv32, 0),
             ),
             gbv_select(
-                gbv_ule(
-                    gzext(Sort::Bv32, load.clone()),
-                    gbv_lit(Sort::Bv32, 9),
-                ),
+                gbv_ule(gzext(Sort::Bv32, load.clone()), gbv_lit(Sort::Bv32, 9)),
                 gbv_lit(Sort::Bv32, 1),
                 gbv_lit(Sort::Bv32, 0),
             ),
@@ -2684,34 +2628,25 @@ mod tests {
                     Sort::Bv8,
                     gnat_to_bv(
                         Sort::Bv64,
-                        gnat_div(
-                            2,
-                            gbv_to_nat(gzext(
-                                Sort::Bv64,
-                                load.clone(),
-                            )),
-                        ),
+                        gnat_div(2, gbv_to_nat(gzext(Sort::Bv64, load.clone()))),
                     ),
                 ),
             ),
         ];
         for (i, case) in cases.iter().enumerate() {
             assert!(
-                !memory_ranges_of(case).is_empty(),
+                !memory_ranges_of(*case).is_empty(),
                 "case {i}: memory dependency must be enumerated"
             );
         }
         // Literals-only comparisons and selects carry no memory
         // dependency - the enumeration must not over-approximate either.
         let pure = gbv_select(
-            gbv_ult(
-                gbv_lit(Sort::Bv32, 1),
-                gbv_lit(Sort::Bv32, 2),
-            ),
+            gbv_ult(gbv_lit(Sort::Bv32, 1), gbv_lit(Sort::Bv32, 2)),
             gbv_lit(Sort::Bv32, 3),
             gbv_lit(Sort::Bv32, 4),
         );
-        assert!(memory_ranges_of(&pure).is_empty());
+        assert!(memory_ranges_of(pure).is_empty());
     }
 
     use super::*;
@@ -2740,11 +2675,7 @@ mod tests {
         // operand order.
         let a = gvar("x", Sort::Bv32);
         let b = gvar("y", Sort::Bv32);
-        for build in [
-            Term::BvAdd as fn(Rc<Term>, Rc<Term>) -> Term,
-            Term::BvXor,
-            Term::BvAnd,
-        ] {
+        for build in [gbv_add as fn(TermId, TermId) -> TermId, gbv_xor, gbv_and] {
             let forward = gsimplify(build(a.clone(), b.clone()));
             let backward = gsimplify(build(b.clone(), a.clone()));
             assert_eq!(forward, backward, "commutative operands must canonicalize");
@@ -2776,10 +2707,7 @@ mod tests {
         state.step(&placed[0].insn, 0, &[]).expect("step");
         let expected = gzext(
             Sort::Bv64,
-            gbv_sub(
-                gbv_lit(Sort::Bv32, 0),
-                gvar("x", Sort::Bv32),
-            ),
+            gbv_sub(gbv_lit(Sort::Bv32, 0), gvar("x", Sort::Bv32)),
         );
         assert_eq!(
             state.regs[0], expected,
@@ -2801,13 +2729,19 @@ mod tests {
         assert_eq!(state.arith.len(), 1, "one no-wrap obligation per increment");
         let obligation = &state.arith[0];
         assert_eq!(
-            obligation.condition.decide_under(&[]).expect("decide"),
+            obligation
+                .condition
+                .decide_under_global(&[])
+                .expect("decide"),
             Decision::Unknown,
             "an unbounded increment cannot prove its own no-wrap"
         );
         let bounded = [ANatCmp::Lt(gvar("n", Sort::Nat), gnat_lit(10))];
         assert_eq!(
-            obligation.condition.decide_under(&bounded).expect("decide"),
+            obligation
+                .condition
+                .decide_under_global(&bounded)
+                .expect("decide"),
             Decision::True,
             "the same obligation discharges once the parameter is bounded"
         );
@@ -2822,14 +2756,17 @@ mod tests {
         state.step(&placed[0].insn, 0, &[]).expect("step");
         assert_eq!(state.arith.len(), 1);
         assert_eq!(
-            state.arith[0].condition.decide_under(&[]).expect("decide"),
+            state.arith[0]
+                .condition
+                .decide_under_global(&[])
+                .expect("decide"),
             Decision::Unknown,
         );
         let positive = [ANatCmp::Le(gnat_lit(1), gvar("n", Sort::Nat))];
         assert_eq!(
             state.arith[0]
                 .condition
-                .decide_under(&positive)
+                .decide_under_global(&positive)
                 .expect("decide"),
             Decision::True,
         );
@@ -2868,18 +2805,14 @@ mod tests {
             .step(&Insn::Mov64Imm32 { reg: 6, imm: 5 }, 0, &[])
             .unwrap();
         state.step(&Insn::Inc64 { reg: 6 }, 7, &[]).unwrap();
-        assert_eq!(
-            state.nats[6],
-            Some(gnat_add(
-                gnat_lit(5),
-                gnat_lit(1)
-            ))
-        );
+        assert_eq!(state.nats[6], Some(gnat_add(gnat_lit(5), gnat_lit(1))));
         state.step(&Insn::Dec64 { reg: 6 }, 10, &[]).unwrap();
         // dec of (5+1): the natural reading is exact arithmetic.
         let nat = state.nats[6].clone().unwrap();
         assert_eq!(
-            ANatCmp::Eq(nat, gnat_lit(5)).decide().unwrap(),
+            ANatCmp::Eq(nat, gnat_lit(5))
+                .decide_under_global(&[])
+                .unwrap(),
             Decision::True,
             "inc/dec round trip must normalize to exactly 5"
         );
@@ -2927,7 +2860,7 @@ mod tests {
             )
             .unwrap();
         // r8's value is zext64(zext32(trunc8(rax))) — the stored byte.
-        let rendered = format!("{}", state.regs[8]);
+        let rendered = format!("{}", crate::arena::export_global_cached(state.regs[8]));
         assert!(
             rendered.contains("entry_rax"),
             "forwarded byte must be the stored value: {rendered}"
@@ -2964,10 +2897,7 @@ mod tests {
         // trunc8(a32) +8 trunc8(b32) - a ring homomorphism, not a heuristic.
         let a = gvar("a", crate::logic::Sort::Bv32);
         let b = gvar("b", crate::logic::Sort::Bv32);
-        let wide = gtrunc(
-            crate::logic::Sort::Bv8,
-            gbv_add(a.clone(), b.clone()),
-        );
+        let wide = gtrunc(crate::logic::Sort::Bv8, gbv_add(a.clone(), b.clone()));
         let narrowed = gsimplify(wide);
         let expect = gbv_add(
             gtrunc(crate::logic::Sort::Bv8, a),
@@ -3007,7 +2937,10 @@ mod tests {
             "the full machine shape must collapse to width-8 lane addition, got {collapsed:?}"
         );
         assert!(
-            matches!(collapsed, gbv_add(..)),
+            matches!(
+                crate::arena::gnode(collapsed),
+                crate::arena::Node::BvAdd(..)
+            ),
             "collapsed must be a lane addition"
         );
     }
@@ -3021,10 +2954,7 @@ mod tests {
         let k = gvar("k", crate::logic::Sort::Nat);
         let dst = gvar("dst", crate::logic::Sort::Nat);
         let src = gvar("src", crate::logic::Sort::Nat);
-        let content = gload8(
-            "mem0",
-            gnat_add(src.clone(), k.clone()),
-        );
+        let content = gload8("mem0", gnat_add(src.clone(), k.clone()));
         state.map_prefixes.push(PrefixMap {
             dst: dst.clone(),
             len: gvar("n", crate::logic::Sort::Nat),
@@ -3033,17 +2963,11 @@ mod tests {
         });
         // Address dst+5 inside [dst, dst+n) under the hypothesis n > 5.
         let address = gnat_add(dst.clone(), gnat_lit(5));
-        let hyps = [ANatCmp::Lt(
-            gnat_lit(5),
-            gvar("n", crate::logic::Sort::Nat),
-        )];
-        let forwarded = state.read_byte(&address, &hyps).expect("forwards");
+        let hyps = [ANatCmp::Lt(gnat_lit(5), gvar("n", crate::logic::Sort::Nat))];
+        let forwarded = state.read_byte(address, &hyps).expect("forwards");
         // Position is (dst+5)-dst = 5 after hypothesis-directed
         // cancellation - the content at position 5 is mem0[src+5].
-        let expected = gload8(
-            "mem0",
-            gnat_add(src.clone(), gnat_lit(5)),
-        );
+        let expected = gload8("mem0", gnat_add(src.clone(), gnat_lit(5)));
         assert_eq!(forwarded, expected, "positional content at the offset");
         // Outside the prefix - an address provably before dst does not forward.
     }
@@ -3052,7 +2976,7 @@ mod tests {
     fn loads_from_initial_memory_are_indexed_exactly() {
         // movzx r8d, byte [rsi] with no prior store: mem0[bv2nat(entry_rsi)].
         let state = run(&[0x44, 0x0f, 0xb6, 0x06]);
-        let rendered = format!("{}", state.regs[8]);
+        let rendered = format!("{}", crate::arena::export_global_cached(state.regs[8]));
         assert!(
             rendered.contains("mem0[bv2nat(entry_rsi:BV<64>)]"),
             "initial-memory load must index the exact base register: {rendered}"
@@ -3094,7 +3018,7 @@ mod tests {
                 &[],
             )
             .unwrap();
-        let rendered = format!("{}", state.regs[8]);
+        let rendered = format!("{}", crate::arena::export_global_cached(state.regs[8]));
         assert!(
             rendered.contains("mem0"),
             "provably distinct address must fall through to initial memory: {rendered}"
@@ -3114,22 +3038,16 @@ mod tests {
             gzext(crate::logic::Sort::Bv32, input.clone()),
             gzext(
                 crate::logic::Sort::Bv32,
-                gtrunc(
-                    crate::logic::Sort::Bv8,
-                    previous.clone(),
-                ),
+                gtrunc(crate::logic::Sort::Bv8, previous.clone()),
             ),
         );
         let stored = gtrunc(crate::logic::Sort::Bv8, sum);
         let wide = gtrunc(
             crate::logic::Sort::Bv8,
-            gbv_add(
-                gzext(crate::logic::Sort::Bv32, input),
-                previous,
-            ),
+            gbv_add(gzext(crate::logic::Sort::Bv32, input), previous),
         );
         assert!(
-            crate::proof::terms_congruent_under(&stored, &wide, &[]),
+            crate::arena_proof::terms_congruent_under_global(stored, wide, &[]),
             "byte readback truncation must join the wide lane addition
 stored: {stored:?}
 wide: {wide:?}"
@@ -3160,27 +3078,31 @@ wide: {wide:?}"
 
         let mut state = State::entry("mem0");
         state.map_prefixes.push(PrefixMap {
-            dst: dst.clone(),
-            len: i.clone(),
+            dst,
+            len: i,
             var: fact.var,
-            expr: fact.expr.clone(),
+            expr: crate::arena::import_global_cached(&Rc::new(fact.expr.clone())),
         });
         let read_address = gnat_add(dst.clone(), minus4);
         let readback = state
-            .read_byte(&read_address, &hyps)
+            .read_byte(read_address, &hyps)
             .expect("map readback forwards");
-        let input = gload8(
-            "mem0",
-            gnat_add(src, i.clone()),
-        );
+        let input = gload8("mem0", gnat_add(src, i.clone()));
         let sum = gbv_add(
             gzext(crate::logic::Sort::Bv32, input.clone()),
             gzext(crate::logic::Sort::Bv32, readback),
         );
         let stored = gtrunc(crate::logic::Sort::Bv8, sum);
-        let expected = fact.expr.substitute(fact.var, crate::logic::Sort::Nat, &i);
+        // The map-fact expression is the evidence surface (legacy at
+        // rest); the comparison crosses once here.
+        let i_legacy = crate::arena::export_global_cached(i);
+        let expected = crate::arena::import_global_cached(&Rc::new(fact.expr.substitute(
+            fact.var,
+            crate::logic::Sort::Nat,
+            i_legacy.as_ref(),
+        )));
         assert!(
-            crate::proof::terms_congruent_under(&stored, &expected, &hyps),
+            crate::arena_proof::terms_congruent_under_global(stored, expected, &hyps),
             "readback sum must join the edge-forward lane
 stored: {stored:?}
 expected: {expected:?}"
@@ -3207,21 +3129,12 @@ expected: {expected:?}"
             state.step(insn, at, &[]).expect("branchless parity step");
         }
         let parity = gbv_and(
-            gtrunc(
-                Sort::Bv32,
-                gvar("entry_r8", Sort::Bv64),
-            ),
+            gtrunc(Sort::Bv32, gvar("entry_r8", Sort::Bv64)),
             gbv_lit(Sort::Bv32, 1),
         );
-        let expected = gzext(
-            Sort::Bv64,
-            gbv_xor(
-                gbv_lit(Sort::Bv32, 1),
-                parity,
-            ),
-        );
+        let expected = gzext(Sort::Bv64, gbv_xor(gbv_lit(Sort::Bv32, 1), parity));
         assert!(
-            crate::proof::terms_congruent(&state.regs[11], &expected),
+            crate::arena_proof::terms_congruent_global(state.regs[11], expected),
             "branchless parity must be exactly 1 xor (r8 & 1): {} vs {expected}",
             state.regs[11]
         );
@@ -3236,15 +3149,18 @@ expected: {expected:?}"
         let x = gvar("x", Sort::Bv32);
         let shifted = gbv_shr(x.clone(), 1);
         let mask = gbv_and(x, gbv_lit(Sort::Bv32, 3988292384));
-        let forward = gsimplify(gbv_xor(
-            shifted.clone(),
-            mask.clone(),
-        ));
+        let forward = gsimplify(gbv_xor(shifted.clone(), mask.clone()));
         let backward = gsimplify(gbv_xor(mask, shifted));
         assert_eq!(forward, backward, "constructor-stable canonical order");
+        let canonical_order = match crate::arena::gnode(forward) {
+            crate::arena::Node::BvXor(a, b) => {
+                matches!(crate::arena::gnode(a), crate::arena::Node::BvAnd(..))
+                    && matches!(crate::arena::gnode(b), crate::arena::Node::BvShr(..))
+            }
+            _ => false,
+        };
         assert!(
-            matches!(forward, gbv_xor(ref a, ref b)
-                if matches!(a.as_ref(), gbv_and(..)) && matches!(b.as_ref(), gbv_shr(..))),
+            canonical_order,
             "the canonical order is fixed by constructor rank before content: {forward:?}"
         );
     }
@@ -3257,47 +3173,40 @@ expected: {expected:?}"
         let a = gvar("a", Sort::Bv32);
         let b = gvar("b", Sort::Bv32);
         let step = gbv_xor(a, b);
-        let fold = Term::Fold {
-            recurrence: "probe",
-            memory: "mem0",
-            low: gnat_add(
-                gnat_lit(0),
-                gnat_lit(0),
-            ),
-            high: gvar("n", Sort::Nat),
-            init: gbv_lit(Sort::Bv32, 0),
-            step_var: "j",
-            acc_var: "acc",
-            step: step.clone(),
-        };
-        let simplified = gsimplify(fold);
-        let Term::Fold {
-            low,
-            step: simplified_step,
-            ..
-        } = &simplified
-        else {
-            panic!("fold shape must survive simplification");
-        };
-        assert_eq!(**low, gnat_lit(0), "fold bounds still simplify");
-        assert_eq!(
-            simplified_step.as_ref(),
-            &step,
-            "bound step body keeps its raw machine-matching shape"
+        let fold = crate::arena::gfold(
+            "probe",
+            "mem0",
+            gnat_add(gnat_lit(0), gnat_lit(0)),
+            gvar("n", Sort::Nat),
+            gbv_lit(Sort::Bv32, 0),
+            "j",
+            "acc",
+            step,
         );
+        let simplified = gsimplify(fold);
+        // Hash-consing makes id equality exact structural equality, so
+        // the shape assertions compare ids directly.
+        match crate::arena::gnode(simplified) {
+            crate::arena::Node::Fold {
+                low,
+                step: simplified_step,
+                ..
+            } => {
+                assert_eq!(low, gnat_lit(0), "fold bounds still simplify");
+                assert_eq!(
+                    simplified_step, step,
+                    "bound step body keeps its raw machine-matching shape"
+                );
+            }
+            _ => panic!("fold shape must survive simplification"),
+        }
     }
 
     #[test]
     fn literal_natural_arithmetic_folds_only_when_defined() {
-        let lit = Term::NatLit;
-        assert_eq!(
-            gsimplify(gnat_add(lit(2), lit(3))),
-            lit(5)
-        );
-        assert_eq!(
-            gsimplify(gnat_sub(lit(4), lit(1))),
-            lit(3)
-        );
+        let lit = gnat_lit;
+        assert_eq!(gsimplify(gnat_add(lit(2), lit(3))), lit(5));
+        assert_eq!(gsimplify(gnat_sub(lit(4), lit(1))), lit(3));
         let undefined = gnat_sub(lit(1), lit(4));
         assert_eq!(
             gsimplify(undefined),
@@ -3411,7 +3320,10 @@ expected: {expected:?}"
             gbv_lit(Sort::Bv32, 1),
             gbv_lit(Sort::Bv64, 0),
         );
-        assert!(bad.check().is_err(), "select branches must share one width");
+        assert!(
+            crate::arena::export_global_cached(bad).check().is_err(),
+            "select branches must share one width"
+        );
     }
 
     #[test]
@@ -3423,13 +3335,7 @@ expected: {expected:?}"
         state.regs[1] = gbv_lit(Sort::Bv64, 3);
         state.step(&Insn::Sub64 { dst: 9, src: 1 }, 0, &[]).unwrap();
         assert_eq!(state.regs[9], gbv_lit(Sort::Bv64, 46));
-        assert_eq!(
-            state.nats[9],
-            Some(gnat_sub(
-                gnat_lit(49),
-                gnat_lit(3)
-            ))
-        );
+        assert_eq!(state.nats[9], Some(gnat_sub(gnat_lit(49), gnat_lit(3))));
 
         let valid = gvar("valid", Sort::Bv32);
         let widened = gzext(Sort::Bv64, valid.clone());
@@ -3440,11 +3346,7 @@ expected: {expected:?}"
         ));
         assert_eq!(
             selected,
-            gbv_select(
-                valid,
-                gbv_lit(Sort::Bv32, 7),
-                gbv_lit(Sort::Bv32, 0),
-            )
+            gbv_select(valid, gbv_lit(Sort::Bv32, 7), gbv_lit(Sort::Bv32, 0),)
         );
     }
 
@@ -3469,10 +3371,7 @@ expected: {expected:?}"
         state.step(&Insn::Sub32 { dst: 1, src: 2 }, 4, &[]).unwrap();
         assert_eq!(
             state.nats[1],
-            Some(gnat_sub(
-                gnat_lit(9),
-                gnat_lit(4)
-            )),
+            Some(gnat_sub(gnat_lit(9), gnat_lit(4))),
             "decidable small subtraction is exact"
         );
 
@@ -3481,10 +3380,7 @@ expected: {expected:?}"
         shifted
             .step(&Insn::Shr32 { reg: 1, imm: 1 }, 0, &[])
             .unwrap();
-        assert_eq!(
-            shifted.nats[1],
-            Some(gnat_div(2, gnat_lit(9)))
-        );
+        assert_eq!(shifted.nats[1], Some(gnat_div(2, gnat_lit(9))));
     }
 
     #[test]
@@ -3498,11 +3394,7 @@ expected: {expected:?}"
             otherwise.clone(),
             then.clone(),
         );
-        let spec = gbv_select(
-            gbv_ult(x, w),
-            then,
-            otherwise,
-        );
+        let spec = gbv_select(gbv_ult(x, w), then, otherwise);
         assert_eq!(gsimplify(machine), gsimplify(spec));
     }
 

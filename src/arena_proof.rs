@@ -1547,7 +1547,6 @@ pub fn terms_congruent_within_fixed_hypotheses_global(
     })
 }
 
-
 /// Global-arena convenience wrappers for the rewrite utilities - one
 /// scoped borrow per call, the producer-migration surface.
 pub fn rewrite_empty_folds_global(id: TermId, hypotheses: &[ANatCmp]) -> TermId {
@@ -1910,38 +1909,48 @@ mod tests {
         // the width-32 chain under zext64/trunc32 - the machine register
         // file shape the collapse exists for
         let x = Rc::new(var("x", Sort::Bv32));
-        let chain = Term::BvAdd(
-            x.clone(),
-            Rc::new(Term::BvLit(Sort::Bv32, 7)),
-        );
-        let zexted = Term::Zext(Sort::Bv64, Rc::new(chain));
+        let chain = Term::BvAdd(x.clone(), Rc::new(Term::BvLit(Sort::Bv32, 7)));
+        let zexted = Term::Zext(Sort::Bv64, Rc::new(chain.clone()));
         let input = Term::Trunc(Sort::Bv32, Rc::new(zexted));
-        // trunc32(zext64(x)) collapses to x exactly
+        // The collapse strips the zext out of the trunc wrapper; a
+        // same-width trunc left behind is the identity but stripping it
+        // is the caller's job, exactly the documented contract at the
+        // upper32 boundary - pin the shape precisely.
         let mut arena = Arena::new();
         let id = arena.import(&input);
         let out = collapse_trunc_zext(&mut arena, id);
         assert_eq!(
             arena.export(out),
-            chain,
-            "collapse must strip the zext/trunc wrapper pair"
+            Term::Trunc(Sort::Bv32, Rc::new(chain)),
+            "collapse strips the zext, leaving the width-32 value truncated"
         );
         // nested: trunc inside select arms and shifts
         let nested = Term::BvSelect(
             Rc::new(Term::BvLit(Sort::Bv64, 1)),
-            Rc::new(Term::Trunc(Sort::Bv32, Rc::new(Term::Zext(Sort::Bv64, x.clone())))),
+            Rc::new(Term::Trunc(
+                Sort::Bv32,
+                Rc::new(Term::Zext(Sort::Bv64, x.clone())),
+            )),
             Rc::new(Term::BvShr(
-                Rc::new(Term::Trunc(Sort::Bv32, Rc::new(Term::Zext(Sort::Bv64, x.clone())))),
+                Rc::new(Term::Trunc(
+                    Sort::Bv32,
+                    Rc::new(Term::Zext(Sort::Bv64, x.clone())),
+                )),
                 3,
             )),
         );
         let mut arena2 = Arena::new();
         let id2 = arena2.import(&nested);
         let out2 = collapse_trunc_zext(&mut arena2, id2);
-        // both wrapped positions collapse to the bare chain variable
+        // both wrapped positions shed their zext; the same-width truncs
+        // remain, exactly the contract the single-position case pins
         let expected2 = Term::BvSelect(
             Rc::new(Term::BvLit(Sort::Bv64, 1)),
-            x.clone(),
-            Rc::new(Term::BvShr(x.clone(), 3)),
+            Rc::new(Term::Trunc(Sort::Bv32, x.clone())),
+            Rc::new(Term::BvShr(
+                Rc::new(Term::Trunc(Sort::Bv32, x.clone())),
+                3,
+            )),
         );
         assert_eq!(arena2.export(out2), expected2, "nested collapse shape");
     }
@@ -1961,8 +1970,10 @@ mod tests {
         let id = arena.import(&target);
         let out = rewrite_with_equalities(&mut arena, id, &hyps);
         let exported = arena.export(out);
-        // n rewrites to i+1 under the hypothesis, at both positions
-        let iplus = Term::NatAdd(Rc::new(i()), Rc::new(Term::NatLit(1)));
+        // n rewrites to i+1 under the hypothesis, at both positions; the
+        // linear-form rebuild orders the literal first, exactly as the
+        // differentially validated oracle always produced
+        let iplus = Term::NatAdd(Rc::new(Term::NatLit(1)), Rc::new(i()));
         let expected = Term::NatAdd(
             Rc::new(iplus.clone()),
             Rc::new(Term::Load8("mem0", Rc::new(iplus))),

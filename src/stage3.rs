@@ -10,7 +10,7 @@
 //! entry-specific data, exactly as a proof certificate would be; the
 //! checking machinery is fully general.
 
-use crate::arena::{import_global_cached, TermId};
+use crate::arena::{TermId, import_global_cached};
 use crate::arena_logic::ANatCmp;
 use crate::logic::{Decision, NatCmp, Sort, Term};
 use crate::proof::{
@@ -289,8 +289,7 @@ pub fn audit(entry: &EntryAudit) -> AuditReport {
         state.strict_provenance = loop_strict;
         state.separation = separation_extents(entry);
         for (reg, value) in &entry.bindings {
-            state.nats[*reg as usize] =
-                Some(import_global_cached(&Rc::new(value.clone())));
+            state.nats[*reg as usize] = Some(import_global_cached(&Rc::new(value.clone())));
         }
         state
     };
@@ -300,10 +299,9 @@ pub fn audit(entry: &EntryAudit) -> AuditReport {
         let mut hypotheses = base_hypotheses.clone();
         hypotheses.extend(evidence.hypotheses(iter));
         let iter_sym = crate::arena::gintern_symbol(evidence.iter);
-        let measure_base = import_global_cached(&Rc::new(evidence.measure.clone()));
         let next = crate::arena::gnat_add(iter, crate::arena::gnat_lit(1));
-        let now = crate::arena::gsubstitute(measure_base, iter_sym, Sort::Nat, iter);
-        let later = crate::arena::gsubstitute(measure_base, iter_sym, Sort::Nat, next);
+        let now = crate::arena::gsubstitute(evidence.measure, iter_sym, Sort::Nat, iter);
+        let later = crate::arena::gsubstitute(evidence.measure, iter_sym, Sort::Nat, next);
         if !matches!(
             ANatCmp::Lt(later, now).decide_under_global(&hypotheses),
             Ok(Decision::True)
@@ -346,7 +344,13 @@ pub fn audit(entry: &EntryAudit) -> AuditReport {
                         value: import_global_cached(&Rc::new(value.clone())),
                     })
                     .collect();
-                match invariant_holds(&state, evidence, crate::arena::gnat_lit(0), &arrival, &bridge_nats) {
+                match invariant_holds(
+                    &state,
+                    evidence,
+                    crate::arena::gnat_lit(0),
+                    &arrival,
+                    &bridge_nats,
+                ) {
                     Ok(Decision::True) => {}
                     Ok(Decision::False) => {
                         return fail(
@@ -507,8 +511,12 @@ pub fn audit(entry: &EntryAudit) -> AuditReport {
     for access in &all_accesses {
         let request = Access {
             memory: access.memory,
-            base: crate::arena::export_global_cached(access.address).as_ref().clone(),
-            length: crate::arena::export_global_cached(access.length).as_ref().clone(),
+            base: crate::arena::export_global_cached(access.address)
+                .as_ref()
+                .clone(),
+            length: crate::arena::export_global_cached(access.length)
+                .as_ref()
+                .clone(),
             // A read proven to resolve through this execution's own writes
             // observes no uninitialized pre-existing memory.  Writable
             // ownership is therefore sufficient: it is write-before-read,
@@ -616,7 +624,7 @@ pub fn audit(entry: &EntryAudit) -> AuditReport {
 /// Export arena hypotheses as legacy comparisons at the region-checking
 /// boundary.  Region machinery is contract-side and stays legacy during
 /// the producer migration; conversion is memoized per term.
-fn export_hypotheses(hypotheses: &[ANatCmp]) -> Vec<NatCmp> {
+pub(crate) fn export_hypotheses(hypotheses: &[ANatCmp]) -> Vec<NatCmp> {
     hypotheses
         .iter()
         .map(|h| {
@@ -636,17 +644,16 @@ fn check_exit_goals(
     arrival: &[crate::arena_logic::ANatCmp],
     bridge_nats: &[NatFact],
 ) -> Option<AuditReport> {
+    use crate::arena::TermId;
     use crate::arena::{
-        export_global_cached, gload8, gnat_add, gnat_lit, gnode, gtrunc, import_global_cached,
-        Node,
-    };
-    use crate::arena_logic::ANatCmp;
-    use crate::arena_proof::{
-        collapse_trunc_zext_global, rewrite_with_equalities_global,
-        terms_congruent_under_global, terms_congruent_within_fixed_hypotheses_global,
+        Node, export_global_cached, gload8, gnat_add, gnat_lit, gnode, gtrunc, import_global_cached,
     };
     use crate::arena::{gsimplify, gzext};
-    use crate::arena::TermId;
+    use crate::arena_logic::ANatCmp;
+    use crate::arena_proof::{
+        collapse_trunc_zext_global, rewrite_with_equalities_global, terms_congruent_under_global,
+        terms_congruent_within_fixed_hypotheses_global,
+    };
     // Contract terms are decode-side legacy: import each once at this
     // boundary.  Imports memoize; the audit path is arena-native
     // throughout below.
@@ -737,10 +744,7 @@ fn check_exit_goals(
     }
     for (reg, expected_legacy) in &entry.register_postcondition {
         let expected = import_global_cached(&Rc::new(expected_legacy.clone()));
-        let actual = gsimplify(gtrunc(
-            crate::logic::Sort::Bv32,
-            state.regs[*reg as usize],
-        ));
+        let actual = gsimplify(gtrunc(crate::logic::Sort::Bv32, state.regs[*reg as usize]));
         let rewritten = crate::proof::rewrite_readbacks(actual, &state.nats, &state.regs);
         let simplified = gsimplify(rewritten);
         if !terms_congruent_under_global(simplified, gsimplify(expected), arrival) {
@@ -783,9 +787,7 @@ fn check_exit_goals(
         if !found {
             return Some(fail(
                 Verdict::Unproved,
-                format!(
-                    "output range is not established in this exit path"
-                ),
+                format!("output range is not established in this exit path"),
             ));
         }
     }
@@ -808,9 +810,7 @@ fn check_exit_goals(
         if !found {
             return Some(fail(
                 Verdict::Unproved,
-                format!(
-                    "output map is not established in this exit path"
-                ),
+                format!("output map is not established in this exit path"),
             ));
         }
     }
@@ -850,17 +850,23 @@ pub fn byte_sum_evidence() -> (
         head: usize::MAX,
         iter: "i",
         bounds: vec![
-            NatCmp::Le(Term::NatLit(0), i.clone()),
-            NatCmp::Lt(i.clone(), n.clone()),
+            crate::proof::anatcmp_of(&NatCmp::Le(Term::NatLit(0), i.clone())),
+            crate::proof::anatcmp_of(&NatCmp::Lt(i.clone(), n.clone())),
         ],
         nats: vec![
             NatFact {
                 reg: 2,
-                value: import_global_cached(&Rc::new(Term::NatSub(Rc::new(n.clone()), Rc::new(i.clone())))),
+                value: import_global_cached(&Rc::new(Term::NatSub(
+                    Rc::new(n.clone()),
+                    Rc::new(i.clone()),
+                ))),
             },
             NatFact {
                 reg: 6,
-                value: import_global_cached(&Rc::new(Term::NatAdd(Rc::new(src.clone()), Rc::new(i.clone())))),
+                value: import_global_cached(&Rc::new(Term::NatAdd(
+                    Rc::new(src.clone()),
+                    Rc::new(i.clone()),
+                ))),
             },
             NatFact {
                 reg: 7,
@@ -869,18 +875,24 @@ pub fn byte_sum_evidence() -> (
         ],
         bvs: vec![BvFact {
             reg: 0,
-            value: import_global_cached(&Rc::new(fold(Term::NatAdd(Rc::new(src.clone()), Rc::new(i.clone()))))),
+            value: import_global_cached(&Rc::new(fold(Term::NatAdd(
+                Rc::new(src.clone()),
+                Rc::new(i.clone()),
+            )))),
         }],
         memory: vec![],
         maps: vec![],
-        measure: Term::NatSub(Rc::new(n.clone()), Rc::new(i.clone())),
-        measure_lower: NatCmp::Le(
+        measure: crate::arena::import_global_cached(&Rc::new(Term::NatSub(
+            Rc::new(n.clone()),
+            Rc::new(i.clone()),
+        ))),
+        measure_lower: crate::proof::anatcmp_of(&NatCmp::Le(
             Term::NatLit(0),
             Term::NatSub(
                 Rc::new(Term::var("n", Sort::Nat)),
                 Rc::new(Term::var("i", Sort::Nat)),
             ),
-        ),
+        )),
     };
     let bindings = vec![(2u8, n.clone()), (6u8, src.clone()), (7u8, dst.clone())];
     let regions = vec![
@@ -933,21 +945,30 @@ pub fn copy_evidence() -> (LoopEvidence, Vec<(u8, Term)>, Vec<Region>) {
         head: usize::MAX,
         iter: "i",
         bounds: vec![
-            NatCmp::Le(Term::NatLit(0), i.clone()),
-            NatCmp::Lt(i.clone(), n.clone()),
+            crate::proof::anatcmp_of(&NatCmp::Le(Term::NatLit(0), i.clone())),
+            crate::proof::anatcmp_of(&NatCmp::Lt(i.clone(), n.clone())),
         ],
         nats: vec![
             NatFact {
                 reg: 2,
-                value: import_global_cached(&Rc::new(Term::NatSub(Rc::new(n.clone()), Rc::new(i.clone())))),
+                value: import_global_cached(&Rc::new(Term::NatSub(
+                    Rc::new(n.clone()),
+                    Rc::new(i.clone()),
+                ))),
             },
             NatFact {
                 reg: 6,
-                value: import_global_cached(&Rc::new(Term::NatAdd(Rc::new(src.clone()), Rc::new(i.clone())))),
+                value: import_global_cached(&Rc::new(Term::NatAdd(
+                    Rc::new(src.clone()),
+                    Rc::new(i.clone()),
+                ))),
             },
             NatFact {
                 reg: 7,
-                value: import_global_cached(&Rc::new(Term::NatAdd(Rc::new(dst.clone()), Rc::new(i.clone())))),
+                value: import_global_cached(&Rc::new(Term::NatAdd(
+                    Rc::new(dst.clone()),
+                    Rc::new(i.clone()),
+                ))),
             },
         ],
         bvs: vec![],
@@ -957,14 +978,17 @@ pub fn copy_evidence() -> (LoopEvidence, Vec<(u8, Term)>, Vec<Region>) {
             len: i.clone(),
         }],
         maps: vec![],
-        measure: Term::NatSub(Rc::new(n.clone()), Rc::new(i.clone())),
-        measure_lower: NatCmp::Le(
+        measure: crate::arena::import_global_cached(&Rc::new(Term::NatSub(
+            Rc::new(n.clone()),
+            Rc::new(i.clone()),
+        ))),
+        measure_lower: crate::proof::anatcmp_of(&NatCmp::Le(
             Term::NatLit(0),
             Term::NatSub(
                 Rc::new(Term::var("n", Sort::Nat)),
                 Rc::new(Term::var("i", Sort::Nat)),
             ),
-        ),
+        )),
     };
     let bindings = vec![(2u8, n.clone()), (6u8, src.clone()), (7u8, dst.clone())];
     let regions = vec![
@@ -1167,8 +1191,7 @@ fn audit_compositional(
         state.calls = contracts.clone();
         state.separation = separation_extents(entry);
         for (reg, value) in &entry.bindings {
-            state.nats[*reg as usize] =
-                Some(import_global_cached(&Rc::new(value.clone())));
+            state.nats[*reg as usize] = Some(import_global_cached(&Rc::new(value.clone())));
         }
         let arrival = match execute_path(cfg, path, &mut state, &base_hypotheses) {
             Ok(accumulated) => accumulated,
@@ -1181,8 +1204,12 @@ fn audit_compositional(
         for access in &state.accesses {
             let request = Access {
                 memory: access.memory,
-                base: crate::arena::export_global_cached(access.address).as_ref().clone(),
-                length: crate::arena::export_global_cached(access.length).as_ref().clone(),
+                base: crate::arena::export_global_cached(access.address)
+                    .as_ref()
+                    .clone(),
+                length: crate::arena::export_global_cached(access.length)
+                    .as_ref()
+                    .clone(),
                 required: if access.write || access.proven_written {
                     Permissions::WRITE
                 } else {
@@ -1230,7 +1257,7 @@ fn audit_compositional(
                 .collect();
             hypotheses.extend(obligation.hypotheses.iter().cloned());
             let decision = obligation.condition.decide_under_global(&hypotheses);
-        match decision {
+            match decision {
                 Ok(Decision::True) => {}
                 Ok(Decision::False) => {
                     return fail(
@@ -1426,7 +1453,10 @@ mod tests {
         LoopEvidence {
             head: usize::MAX,
             iter,
-            bounds: vec![NatCmp::Le(Term::NatLit(0), i.clone()), NatCmp::Lt(i, n)],
+            bounds: vec![
+                crate::proof::anatcmp_of(&NatCmp::Le(Term::NatLit(0), i.clone())),
+                crate::proof::anatcmp_of(&NatCmp::Lt(i, n)),
+            ],
             nats: vec![NatFact {
                 reg,
                 value: import_global_cached(&Rc::new(remaining.clone())),
@@ -1440,8 +1470,8 @@ mod tests {
             }],
             memory: vec![],
             maps: vec![],
-            measure: remaining.clone(),
-            measure_lower: NatCmp::Le(Term::NatLit(0), remaining),
+            measure: crate::arena::import_global_cached(&Rc::new(remaining.clone())),
+            measure_lower: crate::proof::anatcmp_of(&NatCmp::Le(Term::NatLit(0), remaining)),
         }
     }
 
@@ -1545,9 +1575,10 @@ mod tests {
         // Adding the false bound 1 <= 0 must not verify — bounds are
         // proof obligations, not free assumptions.  (Review reproduction.)
         let (mut evidence, bindings, regions, postcondition, dst) = byte_sum_evidence();
-        evidence
-            .bounds
-            .push(NatCmp::Le(Term::NatLit(1), Term::NatLit(0)));
+        evidence.bounds.push(crate::proof::anatcmp_of(&NatCmp::Le(
+            Term::NatLit(1),
+            Term::NatLit(0),
+        )));
         let report = audit(&EntryAudit {
             bytes: byte_sum_fragment(),
             evidence,
@@ -1582,7 +1613,8 @@ mod tests {
         // what the field claims (covered by
         // pipeline_rejects_non_natural_measure).
         let (mut evidence, bindings, regions, postcondition, dst) = byte_sum_evidence();
-        evidence.measure_lower = NatCmp::Le(Term::NatLit(1_000_000), Term::NatLit(0));
+        evidence.measure_lower =
+            crate::proof::anatcmp_of(&NatCmp::Le(Term::NatLit(1_000_000), Term::NatLit(0)));
         let report = audit(&EntryAudit {
             bytes: byte_sum_fragment(),
             evidence,
@@ -1994,25 +2026,37 @@ mod tests {
             head: usize::MAX,
             iter: "i",
             bounds: vec![
-                NatCmp::Le(Term::NatLit(0), i.clone()),
-                NatCmp::Lt(i.clone(), n.clone()),
+                crate::proof::anatcmp_of(&NatCmp::Le(Term::NatLit(0), i.clone())),
+                crate::proof::anatcmp_of(&NatCmp::Lt(i.clone(), n.clone())),
             ],
             nats: vec![
                 NatFact {
                     reg: 1,
-                    value: import_global_cached(&Rc::new(Term::NatSub(Rc::new(n.clone()), Rc::new(i.clone())))),
+                    value: import_global_cached(&Rc::new(Term::NatSub(
+                        Rc::new(n.clone()),
+                        Rc::new(i.clone()),
+                    ))),
                 },
                 NatFact {
                     reg: 6,
-                    value: import_global_cached(&Rc::new(Term::NatAdd(Rc::new(src.clone()), Rc::new(i.clone())))),
+                    value: import_global_cached(&Rc::new(Term::NatAdd(
+                        Rc::new(src.clone()),
+                        Rc::new(i.clone()),
+                    ))),
                 },
                 NatFact {
                     reg: 2,
-                    value: import_global_cached(&Rc::new(Term::NatAdd(Rc::new(prev.clone()), Rc::new(i.clone())))),
+                    value: import_global_cached(&Rc::new(Term::NatAdd(
+                        Rc::new(prev.clone()),
+                        Rc::new(i.clone()),
+                    ))),
                 },
                 NatFact {
                     reg: 7,
-                    value: import_global_cached(&Rc::new(Term::NatAdd(Rc::new(dst.clone()), Rc::new(i.clone())))),
+                    value: import_global_cached(&Rc::new(Term::NatAdd(
+                        Rc::new(dst.clone()),
+                        Rc::new(i.clone()),
+                    ))),
                 },
             ],
             bvs: vec![],
@@ -2023,11 +2067,14 @@ mod tests {
                 var: "k",
                 expr: up_expr(),
             }],
-            measure: Term::NatSub(Rc::new(n.clone()), Rc::new(i.clone())),
-            measure_lower: NatCmp::Le(
+            measure: crate::arena::import_global_cached(&Rc::new(Term::NatSub(
+                Rc::new(n.clone()),
+                Rc::new(i.clone()),
+            ))),
+            measure_lower: crate::proof::anatcmp_of(&NatCmp::Le(
                 Term::NatLit(0),
                 Term::NatSub(Rc::new(n.clone()), Rc::new(i.clone())),
-            ),
+            )),
         };
         let bindings = vec![
             (1u8, n.clone()),
@@ -2223,7 +2270,7 @@ mod tests {
         // Mutate the measure to the iteration count itself: it increases
         // each iteration, so the decrease obligation must fail.
         let (mut evidence, bindings, regions, postcondition, dst) = byte_sum_evidence();
-        evidence.measure = Term::var("i", Sort::Nat);
+        evidence.measure = crate::arena::import_global_cached(&Rc::new(Term::var("i", Sort::Nat)));
         let report = audit(&EntryAudit {
             bytes: byte_sum_fragment(),
             evidence,
@@ -2250,7 +2297,7 @@ mod tests {
         );
         assert!(
             report.detail.contains("measure"),
-            "the failure must name the measure: {}",
+            "the failure must name the measure: crate::arena::import_global_cached(&Rc::new({}",
             report.detail
         );
     }
@@ -2264,9 +2311,12 @@ mod tests {
         // 0 <= 0 - i is unprovable, so the evidence must fail regardless
         // of what the vestigial measure_lower field claims.
         let (mut evidence, bindings, regions, postcondition, dst) = byte_sum_evidence();
-        evidence.measure =
-            Term::NatSub(Rc::new(Term::NatLit(0)), Rc::new(Term::var("i", Sort::Nat)));
-        evidence.measure_lower = NatCmp::Le(Term::NatLit(0), Term::NatLit(0));
+        evidence.measure = crate::arena::import_global_cached(&Rc::new(Term::NatSub(
+            Rc::new(Term::NatLit(0)),
+            Rc::new(Term::var("i", Sort::Nat)),
+        )));
+        evidence.measure_lower =
+            crate::proof::anatcmp_of(&NatCmp::Le(Term::NatLit(0), Term::NatLit(0)));
         let report = audit(&EntryAudit {
             bytes: byte_sum_fragment(),
             evidence,
@@ -2286,7 +2336,7 @@ mod tests {
         });
         assert!(
             !matches!(report.verdict, Verdict::Verified),
-            "a negative measure must not verify whatever lower bound the certificate claims, got {:?}: {}",
+            "a negative measure must not verify whatever lower bound the certificate claims)), got {:?}: {}",
             report.verdict,
             report.detail
         );
@@ -2338,8 +2388,32 @@ mod tests {
         // must fail.
         let (mut evidence, bindings, regions, postcondition, dst) = byte_sum_evidence();
         if let Some(fact) = evidence.bvs.first_mut() {
-            if let Term::Fold { init, .. } = &mut fact.value {
-                *init = Rc::new(Term::BvLit(Sort::Bv32, 1));
+            // The fold is arena-side now; the corruption rebuilds it with
+            // a wrong initial value through one export/edit/import cycle.
+            if let Term::Fold {
+                recurrence,
+                memory,
+                low,
+                high,
+                init: _,
+                step_var,
+                acc_var,
+                step,
+            } = crate::arena::export_global_cached(fact.value)
+                .as_ref()
+                .clone()
+            {
+                let corrupted = Term::Fold {
+                    recurrence,
+                    memory,
+                    low,
+                    high,
+                    init: Rc::new(Term::BvLit(Sort::Bv32, 1)),
+                    step_var,
+                    acc_var,
+                    step,
+                };
+                fact.value = crate::arena::import_global_cached(&Rc::new(corrupted));
             }
         }
         let report = audit(&EntryAudit {
@@ -3073,13 +3147,16 @@ mod tests {
             head: usize::MAX,
             iter: "i",
             bounds: vec![
-                crate::logic::NatCmp::Le(Term::NatLit(0), i.clone()),
-                crate::logic::NatCmp::Lt(i.clone(), n.clone()),
+                crate::proof::anatcmp_of(&crate::logic::NatCmp::Le(Term::NatLit(0), i.clone())),
+                crate::proof::anatcmp_of(&crate::logic::NatCmp::Lt(i.clone(), n.clone())),
             ],
             nats: vec![
                 crate::proof::NatFact {
                     reg: 10,
-                    value: import_global_cached(&Rc::new(Term::NatSub(Rc::new(n.clone()), Rc::new(i.clone())))),
+                    value: import_global_cached(&Rc::new(Term::NatSub(
+                        Rc::new(n.clone()),
+                        Rc::new(i.clone()),
+                    ))),
                 },
                 crate::proof::NatFact {
                     reg: 9,
@@ -3099,11 +3176,14 @@ mod tests {
             }],
             memory: Vec::new(),
             maps: vec![],
-            measure: Term::NatSub(Rc::new(n.clone()), Rc::new(i.clone())),
-            measure_lower: crate::logic::NatCmp::Le(
+            measure: crate::arena::import_global_cached(&Rc::new(Term::NatSub(
+                Rc::new(n.clone()),
+                Rc::new(i.clone()),
+            ))),
+            measure_lower: crate::proof::anatcmp_of(&crate::logic::NatCmp::Le(
                 Term::NatLit(0),
                 Term::NatSub(Rc::new(n.clone()), Rc::new(i.clone())),
-            ),
+            )),
         };
         EntryAudit {
             bytes: text[caller_span.0..caller_span.1].to_vec(),
@@ -3163,7 +3243,10 @@ mod tests {
         let i = Term::var("i", Sort::Nat);
         input.evidence.bvs = vec![crate::proof::BvFact {
             reg: 11,
-            value: import_global_cached(&Rc::new(rowsum_fold(Term::NatAdd(Rc::new(i.clone()), Rc::new(Term::NatLit(1)))))),
+            value: import_global_cached(&Rc::new(rowsum_fold(Term::NatAdd(
+                Rc::new(i.clone()),
+                Rc::new(Term::NatLit(1)),
+            )))),
         }];
         let report = audit(&input);
         assert!(
@@ -3549,21 +3632,25 @@ mod tests {
             min_len: 4,
             max_len: 64,
             len_step: 1,
-            length: Term::var("k", Sort::Nat),
+            length: crate::arena::import_global_cached(&Rc::new(Term::var("k", Sort::Nat))),
         };
         let hypotheses = domain.hypotheses();
         let k = || Term::var("k", Sort::Nat);
-        let shifted = crate::symexec::simplify(&Term::NatAdd(
-            Rc::new(Term::NatDiv(
-                4,
-                Rc::new(Term::NatSub(Rc::new(k()), Rc::new(Term::NatLit(4)))),
-            )),
-            Rc::new(Term::NatLit(1)),
-        ));
+        let shifted = crate::arena::export_global_cached(crate::arena::gsimplify(
+            crate::arena::import_global_cached(&Rc::new(Term::NatAdd(
+                Rc::new(Term::NatDiv(
+                    4,
+                    Rc::new(Term::NatSub(Rc::new(k()), Rc::new(Term::NatLit(4)))),
+                )),
+                Rc::new(Term::NatLit(1)),
+            ))),
+        ))
+        .as_ref()
+        .clone();
         let quotient = Term::NatDiv(4, Rc::new(k()));
         assert_eq!(
-            crate::logic::NatCmp::Eq(shifted, quotient)
-                .decide_under(&hypotheses)
+            crate::proof::anatcmp_of(&crate::logic::NatCmp::Eq(shifted, quotient))
+                .decide_under_global(&hypotheses)
                 .expect("decision"),
             Decision::True,
             "len >= 4 discharges the strided-lane floor-shift guard"

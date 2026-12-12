@@ -83,7 +83,8 @@ mod tests {
         let post = state.regs[0].clone();
 
         let mut bv = Bvx::new();
-        let sym = term_to_bv(&mut bv, &post).expect("post-state translatable");
+        let sym = term_to_bv(&mut bv, &crate::arena::export_global_cached(post))
+            .expect("post-state translatable");
 
         // The isa-side composition over the same entry variables:
         // low 32 bits of each operand added at width 32, zero-extended
@@ -124,7 +125,8 @@ mod tests {
             .expect("step");
         let post = state.regs[0].clone();
         let mut bv = Bvx::new();
-        let sym = term_to_bv(&mut bv, &post).expect("translatable");
+        let sym =
+            term_to_bv(&mut bv, &crate::arena::export_global_cached(post)).expect("translatable");
         let dst64 = bv.var("entry_rax", 64);
         let src64 = bv.var("entry_rcx", 64);
         let sum = isa_x86::add(&mut bv, 64, dst64, src64);
@@ -138,7 +140,8 @@ mod tests {
         state.step(&Insn::Inc64 { reg: 0 }, 0, &[]).expect("step");
         let post = state.regs[0].clone();
         let mut bv = Bvx::new();
-        let sym = term_to_bv(&mut bv, &post).expect("translatable");
+        let sym =
+            term_to_bv(&mut bv, &crate::arena::export_global_cached(post)).expect("translatable");
         let r64 = bv.var("entry_rax", 64);
         let cf_in = bv.var("cf_in", 1);
         let out = isa_x86::inc(&mut bv, 64, r64, cf_in);
@@ -152,7 +155,8 @@ mod tests {
         state.step(&Insn::Dec64 { reg: 0 }, 0, &[]).expect("step");
         let post = state.regs[0].clone();
         let mut bv = Bvx::new();
-        let sym = term_to_bv(&mut bv, &post).expect("translatable");
+        let sym =
+            term_to_bv(&mut bv, &crate::arena::export_global_cached(post)).expect("translatable");
         let r64 = bv.var("entry_rax", 64);
         let cf_in = bv.var("cf_in", 1);
         let out = isa_x86::dec(&mut bv, 64, r64, cf_in);
@@ -169,7 +173,8 @@ mod tests {
                 .expect("step");
             let post = state.regs[0].clone();
             let mut bv = Bvx::new();
-            let sym = term_to_bv(&mut bv, &post).expect("translatable");
+            let sym = term_to_bv(&mut bv, &crate::arena::export_global_cached(post))
+                .expect("translatable");
             let r64 = bv.var("entry_rax", 64);
             let low = bv.extract(r64, 31, 0);
             let undef = bv.var("undef", 1);
@@ -199,7 +204,8 @@ mod tests {
             .expect("step");
         let write = state.writes.last().expect("a write is recorded").clone();
         let mut bv = Bvx::new();
-        let sym = term_to_bv(&mut bv, &write.value).expect("translatable");
+        let sym = term_to_bv(&mut bv, &crate::arena::export_global_cached(write.value))
+            .expect("translatable");
         let r64 = bv.var("entry_rax", 64);
         let isa_byte = bv.extract(r64, 7, 0);
         prove_identical(&mut bv, sym, isa_byte).expect("refinement certified");
@@ -218,7 +224,8 @@ mod tests {
                 .expect("step");
             let post = state.regs[0].clone();
             let mut bv = Bvx::new();
-            let sym = term_to_bv(&mut bv, &post).expect("translatable");
+            let sym = term_to_bv(&mut bv, &crate::arena::export_global_cached(post))
+                .expect("translatable");
             let imm32 = bv.constant(32, imm as u32 as u64);
             let isa = isa_x86::sext_imm(&mut bv, imm32, 64);
             prove_identical(&mut bv, sym, isa).expect("refinement certified");
@@ -245,7 +252,8 @@ mod tests {
             .expect("step");
         let post = state.regs[0].clone();
         let mut bv = Bvx::new();
-        let sym = term_to_bv(&mut bv, &post).expect("translatable");
+        let sym =
+            term_to_bv(&mut bv, &crate::arena::export_global_cached(post)).expect("translatable");
         let byte = bv.var("byte_mem0", 8);
         let old = bv.var("entry_rax", 64);
         let isa = isa_x86::movzx(&mut bv, 32, old, byte);
@@ -261,7 +269,8 @@ mod tests {
             .expect("step");
         let post = state.regs[0].clone();
         let mut bv = Bvx::new();
-        let sym = term_to_bv(&mut bv, &post).expect("translatable");
+        let sym =
+            term_to_bv(&mut bv, &crate::arena::export_global_cached(post)).expect("translatable");
         let src64 = bv.var("entry_rcx", 64);
         prove_identical(&mut bv, sym, src64).expect("refinement certified");
     }
@@ -279,7 +288,8 @@ mod tests {
         let source = state.zf.clone().expect("zf tracked").bv;
 
         let mut bv = Bvx::new();
-        let sym_value = term_to_bv(&mut bv, &source).expect("translatable");
+        let sym_value =
+            term_to_bv(&mut bv, &crate::arena::export_global_cached(source)).expect("translatable");
         let zero64 = bv.constant(64, 0);
         let sym_zf = bv.eq(sym_value, zero64);
 
@@ -302,7 +312,8 @@ mod tests {
         let post = state.regs[0].clone();
 
         let mut bv = Bvx::new();
-        let sym = term_to_bv(&mut bv, &post).expect("post-state translatable");
+        let sym = term_to_bv(&mut bv, &crate::arena::export_global_cached(post))
+            .expect("post-state translatable");
 
         let dst64 = bv.var("entry_rax", 64);
         let src64 = bv.var("entry_rcx", 64);

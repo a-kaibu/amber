@@ -81,13 +81,16 @@ fn evidence(iter: &'static str, count: Term, nats: Vec<NatFact>, bvs: Vec<BvFact
     LoopEvidence {
         head: usize::MAX,
         iter,
-        bounds: vec![NatCmp::Le(lit(0), it.clone()), NatCmp::Lt(it, count)],
+        bounds: vec![
+            amber_machine_poc::proof::anatcmp_of(&NatCmp::Le(lit(0), it.clone())),
+            amber_machine_poc::proof::anatcmp_of(&NatCmp::Lt(it, count)),
+        ],
         nats,
         bvs,
         memory: Vec::new(),
         maps: Vec::new(),
-        measure: measure.clone(),
-        measure_lower: NatCmp::Le(lit(0), measure),
+        measure: amber_machine_poc::arena::import_global_cached(&std::rc::Rc::new(measure.clone())),
+        measure_lower: amber_machine_poc::proof::anatcmp_of(&NatCmp::Le(lit(0), measure)),
     }
 }
 

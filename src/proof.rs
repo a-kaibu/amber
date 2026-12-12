@@ -18,7 +18,9 @@
 
 use crate::arena::{TermId, export_global_cached, import_global_cached};
 use crate::arena_logic::ANatCmp;
-use crate::arena_proof::{terms_congruent_under_global, terms_congruent_within_fixed_hypotheses_global};
+use crate::arena_proof::{
+    terms_congruent_under_global, terms_congruent_within_fixed_hypotheses_global,
+};
 use crate::logic::{Decision, NatCmp, Sort, Term};
 use crate::symexec::{State, simplify};
 use crate::x86::{Cfg, Insn, Placed, build_cfg};
@@ -80,8 +82,9 @@ pub struct LoopEvidence {
     pub head: usize,
     /// Iteration variable name — the number of completed iterations.
     pub iter: &'static str,
-    /// Bounds, e.g. 0 <= i and i <= n.
-    pub bounds: Vec<NatCmp>,
+    /// Bounds, e.g. 0 <= i and i <= n.  Arena-side: the evidence crosses
+    /// the conversion boundary exactly once at reconstruction.
+    pub bounds: Vec<ANatCmp>,
     /// Natural register correspondences at the head.
     pub nats: Vec<NatFact>,
     /// Bitvector (low-32) correspondences at the head.
@@ -93,9 +96,12 @@ pub struct LoopEvidence {
     pub maps: Vec<MapFact>,
     /// Termination measure in `iter`; must decrease strictly each iteration
     /// and be bounded below.
-    pub measure: Term,
-    /// Lower bound of the measure, typically 0 <= measure.
-    pub measure_lower: NatCmp,
+    pub measure: crate::arena::TermId,
+    /// Lower bound of the measure, typically 0 <= measure.  Retained as
+    /// evidence-shaped documentation of intent; the checker generates the
+    /// non-negativity obligation itself and never consults this field for
+    /// soundness.
+    pub measure_lower: ANatCmp,
 }
 
 /// Entry bindings: which registers carry which contract parameters at the
@@ -118,9 +124,9 @@ pub struct EntryBindings {
 /// transition execution may have since modified the live register.
 pub fn rewrite_head_leaf_bridges(term: TermId, nats: &[NatFact]) -> TermId {
     use crate::arena::{
-        gbv_add, gbv_and, gbv_select, gbv_shr, gbv_sub, gbv_to_nat, gbv_ule, gbv_ult, gbv_xor,
-        gintern_symbol, gload8, gnat_add, gnat_div, gnat_scale, gnat_sub, gnat_to_bv, gnode,
-        gtrunc, gzext, Node,
+        Node, gbv_add, gbv_and, gbv_select, gbv_shr, gbv_sub, gbv_to_nat, gbv_ule, gbv_ult,
+        gbv_xor, gintern_symbol, gload8, gnat_add, gnat_div, gnat_scale, gnat_sub, gnat_to_bv,
+        gnode, gtrunc, gzext,
     };
     match gnode(term) {
         Node::Trunc(Sort::Bv32, inner) => {
@@ -208,8 +214,8 @@ pub fn rewrite_head_leaf_bridges(term: TermId, nats: &[NatFact]) -> TermId {
 /// because the correspondence itself is exact.
 pub fn rewrite_readbacks(term: TermId, nats: &[Option<TermId>; 16], regs: &[TermId; 16]) -> TermId {
     use crate::arena::{
-        gbv_add, gbv_and, gbv_select, gbv_shr, gbv_sub, gbv_to_nat, gbv_ule, gbv_ult, gbv_xor,
-        gnat_add, gnat_div, gnat_scale, gnat_sub, gnat_to_bv, gnode, gtrunc, gzext, Node,
+        Node, gbv_add, gbv_and, gbv_select, gbv_shr, gbv_sub, gbv_to_nat, gbv_ule, gbv_ult,
+        gbv_xor, gnat_add, gnat_div, gnat_scale, gnat_sub, gnat_to_bv, gnode, gtrunc, gzext,
     };
     match gnode(term) {
         Node::BvToNat(inner) => {
@@ -312,17 +318,30 @@ impl LoopEvidence {
         self.bounds
             .iter()
             .map(|bound| {
-                let conv = |t: &crate::logic::Term| {
-                    let base = import_global_cached(&Rc::new(t.clone()));
-                    crate::arena::gsubstitute(base, iter_sym, Sort::Nat, iter_value)
+                let conv = |t: crate::arena::TermId| {
+                    crate::arena::gsubstitute(t, iter_sym, Sort::Nat, iter_value)
                 };
-                match bound {
-                    crate::logic::NatCmp::Le(a, b) => ANatCmp::Le(conv(a), conv(b)),
-                    crate::logic::NatCmp::Lt(a, b) => ANatCmp::Lt(conv(a), conv(b)),
-                    crate::logic::NatCmp::Eq(a, b) => ANatCmp::Eq(conv(a), conv(b)),
+                match *bound {
+                    ANatCmp::Le(a, b) => ANatCmp::Le(conv(a), conv(b)),
+                    ANatCmp::Lt(a, b) => ANatCmp::Lt(conv(a), conv(b)),
+                    ANatCmp::Eq(a, b) => ANatCmp::Eq(conv(a), conv(b)),
                 }
             })
             .collect()
+    }
+}
+
+/// Legacy-surface evidence construction helper: the evidence fields are
+/// arena-side, but construction sites (composition machinery and tests)
+/// still write the dense legacy syntax - every term crosses the boundary
+/// exactly once here.
+pub fn anatcmp_of(cmp: &crate::logic::NatCmp) -> crate::arena_logic::ANatCmp {
+    use crate::arena_logic::ANatCmp;
+    let conv = |t: &Term| crate::arena::import_global_cached(&Rc::new(t.clone()));
+    match cmp {
+        crate::logic::NatCmp::Le(a, b) => ANatCmp::Le(conv(a), conv(b)),
+        crate::logic::NatCmp::Lt(a, b) => ANatCmp::Lt(conv(a), conv(b)),
+        crate::logic::NatCmp::Eq(a, b) => ANatCmp::Eq(conv(a), conv(b)),
     }
 }
 
@@ -615,7 +634,11 @@ pub fn execute_path(
 /// registers pinned by the invariant's correspondences, everything else
 /// unknown.  This is the assume side of preservation — sound because the
 /// invariant quantifies over every reachable head state.
-pub fn assume_invariant(entry_memory: &'static str, evidence: &LoopEvidence, iter: TermId) -> State {
+pub fn assume_invariant(
+    entry_memory: &'static str,
+    evidence: &LoopEvidence,
+    iter: TermId,
+) -> State {
     use crate::arena::{gintern_symbol, gsubstitute, gzext};
     let iter_id = iter;
     let iter_sym = gintern_symbol(evidence.iter);
@@ -667,7 +690,7 @@ pub fn assume_invariant(entry_memory: &'static str, evidence: &LoopEvidence, ite
 /// structurally the original term, and the congruence exits at the first
 /// comparison — the common case is nearly free.
 pub fn upper32_zero_holds(actual: TermId, hypotheses: &[ANatCmp]) -> bool {
-    use crate::arena::{gnode, gtrunc, gzext, Node};
+    use crate::arena::{Node, gnode, gtrunc, gzext};
     if crate::arena::gsort(actual) != Sort::Bv64 {
         // Width-32 terms have no upper half to worry about; anything else
         // is outside the architectural register shape.
@@ -692,9 +715,8 @@ pub fn upper32_zero_holds(actual: TermId, hypotheses: &[ANatCmp]) -> bool {
     // nested borrow panics.  This is the reentrancy discipline of the
     // shared arena - ids in, engine inside, nothing else.
     let truncated = gtrunc(Sort::Bv32, actual);
-    let low = crate::arena::with_global(|ar| {
-        crate::arena_proof::collapse_trunc_zext(ar, truncated)
-    });
+    let low =
+        crate::arena::with_global(|ar| crate::arena_proof::collapse_trunc_zext(ar, truncated));
     let low = match gnode(low) {
         Node::Trunc(sort, inner) if sort == crate::arena::gsort(inner) => inner,
         _ => low,
@@ -734,10 +756,7 @@ pub fn invariant_holds(
         };
         let decision = ANatCmp::Eq(*actual, fact.value).decide_under_global(hypotheses)?;
         if std::env::var("AMBER_DEBUG_PROOF").is_ok() {
-            eprintln!(
-                "nat fact reg{}: decision => {decision:?}",
-                fact.reg
-            );
+            eprintln!("nat fact reg{}: decision => {decision:?}", fact.reg);
         }
         match decision {
             Decision::True => {}
@@ -855,8 +874,7 @@ pub fn invariant_holds(
     // the lower bound is.  This is also what legitimizes the measure's
     // own NatSub: a natural subtraction is meaningful only where its
     // non-negativity is proven, and that proof is exactly this obligation.
-    let measure_base = import_global_cached(&Rc::new(evidence.measure.clone()));
-    let measure_here = crate::arena::gsubstitute(measure_base, iter_sym, Sort::Nat, iter);
+    let measure_here = crate::arena::gsubstitute(evidence.measure, iter_sym, Sort::Nat, iter);
     let nonneg = ANatCmp::Le(crate::arena::gnat_lit(0), measure_here);
     let nonneg_decision = nonneg.decide_under_global(hypotheses)?;
     if std::env::var("AMBER_DEBUG_PROOF").is_ok() {
@@ -961,8 +979,7 @@ pub fn map_fact_holds(
             Ok(Decision::True)
         );
         if index_matches {
-            let expected_value =
-                gsubstitute(expr, gintern_symbol(var), Sort::Nat, last_index);
+            let expected_value = gsubstitute(expr, gintern_symbol(var), Sort::Nat, last_index);
             let stored = gsimplify(write.value);
             let expected_simplified = gsimplify(expected_value);
             if terms_congruent_under_global(stored, expected_simplified, hypotheses) {
@@ -970,8 +987,7 @@ pub fn map_fact_holds(
                 for prefix in &state.map_prefixes {
                     let same = terms_congruent_under_global(prefix.dst, dst, hypotheses)
                         && matches!(
-                            ANatCmp::Eq(prefix.len, shorter)
-                                .decide_under_global(hypotheses),
+                            ANatCmp::Eq(prefix.len, shorter).decide_under_global(hypotheses),
                             Ok(Decision::True)
                         )
                         && prefix.var == var
@@ -1046,8 +1062,7 @@ pub fn memory_fact_holds(
                     let same = terms_congruent_under_global(prefix.dst, dst, hypotheses)
                         && terms_congruent_under_global(prefix.src, src, hypotheses)
                         && matches!(
-                            ANatCmp::Eq(prefix.len, shorter)
-                                .decide_under_global(hypotheses),
+                            ANatCmp::Eq(prefix.len, shorter).decide_under_global(hypotheses),
                             Ok(Decision::True)
                         );
                     if same {
@@ -1113,7 +1128,7 @@ fn fact_is_vacuous_zero(_term: TermId) -> bool {
 /// never guessed: positions that are neither structurally identical nor
 /// linearly decidable are not congruent.
 pub fn fold_congruent(actual: TermId, expected: TermId, hypotheses: &[ANatCmp]) -> bool {
-    use crate::arena::{gnode, Node};
+    use crate::arena::{Node, gnode};
     if let Node::Fold { low, high, .. } = gnode(expected) {
         // The one-step expansion fold(low..high) = step[high-1](fold(low..high-1))
         // is the recurrence identity ONLY for a non-empty range: at
@@ -1162,18 +1177,35 @@ mod tests {
     /// Test construction stays in the legacy surface syntax (dense and
     /// familiar); every term crosses into the arena exactly once through
     /// this helper at evidence-fact construction.
-    fn imp(t: Term) -> crate::arena::TermId {
-        crate::arena::import_global_cached(&Rc::new(t))
+    fn imp<T: std::borrow::Borrow<Term>>(t: T) -> crate::arena::TermId {
+        crate::arena::import_global_cached(&Rc::new(t.borrow().clone()))
     }
 
     fn natcmp_le(a: Term, b: Term) -> ANatCmp {
-        natcmp_le(imp(a), imp(b))
+        ANatCmp::Le(imp(&a), imp(&b))
     }
     fn natcmp_lt(a: Term, b: Term) -> ANatCmp {
-        natcmp_lt(imp(a), imp(b))
+        ANatCmp::Lt(imp(&a), imp(&b))
     }
     fn natcmp_eq(a: Term, b: Term) -> ANatCmp {
-        natcmp_eq(imp(a), imp(b))
+        ANatCmp::Eq(imp(&a), imp(&b))
+    }
+
+    /// Legacy-in, legacy-out shaping over the arena rewrite: tests keep
+    /// their dense structural assertions while the machinery underneath
+    /// is the production engine.
+    fn rewrite_eq(t: &Term, hyp: &[ANatCmp]) -> Term {
+        let id = imp(t);
+        let out = crate::arena::with_global(|ar| {
+            crate::arena_proof::rewrite_with_equalities(ar, id, hyp)
+        });
+        crate::arena::export_global_cached(out).as_ref().clone()
+    }
+
+    fn collapse_tz(t: &Term) -> Term {
+        let id = imp(t.clone());
+        let out = crate::arena::with_global(|ar| crate::arena_proof::collapse_trunc_zext(ar, id));
+        crate::arena::export_global_cached(out).as_ref().clone()
     }
 
     /// The upper-zero boundary check: zero-extension shapes pass by
@@ -1189,25 +1221,28 @@ mod tests {
             Rc::new(Term::var("x", Sort::Bv32)),
             Rc::new(Term::BvLit(Sort::Bv32, 7)),
         );
-        // zext64 of a width-32 value: imp(zero in the upper half by construction.)
+        // zext64 of a width-32 value: zero in the upper half by construction.
         let zexted = Term::Zext(Sort::Bv64, Rc::new(payload.clone()));
-        assert!(upper32_zero_holds(&zexted, &[]));
+        assert!(upper32_zero_holds(imp(&zexted), &[]));
         // The same payload at full width with no extension discipline:
         // nothing constrains the upper half.
         let wide = Term::Zext(Sort::Bv64, Rc::new(payload.clone()));
         let mangled = Term::BvAdd(Rc::new(wide), Rc::new(Term::BvLit(Sort::Bv64, 1)));
         assert!(
-            !upper32_zero_holds(&mangled, &[]),
+            !upper32_zero_holds(imp(&mangled), &[]),
             "a 64-bit addition can carry into or above bit 32"
         );
         // A bare 64-bit variable: arbitrary upper bits.
-        assert!(!upper32_zero_holds(&Term::var("r", Sort::Bv64), &[]));
+        assert!(!upper32_zero_holds(imp(Term::var("r", Sort::Bv64)), &[]));
         // Width-32 terms trivially have no upper half.
-        assert!(upper32_zero_holds(&payload, &[]));
+        assert!(upper32_zero_holds(imp(&payload), &[]));
         // Literals within the low half are provably zero-extended.
-        assert!(upper32_zero_holds(&Term::BvLit(Sort::Bv64, 42), &[]));
+        assert!(upper32_zero_holds(imp(Term::BvLit(Sort::Bv64, 42)), &[]));
         // Literals with upper bits set must not pass.
-        assert!(!upper32_zero_holds(&Term::BvLit(Sort::Bv64, 1 << 32), &[]));
+        assert!(!upper32_zero_holds(
+            imp(Term::BvLit(Sort::Bv64, 1 << 32)),
+            &[]
+        ));
     }
 
     /// Straight-line initialization writes establish a short map prefix
@@ -1234,11 +1269,11 @@ mod tests {
                     expr.substitute("k", Sort::Nat, &Term::NatLit(position as u64))
                 };
                 state.writes.push(crate::symexec::Write {
-                    address: crate::symexec::simplify(&Term::NatAdd(
+                    address: crate::arena::gsimplify(imp(Term::NatAdd(
                         Rc::new(dst.clone()),
                         Rc::new(Term::NatLit(position as u64)),
-                    )),
-                    value: imp(crate::symexec::simplify(&content)),
+                    ))),
+                    value: crate::arena::gsimplify(imp(&content)),
                     region: None,
                 });
             }
@@ -1246,16 +1281,30 @@ mod tests {
         };
         // Positive: three writes in order establish the length-3 prefix.
         let state = make_state(3, None);
-        let decision = map_fact_holds(&state, &dst, &Term::NatLit(3), "k", &expr, &[])
-            .expect("chain decision");
+        let decision = map_fact_holds(
+            &state,
+            imp(&dst),
+            imp(Term::NatLit(3)),
+            "k",
+            imp(&expr),
+            &[],
+        )
+        .expect("chain decision");
         assert_eq!(
             decision,
             Decision::True,
             "three chained writes prove length 3"
         );
         // Shorter facts chain through a prefix of the writes too.
-        let decision2 = map_fact_holds(&state, &dst, &Term::NatLit(2), "k", &expr, &[])
-            .expect("chain decision");
+        let decision2 = map_fact_holds(
+            &state,
+            imp(&dst),
+            imp(Term::NatLit(2)),
+            "k",
+            imp(&expr),
+            &[],
+        )
+        .expect("chain decision");
         // len 2 would need the newest write at position 1, but the newest
         // is at position 2 - the chain does not skip writes, conservatively.
         assert_ne!(
@@ -1265,8 +1314,15 @@ mod tests {
         );
         // Negative: one corrupted byte anywhere breaks the chain exactly.
         let corrupted = make_state(3, Some(1));
-        let decision3 = map_fact_holds(&corrupted, &dst, &Term::NatLit(3), "k", &expr, &[])
-            .expect("chain decision");
+        let decision3 = map_fact_holds(
+            &corrupted,
+            imp(&dst),
+            imp(Term::NatLit(3)),
+            "k",
+            imp(&expr),
+            &[],
+        )
+        .expect("chain decision");
         assert_ne!(
             decision3,
             Decision::True,
@@ -1296,20 +1352,20 @@ mod tests {
         // No hypotheses: m may be 0, where the fold is its initial value 1,
         // not 0 — the unfolded congruence would be unsound.
         assert!(
-            !fold_congruent(&zero, &fold, &[]),
+            !fold_congruent(imp(&zero), imp(&fold), &[]),
             "undecided range must not unfold"
         );
         // m == 0 proven: the fold is 1, still not the zero step shape.
         let empty = [natcmp_eq(m(), Term::NatLit(0))];
         assert!(
-            !fold_congruent(&zero, &fold, &empty),
+            !fold_congruent(imp(&zero), imp(&fold), &empty),
             "empty range is the initial value, not the step"
         );
         // 0 < m proven: the one-step expansion of a constant-zero step is
         // exactly zero, so the congruence holds.
         let nonempty = [natcmp_lt(Term::NatLit(0), m())];
         assert!(
-            fold_congruent(&zero, &fold, &nonempty),
+            fold_congruent(imp(&zero), imp(&fold), &nonempty),
             "proven non-empty range unfolds soundly"
         );
     }
@@ -1525,18 +1581,18 @@ mod tests {
     #[test]
     fn readback_rewrite_uses_exact_correspondence() {
         let mut state = State::entry("mem0");
-        state.nats[6] = Some(Term::NatAdd(
+        state.nats[6] = Some(imp(Term::NatAdd(
             Rc::new(Term::var("src", Sort::Nat)),
             Rc::new(Term::var("i", Sort::Nat)),
-        ));
-        let readback = Term::BvToNat(Rc::new(state.regs[6].clone()));
-        let rewritten = rewrite_readbacks(&readback, &state.nats, &state.regs);
+        )));
+        let readback = crate::arena::gbv_to_nat(state.regs[6]);
+        let rewritten = rewrite_readbacks(readback, &state.nats, &state.regs);
         assert_eq!(
             rewritten,
-            Term::NatAdd(
+            imp(Term::NatAdd(
                 Rc::new(Term::var("src", Sort::Nat)),
                 Rc::new(Term::var("i", Sort::Nat))
-            ),
+            )),
             "bv2nat of a register with exact nat correspondence must rewrite"
         );
     }
@@ -1574,12 +1630,12 @@ mod tests {
                 ),
             ),
         };
-        let state = assume_invariant("mem0", &evidence, &Term::var("i", Sort::Nat));
+        let state = assume_invariant("mem0", &evidence, imp(Term::var("i", Sort::Nat)));
         let decision = invariant_holds(
             &state,
             &evidence,
-            &Term::var("i", Sort::Nat),
-            &evidence.hypotheses(&Term::var("i", Sort::Nat)),
+            imp(Term::var("i", Sort::Nat)),
+            &evidence.hypotheses(imp(Term::var("i", Sort::Nat))),
             &[],
         )
         .expect("decision");
@@ -1694,7 +1750,11 @@ mod tests {
             ),
         ];
         assert!(
-            terms_congruent_under(&machine, &spec, &hypotheses),
+            crate::arena_proof::terms_congruent_under_global(
+                imp(&machine),
+                imp(&spec),
+                &hypotheses
+            ),
             "step_c(fold(0..c)) must join fold(0..n-41) under the exit hypothesis"
         );
     }
@@ -1778,7 +1838,7 @@ mod tests {
             Term::NatAdd(Rc::new(c.clone()), Rc::new(Term::NatLit(4))),
         );
         assert!(
-            terms_congruent_under(&machine, &spec, &[]),
+            crate::arena_proof::terms_congruent_under_global(imp(&machine), imp(&spec), &[]),
             "four nested byte steps around fold(0..c) must join fold(0..c+4)"
         );
     }
@@ -1864,117 +1924,19 @@ mod tests {
             };
             machine = apply_step(machine, idx);
         }
-        let started = std::time::Instant::now();
-        let simplified = crate::symexec::simplify(&machine);
-        eprintln!("simplify of {steps} steps took {:?}", started.elapsed());
-        MATCH_PAIR_QUERIES.store(0, std::sync::atomic::Ordering::Relaxed);
-        MATCH_LOOKUPS.store(0, std::sync::atomic::Ordering::Relaxed);
-        MATCH_HITS.store(0, std::sync::atomic::Ordering::Relaxed);
-        MATCH_TOP_NANOS.store(0, std::sync::atomic::Ordering::Relaxed);
-        WALK_POSITIONS.store(0, std::sync::atomic::Ordering::Relaxed);
-        MATCH_ATTEMPTS.store(0, std::sync::atomic::Ordering::Relaxed);
-        if let Ok(path) = std::env::var("AMBER_DUMP_CHAIN") {
-            std::fs::write(path, format!("{simplified:?}")).ok();
-        }
-        // Isolation probe: simplify the innermost single step standalone
-        // and compare structurally against the innermost step region of
-        // the nested simplified chain.  If they differ, simplification is
-        // context-dependent and the matcher sees different shapes; if they
-        // agree, the matcher input is provably identical to the passing
-        // single-step case and the defect is in the walk or matcher.
-        if std::env::var("AMBER_PROBE_TMPL").is_ok() {
-            // The exact template the walker uses: the fold's step body
-            // canonically simplified, holes still as variables.
-            let canon_tmpl = crate::symexec::simplify(&step_rc);
-            eprintln!("PROBE template: {}", skeleton(&canon_tmpl, 9));
-            let standalone_step = apply_step(fold(Term::NatLit(0), c.clone()), c.clone());
-            let standalone = crate::symexec::simplify(&standalone_step);
-            eprintln!("PROBE machine1: {}", skeleton(&standalone, 9));
-            let direct = match_step_template(&canon_tmpl, &standalone, "acc", "j");
-            eprintln!("PROBE tmpl-direct-match: {}", direct.is_some());
-        }
-        if std::env::var("AMBER_PROBE_ISOLATION").is_ok() && steps >= 2 {
-            let standalone_step = apply_step(fold(Term::NatLit(0), c.clone()), c.clone());
-            let standalone = crate::symexec::simplify(&standalone_step);
-            // the nested chain's step0 region: strip one outer step by
-            // descending the shift branch rounds-times then taking the
-            // second operand of the center xor - instead, cheaper: check
-            // whether the standalone form occurs structurally anywhere in
-            // the nested chain.
-            fn occurs(haystack: &Term, needle: &Term, hit: &mut bool) {
-                if *hit {
-                    return;
-                }
-                if haystack == needle {
-                    *hit = true;
-                    return;
-                }
-                match haystack {
-                    Term::BvXor(a, b)
-                    | Term::BvAnd(a, b)
-                    | Term::BvAdd(a, b)
-                    | Term::BvSub(a, b) => {
-                        occurs(a, needle, hit);
-                        occurs(b, needle, hit);
-                    }
-                    Term::BvShr(a, _) => occurs(a, needle, hit),
-                    Term::Zext(_, a) | Term::Trunc(_, a) => occurs(a, needle, hit),
-                    _ => {}
-                }
-            }
-            let mut found = false;
-            occurs(&simplified, &standalone, &mut found);
-            eprintln!("PROBE standalone-step occurs in nested chain: {found}");
-            eprintln!("PROBE standalone head: {}", skeleton(&standalone, 4));
-            // Direct matcher probe: canonicalize the step template the way
-            // collect_fold_templates does and match the standalone chain
-            // directly.  This is exactly the input structure proven to
-            // occur verbatim in the nested chain.
-            let f = fold(Term::NatLit(0), c.clone());
-            if let Term::Fold {
-                step,
-                step_var,
-                acc_var,
-                ..
-            } = &f
-            {
-                let canon = crate::symexec::simplify(step);
-                let direct = match_step_template(&canon, &standalone, acc_var, step_var);
-                match &direct {
-                    Some((Some(ac), ix)) => eprintln!(
-                        "PROBE direct-match: acc={} idx={}",
-                        skeleton(ac, 2),
-                        ix.as_ref()
-                            .map(|i| skeleton(i, 3))
-                            .unwrap_or_else(|| "-".into())
-                    ),
-                    other => eprintln!("PROBE direct-match FAILED: {:?}", other.is_some()),
-                }
-            }
-        }
-
-        let started = std::time::Instant::now();
-        let collapsed = refold_step_applications_fixpoint(&simplified);
-        eprintln!(
-            "refold took {:?} positions={} attempts={} pairs={} lookups={} hits={} matchtime={}ms rewalk={}ms addr={}ms simp_total={}ms simp_calls={} collect={}ms pass={}ms fixsimp={}ms eq={}ms",
-            started.elapsed(),
-            WALK_POSITIONS.load(std::sync::atomic::Ordering::Relaxed),
-            MATCH_ATTEMPTS.load(std::sync::atomic::Ordering::Relaxed),
-            MATCH_PAIR_QUERIES.load(std::sync::atomic::Ordering::Relaxed),
-            MATCH_LOOKUPS.load(std::sync::atomic::Ordering::Relaxed),
-            MATCH_HITS.load(std::sync::atomic::Ordering::Relaxed),
-            MATCH_TOP_NANOS.load(std::sync::atomic::Ordering::Relaxed) / 1_000_000,
-            REWALK_NANOS.load(std::sync::atomic::Ordering::Relaxed) / 1_000_000,
-            ADDR_NANOS.load(std::sync::atomic::Ordering::Relaxed) / 1_000_000,
-            crate::symexec::SIMP_NANOS.load(std::sync::atomic::Ordering::Relaxed) / 1_000_000,
-            crate::symexec::SIMP_CALLS.load(std::sync::atomic::Ordering::Relaxed),
-            COLLECT_NANOS.load(std::sync::atomic::Ordering::Relaxed) / 1_000_000,
-            PASS_NANOS.load(std::sync::atomic::Ordering::Relaxed) / 1_000_000,
-            FIXSIMP_NANOS.load(std::sync::atomic::Ordering::Relaxed) / 1_000_000,
-            EQ_NANOS.load(std::sync::atomic::Ordering::Relaxed) / 1_000_000,
-        );
+        // Simplify and refold through the arena pipeline: the machine
+        // chain crosses the boundary once, the engines run on ids, and
+        // the result crosses back for the structural assertion.  The
+        // probe scaffolding of the legacy matcher investigation is gone
+        // with the legacy engine - the assertion below is the regression.
+        let machine_id = imp(&machine);
+        let simplified_id = crate::arena::gsimplify(machine_id);
+        let collapsed_id = crate::arena::with_global(|ar| {
+            crate::arena_proof::refold_step_applications_fixpoint(ar, simplified_id)
+        });
+        let collapsed = crate::arena::export_global_cached(collapsed_id);
         let expected_high = Term::NatAdd(Rc::new(c.clone()), Rc::new(Term::NatLit(steps)));
-        match &collapsed {
+        match collapsed.as_ref() {
             Term::Fold {
                 high, recurrence, ..
             } => {
@@ -2030,8 +1992,8 @@ mod tests {
             s_side = spec_round(s_side);
             m_side = machine_round(m_side);
         }
-        let ss = crate::symexec::simplify(&s_side);
-        let ms = crate::symexec::simplify(&m_side);
+        let ss = crate::arena::gsimplify(imp(&s_side));
+        let ms = crate::arena::gsimplify(imp(&m_side));
         assert_eq!(
             ss, ms,
             "simplified machine/spec rounds must be one structure"
@@ -2126,7 +2088,11 @@ mod tests {
             ),
         ];
         assert!(
-            terms_congruent_under(&machine_step, &spec, &hypotheses),
+            crate::arena_proof::terms_congruent_under_global(
+                imp(&machine_step),
+                imp(&spec),
+                &hypotheses
+            ),
             "machine crc rounds over fold must join the completed fold under the exit hypothesis"
         );
     }
@@ -2143,11 +2109,12 @@ mod tests {
             .expect("preservation path");
         let evidence = sum_evidence(cfg.loops[0].head);
         let i = Term::var("i", Sort::Nat);
-        let mut state = assume_invariant("mem0", &evidence, &i);
-        let hypotheses = evidence.hypotheses(&i);
+        let mut state = assume_invariant("mem0", &evidence, imp(&i));
+        let hypotheses = evidence.hypotheses(imp(&i));
         let arrival = execute_path(&cfg, preservation, &mut state, &hypotheses).expect("execution");
         let next = Term::NatAdd(Rc::new(i.clone()), Rc::new(Term::NatLit(1)));
-        let decision = invariant_holds(&state, &evidence, &next, &arrival, &[]).expect("decision");
+        let decision =
+            invariant_holds(&state, &evidence, imp(&next), &arrival, &[]).expect("decision");
         assert_eq!(
             decision,
             Decision::True,
@@ -2252,12 +2219,12 @@ mod tests {
             .find(|(k, _)| *k == PathKind::Initialization)
             .expect("init path");
         let mut entry = State::entry("mem0");
-        entry.nats[2] = Some(n.clone());
-        entry.nats[6] = Some(src.clone());
-        entry.nats[7] = Some(dst.clone());
+        entry.nats[2] = Some(imp(n.clone()));
+        entry.nats[6] = Some(imp(src.clone()));
+        entry.nats[7] = Some(imp(dst.clone()));
         let init_arrival = execute_path(&cfg, init_path, &mut entry, &[]).expect("init exec");
         assert_eq!(
-            invariant_holds(&entry, &evidence, &Term::NatLit(0), &init_arrival, &[]).unwrap(),
+            invariant_holds(&entry, &evidence, imp(Term::NatLit(0)), &init_arrival, &[]).unwrap(),
             Decision::True,
             "initialization must establish the invariant including the empty copy prefix"
         );
@@ -2268,7 +2235,7 @@ mod tests {
             .iter()
             .find(|(k, _)| *k == PathKind::Preservation)
             .expect("preservation path");
-        let mut body = assume_invariant("mem0", &evidence, &i);
+        let mut body = assume_invariant("mem0", &evidence, imp(&i));
         // The disjointness of the two allocations is part of this test's
         // model - production states always carry the contract's
         // separation extents, and the unified byte resolution needs them
@@ -2276,13 +2243,16 @@ mod tests {
         // the unification this state silently fell through to initial
         // memory instead, which happened to be right here and would have
         // been wrong for overlapping regions.
-        body.separation = vec![(src.clone(), n.clone()), (dst.clone(), n.clone())];
-        let hypotheses = evidence.hypotheses(&i);
+        body.separation = vec![
+            (imp(src.clone()), imp(n.clone())),
+            (imp(dst.clone()), imp(n.clone())),
+        ];
+        let hypotheses = evidence.hypotheses(imp(&i));
         let body_arrival =
             execute_path(&cfg, preservation, &mut body, &hypotheses).expect("body exec");
         let next = Term::NatAdd(Rc::new(i.clone()), Rc::new(Term::NatLit(1)));
         assert_eq!(
-            invariant_holds(&body, &evidence, &next, &body_arrival, &[]).unwrap(),
+            invariant_holds(&body, &evidence, imp(&next), &body_arrival, &[]).unwrap(),
             Decision::True,
             "preservation must extend the copy prefix exactly"
         );
@@ -2303,8 +2273,12 @@ mod tests {
         for access in &body.accesses {
             let request = Access {
                 memory: access.memory,
-                base: access.address.clone(),
-                length: access.length.clone(),
+                base: crate::arena::export_global_cached(access.address)
+                    .as_ref()
+                    .clone(),
+                length: crate::arena::export_global_cached(access.length)
+                    .as_ref()
+                    .clone(),
                 required: if access.write {
                     Permissions::WRITE
                 } else {
@@ -2314,7 +2288,10 @@ mod tests {
             };
             assert_eq!(
                 footprint
-                    .check_access_under(&request, &access.hypotheses)
+                    .check_access_under(
+                        &request,
+                        &crate::stage3::export_hypotheses(&access.hypotheses)
+                    )
                     .unwrap(),
                 Decision::True,
                 "access at {} must be legal",
@@ -2323,11 +2300,21 @@ mod tests {
         }
 
         // --- Termination: measure strictly decreases.
-        let measure_now = evidence.measure.substitute("i", Sort::Nat, &i);
-        let measure_next = evidence.measure.substitute("i", Sort::Nat, &next);
+        let measure_now = crate::arena::gsubstitute(
+            evidence.measure,
+            crate::arena::gintern_symbol("i"),
+            Sort::Nat,
+            imp(&i),
+        );
+        let measure_next = crate::arena::gsubstitute(
+            evidence.measure,
+            crate::arena::gintern_symbol("i"),
+            Sort::Nat,
+            imp(&next),
+        );
         assert_eq!(
-            natcmp_lt(measure_next, measure_now)
-                .decide_under(&hypotheses)
+            ANatCmp::Lt(measure_next, measure_now)
+                .decide_under_global(&hypotheses)
                 .unwrap(),
             Decision::True
         );
@@ -2374,14 +2361,14 @@ mod tests {
             .expect("initialization path");
         let mut entry = State::entry("mem0");
         // ABI bindings: rdx = n, rsi = src, rdi = dst (naturals, exact).
-        entry.nats[2] = Some(n.clone());
-        entry.nats[6] = Some(src.clone());
-        entry.nats[7] = Some(dst.clone());
+        entry.nats[2] = Some(imp(n.clone()));
+        entry.nats[6] = Some(imp(src.clone()));
+        entry.nats[7] = Some(imp(dst.clone()));
         let init_arrival =
             execute_path(&cfg, init_path, &mut entry, &[]).expect("initialization execution");
         let zero = Term::NatLit(0);
-        let decision =
-            invariant_holds(&entry, &evidence, &zero, &init_arrival, &[]).expect("init decision");
+        let decision = invariant_holds(&entry, &evidence, imp(&zero), &init_arrival, &[])
+            .expect("init decision");
         assert_eq!(
             decision,
             Decision::True,
@@ -2393,13 +2380,13 @@ mod tests {
             .iter()
             .find(|(k, _)| *k == PathKind::Preservation)
             .expect("preservation path");
-        let mut body = assume_invariant("mem0", &evidence, &i);
-        let hypotheses = evidence.hypotheses(&i);
+        let mut body = assume_invariant("mem0", &evidence, imp(&i));
+        let hypotheses = evidence.hypotheses(imp(&i));
         let body_arrival =
             execute_path(&cfg, preservation, &mut body, &hypotheses).expect("body execution");
         let next = Term::NatAdd(Rc::new(i.clone()), Rc::new(Term::NatLit(1)));
         assert_eq!(
-            invariant_holds(&body, &evidence, &next, &body_arrival, &[]).unwrap(),
+            invariant_holds(&body, &evidence, imp(&next), &body_arrival, &[]).unwrap(),
             Decision::True
         );
 
@@ -2411,8 +2398,12 @@ mod tests {
         for access in &all_accesses {
             let request = Access {
                 memory: access.memory,
-                base: access.address.clone(),
-                length: access.length.clone(),
+                base: crate::arena::export_global_cached(access.address)
+                    .as_ref()
+                    .clone(),
+                length: crate::arena::export_global_cached(access.length)
+                    .as_ref()
+                    .clone(),
                 required: if access.write {
                     Permissions::WRITE
                 } else {
@@ -2421,7 +2412,10 @@ mod tests {
                 must_be_initialized: !access.write,
             };
             let decision = footprint
-                .check_access_under(&request, &access.hypotheses)
+                .check_access_under(
+                    &request,
+                    &crate::stage3::export_hypotheses(&access.hypotheses),
+                )
                 .expect("access decision");
             assert_eq!(
                 decision,
@@ -2436,12 +2430,12 @@ mod tests {
             .iter()
             .find(|(k, _)| *k == PathKind::LoopExit)
             .expect("exit path");
-        let mut tail = assume_invariant("mem0", &evidence, &i);
+        let mut tail = assume_invariant("mem0", &evidence, imp(&i));
         let exit_hypotheses =
             execute_path(&cfg, exit_path, &mut tail, &hypotheses).expect("exit execution");
         // The exit hypothesis must pin n = i + 1.
         assert!(
-            exit_hypotheses.iter().any(|h| matches!(h, natcmp_eq(..))),
+            exit_hypotheses.iter().any(|h| matches!(h, ANatCmp::Eq(..))),
             "the loop-exit edge must contribute its zero-test equality"
         );
         // The full sum the postcondition refers to.
@@ -2477,13 +2471,16 @@ mod tests {
             let mut matched = false;
             for write in tail.writes.iter().rev() {
                 if matches!(
-                    natcmp_eq(write.address.clone(), address.clone())
-                        .decide_under(&exit_hypotheses),
+                    ANatCmp::Eq(write.address, imp(&address)).decide_under_global(&exit_hypotheses),
                     Ok(Decision::True)
                 ) {
                     matched = true;
-                    let value = crate::symexec::simplify(&write.value);
-                    if !crate::proof::terms_congruent_under(&value, &expected, &exit_hypotheses) {
+                    let value = crate::arena::gsimplify(write.value);
+                    if !crate::arena_proof::terms_congruent_under_global(
+                        value,
+                        imp(&expected),
+                        &exit_hypotheses,
+                    ) {
                         if std::env::var("AMBER_DEBUG_PROOF").is_ok() {
                             eprintln!("byte {k}: stored {value} vs expected {expected}");
                         }
@@ -2505,9 +2502,9 @@ mod tests {
             .find(|(k, _)| *k == PathKind::Bypass)
             .expect("bypass path");
         let mut zero_entry = State::entry("mem0");
-        zero_entry.nats[2] = Some(n.clone());
-        zero_entry.nats[6] = Some(src.clone());
-        zero_entry.nats[7] = Some(dst.clone());
+        zero_entry.nats[2] = Some(imp(n.clone()));
+        zero_entry.nats[6] = Some(imp(src.clone()));
+        zero_entry.nats[7] = Some(imp(dst.clone()));
         execute_path(&cfg, bypass, &mut zero_entry, &[]).expect("bypass execution");
         // The bypass writes the same four output bytes of the empty sum.
         assert_eq!(zero_entry.writes.len(), 4, "bypass stores four bytes");
@@ -2564,23 +2561,34 @@ mod tests {
             ),
         };
         let i = Term::var("i", Sort::Nat);
-        let mut state = assume_invariant("mem0", &evidence, &i);
-        let hypotheses = evidence.hypotheses(&i);
+        let mut state = assume_invariant("mem0", &evidence, imp(&i));
+        let hypotheses = evidence.hypotheses(imp(&i));
         let arrival = execute_path(&cfg, preservation, &mut state, &hypotheses).expect("execution");
         // After one iteration the invariant must hold at i+1.
         let next = Term::NatAdd(Rc::new(i.clone()), Rc::new(Term::NatLit(1)));
-        let decision = invariant_holds(&state, &evidence, &next, &arrival, &[]).expect("decision");
+        let decision =
+            invariant_holds(&state, &evidence, imp(&next), &arrival, &[]).expect("decision");
         assert_eq!(
             decision,
             Decision::True,
             "rdx/rsi correspondences must be preserved across one iteration"
         );
         // The termination measure strictly decreases: m(i+1) < m(i).
-        let measure_now = evidence.measure.substitute("i", Sort::Nat, &i);
-        let measure_next = evidence.measure.substitute("i", Sort::Nat, &next);
+        let measure_now = crate::arena::gsubstitute(
+            evidence.measure,
+            crate::arena::gintern_symbol("i"),
+            Sort::Nat,
+            imp(&i),
+        );
+        let measure_next = crate::arena::gsubstitute(
+            evidence.measure,
+            crate::arena::gintern_symbol("i"),
+            Sort::Nat,
+            imp(&next),
+        );
         assert_eq!(
-            natcmp_lt(measure_next, measure_now)
-                .decide_under(&hypotheses)
+            ANatCmp::Lt(measure_next, measure_now)
+                .decide_under_global(&hypotheses)
                 .unwrap(),
             Decision::True,
             "the measure must strictly decrease"
@@ -2619,10 +2627,10 @@ mod tests {
             Rc::new(Term::var("src", Sort::Nat)),
             Rc::new(Term::var("i", Sort::Nat)),
         );
-        let rw_u = rewrite_with_equalities(&unfold_pos, &hyp);
-        let rw_m = rewrite_with_equalities(&machine_pos, &hyp);
+        let rw_u = rewrite_eq(&unfold_pos, &hyp);
+        let rw_m = rewrite_eq(&machine_pos, &hyp);
         assert!(
-            terms_congruent_under(&rw_u, &rw_m, &hyp),
+            crate::arena_proof::terms_congruent_under_global(imp(&rw_u), imp(&rw_m), &hyp),
             "joined positions must congrue: {rw_u} vs {rw_m}"
         );
         // And at least one of them must have changed - the join is real.
@@ -2640,7 +2648,7 @@ mod tests {
             Term::var("i", Sort::Nat),
             Term::var("n", Sort::Nat),
         )];
-        assert_eq!(rewrite_with_equalities(&term, &hyp), term);
+        assert_eq!(rewrite_eq(&term, &hyp), term);
         // Inequalities are not rewriting rules - an equality-shaped claim
         // that does not solve must not rewrite either.  2*n = 4 has no
         // unit-coefficient atom and stays untouched.
@@ -2648,7 +2656,7 @@ mod tests {
             Term::NatScale(2, Rc::new(Term::var("n", Sort::Nat))),
             Term::NatLit(4),
         )];
-        assert_eq!(rewrite_with_equalities(&term, &nonunit), term);
+        assert_eq!(rewrite_eq(&term, &nonunit), term);
     }
 
     #[test]
@@ -2677,7 +2685,7 @@ mod tests {
         let forward = round(round(x.clone(), false), false);
         let backward = round(round(x, true), true);
         assert!(
-            terms_congruent_under(&forward, &backward, &[]),
+            crate::arena_proof::terms_congruent_under_global(imp(&forward), imp(&backward), &[]),
             "opposite written orders of a commutative round chain must congrue"
         );
 
@@ -2698,7 +2706,11 @@ mod tests {
             Rc::new(wrong_mask),
         );
         assert!(
-            !terms_congruent_under(&wrong, &round(Term::var("x", Sort::Bv32), true), &[]),
+            !crate::arena_proof::terms_congruent_under_global(
+                imp(&wrong),
+                imp(round(Term::var("x", Sort::Bv32), true)),
+                &[],
+            ),
             "a wrong polynomial must not congrue under operand permutation"
         );
     }
@@ -2716,7 +2728,7 @@ mod tests {
             Sort::Bv8,
             Rc::new(Term::Zext(Sort::Bv64, Rc::new(x32.clone()))),
         );
-        let collapsed = collapse_trunc_zext(&wrapped);
+        let collapsed = collapse_tz(&wrapped);
         let expected = Term::Trunc(Sort::Bv8, Rc::new(x32));
         assert_eq!(collapsed, expected);
     }
@@ -2727,9 +2739,9 @@ mod tests {
         // a normalization pass.
         let x = Term::BvLit(Sort::Bv64, 9);
         let plain = Term::Trunc(Sort::Bv8, Rc::new(x));
-        assert_eq!(collapse_trunc_zext(&plain), plain);
+        assert_eq!(collapse_tz(&plain), plain);
         // And a bare zext with no trunc wrapper is untouched.
         let zext = Term::Zext(Sort::Bv64, Rc::new(Term::BvLit(Sort::Bv32, 3)));
-        assert_eq!(collapse_trunc_zext(&zext), zext);
+        assert_eq!(collapse_tz(&zext), zext);
     }
 }

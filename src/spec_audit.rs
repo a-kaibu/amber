@@ -1744,6 +1744,9 @@ output[1..64] = preserve
         assert_eq!(domain.min_len, 4);
         assert_eq!(domain.max_len, 64);
         assert_eq!(domain.len_step, 1);
-        assert_eq!(domain.length, Term::var("n", Sort::Nat));
+        assert_eq!(
+            domain.length,
+            crate::arena::import_global_cached(&Rc::new(Term::var("n", Sort::Nat)))
+        );
     }
 }

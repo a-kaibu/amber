@@ -797,13 +797,26 @@ fn intern_map_fact(assembly: &mut Assembler, fact: &MapFact) -> Value {
     ])
 }
 
+/// Arena-side evidence comparisons cross the wire boundary as legacy
+/// comparisons: the canonical format is unchanged, so conversion is a
+/// structural export per side.  The direct-table adoption arc removes
+/// this shim by interning ids without the legacy roundtrip.
+fn legacy_cmp(cmp: &crate::arena_logic::ANatCmp) -> NatCmp {
+    let ex = |t: crate::arena::TermId| crate::arena::export_global_cached(t).as_ref().clone();
+    match cmp {
+        crate::arena_logic::ANatCmp::Le(a, b) => NatCmp::Le(ex(*a), ex(*b)),
+        crate::arena_logic::ANatCmp::Lt(a, b) => NatCmp::Lt(ex(*a), ex(*b)),
+        crate::arena_logic::ANatCmp::Eq(a, b) => NatCmp::Eq(ex(*a), ex(*b)),
+    }
+}
+
 fn intern_evidence(assembly: &mut Assembler, evidence: &LoopEvidence) -> Value {
     let iter = assembly.intern_symbol(evidence.iter);
     let bounds: Vec<Value> = evidence
         .bounds
         .iter()
         .map(|cmp| {
-            let (op, a, b) = assembly.intern_cmp(cmp);
+            let (op, a, b) = assembly.intern_cmp(&legacy_cmp(cmp));
             cmp_value(op, a, b)
         })
         .collect();
@@ -833,8 +846,8 @@ fn intern_evidence(assembly: &mut Assembler, evidence: &LoopEvidence) -> Value {
         .iter()
         .map(|fact| intern_map_fact(assembly, fact))
         .collect();
-    let measure = assembly.intern_term(&evidence.measure);
-    let (lop, la, lb) = assembly.intern_cmp(&evidence.measure_lower);
+    let measure = assembly.intern_term(&crate::arena::export_global_cached(evidence.measure));
+    let (lop, la, lb) = assembly.intern_cmp(&legacy_cmp(&evidence.measure_lower));
     Value::Map(vec![
         (Value::Uint(1), Value::Uint(evidence.head as u64)),
         (Value::Uint(2), Value::Uint(iter)),
@@ -998,7 +1011,9 @@ fn reconstruct_evidence(idx: &EvidenceIdx, tables: &Tables) -> Result<LoopEviden
     let iter: &'static str = crate::cert::intern(iter_sym);
     let mut bounds = Vec::new();
     for (op, a, b) in &idx.bounds {
-        bounds.push(tables.reconstruct_cmp(*op, *a, *b)?);
+        bounds.push(crate::proof::anatcmp_of(
+            &tables.reconstruct_cmp(*op, *a, *b)?,
+        ));
     }
     let mut nats = Vec::new();
     for (reg, node) in &idx.nats {
@@ -1043,12 +1058,12 @@ fn reconstruct_evidence(idx: &EvidenceIdx, tables: &Tables) -> Result<LoopEviden
         bvs,
         memory,
         maps,
-        measure: term(idx.measure)?,
-        measure_lower: tables.reconstruct_cmp(
+        measure: crate::arena::import_global_cached(&Rc::new(term(idx.measure)?)),
+        measure_lower: crate::proof::anatcmp_of(&tables.reconstruct_cmp(
             idx.measure_lower.0,
             idx.measure_lower.1,
             idx.measure_lower.2,
-        )?,
+        )?),
     })
 }
 
@@ -2045,14 +2060,20 @@ mod tests {
         LoopEvidence {
             head: 3,
             iter: "i",
-            bounds: vec![NatCmp::Le(nat(0).as_ref().clone(), i.as_ref().clone())],
+            bounds: vec![crate::proof::anatcmp_of(&NatCmp::Le(
+                nat(0).as_ref().clone(),
+                i.as_ref().clone(),
+            ))],
             nats: vec![NatFact {
                 reg: 2,
-                value: i.as_ref().clone(),
+                value: crate::arena::import_global_cached(&Rc::new(i.as_ref().clone())),
             }],
             bvs: vec![BvFact {
                 reg: 5,
-                value: Term::BvXor(acc, Rc::new(Term::Zext(Sort::Bv32, byte))),
+                value: crate::arena::import_global_cached(&Rc::new(Term::BvXor(
+                    acc,
+                    Rc::new(Term::Zext(Sort::Bv32, byte)),
+                ))),
             }],
             memory: vec![MemoryFact {
                 dst: Term::Var("dst", Sort::Nat),
@@ -2060,8 +2081,14 @@ mod tests {
                 len: i.as_ref().clone(),
             }],
             maps: Vec::new(),
-            measure: Term::NatSub(n.clone(), i.clone()),
-            measure_lower: NatCmp::Le(nat(0).as_ref().clone(), nat(1).as_ref().clone()),
+            measure: crate::arena::import_global_cached(&Rc::new(Term::NatSub(
+                n.clone(),
+                i.clone(),
+            ))),
+            measure_lower: crate::proof::anatcmp_of(&NatCmp::Le(
+                nat(0).as_ref().clone(),
+                nat(1).as_ref().clone(),
+            )),
         }
     }
 
