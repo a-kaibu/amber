@@ -60,7 +60,10 @@ Continuation state - exact dependency order for the next slice:
    passes of certgen_custom, filter2_certgen, workspace_custom, p0,
    p1_stream --simd and zlib_stored.  No production caller bypasses the
    bridge: every congruence query in symexec/stage3/proof goes through
-   the public entry points.
+   the public entry points.  Performance note: filter2_certgen runs in
+   64s under the arena engine against the 95s legacy baseline - maximal
+   sharing plus id-keyed caches beat pointer-keyed memoization even
+   with the conversion boundary still in place.
 6. Remaining consumers: symexec constructs terms natively in the arena
    (the deep producer migration), then proof/stage3/spec_audit state
    plumbing drops the conversion boundary, then certcbor direct table
