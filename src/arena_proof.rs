@@ -1876,6 +1876,38 @@ mod tests {
     }
 
     #[test]
+    fn collapse_trunc_zext_matches() {
+        // the width-32 chain under zext64/trunc32 - the machine register
+        // file shape the collapse exists for
+        let x = Rc::new(var("x", Sort::Bv32));
+        let chain = Term::BvAdd(
+            x.clone(),
+            Rc::new(Term::BvLit(Sort::Bv32, 7)),
+        );
+        let zexted = Term::Zext(Sort::Bv64, Rc::new(chain));
+        let input = Term::Trunc(Sort::Bv32, Rc::new(zexted));
+        let legacy = crate::proof::collapse_trunc_zext(&input);
+        let mut arena = Arena::new();
+        let id = arena.import(&input);
+        let out = collapse_trunc_zext(&mut arena, id);
+        assert_eq!(arena.export(out), legacy, "collapse divergence on chain");
+        // nested: trunc inside select arms and shifts
+        let nested = Term::BvSelect(
+            Rc::new(Term::BvLit(Sort::Bv64, 1)),
+            Rc::new(Term::Trunc(Sort::Bv32, Rc::new(Term::Zext(Sort::Bv64, x.clone())))),
+            Rc::new(Term::BvShr(
+                Rc::new(Term::Trunc(Sort::Bv32, Rc::new(Term::Zext(Sort::Bv64, x.clone())))),
+                3,
+            )),
+        );
+        let legacy2 = crate::proof::collapse_trunc_zext(&nested);
+        let mut arena2 = Arena::new();
+        let id2 = arena2.import(&nested);
+        let out2 = collapse_trunc_zext(&mut arena2, id2);
+        assert_eq!(arena2.export(out2), legacy2, "collapse divergence on nested");
+    }
+
+    #[test]
     fn rewrite_with_equalities_matches() {
         // direct differential on the rewrite: structural output equality
         let n = || var("n", Sort::Nat);
