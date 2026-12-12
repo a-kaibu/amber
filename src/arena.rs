@@ -985,6 +985,60 @@ pub fn gsort(id: TermId) -> Sort {
     with_global(|arena| arena.sort(id))
 }
 
+
+// ---------------------------------------------------------------------------
+// Memoized boundary conversions.  During the producer migration the
+// legacy `Rc<Term>` and the arena coexist, and conversion sits on hot
+// paths (invariant application reads state fields repeatedly).  Both
+// directions memoize:
+//
+// - export_cache is keyed by TermId - trivially sound, ids are stable
+//   and immutable in the append-only arena.
+// - import_cache is keyed by the legacy node pointer with owner
+//   retention, exactly the discipline the legacy engine already
+//   documents: the retained Rc keeps the entire source tree alive, so
+//   the key can neither dangle nor be reused while the entry lives.
+//   This cache is transitional by design - it leaves with the legacy
+//   representation.  Entries never invalidate because terms are
+//   immutable.
+// ---------------------------------------------------------------------------
+
+thread_local! {
+    static EXPORT_CACHE: std::cell::RefCell<HashMap<TermId, Rc<Term>>> =
+        std::cell::RefCell::new(HashMap::new());
+    static IMPORT_CACHE: std::cell::RefCell<HashMap<*const Term, TermId>> =
+        std::cell::RefCell::new(HashMap::new());
+    static IMPORT_OWNERS: std::cell::RefCell<Vec<Rc<Term>>> =
+        std::cell::RefCell::new(Vec::new());
+}
+
+/// Import into the global arena with memoization across calls.  The
+/// memo key is the root pointer; retaining a shallow clone keeps the
+/// whole tree alive (cloning a Term bumps the reference counts of its
+/// immediate Rc children transitively).
+pub fn import_global_cached(term: &Rc<Term>) -> TermId {
+    let key = Rc::as_ptr(term);
+    if let Some(hit) = IMPORT_CACHE.with(|c| c.borrow().get(&key).copied()) {
+        return hit;
+    }
+    let id = with_global(|arena| arena.import(term));
+    IMPORT_OWNERS.with(|o| o.borrow_mut().push(term.clone()));
+    IMPORT_CACHE.with(|c| c.borrow_mut().insert(key, id));
+    id
+}
+
+/// Export a global-arena term as a legacy tree, memoized.  The output
+/// is a shared immutable structure, so handing out the same Rc to
+/// every caller is exact.
+pub fn export_global_cached(id: TermId) -> Rc<Term> {
+    if let Some(hit) = EXPORT_CACHE.with(|c| c.borrow().get(&id).cloned()) {
+        return hit;
+    }
+    let exported = Rc::new(with_global(|arena| arena.export(id)));
+    EXPORT_CACHE.with(|c| c.borrow_mut().insert(id, exported.clone()));
+    exported
+}
+
 pub fn node_children(node: &Node) -> Vec<TermId> {
     match node {
         Node::NatLit(_) | Node::BvLit(_, _) | Node::Var(_, _) => Vec::new(),
