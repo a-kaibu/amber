@@ -46,6 +46,24 @@ fn n() -> Term {
     Term::var("n", Sort::Nat)
 }
 
+/// Region construction crosses into the arena: the derivation machinery
+/// is legacy-shaped throughout, and the region surface is the boundary.
+fn gregion(
+    memory: &'static str,
+    base: Term,
+    length: Term,
+    permissions: crate::region::Permissions,
+    initialized: bool,
+) -> Result<crate::region::Region, String> {
+    crate::region::Region::new(
+        memory,
+        crate::arena::import_global_cached(&std::rc::Rc::new(base)),
+        crate::arena::import_global_cached(&std::rc::Rc::new(length)),
+        permissions,
+        initialized,
+    )
+}
+
 fn src() -> Term {
     Term::var("src", Sort::Nat)
 }
@@ -745,18 +763,18 @@ pub fn derive(spec: &Spec) -> Result<DerivedContract, String> {
         Term::NatLit(prefix)
     };
     let mut regions = vec![
-        Region::new("mem0", src(), input_length, Permissions::READ, true)
+        gregion("mem0", src(), input_length, Permissions::READ, true)
             .map_err(|e| format!("input region: {e}"))?,
     ];
     if spec.abi == Abi::OutputInputPreviousLen {
         regions.push(
-            Region::new("mem0", prev(), n(), Permissions::READ, true)
+            gregion("mem0", prev(), n(), Permissions::READ, true)
                 .map_err(|e| format!("previous region: {e}"))?,
         );
     }
     if !integer_result {
         regions.push(
-            Region::new("mem0", dst(), output_length, Permissions::WRITE, false)
+            gregion("mem0", dst(), output_length, Permissions::WRITE, false)
                 .map_err(|e| format!("output region: {e}"))?,
         );
     }
@@ -768,7 +786,7 @@ pub fn derive(spec: &Spec) -> Result<DerivedContract, String> {
         let scratch_len = index_term(scratch_index, None, &[])?;
         let scratch_base = nat_add(src(), n());
         regions.push(
-            Region::new(
+            gregion(
                 "mem0",
                 scratch_base,
                 scratch_len,
@@ -1145,16 +1163,17 @@ mod tests {
             .iter()
             .find(|region| region.permissions.writable)
             .expect("output region");
-        assert_eq!(output.length, Term::var("n", Sort::Nat));
-        // The previous region is derived read-only initialized.
-        assert!(
-            derived
-                .regions
-                .iter()
-                .any(|region| region.base == Term::var("prev", Sort::Nat)
-                    && region.permissions.readable
-                    && !region.permissions.writable)
+        assert_eq!(
+            crate::arena::export_global_cached(output.length).as_ref(),
+            &Term::var("n", Sort::Nat)
         );
+        // The previous region is derived read-only initialized.
+        assert!(derived.regions.iter().any(|region| {
+            crate::arena::export_global_cached(region.base).as_ref()
+                == &Term::var("prev", Sort::Nat)
+                && region.permissions.readable
+                && !region.permissions.writable
+        }));
     }
 
     /// The copy enumeration becomes memory-prefix facts, not 64 per-byte
@@ -1551,8 +1570,14 @@ output[1..64] = preserve
         // regions: input, previous (read-only, length n), output
         assert_eq!(derived.regions.len(), 3, "input+previous+output regions");
         let previous_region = &derived.regions[1];
-        assert_eq!(previous_region.base, Term::var("prev", Sort::Nat));
-        assert_eq!(previous_region.length, Term::var("n", Sort::Nat));
+        assert_eq!(
+            crate::arena::export_global_cached(previous_region.base).as_ref(),
+            &Term::var("prev", Sort::Nat)
+        );
+        assert_eq!(
+            crate::arena::export_global_cached(previous_region.length).as_ref(),
+            &Term::var("n", Sort::Nat)
+        );
         // postcondition byte 0: trunc8(add32(zext32(input(0)), zext32(previous(0))))
         let bytes = derived.postcondition.expect("byte postconditions");
         assert_eq!(bytes.len(), 1);

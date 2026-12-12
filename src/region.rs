@@ -8,7 +8,9 @@
 //! permission violations are rejected at the API boundary — the completion
 //! condition of B1.
 
-use crate::logic::{Decision, LinearForm, NatCmp, Sort, Term};
+use crate::arena::{TermId, gnat_add, gsort};
+use crate::arena_logic::{ALinearForm, ANatCmp};
+use crate::logic::{Decision, Sort};
 use std::rc::Rc;
 
 /// Access permissions of a region.  Read and write are independent; write
@@ -54,8 +56,8 @@ pub struct Region {
     /// are distinct objects: two regions in different memories are disjoint
     /// by construction.
     pub memory: &'static str,
-    pub base: Term,
-    pub length: Term,
+    pub base: TermId,
+    pub length: TermId,
     pub permissions: Permissions,
     /// Whether the contents are initialized at region granularity.  The
     /// refinement to per-range initialization is a later addition; the
@@ -67,14 +69,13 @@ pub struct Region {
 impl Region {
     pub fn new(
         memory: &'static str,
-        base: Term,
-        length: Term,
+        base: TermId,
+        length: TermId,
         permissions: Permissions,
         initialized: bool,
     ) -> Result<Self, String> {
-        for term in [&base, &length] {
-            term.check()?;
-            if term.sort() != Sort::Nat {
+        for term in [base, length] {
+            if gsort(term) != Sort::Nat {
                 return Err("region base/length must be naturals".into());
             }
         }
@@ -92,8 +93,8 @@ impl Region {
     }
 
     /// End of the region as a natural term.
-    pub fn end(&self) -> Term {
-        Term::NatAdd(Rc::new(self.base.clone()), Rc::new(self.length.clone()))
+    pub fn end(&self) -> TermId {
+        gnat_add(self.base, self.length)
     }
 }
 
@@ -101,8 +102,8 @@ impl Region {
 #[derive(Debug, Clone)]
 pub struct Access {
     pub memory: &'static str,
-    pub base: Term,
-    pub length: Term,
+    pub base: TermId,
+    pub length: TermId,
     pub required: Permissions,
     pub must_be_initialized: bool,
 }
@@ -119,7 +120,7 @@ pub fn access_within(region: &Region, access: &Access) -> Result<Decision, Strin
 pub fn access_within_under(
     region: &Region,
     access: &Access,
-    hypotheses: &[NatCmp],
+    hypotheses: &[ANatCmp],
 ) -> Result<Decision, String> {
     if region.memory != access.memory {
         return Ok(Decision::False);
@@ -131,12 +132,12 @@ pub fn access_within_under(
         return Ok(Decision::False);
     }
     // base(region) <= base(access)  ∧  end(access) <= end(region)
-    let lower = NatCmp::Le(region.base.clone(), access.base.clone()).decide_under(hypotheses)?;
+    let lower = ANatCmp::Le(region.base, access.base).decide_under_global(hypotheses)?;
     if lower != Decision::True {
         return Ok(lower);
     }
-    let access_end = Term::NatAdd(Rc::new(access.base.clone()), Rc::new(access.length.clone()));
-    NatCmp::Le(access_end, region.end()).decide_under(hypotheses)
+    let access_end = gnat_add(access.base, access.length);
+    ANatCmp::Le(access_end, region.end()).decide_under_global(hypotheses)
 }
 
 /// Disjointness of two regions.  Decidable exactly when one of the linear
@@ -147,7 +148,7 @@ pub fn disjoint(a: &Region, b: &Region) -> Result<Decision, String> {
     }
     // a.end <= b.base  ∨  b.end <= a.base
     for (x, y) in [(a, b), (b, a)] {
-        if NatCmp::Le(x.end(), y.base.clone()).decide()? == Decision::True {
+        if ANatCmp::Le(x.end(), y.base).decide_under_global(&[])? == Decision::True {
             return Ok(Decision::True);
         }
     }
@@ -161,7 +162,7 @@ pub fn disjoint(a: &Region, b: &Region) -> Result<Decision, String> {
 /// `[base, base+offset)` and `[base+offset, base+length)`.  The split is
 /// rejected unless `offset <= length` is decidable-true in the linear
 /// fragment — invalid permission splits are a hard error, per B1.
-pub fn split(region: &Region, offset: Term) -> Result<(Region, Region), String> {
+pub fn split(region: &Region, offset: TermId) -> Result<(Region, Region), String> {
     split_under(region, offset, &[])
 }
 
@@ -170,31 +171,30 @@ pub fn split(region: &Region, offset: Term) -> Result<(Region, Region), String> 
 /// may depend on them.
 pub fn split_under(
     region: &Region,
-    offset: Term,
-    hypotheses: &[NatCmp],
+    offset: TermId,
+    hypotheses: &[ANatCmp],
 ) -> Result<(Region, Region), String> {
-    offset.check()?;
-    if offset.sort() != Sort::Nat {
+    if gsort(offset) != Sort::Nat {
         return Err("split offset must be a natural".into());
     }
-    if NatCmp::Le(offset.clone(), region.length.clone()).decide_under(hypotheses)? != Decision::True
-    {
+    if ANatCmp::Le(offset, region.length).decide_under_global(hypotheses)? != Decision::True {
         return Err(format!(
             "split offset {} is not provably within region length {}",
-            offset, region.length
+            crate::arena::export_global_cached(offset),
+            crate::arena::export_global_cached(region.length),
         ));
     }
     let lower = Region::new(
         region.memory,
-        region.base.clone(),
-        offset.clone(),
+        region.base,
+        offset,
         region.permissions,
         region.initialized,
     )?;
     let upper = Region::new(
         region.memory,
-        Term::NatAdd(Rc::new(region.base.clone()), Rc::new(offset.clone())),
-        Term::NatSub(Rc::new(region.length.clone()), Rc::new(offset)),
+        gnat_add(region.base, offset),
+        crate::arena::gnat_sub(region.length, offset),
         region.permissions,
         region.initialized,
     )?;
@@ -206,14 +206,12 @@ pub fn split_under(
 /// disjoint with the upper starting exactly at the lower's end.
 pub fn recombined_length_is_identity(
     region: &Region,
-    offset: Term,
-    hypotheses: &[NatCmp],
+    offset: TermId,
+    hypotheses: &[ANatCmp],
 ) -> Result<bool, String> {
     let (lower, upper) = split_under(region, offset, hypotheses)?;
-    LinearForm::equal(
-        &Term::NatAdd(Rc::new(lower.length.clone()), Rc::new(upper.length.clone())),
-        &region.length,
-    )
+    let combined = gnat_add(lower.length, upper.length);
+    crate::arena::with_global(|arena| ALinearForm::equal(arena, combined, region.length))
 }
 
 /// A set of regions asserted pairwise disjoint, the shape of a contract's
@@ -235,7 +233,8 @@ impl RegionSet {
                         return Err(format!(
                             "regions {} and {} are not provably disjoint ({decision:?}): \
                              cannot construct a sound footprint",
-                            regions[i].base, regions[j].base
+                            crate::arena::export_global_cached(regions[i].base),
+                            crate::arena::export_global_cached(regions[j].base)
                         ));
                     }
                 }
@@ -254,7 +253,7 @@ impl RegionSet {
     pub fn check_access_under(
         &self,
         access: &Access,
-        hypotheses: &[NatCmp],
+        hypotheses: &[ANatCmp],
     ) -> Result<Decision, String> {
         let mut unknown = false;
         for region in &self.regions {
@@ -275,15 +274,16 @@ impl RegionSet {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::arena::{gnat_add, gnat_lit};
 
-    fn nat_var(name: &'static str) -> Term {
-        Term::var(name, Sort::Nat)
+    fn nat_var(name: &'static str) -> TermId {
+        crate::arena::gvar(name, Sort::Nat)
     }
 
     fn sym_region(
         memory: &'static str,
         base: &'static str,
-        len: Term,
+        len: TermId,
         perm: Permissions,
     ) -> Region {
         Region::new(memory, nat_var(base), len, perm, true).unwrap()
@@ -295,37 +295,33 @@ mod tests {
         // is linear-arithmetic decidable: base <= base+i cancels base.
         let n = nat_var("n");
         let i = nat_var("i");
-        let region = sym_region("mem", "src", n.clone(), Permissions::READ);
+        let region = sym_region("mem", "src", n, Permissions::READ);
         let access = Access {
             memory: "mem",
-            base: Term::NatAdd(Rc::new(nat_var("src")), Rc::new(i.clone())),
-            length: Term::NatLit(1),
+            base: gnat_add(nat_var("src"), i),
+            length: gnat_lit(1),
             required: Permissions::READ,
             must_be_initialized: true,
         };
         // Lower bound decides true exactly; the upper bound needs the
         // hypothesis i + 1 <= n, which the linear fragment cannot decide
         // without it — soundly Unknown.
-        let upper_only = NatCmp::Le(
-            Term::NatAdd(
-                Rc::new(Term::NatAdd(Rc::new(nat_var("src")), Rc::new(i.clone()))),
-                Rc::new(Term::NatLit(1)),
-            ),
-            Term::NatAdd(Rc::new(nat_var("src")), Rc::new(n.clone())),
+        let upper_only = ANatCmp::Le(
+            gnat_add(gnat_add(nat_var("src"), i), gnat_lit(1)),
+            gnat_add(nat_var("src"), n),
         );
-        assert_eq!(upper_only.decide().unwrap(), Decision::Unknown);
+        assert_eq!(
+            upper_only.decide_under_global(&[]).unwrap(),
+            Decision::Unknown
+        );
         // With the loop invariant i < n as a hypothesis, the same check is
         // decidable through slack introduction — this is how obligations
         // will invoke it.
-        let upper = NatCmp::Le(
-            Term::NatAdd(
-                Rc::new(Term::NatAdd(Rc::new(nat_var("src")), Rc::new(i.clone()))),
-                Rc::new(Term::NatLit(1)),
-            ),
-            Term::NatAdd(Rc::new(nat_var("src")), Rc::new(n.clone())),
+        let hypotheses = [ANatCmp::Lt(i, n)];
+        assert_eq!(
+            upper_only.decide_under_global(&hypotheses).unwrap(),
+            Decision::True
         );
-        let hypotheses = [NatCmp::Lt(i.clone(), n.clone())];
-        assert_eq!(upper.decide_under(&hypotheses).unwrap(), Decision::True);
         // And the region access check itself is legal under the invariant.
         assert_eq!(
             access_within_under(&region, &access, &hypotheses).unwrap(),
@@ -337,10 +333,7 @@ mod tests {
     fn invalid_split_is_rejected() {
         let region = sym_region("mem", "base", nat_var("n"), Permissions::READ_WRITE);
         // Splitting at n + 1 when the length is n must be a hard error.
-        let bad = split(
-            &region,
-            Term::NatAdd(Rc::new(nat_var("n")), Rc::new(Term::NatLit(1))),
-        );
+        let bad = split(&region, gnat_add(nat_var("n"), gnat_lit(1)));
         assert!(bad.is_err(), "oversized split must be rejected");
         // Splitting at exactly n is legal.
         let good = split(&region, nat_var("n"));
@@ -353,7 +346,7 @@ mod tests {
         // k <= n does not hold unconditionally, so splitting at k requires
         // the hypothesis — exactly as loop-carried obligations do.
         assert!(recombined_length_is_identity(&region, nat_var("k"), &[]).is_err());
-        let hypotheses = [NatCmp::Le(nat_var("k"), nat_var("n"))];
+        let hypotheses = [ANatCmp::Le(nat_var("k"), nat_var("n"))];
         assert!(
             recombined_length_is_identity(&region, nat_var("k"), &hypotheses).unwrap(),
             "split halves must sum to the original length"
@@ -362,79 +355,37 @@ mod tests {
 
     #[test]
     fn concrete_disjointness_and_overlap() {
-        let a = Region::new(
-            "mem",
-            Term::NatLit(0),
-            Term::NatLit(16),
-            Permissions::READ,
-            true,
-        )
-        .unwrap();
-        let b = Region::new(
-            "mem",
-            Term::NatLit(16),
-            Term::NatLit(16),
-            Permissions::WRITE,
-            false,
-        )
-        .unwrap();
+        let a = Region::new("mem", gnat_lit(0), gnat_lit(16), Permissions::READ, true).unwrap();
+        let b = Region::new("mem", gnat_lit(16), gnat_lit(16), Permissions::WRITE, false).unwrap();
         assert_eq!(disjoint(&a, &b).unwrap(), Decision::True);
-        let c = Region::new(
-            "mem",
-            Term::NatLit(8),
-            Term::NatLit(16),
-            Permissions::READ,
-            true,
-        )
-        .unwrap();
+        let c = Region::new("mem", gnat_lit(8), gnat_lit(16), Permissions::READ, true).unwrap();
         assert_eq!(
             disjoint(&a, &c).unwrap(),
             Decision::Unknown,
             "concrete overlap in the linear fragment is conservatively Unknown, never wrongly disjoint"
         );
         // Different memory objects are disjoint by construction.
-        let d = Region::new(
-            "other",
-            Term::NatLit(0),
-            Term::NatLit(16),
-            Permissions::READ,
-            true,
-        )
-        .unwrap();
+        let d = Region::new("other", gnat_lit(0), gnat_lit(16), Permissions::READ, true).unwrap();
         assert_eq!(disjoint(&a, &d).unwrap(), Decision::True);
     }
 
     #[test]
     fn region_set_rejects_overlap_and_checks_access() {
-        let a = Region::new(
-            "mem",
-            Term::NatLit(0),
-            Term::NatLit(64),
-            Permissions::READ,
-            true,
-        )
-        .unwrap();
-        let b = Region::new(
-            "mem",
-            Term::NatLit(64),
-            Term::NatLit(64),
-            Permissions::WRITE,
-            false,
-        )
-        .unwrap();
+        let a = Region::new("mem", gnat_lit(0), gnat_lit(64), Permissions::READ, true).unwrap();
+        let b = Region::new("mem", gnat_lit(64), gnat_lit(64), Permissions::WRITE, false).unwrap();
         let set = RegionSet::new(vec![a, b]).expect("disjoint concrete regions form a set");
         let legal = Access {
             memory: "mem",
-            base: Term::NatLit(100),
-            length: Term::NatLit(4),
+            base: gnat_lit(100),
+            length: gnat_lit(4),
             required: Permissions::WRITE,
             must_be_initialized: false,
         };
         assert_eq!(set.check_access(&legal).unwrap(), Decision::True);
         let illegal = Access {
             memory: "mem",
-            base: Term::NatLit(126),
-            length: Term::NatLit(4),
+            base: gnat_lit(126),
+            length: gnat_lit(4),
             required: Permissions::WRITE,
             must_be_initialized: false,
         };
@@ -447,8 +398,8 @@ mod tests {
         // initialization is required.
         let uninit_read = Access {
             memory: "mem",
-            base: Term::NatLit(64),
-            length: Term::NatLit(1),
+            base: gnat_lit(64),
+            length: gnat_lit(1),
             required: Permissions::READ,
             must_be_initialized: true,
         };

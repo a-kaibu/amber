@@ -2252,9 +2252,22 @@ mod tests {
 
         // --- Memory safety: load at src+i reads input, store at dst+i
         // writes output, both inside their regions under the invariant.
-        let input = Region::new("mem0", src.clone(), n.clone(), Permissions::READ, true).unwrap();
-        let output =
-            Region::new("mem0", dst.clone(), n.clone(), Permissions::WRITE, false).unwrap();
+        let input = Region::new(
+            "mem0",
+            imp(src.clone()),
+            imp(n.clone()),
+            Permissions::READ,
+            true,
+        )
+        .unwrap();
+        let output = Region::new(
+            "mem0",
+            imp(dst.clone()),
+            imp(n.clone()),
+            Permissions::WRITE,
+            false,
+        )
+        .unwrap();
         let footprint = RegionSet {
             regions: vec![input, output],
         };
@@ -2266,12 +2279,8 @@ mod tests {
         for access in &body.accesses {
             let request = Access {
                 memory: access.memory,
-                base: crate::arena::export_global_cached(access.address)
-                    .as_ref()
-                    .clone(),
-                length: crate::arena::export_global_cached(access.length)
-                    .as_ref()
-                    .clone(),
+                base: access.address,
+                length: access.length,
                 required: if access.write {
                     Permissions::WRITE
                 } else {
@@ -2281,10 +2290,7 @@ mod tests {
             };
             assert_eq!(
                 footprint
-                    .check_access_under(
-                        &request,
-                        &crate::stage3::export_hypotheses(&access.hypotheses)
-                    )
+                    .check_access_under(&request, &access.hypotheses)
                     .unwrap(),
                 Decision::True,
                 "access at {} must be legal",
@@ -2333,12 +2339,18 @@ mod tests {
         // Disjointness is the caller precondition (FFI boundary) — the
         // contract declares it, so the set is constructed with the
         // declared regions directly.
-        let input_region =
-            Region::new("mem0", src.clone(), n.clone(), Permissions::READ, true).unwrap();
+        let input_region = Region::new(
+            "mem0",
+            imp(src.clone()),
+            imp(n.clone()),
+            Permissions::READ,
+            true,
+        )
+        .unwrap();
         let output_region = Region::new(
             "mem0",
-            dst.clone(),
-            Term::NatLit(4),
+            imp(dst.clone()),
+            crate::arena::gnat_lit(4),
             Permissions::WRITE,
             false,
         )
@@ -2391,12 +2403,8 @@ mod tests {
         for access in &all_accesses {
             let request = Access {
                 memory: access.memory,
-                base: crate::arena::export_global_cached(access.address)
-                    .as_ref()
-                    .clone(),
-                length: crate::arena::export_global_cached(access.length)
-                    .as_ref()
-                    .clone(),
+                base: access.address,
+                length: access.length,
                 required: if access.write {
                     Permissions::WRITE
                 } else {
@@ -2405,10 +2413,7 @@ mod tests {
                 must_be_initialized: !access.write,
             };
             let decision = footprint
-                .check_access_under(
-                    &request,
-                    &crate::stage3::export_hypotheses(&access.hypotheses),
-                )
+                .check_access_under(&request, &access.hypotheses)
                 .expect("access decision");
             assert_eq!(
                 decision,

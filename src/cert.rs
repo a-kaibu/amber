@@ -145,8 +145,8 @@ pub fn produce_contract(
             .iter()
             .map(|region| RegionDoc {
                 memory: region.memory.to_string(),
-                base: rc(&region.base),
-                length: rc(&region.length),
+                base: crate::arena::export_global_cached(region.base),
+                length: crate::arena::export_global_cached(region.length),
                 readable: region.permissions.readable,
                 writable: region.permissions.writable,
                 initialized: region.initialized,
@@ -254,8 +254,8 @@ fn contract_semantics(
     for region in &goal.regions {
         regions.push(Region::new(
             intern(&region.memory),
-            region.base.as_ref().clone(),
-            region.length.as_ref().clone(),
+            crate::arena::import_global_cached(&region.base),
+            crate::arena::import_global_cached(&region.length),
             Permissions {
                 readable: region.readable,
                 writable: region.writable,
@@ -699,16 +699,16 @@ mod tests {
         let regions = vec![
             crate::region::Region::new(
                 "mem0",
-                src.clone(),
-                two_n.clone(),
+                crate::arena::import_global_cached(&Rc::new(src.clone())),
+                crate::arena::import_global_cached(&Rc::new(two_n.clone())),
                 TestPermissions::READ,
                 true,
             )
             .expect("input region"),
             crate::region::Region::new(
                 "mem0",
-                dst.clone(),
-                two_n.clone(),
+                crate::arena::import_global_cached(&Rc::new(dst.clone())),
+                crate::arena::import_global_cached(&Rc::new(two_n.clone())),
                 TestPermissions::WRITE,
                 false,
             )

@@ -511,12 +511,8 @@ pub fn audit(entry: &EntryAudit) -> AuditReport {
     for access in &all_accesses {
         let request = Access {
             memory: access.memory,
-            base: crate::arena::export_global_cached(access.address)
-                .as_ref()
-                .clone(),
-            length: crate::arena::export_global_cached(access.length)
-                .as_ref()
-                .clone(),
+            base: access.address,
+            length: access.length,
             // A read proven to resolve through this execution's own writes
             // observes no uninitialized pre-existing memory.  Writable
             // ownership is therefore sufficient: it is write-before-read,
@@ -529,14 +525,14 @@ pub fn audit(entry: &EntryAudit) -> AuditReport {
             },
             must_be_initialized: !access.write && !access.proven_written,
         };
-        match footprint.check_access_under(&request, &export_hypotheses(&access.hypotheses)) {
+        match footprint.check_access_under(&request, &access.hypotheses) {
             Ok(Decision::True) => {}
             Ok(Decision::False) => {
                 return fail(
                     Verdict::Refuted,
                     format!(
                         "memory access at {} is provably outside the contract footprint",
-                        access.address
+                        crate::arena::export_global_cached(access.address)
                     ),
                 );
             }
@@ -558,10 +554,8 @@ pub fn audit(entry: &EntryAudit) -> AuditReport {
     // outside what the contract verifies.
     let mut ambient: Vec<ANatCmp> = Vec::new();
     for region in &entry.regions {
-        let base = import_global_cached(&Rc::new(region.base.clone()));
-        let len = import_global_cached(&Rc::new(region.length.clone()));
         ambient.push(ANatCmp::Le(
-            crate::arena::gnat_add(base, len),
+            crate::arena::gnat_add(region.base, region.length),
             crate::arena::gnat_lit(u64::MAX),
         ));
     }
@@ -620,23 +614,6 @@ pub fn audit(entry: &EntryAudit) -> AuditReport {
 /// Check the output goals of one reachable exit state: byte-level value
 /// requirements and copy-prefix provenance requirements.  Returns the
 /// failure report, or None when the state satisfies the contract.
-
-/// Export arena hypotheses as legacy comparisons at the region-checking
-/// boundary.  Region machinery is contract-side and stays legacy during
-/// the producer migration; conversion is memoized per term.
-pub(crate) fn export_hypotheses(hypotheses: &[ANatCmp]) -> Vec<NatCmp> {
-    hypotheses
-        .iter()
-        .map(|h| {
-            let conv = |id: TermId| crate::arena::export_global_cached(id).as_ref().clone();
-            match h {
-                ANatCmp::Le(a, b) => NatCmp::Le(conv(*a), conv(*b)),
-                ANatCmp::Lt(a, b) => NatCmp::Lt(conv(*a), conv(*b)),
-                ANatCmp::Eq(a, b) => NatCmp::Eq(conv(*a), conv(*b)),
-            }
-        })
-        .collect()
-}
 
 fn check_exit_goals(
     entry: &EntryAudit,
@@ -896,11 +873,18 @@ pub fn byte_sum_evidence() -> (
     };
     let bindings = vec![(2u8, n.clone()), (6u8, src.clone()), (7u8, dst.clone())];
     let regions = vec![
-        Region::new("mem0", src.clone(), n.clone(), Permissions::READ, true).expect("region"),
         Region::new(
             "mem0",
-            dst.clone(),
-            Term::NatLit(4),
+            crate::arena::gvar("src", Sort::Nat),
+            crate::arena::gvar("n", Sort::Nat),
+            Permissions::READ,
+            true,
+        )
+        .expect("region"),
+        Region::new(
+            "mem0",
+            crate::arena::gvar("dst", Sort::Nat),
+            crate::arena::gnat_lit(4),
             Permissions::WRITE,
             false,
         )
@@ -992,8 +976,22 @@ pub fn copy_evidence() -> (LoopEvidence, Vec<(u8, Term)>, Vec<Region>) {
     };
     let bindings = vec![(2u8, n.clone()), (6u8, src.clone()), (7u8, dst.clone())];
     let regions = vec![
-        Region::new("mem0", src.clone(), n.clone(), Permissions::READ, true).expect("region"),
-        Region::new("mem0", dst.clone(), n.clone(), Permissions::WRITE, false).expect("region"),
+        Region::new(
+            "mem0",
+            crate::arena::gvar("src", Sort::Nat),
+            crate::arena::gvar("n", Sort::Nat),
+            Permissions::READ,
+            true,
+        )
+        .expect("region"),
+        Region::new(
+            "mem0",
+            crate::arena::gvar("dst", Sort::Nat),
+            crate::arena::gvar("n", Sort::Nat),
+            Permissions::WRITE,
+            false,
+        )
+        .expect("region"),
     ];
     (evidence, bindings, regions)
 }
@@ -1107,12 +1105,7 @@ fn separation_extents(entry: &EntryAudit) -> Vec<(TermId, TermId)> {
         .regions
         .iter()
         .filter(|region| region.memory == "mem0")
-        .map(|region| {
-            (
-                import_global_cached(&Rc::new(region.base.clone())),
-                import_global_cached(&Rc::new(region.length.clone())),
-            )
-        })
+        .map(|region| (region.base, region.length))
         .collect()
 }
 
@@ -1204,12 +1197,8 @@ fn audit_compositional(
         for access in &state.accesses {
             let request = Access {
                 memory: access.memory,
-                base: crate::arena::export_global_cached(access.address)
-                    .as_ref()
-                    .clone(),
-                length: crate::arena::export_global_cached(access.length)
-                    .as_ref()
-                    .clone(),
+                base: access.address,
+                length: access.length,
                 required: if access.write || access.proven_written {
                     Permissions::WRITE
                 } else {
@@ -1217,7 +1206,7 @@ fn audit_compositional(
                 },
                 must_be_initialized: !access.write && !access.proven_written,
             };
-            match footprint.check_access_under(&request, &export_hypotheses(&access.hypotheses)) {
+            match footprint.check_access_under(&request, &access.hypotheses) {
                 Ok(Decision::True) => {}
                 Ok(Decision::False) => {
                     return fail(
@@ -1247,10 +1236,8 @@ fn audit_compositional(
                 .regions
                 .iter()
                 .map(|region| {
-                    let base = import_global_cached(&Rc::new(region.base.clone()));
-                    let len = import_global_cached(&Rc::new(region.length.clone()));
                     ANatCmp::Le(
-                        crate::arena::gnat_add(base, len),
+                        crate::arena::gnat_add(region.base, region.length),
                         crate::arena::gnat_lit(u64::MAX),
                     )
                 })
@@ -1719,11 +1706,11 @@ mod tests {
         let (_text, _caller_span, _callee_span, mut entry) = copy2_audit();
         entry.regions[0] = Region::new(
             "mem0",
-            Term::var("src", Sort::Nat),
-            Term::NatAdd(
+            crate::arena::import_global_cached(&Rc::new(Term::var("src", Sort::Nat))),
+            crate::arena::import_global_cached(&Rc::new(Term::NatAdd(
                 Rc::new(Term::var("n", Sort::Nat)),
                 Rc::new(Term::var("n", Sort::Nat)),
-            ),
+            ))),
             Permissions::READ_WRITE,
             true,
         )
@@ -1804,10 +1791,22 @@ mod tests {
         let src = Term::var("src", Sort::Nat);
         let two_n = Term::NatAdd(Rc::new(n.clone()), Rc::new(n.clone()));
         let regions = vec![
-            Region::new("mem0", src.clone(), two_n.clone(), Permissions::READ, true)
-                .expect("input region"),
-            Region::new("mem0", dst.clone(), two_n, Permissions::WRITE, false)
-                .expect("output region"),
+            Region::new(
+                "mem0",
+                crate::arena::import_global_cached(&Rc::new(src.clone())),
+                crate::arena::import_global_cached(&Rc::new(two_n.clone())),
+                Permissions::READ,
+                true,
+            )
+            .expect("input region"),
+            Region::new(
+                "mem0",
+                crate::arena::import_global_cached(&Rc::new(dst.clone())),
+                crate::arena::import_global_cached(&Rc::new(two_n)),
+                Permissions::WRITE,
+                false,
+            )
+            .expect("output region"),
         ];
         let (_, _, _, template) = copy2_audit();
         let entry = EntryAudit {
@@ -2089,9 +2088,30 @@ mod tests {
             (7u8, dst.clone()),
         ];
         let regions = vec![
-            Region::new("mem0", src.clone(), n.clone(), Permissions::READ, true).expect("input"),
-            Region::new("mem0", prev.clone(), n.clone(), Permissions::READ, true).expect("prev"),
-            Region::new("mem0", dst.clone(), n.clone(), Permissions::WRITE, false).expect("output"),
+            Region::new(
+                "mem0",
+                crate::arena::import_global_cached(&Rc::new(src.clone())),
+                crate::arena::import_global_cached(&Rc::new(n.clone())),
+                Permissions::READ,
+                true,
+            )
+            .expect("input"),
+            Region::new(
+                "mem0",
+                crate::arena::import_global_cached(&Rc::new(prev.clone())),
+                crate::arena::import_global_cached(&Rc::new(n.clone())),
+                Permissions::READ,
+                true,
+            )
+            .expect("prev"),
+            Region::new(
+                "mem0",
+                crate::arena::import_global_cached(&Rc::new(dst.clone())),
+                crate::arena::import_global_cached(&Rc::new(n.clone())),
+                Permissions::WRITE,
+                false,
+            )
+            .expect("output"),
         ];
         (evidence, bindings, regions)
     }
@@ -2356,8 +2376,8 @@ mod tests {
         let (evidence, bindings, mut regions, postcondition, dst) = byte_sum_evidence();
         regions[1] = Region::new(
             "mem0",
-            Term::var("dst", Sort::Nat),
-            Term::NatLit(3),
+            crate::arena::import_global_cached(&Rc::new(Term::var("dst", Sort::Nat))),
+            crate::arena::gnat_lit(3),
             Permissions::WRITE,
             false,
         )
@@ -2512,10 +2532,22 @@ mod tests {
         let src = Term::var("src", Sort::Nat);
         let two_n = Term::NatAdd(Rc::new(n.clone()), Rc::new(n.clone()));
         let regions = vec![
-            Region::new("mem0", src.clone(), two_n.clone(), Permissions::READ, true)
-                .expect("input region"),
-            Region::new("mem0", dst.clone(), two_n, Permissions::WRITE, false)
-                .expect("output region"),
+            Region::new(
+                "mem0",
+                crate::arena::import_global_cached(&Rc::new(src.clone())),
+                crate::arena::import_global_cached(&Rc::new(two_n.clone())),
+                Permissions::READ,
+                true,
+            )
+            .expect("input region"),
+            Region::new(
+                "mem0",
+                crate::arena::import_global_cached(&Rc::new(dst.clone())),
+                crate::arena::import_global_cached(&Rc::new(two_n)),
+                Permissions::WRITE,
+                false,
+            )
+            .expect("output region"),
         ];
         let audit = EntryAudit {
             bytes: text[caller_span.0..caller_span.1].to_vec(),
@@ -2635,8 +2667,14 @@ mod tests {
             length_domain: None,
             bindings: vec![(6, n.clone()), (7, src.clone())],
             regions: vec![
-                Region::new("mem0", src.clone(), n.clone(), Permissions::READ, true)
-                    .expect("input region"),
+                Region::new(
+                    "mem0",
+                    crate::arena::import_global_cached(&Rc::new(src.clone())),
+                    crate::arena::import_global_cached(&Rc::new(n.clone())),
+                    Permissions::READ,
+                    true,
+                )
+                .expect("input region"),
             ],
             postcondition: None,
             output_base: Term::NatLit(0),
@@ -2763,14 +2801,33 @@ mod tests {
             length_domain: None,
             bindings: vec![(7, arena.clone()), (6, n.clone())],
             regions: vec![
-                Region::new("mem0", input.clone(), n.clone(), Permissions::READ, true)
-                    .expect("input region"),
+                Region::new(
+                    "mem0",
+                    crate::arena::import_global_cached(&Rc::new(input.clone())),
+                    crate::arena::import_global_cached(&Rc::new(n.clone())),
+                    Permissions::READ,
+                    true,
+                )
+                .expect("input region"),
                 // Arena memory is initialized memory: the machine model's
                 // reads are total over mem0, and the scratch region models
                 // a zeroed arena allocation rather than uninit memory.
-                Region::new("mem0", scratch.clone(), n.clone(), rw, true).expect("scratch region"),
-                Region::new("mem0", output.clone(), n.clone(), Permissions::WRITE, false)
-                    .expect("output region"),
+                Region::new(
+                    "mem0",
+                    crate::arena::import_global_cached(&Rc::new(scratch.clone())),
+                    crate::arena::import_global_cached(&Rc::new(n.clone())),
+                    rw,
+                    true,
+                )
+                .expect("scratch region"),
+                Region::new(
+                    "mem0",
+                    crate::arena::import_global_cached(&Rc::new(output.clone())),
+                    crate::arena::import_global_cached(&Rc::new(n.clone())),
+                    Permissions::WRITE,
+                    false,
+                )
+                .expect("output region"),
             ],
             postcondition: None,
             output_base: output.clone(),
@@ -2915,9 +2972,22 @@ mod tests {
             length_domain: None,
             bindings: vec![(7, arena.clone()), (6, n.clone())],
             regions: vec![
-                Region::new("mem0", input.clone(), n.clone(), Permissions::READ, true)
-                    .expect("input region"),
-                Region::new("mem0", scratch.clone(), n.clone(), rw, true).expect("scratch region"),
+                Region::new(
+                    "mem0",
+                    crate::arena::import_global_cached(&Rc::new(input.clone())),
+                    crate::arena::import_global_cached(&Rc::new(n.clone())),
+                    Permissions::READ,
+                    true,
+                )
+                .expect("input region"),
+                Region::new(
+                    "mem0",
+                    crate::arena::import_global_cached(&Rc::new(scratch.clone())),
+                    crate::arena::import_global_cached(&Rc::new(n.clone())),
+                    rw,
+                    true,
+                )
+                .expect("scratch region"),
             ],
             postcondition: None,
             output_base: Term::NatLit(0),
@@ -3209,8 +3279,11 @@ mod tests {
             regions: vec![
                 Region::new(
                     "mem0",
-                    src.clone(),
-                    Term::NatScale(4, Rc::new(n.clone())),
+                    crate::arena::import_global_cached(&Rc::new(src.clone())),
+                    crate::arena::import_global_cached(&Rc::new(Term::NatScale(
+                        4,
+                        Rc::new(n.clone()),
+                    ))),
                     Permissions::READ,
                     true,
                 )
@@ -3425,8 +3498,8 @@ mod tests {
         let n = Term::var("n", Sort::Nat);
         input.regions[1] = Region::new(
             "mem0",
-            Term::var("dst", Sort::Nat),
-            n,
+            crate::arena::import_global_cached(&Rc::new(Term::var("dst", Sort::Nat))),
+            crate::arena::import_global_cached(&Rc::new(n)),
             Permissions::WRITE,
             false,
         )
