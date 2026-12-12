@@ -138,7 +138,7 @@ pub fn produce_contract(
                 min_len: domain.min_len,
                 max_len: domain.max_len,
                 len_step: domain.len_step,
-                length: rc(&domain.length),
+                length: crate::arena::export_global_cached(domain.length),
             }),
         regions: audit_input
             .regions
@@ -241,7 +241,7 @@ fn contract_semantics(
                 min_len: domain.min_len,
                 max_len: domain.max_len,
                 len_step: domain.len_step,
-                length,
+                length: crate::arena::import_global_cached(&Rc::new(length)),
             })
         }
         None => None,
@@ -513,7 +513,7 @@ pub fn derive_callee_effect(goal: &ContractDoc) -> Result<crate::stage3::CalleeE
             min_len: domain.min_len,
             max_len: domain.max_len,
             len_step: domain.len_step,
-            length: domain.length.as_ref().clone(),
+            length: crate::arena::import_global_cached(&Rc::new(domain.length.as_ref().clone())),
         });
     Ok(crate::stage3::CalleeEffect {
         reads,

@@ -10,11 +10,13 @@
 //! entry-specific data, exactly as a proof certificate would be; the
 //! checking machinery is fully general.
 
+use crate::arena::{import_global_cached, TermId};
+use crate::arena_logic::ANatCmp;
 use crate::logic::{Decision, NatCmp, Sort, Term};
 use crate::proof::{
     BvFact, LoopEvidence, MemoryFact, NatFact, PathKind, SequentialPathKind, Verdict,
     assume_invariant, classify_sequential_path, enumerate_paths, execute_path,
-    hypotheses_infeasible, invariant_holds, resolve_loop_evidences, terms_congruent_under,
+    hypotheses_infeasible, invariant_holds, resolve_loop_evidences,
 };
 use crate::region::{Access, Permissions, Region, RegionSet};
 use crate::symexec::State;
@@ -287,20 +289,23 @@ pub fn audit(entry: &EntryAudit) -> AuditReport {
         state.strict_provenance = loop_strict;
         state.separation = separation_extents(entry);
         for (reg, value) in &entry.bindings {
-            state.nats[*reg as usize] = Some(value.clone());
+            state.nats[*reg as usize] =
+                Some(import_global_cached(&Rc::new(value.clone())));
         }
         state
     };
 
     for evidence in evidences.values() {
-        let iter = Term::var(evidence.iter, Sort::Nat);
+        let iter = crate::arena::gvar(evidence.iter, Sort::Nat);
         let mut hypotheses = base_hypotheses.clone();
-        hypotheses.extend(evidence.hypotheses(&iter));
-        let next = Term::NatAdd(Rc::new(iter.clone()), Rc::new(Term::NatLit(1)));
-        let now = evidence.measure.substitute(evidence.iter, Sort::Nat, &iter);
-        let later = evidence.measure.substitute(evidence.iter, Sort::Nat, &next);
+        hypotheses.extend(evidence.hypotheses(iter));
+        let iter_sym = crate::arena::gintern_symbol(evidence.iter);
+        let measure_base = import_global_cached(&Rc::new(evidence.measure.clone()));
+        let next = crate::arena::gnat_add(iter, crate::arena::gnat_lit(1));
+        let now = crate::arena::gsubstitute(measure_base, iter_sym, Sort::Nat, iter);
+        let later = crate::arena::gsubstitute(measure_base, iter_sym, Sort::Nat, next);
         if !matches!(
-            NatCmp::Lt(later, now).decide_under(&hypotheses),
+            ANatCmp::Lt(later, now).decide_under_global(&hypotheses),
             Ok(Decision::True)
         ) {
             return fail(
@@ -338,10 +343,10 @@ pub fn audit(entry: &EntryAudit) -> AuditReport {
                     .iter()
                     .map(|(reg, value)| NatFact {
                         reg: *reg,
-                        value: value.clone(),
+                        value: import_global_cached(&Rc::new(value.clone())),
                     })
                     .collect();
-                match invariant_holds(&state, evidence, &Term::NatLit(0), &arrival, &bridge_nats) {
+                match invariant_holds(&state, evidence, crate::arena::gnat_lit(0), &arrival, &bridge_nats) {
                     Ok(Decision::True) => {}
                     Ok(Decision::False) => {
                         return fail(
@@ -362,11 +367,11 @@ pub fn audit(entry: &EntryAudit) -> AuditReport {
             }
             SequentialPathKind::Preservation { head } => {
                 let evidence = &evidences[&head];
-                let iter = Term::var(evidence.iter, Sort::Nat);
+                let iter = crate::arena::gvar(evidence.iter, Sort::Nat);
                 let mut hypotheses = base_hypotheses.clone();
-                hypotheses.extend(evidence.hypotheses(&iter));
-                let next = Term::NatAdd(Rc::new(iter.clone()), Rc::new(Term::NatLit(1)));
-                let mut body = assume_invariant("mem0", evidence, &iter);
+                hypotheses.extend(evidence.hypotheses(iter));
+                let next = crate::arena::gnat_add(iter, crate::arena::gnat_lit(1));
+                let mut body = assume_invariant("mem0", evidence, iter);
                 body.calls = loop_contracts.clone();
                 body.strict_provenance = loop_strict;
                 body.separation = separation_extents(entry);
@@ -382,8 +387,8 @@ pub fn audit(entry: &EntryAudit) -> AuditReport {
                 if hypotheses_infeasible(&arrival) {
                     continue;
                 }
-                let bridge_nats = evidence.instantiate_nats(&iter);
-                match invariant_holds(&body, evidence, &next, &arrival, &bridge_nats) {
+                let bridge_nats = evidence.instantiate_nats(iter);
+                match invariant_holds(&body, evidence, next, &arrival, &bridge_nats) {
                     Ok(Decision::True) => {}
                     Ok(Decision::False) => {
                         return fail(
@@ -402,10 +407,10 @@ pub fn audit(entry: &EntryAudit) -> AuditReport {
             SequentialPathKind::Transition { from, to } => {
                 let source = &evidences[&from];
                 let destination = &evidences[&to];
-                let iter = Term::var(source.iter, Sort::Nat);
+                let iter = crate::arena::gvar(source.iter, Sort::Nat);
                 let mut hypotheses = base_hypotheses.clone();
-                hypotheses.extend(source.hypotheses(&iter));
-                let mut state = assume_invariant("mem0", source, &iter);
+                hypotheses.extend(source.hypotheses(iter));
+                let mut state = assume_invariant("mem0", source, iter);
                 state.calls = loop_contracts.clone();
                 state.strict_provenance = loop_strict;
                 state.separation = separation_extents(entry);
@@ -421,11 +426,11 @@ pub fn audit(entry: &EntryAudit) -> AuditReport {
                 if hypotheses_infeasible(&arrival) {
                     continue;
                 }
-                let bridge_nats = source.instantiate_nats(&iter);
+                let bridge_nats = source.instantiate_nats(iter);
                 match invariant_holds(
                     &state,
                     destination,
-                    &Term::NatLit(0),
+                    crate::arena::gnat_lit(0),
                     &arrival,
                     &bridge_nats,
                 ) {
@@ -449,10 +454,10 @@ pub fn audit(entry: &EntryAudit) -> AuditReport {
             }
             SequentialPathKind::LoopExit { head } => {
                 let evidence = &evidences[&head];
-                let iter = Term::var(evidence.iter, Sort::Nat);
+                let iter = crate::arena::gvar(evidence.iter, Sort::Nat);
                 let mut hypotheses = base_hypotheses.clone();
-                hypotheses.extend(evidence.hypotheses(&iter));
-                let mut tail = assume_invariant("mem0", evidence, &iter);
+                hypotheses.extend(evidence.hypotheses(iter));
+                let mut tail = assume_invariant("mem0", evidence, iter);
                 tail.separation = separation_extents(entry);
                 tail.calls = loop_contracts.clone();
                 tail.strict_provenance = loop_strict;
@@ -465,7 +470,7 @@ pub fn audit(entry: &EntryAudit) -> AuditReport {
                 if !hypotheses_infeasible(&arrival) {
                     all_accesses.extend(tail.accesses.clone());
                     all_arith.extend(tail.arith.clone());
-                    let bridge_nats = evidence.instantiate_nats(&iter);
+                    let bridge_nats = evidence.instantiate_nats(iter);
                     exit_states.push((tail, arrival, bridge_nats));
                 }
             }
@@ -485,7 +490,7 @@ pub fn audit(entry: &EntryAudit) -> AuditReport {
                         .iter()
                         .map(|(reg, value)| NatFact {
                             reg: *reg,
-                            value: value.clone(),
+                            value: import_global_cached(&Rc::new(value.clone())),
                         })
                         .collect();
                     exit_states.push((state, arrival, bridge_nats));
@@ -502,8 +507,8 @@ pub fn audit(entry: &EntryAudit) -> AuditReport {
     for access in &all_accesses {
         let request = Access {
             memory: access.memory,
-            base: access.address.clone(),
-            length: access.length.clone(),
+            base: crate::arena::export_global_cached(access.address).as_ref().clone(),
+            length: crate::arena::export_global_cached(access.length).as_ref().clone(),
             // A read proven to resolve through this execution's own writes
             // observes no uninitialized pre-existing memory.  Writable
             // ownership is therefore sufficient: it is write-before-read,
@@ -516,7 +521,7 @@ pub fn audit(entry: &EntryAudit) -> AuditReport {
             },
             must_be_initialized: !access.write && !access.proven_written,
         };
-        match footprint.check_access_under(&request, &access.hypotheses) {
+        match footprint.check_access_under(&request, &export_hypotheses(&access.hypotheses)) {
             Ok(Decision::True) => {}
             Ok(Decision::False) => {
                 return fail(
@@ -543,20 +548,19 @@ pub fn audit(entry: &EntryAudit) -> AuditReport {
     // space is a domain condition of the contract itself — real
     // allocations satisfy it, and inputs outside the domain are simply
     // outside what the contract verifies.
-    let mut ambient: Vec<crate::logic::NatCmp> = Vec::new();
+    let mut ambient: Vec<ANatCmp> = Vec::new();
     for region in &entry.regions {
-        ambient.push(crate::logic::NatCmp::Le(
-            crate::logic::Term::NatAdd(
-                Rc::new(region.base.clone()),
-                Rc::new(region.length.clone()),
-            ),
-            crate::logic::Term::NatLit(u64::MAX),
+        let base = import_global_cached(&Rc::new(region.base.clone()));
+        let len = import_global_cached(&Rc::new(region.length.clone()));
+        ambient.push(ANatCmp::Le(
+            crate::arena::gnat_add(base, len),
+            crate::arena::gnat_lit(u64::MAX),
         ));
     }
     for obligation in &all_arith {
         let mut hypotheses = ambient.clone();
         hypotheses.extend(obligation.hypotheses.iter().cloned());
-        match obligation.condition.decide_under(&hypotheses) {
+        match obligation.condition.decide_under_global(&hypotheses) {
             Ok(crate::logic::Decision::True) => {}
             Ok(crate::logic::Decision::False) => {
                 return fail(
@@ -608,27 +612,60 @@ pub fn audit(entry: &EntryAudit) -> AuditReport {
 /// Check the output goals of one reachable exit state: byte-level value
 /// requirements and copy-prefix provenance requirements.  Returns the
 /// failure report, or None when the state satisfies the contract.
+
+/// Export arena hypotheses as legacy comparisons at the region-checking
+/// boundary.  Region machinery is contract-side and stays legacy during
+/// the producer migration; conversion is memoized per term.
+fn export_hypotheses(hypotheses: &[ANatCmp]) -> Vec<NatCmp> {
+    hypotheses
+        .iter()
+        .map(|h| {
+            let conv = |id: TermId| crate::arena::export_global_cached(id).as_ref().clone();
+            match h {
+                ANatCmp::Le(a, b) => NatCmp::Le(conv(*a), conv(*b)),
+                ANatCmp::Lt(a, b) => NatCmp::Lt(conv(*a), conv(*b)),
+                ANatCmp::Eq(a, b) => NatCmp::Eq(conv(*a), conv(*b)),
+            }
+        })
+        .collect()
+}
+
 fn check_exit_goals(
     entry: &EntryAudit,
     state: &State,
-    arrival: &[NatCmp],
+    arrival: &[crate::arena_logic::ANatCmp],
     bridge_nats: &[NatFact],
 ) -> Option<AuditReport> {
+    use crate::arena::{
+        export_global_cached, gload8, gnat_add, gnat_lit, gnode, gtrunc, import_global_cached,
+        Node,
+    };
+    use crate::arena_logic::ANatCmp;
+    use crate::arena_proof::{
+        collapse_trunc_zext_global, rewrite_with_equalities_global,
+        terms_congruent_under_global, terms_congruent_within_fixed_hypotheses_global,
+    };
+    use crate::arena::{gsimplify, gzext};
+    use crate::arena::TermId;
+    // Contract terms are decode-side legacy: import each once at this
+    // boundary.  Imports memoize; the audit path is arena-native
+    // throughout below.
+    let output_base = import_global_cached(&Rc::new(entry.output_base.clone()));
     if let Some(expected_bytes) = &entry.postcondition {
         // Every byte comparison of this exit state shares the one arrival
         // hypothesis basis, so the congruence cache is sound to retain
         // across bytes: the checksum joins repeat in every validity chain
         // and the per-invocation reset would rederive each one from
         // scratch.  Reset exactly once here, at the basis boundary.
-        crate::proof::congruence_reset_hypothesis_caches();
-        for (offset, expected) in expected_bytes {
+        crate::arena::with_global(|arena| {
+            crate::arena_proof::congruence_reset_hypothesis_caches(arena)
+        });
+        for (offset, expected_legacy) in expected_bytes {
             if std::env::var("AMBER_DEBUG_PROOF").is_ok() {
                 eprintln!("exit goal byte {offset} start");
             }
-            let address = Term::NatAdd(
-                Rc::new(entry.output_base.clone()),
-                Rc::new(Term::NatLit(*offset)),
-            );
+            let expected = import_global_cached(&Rc::new(expected_legacy.clone()));
+            let address = gnat_add(output_base, gnat_lit(*offset));
             // One byte resolution, shared with the instruction-read
             // path: the exit scan used to consult the write log alone,
             // so a byte overwritten through a summarized copy or map
@@ -638,7 +675,7 @@ fn check_exit_goals(
             // writes, copy prefixes, map prefixes and call shadows with
             // the same priority as execution, and Initial carries the
             // miss proof every write-scan performed by hand.
-            let resolution = match state.resolve_byte(&address, arrival) {
+            let resolution = match state.resolve_byte(address, arrival) {
                 Ok(resolution) => resolution,
                 Err(reason) => {
                     return Some(fail(Verdict::Unsupported, reason));
@@ -649,15 +686,8 @@ fn check_exit_goals(
                 crate::symexec::ByteResolution::Initial => {
                     // Exactly the initial contents - the miss proofs are
                     // part of the resolution, not an assumption.
-                    // Preservation obligations compare against the initial
-                    // contents and hold trivially; value obligations
-                    // compare the arbitrary initial byte against the
-                    // expected value and fail exactly as they must.
-                    let base_plus = crate::symexec::simplify(&Term::NatAdd(
-                        Rc::new(entry.output_base.clone()),
-                        Rc::new(Term::NatLit(*offset)),
-                    ));
-                    Term::Load8("mem0", Rc::new(base_plus))
+                    let base_plus = gsimplify(gnat_add(output_base, gnat_lit(*offset)));
+                    gload8("mem0", base_plus)
                 }
                 crate::symexec::ByteResolution::Shadowed => {
                     return Some(fail(
@@ -687,52 +717,42 @@ fn check_exit_goals(
             // in the loop counter, the postcondition in the length, and
             // only the exit equality joins them.  Sound - the equality
             // holds on this path.
-            let value = crate::proof::rewrite_with_equalities(&raw_value, arrival);
-            let value = crate::proof::collapse_trunc_zext(&value);
+            let value = rewrite_with_equalities_global(raw_value, arrival);
+            let value = collapse_trunc_zext_global(value);
             // Exit states are seeded from the loop invariant: carried
             // chains reference the loop-head entry_rN variables, whose
             // values the seed correspondences pin exactly - the same
             // bridge as invariant validation, sound for the same reason.
-            let value = crate::proof::rewrite_head_leaf_bridges(&value, bridge_nats);
-            let expected = crate::proof::rewrite_with_equalities(expected, arrival);
-            let expected = crate::proof::collapse_trunc_zext(&expected);
-            let expected = crate::proof::rewrite_head_leaf_bridges(&expected, bridge_nats);
-            if std::env::var("AMBER_DUMP_GOAL").is_ok() && *offset == 0 {
-                eprintln!("GOAL-VALUE-BEGIN");
-                eprintln!("{value:?}");
-                eprintln!("GOAL-EXPECTED-BEGIN");
-                eprintln!("{expected:?}");
-                eprintln!("GOAL-HYPOTHESES-BEGIN");
-                for hyp in arrival {
-                    eprintln!("{hyp:?}");
-                }
-                eprintln!("GOAL-END");
-            }
-            if !crate::proof::terms_congruent_within_fixed_hypotheses(&value, &expected, arrival) {
+            let value = crate::proof::rewrite_head_leaf_bridges(value, bridge_nats);
+            let expected = rewrite_with_equalities_global(expected, arrival);
+            let expected = collapse_trunc_zext_global(expected);
+            let expected = crate::proof::rewrite_head_leaf_bridges(expected, bridge_nats);
+            if !terms_congruent_within_fixed_hypotheses_global(value, expected, arrival) {
                 return Some(fail(
                     Verdict::Unproved,
-                    format!("output byte {offset}: stored {value} does not match {expected}"),
+                    format!("output byte {offset}: stored value does not match the postcondition"),
                 ));
             }
         }
     }
-    for (reg, expected) in &entry.register_postcondition {
-        let actual = crate::symexec::simplify(&Term::Trunc(
+    for (reg, expected_legacy) in &entry.register_postcondition {
+        let expected = import_global_cached(&Rc::new(expected_legacy.clone()));
+        let actual = gsimplify(gtrunc(
             crate::logic::Sort::Bv32,
-            Rc::new(state.regs[*reg as usize].clone()),
+            state.regs[*reg as usize],
         ));
-        let rewritten = crate::proof::rewrite_readbacks(&actual, &state.nats, &state.regs);
-        let simplified = crate::symexec::simplify(&rewritten);
-        if !terms_congruent_under(&simplified, &crate::symexec::simplify(expected), arrival) {
+        let rewritten = crate::proof::rewrite_readbacks(actual, &state.nats, &state.regs);
+        let simplified = gsimplify(rewritten);
+        if !terms_congruent_under_global(simplified, gsimplify(expected), arrival) {
             return Some(fail(
                 Verdict::Unproved,
-                format!("register result r{reg}: holds {simplified}, expected {expected}"),
+                format!("register result r{reg}: value does not match the postcondition"),
             ));
         }
         // The caller instantiates this result as a full zero-extended
         // 64-bit register — sound only if the callee's actual upper half
         // is zero, which the trunc comparison above never inspects.
-        if !crate::proof::upper32_zero_holds(&state.regs[*reg as usize], arrival) {
+        if !crate::proof::upper32_zero_holds(state.regs[*reg as usize], arrival) {
             return Some(fail(
                 Verdict::Unproved,
                 format!(
@@ -742,10 +762,13 @@ fn check_exit_goals(
         }
     }
     for fact in &entry.memory_postcondition {
+        let flen = import_global_cached(&Rc::new(fact.len.clone()));
+        let fdst = import_global_cached(&Rc::new(fact.dst.clone()));
+        let fsrc = import_global_cached(&Rc::new(fact.src.clone()));
         // A zero-length requirement under this path's hypotheses is
         // vacuous — the empty input bypass of a copy is exactly this case.
         if matches!(
-            NatCmp::Eq(fact.len.clone(), Term::NatLit(0)).decide_under(arrival),
+            ANatCmp::Eq(flen, gnat_lit(0)).decide_under_global(arrival),
             Ok(Decision::True)
         ) {
             continue;
@@ -754,40 +777,39 @@ fn check_exit_goals(
         // prefix in scope OR the extension shape — a shorter prefix plus
         // the final write — which is exactly what a loop-exit state is.
         let found = matches!(
-            crate::proof::memory_fact_holds(state, &fact.dst, &fact.src, &fact.len, arrival),
+            crate::proof::memory_fact_holds(state, fdst, fsrc, flen, arrival),
             Ok(Decision::True)
         );
         if !found {
             return Some(fail(
                 Verdict::Unproved,
                 format!(
-                    "output range dst={} src={} len={} is not established in this exit path",
-                    fact.dst, fact.src, fact.len
+                    "output range is not established in this exit path"
                 ),
             ));
         }
     }
     for fact in &entry.map_postcondition {
+        let flen = import_global_cached(&Rc::new(fact.len.clone()));
+        let fdst = import_global_cached(&Rc::new(fact.dst.clone()));
+        let fexpr = import_global_cached(&Rc::new(fact.expr.clone()));
         // The same vacuity discipline as copy prefixes: a zero-length
         // requirement under this path's hypotheses is trivially satisfied.
         if matches!(
-            NatCmp::Eq(fact.len.clone(), Term::NatLit(0)).decide_under(arrival),
+            ANatCmp::Eq(flen, gnat_lit(0)).decide_under_global(arrival),
             Ok(Decision::True)
         ) {
             continue;
         }
         let found = matches!(
-            crate::proof::map_fact_holds(
-                state, &fact.dst, &fact.len, fact.var, &fact.expr, arrival,
-            ),
+            crate::proof::map_fact_holds(state, fdst, flen, fact.var, fexpr, arrival),
             Ok(Decision::True)
         );
         if !found {
             return Some(fail(
                 Verdict::Unproved,
                 format!(
-                    "output map dst={} len={} is not established in this exit path",
-                    fact.dst, fact.len
+                    "output map is not established in this exit path"
                 ),
             ));
         }
@@ -834,20 +856,20 @@ pub fn byte_sum_evidence() -> (
         nats: vec![
             NatFact {
                 reg: 2,
-                value: Term::NatSub(Rc::new(n.clone()), Rc::new(i.clone())),
+                value: import_global_cached(&Rc::new(Term::NatSub(Rc::new(n.clone()), Rc::new(i.clone())))),
             },
             NatFact {
                 reg: 6,
-                value: Term::NatAdd(Rc::new(src.clone()), Rc::new(i.clone())),
+                value: import_global_cached(&Rc::new(Term::NatAdd(Rc::new(src.clone()), Rc::new(i.clone())))),
             },
             NatFact {
                 reg: 7,
-                value: dst.clone(),
+                value: import_global_cached(&Rc::new(dst.clone())),
             },
         ],
         bvs: vec![BvFact {
             reg: 0,
-            value: fold(Term::NatAdd(Rc::new(src.clone()), Rc::new(i.clone()))),
+            value: import_global_cached(&Rc::new(fold(Term::NatAdd(Rc::new(src.clone()), Rc::new(i.clone()))))),
         }],
         memory: vec![],
         maps: vec![],
@@ -917,15 +939,15 @@ pub fn copy_evidence() -> (LoopEvidence, Vec<(u8, Term)>, Vec<Region>) {
         nats: vec![
             NatFact {
                 reg: 2,
-                value: Term::NatSub(Rc::new(n.clone()), Rc::new(i.clone())),
+                value: import_global_cached(&Rc::new(Term::NatSub(Rc::new(n.clone()), Rc::new(i.clone())))),
             },
             NatFact {
                 reg: 6,
-                value: Term::NatAdd(Rc::new(src.clone()), Rc::new(i.clone())),
+                value: import_global_cached(&Rc::new(Term::NatAdd(Rc::new(src.clone()), Rc::new(i.clone())))),
             },
             NatFact {
                 reg: 7,
-                value: Term::NatAdd(Rc::new(dst.clone()), Rc::new(i.clone())),
+                value: import_global_cached(&Rc::new(Term::NatAdd(Rc::new(dst.clone()), Rc::new(i.clone())))),
             },
         ],
         bvs: vec![],
@@ -984,7 +1006,10 @@ fn install_contracts(
                 writes: effect.writes.clone(),
                 copy_effect: effect.copy_effect,
                 clobber: crate::symexec::clobber_of(&callee_slice),
-                result: effect.result.clone(),
+                result: effect
+                    .result
+                    .as_ref()
+                    .map(|(reg, t)| (*reg, import_global_cached(&Rc::new(t.clone())))),
                 param_vars: effect.param_vars.clone(),
                 length_domain: effect.length_domain.clone(),
             },
@@ -1053,12 +1078,17 @@ fn install_contracts(
 
 /// Whether the entry composes over read-write regions: strict provenance
 /// then applies in both drivers.
-fn separation_extents(entry: &EntryAudit) -> Vec<(crate::logic::Term, crate::logic::Term)> {
+fn separation_extents(entry: &EntryAudit) -> Vec<(TermId, TermId)> {
     entry
         .regions
         .iter()
         .filter(|region| region.memory == "mem0")
-        .map(|region| (region.base.clone(), region.length.clone()))
+        .map(|region| {
+            (
+                import_global_cached(&Rc::new(region.base.clone())),
+                import_global_cached(&Rc::new(region.length.clone())),
+            )
+        })
         .collect()
 }
 
@@ -1137,7 +1167,8 @@ fn audit_compositional(
         state.calls = contracts.clone();
         state.separation = separation_extents(entry);
         for (reg, value) in &entry.bindings {
-            state.nats[*reg as usize] = Some(value.clone());
+            state.nats[*reg as usize] =
+                Some(import_global_cached(&Rc::new(value.clone())));
         }
         let arrival = match execute_path(cfg, path, &mut state, &base_hypotheses) {
             Ok(accumulated) => accumulated,
@@ -1150,8 +1181,8 @@ fn audit_compositional(
         for access in &state.accesses {
             let request = Access {
                 memory: access.memory,
-                base: access.address.clone(),
-                length: access.length.clone(),
+                base: crate::arena::export_global_cached(access.address).as_ref().clone(),
+                length: crate::arena::export_global_cached(access.length).as_ref().clone(),
                 required: if access.write || access.proven_written {
                     Permissions::WRITE
                 } else {
@@ -1159,7 +1190,7 @@ fn audit_compositional(
                 },
                 must_be_initialized: !access.write && !access.proven_written,
             };
-            match footprint.check_access_under(&request, &access.hypotheses) {
+            match footprint.check_access_under(&request, &export_hypotheses(&access.hypotheses)) {
                 Ok(Decision::True) => {}
                 Ok(Decision::False) => {
                     return fail(
@@ -1185,21 +1216,21 @@ fn audit_compositional(
         // contract-domain fact that memory objects do not reach the top
         // of the address space.
         for obligation in &state.arith {
-            let mut hypotheses: Vec<crate::logic::NatCmp> = entry
+            let mut hypotheses: Vec<ANatCmp> = entry
                 .regions
                 .iter()
                 .map(|region| {
-                    crate::logic::NatCmp::Le(
-                        crate::logic::Term::NatAdd(
-                            Rc::new(region.base.clone()),
-                            Rc::new(region.length.clone()),
-                        ),
-                        crate::logic::Term::NatLit(u64::MAX),
+                    let base = import_global_cached(&Rc::new(region.base.clone()));
+                    let len = import_global_cached(&Rc::new(region.length.clone()));
+                    ANatCmp::Le(
+                        crate::arena::gnat_add(base, len),
+                        crate::arena::gnat_lit(u64::MAX),
                     )
                 })
                 .collect();
             hypotheses.extend(obligation.hypotheses.iter().cloned());
-            match obligation.condition.decide_under(&hypotheses) {
+            let decision = obligation.condition.decide_under_global(&hypotheses);
+        match decision {
                 Ok(Decision::True) => {}
                 Ok(Decision::False) => {
                     return fail(
@@ -1232,7 +1263,7 @@ fn audit_compositional(
                 .iter()
                 .map(|(reg, value)| NatFact {
                     reg: *reg,
-                    value: value.clone(),
+                    value: import_global_cached(&Rc::new(value.clone())),
                 })
                 .collect();
             if let Some(report) = check_exit_goals(entry, &state, &arrival, &bridge_nats) {
@@ -1398,14 +1429,14 @@ mod tests {
             bounds: vec![NatCmp::Le(Term::NatLit(0), i.clone()), NatCmp::Lt(i, n)],
             nats: vec![NatFact {
                 reg,
-                value: remaining.clone(),
+                value: import_global_cached(&Rc::new(remaining.clone())),
             }],
             // eax is zeroed in the preheader and never touched by either
             // loop.  Cross-loop results must be framed explicitly just
             // like later loop parameters.
             bvs: vec![BvFact {
                 reg: 0,
-                value: Term::BvLit(Sort::Bv32, 0),
+                value: import_global_cached(&Rc::new(Term::BvLit(Sort::Bv32, 0))),
             }],
             memory: vec![],
             maps: vec![],
@@ -1422,7 +1453,7 @@ mod tests {
         // omitting it correctly leaves initialization unproved.
         first.nats.push(NatFact {
             reg: 1,
-            value: Term::var("m", Sort::Nat),
+            value: import_global_cached(&Rc::new(Term::var("m", Sort::Nat))),
         });
         EntryAudit {
             bytes: two_loop_fragment(),
@@ -1969,19 +2000,19 @@ mod tests {
             nats: vec![
                 NatFact {
                     reg: 1,
-                    value: Term::NatSub(Rc::new(n.clone()), Rc::new(i.clone())),
+                    value: import_global_cached(&Rc::new(Term::NatSub(Rc::new(n.clone()), Rc::new(i.clone())))),
                 },
                 NatFact {
                     reg: 6,
-                    value: Term::NatAdd(Rc::new(src.clone()), Rc::new(i.clone())),
+                    value: import_global_cached(&Rc::new(Term::NatAdd(Rc::new(src.clone()), Rc::new(i.clone())))),
                 },
                 NatFact {
                     reg: 2,
-                    value: Term::NatAdd(Rc::new(prev.clone()), Rc::new(i.clone())),
+                    value: import_global_cached(&Rc::new(Term::NatAdd(Rc::new(prev.clone()), Rc::new(i.clone())))),
                 },
                 NatFact {
                     reg: 7,
-                    value: Term::NatAdd(Rc::new(dst.clone()), Rc::new(i.clone())),
+                    value: import_global_cached(&Rc::new(Term::NatAdd(Rc::new(dst.clone()), Rc::new(i.clone())))),
                 },
             ],
             bvs: vec![],
@@ -3048,23 +3079,23 @@ mod tests {
             nats: vec![
                 crate::proof::NatFact {
                     reg: 10,
-                    value: Term::NatSub(Rc::new(n.clone()), Rc::new(i.clone())),
+                    value: import_global_cached(&Rc::new(Term::NatSub(Rc::new(n.clone()), Rc::new(i.clone())))),
                 },
                 crate::proof::NatFact {
                     reg: 9,
-                    value: Term::NatAdd(
+                    value: import_global_cached(&Rc::new(Term::NatAdd(
                         Rc::new(src.clone()),
                         Rc::new(Term::NatScale(4, Rc::new(i.clone()))),
-                    ),
+                    ))),
                 },
                 crate::proof::NatFact {
                     reg: 1,
-                    value: Term::NatLit(4),
+                    value: import_global_cached(&Rc::new(Term::NatLit(4))),
                 },
             ],
             bvs: vec![crate::proof::BvFact {
                 reg: 11,
-                value: rowsum_fold(i.clone()),
+                value: import_global_cached(&Rc::new(rowsum_fold(i.clone()))),
             }],
             memory: Vec::new(),
             maps: vec![],
@@ -3132,7 +3163,7 @@ mod tests {
         let i = Term::var("i", Sort::Nat);
         input.evidence.bvs = vec![crate::proof::BvFact {
             reg: 11,
-            value: rowsum_fold(Term::NatAdd(Rc::new(i.clone()), Rc::new(Term::NatLit(1)))),
+            value: import_global_cached(&Rc::new(rowsum_fold(Term::NatAdd(Rc::new(i.clone()), Rc::new(Term::NatLit(1)))))),
         }];
         let report = audit(&input);
         assert!(

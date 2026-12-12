@@ -806,7 +806,7 @@ pub fn derive(spec: &Spec) -> Result<DerivedContract, String> {
             min_len: spec.min_len as u64,
             max_len: spec.max_len as u64,
             len_step: spec.len_step as u64,
-            length: n(),
+            length: crate::arena::import_global_cached(&Rc::new(n())),
         })
     } else {
         None

@@ -1526,6 +1526,46 @@ pub fn terms_congruent_within_fixed_hypotheses_arena(
     terms_congruent_under_body(arena, a, b, hypotheses)
 }
 
+/// Global-arena congruence entry points: the producer-migration surface
+/// for arena-native callers.  One scoped borrow per query - callers never
+/// hold the arena across the search.
+pub fn terms_congruent_under_global(a: TermId, b: TermId, hypotheses: &[ANatCmp]) -> bool {
+    crate::arena::with_global(|arena| terms_congruent_under_arena(arena, a, b, hypotheses))
+}
+
+pub fn terms_congruent_global(a: TermId, b: TermId) -> bool {
+    terms_congruent_under_global(a, b, &[])
+}
+
+pub fn terms_congruent_within_fixed_hypotheses_global(
+    a: TermId,
+    b: TermId,
+    hypotheses: &[ANatCmp],
+) -> bool {
+    crate::arena::with_global(|arena| {
+        terms_congruent_within_fixed_hypotheses_arena(arena, a, b, hypotheses)
+    })
+}
+
+
+/// Global-arena convenience wrappers for the rewrite utilities - one
+/// scoped borrow per call, the producer-migration surface.
+pub fn rewrite_empty_folds_global(id: TermId, hypotheses: &[ANatCmp]) -> TermId {
+    crate::arena::with_global(|arena| rewrite_empty_folds(arena, id, hypotheses))
+}
+
+pub fn rewrite_with_equalities_global(id: TermId, hypotheses: &[ANatCmp]) -> TermId {
+    crate::arena::with_global(|arena| rewrite_with_equalities(arena, id, hypotheses))
+}
+
+pub fn collapse_trunc_zext_global(id: TermId) -> TermId {
+    crate::arena::with_global(|arena| collapse_trunc_zext(arena, id))
+}
+
+pub fn refold_step_applications_fixpoint_global(id: TermId) -> TermId {
+    crate::arena::with_global(|arena| refold_step_applications_fixpoint(arena, id))
+}
+
 // ---------------------------------------------------------------------------
 // Differential tests: congruence verdicts must agree exactly between the
 // legacy engine and the arena engine - positive and negative both.  The

@@ -811,7 +811,7 @@ fn intern_evidence(assembly: &mut Assembler, evidence: &LoopEvidence) -> Value {
         .nats
         .iter()
         .map(|fact| {
-            let node = assembly.intern_term(&fact.value);
+            let node = assembly.intern_term(&crate::arena::export_global_cached(fact.value));
             Value::Array(vec![Value::Uint(fact.reg as u64), Value::Uint(node)])
         })
         .collect();
@@ -819,7 +819,7 @@ fn intern_evidence(assembly: &mut Assembler, evidence: &LoopEvidence) -> Value {
         .bvs
         .iter()
         .map(|fact| {
-            let node = assembly.intern_term(&fact.value);
+            let node = assembly.intern_term(&crate::arena::export_global_cached(fact.value));
             Value::Array(vec![Value::Uint(fact.reg as u64), Value::Uint(node)])
         })
         .collect();
@@ -1004,14 +1004,14 @@ fn reconstruct_evidence(idx: &EvidenceIdx, tables: &Tables) -> Result<LoopEviden
     for (reg, node) in &idx.nats {
         nats.push(NatFact {
             reg: *reg as u8,
-            value: term(*node)?,
+            value: crate::arena::import_global_cached(&Rc::new(term(*node)?)),
         });
     }
     let mut bvs = Vec::new();
     for (reg, node) in &idx.bvs {
         bvs.push(BvFact {
             reg: *reg as u8,
-            value: term(*node)?,
+            value: crate::arena::import_global_cached(&Rc::new(term(*node)?)),
         });
     }
     let mut memory = Vec::new();

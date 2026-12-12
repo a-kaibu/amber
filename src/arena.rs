@@ -252,6 +252,31 @@ impl Arena {
         })
     }
 
+    /// Construct a fold whose binder symbols are already interned - the
+    /// reuse path for transforms that preserve binding structure.
+    pub fn fold_reuse(
+        &mut self,
+        recurrence: SymbolId,
+        memory: SymbolId,
+        low: TermId,
+        high: TermId,
+        init: TermId,
+        step_var: SymbolId,
+        acc_var: SymbolId,
+        step: TermId,
+    ) -> TermId {
+        self.intern(Node::Fold {
+            recurrence,
+            memory,
+            low,
+            high,
+            init,
+            step_var,
+            acc_var,
+            step,
+        })
+    }
+
     /// Import a `Term` tree: the exact same structure, interned.  The
     /// traversal is iterative post-order because the machine builds
     /// chains tens of thousands deep - the recursion depth of a naive
@@ -1037,6 +1062,98 @@ pub fn export_global_cached(id: TermId) -> Rc<Term> {
     let exported = Rc::new(with_global(|arena| arena.export(id)));
     EXPORT_CACHE.with(|c| c.borrow_mut().insert(id, exported.clone()));
     exported
+}
+
+
+// ---------------------------------------------------------------------------
+// Global-arena construction helpers: one scoped borrow per operation.
+// Producers never hold the arena borrow across an algorithmic call, so
+// the reentrancy discipline is structural - every construction is its
+// own short closure, and the engines receive the arena explicitly.
+// ---------------------------------------------------------------------------
+
+pub fn gnat_lit(v: u64) -> TermId {
+    with_global(|ar| ar.nat_lit(v))
+}
+pub fn gbv_lit(sort: Sort, v: u64) -> TermId {
+    with_global(|ar| ar.bv_lit(sort, v))
+}
+pub fn gvar(name: &str, sort: Sort) -> TermId {
+    with_global(|ar| ar.var(name, sort))
+}
+pub fn gnat_add(a: TermId, b: TermId) -> TermId {
+    with_global(|ar| ar.nat_add(a, b))
+}
+pub fn gnat_sub(a: TermId, b: TermId) -> TermId {
+    with_global(|ar| ar.nat_sub(a, b))
+}
+pub fn gnat_scale(k: u64, x: TermId) -> TermId {
+    with_global(|ar| ar.nat_scale(k, x))
+}
+pub fn gnat_div(k: u64, x: TermId) -> TermId {
+    with_global(|ar| ar.nat_div(k, x))
+}
+pub fn gzext(sort: Sort, x: TermId) -> TermId {
+    with_global(|ar| ar.zext(sort, x))
+}
+pub fn gtrunc(sort: Sort, x: TermId) -> TermId {
+    with_global(|ar| ar.trunc(sort, x))
+}
+pub fn gnat_to_bv(sort: Sort, x: TermId) -> TermId {
+    with_global(|ar| ar.nat_to_bv(sort, x))
+}
+pub fn gbv_add(a: TermId, b: TermId) -> TermId {
+    with_global(|ar| ar.bv_add(a, b))
+}
+pub fn gbv_sub(a: TermId, b: TermId) -> TermId {
+    with_global(|ar| ar.bv_sub(a, b))
+}
+pub fn gbv_xor(a: TermId, b: TermId) -> TermId {
+    with_global(|ar| ar.bv_xor(a, b))
+}
+pub fn gbv_and(a: TermId, b: TermId) -> TermId {
+    with_global(|ar| ar.bv_and(a, b))
+}
+pub fn gbv_ult(a: TermId, b: TermId) -> TermId {
+    with_global(|ar| ar.bv_ult(a, b))
+}
+pub fn gbv_ule(a: TermId, b: TermId) -> TermId {
+    with_global(|ar| ar.bv_ule(a, b))
+}
+pub fn gbv_select(c: TermId, t: TermId, e: TermId) -> TermId {
+    with_global(|ar| ar.bv_select(c, t, e))
+}
+pub fn gbv_to_nat(x: TermId) -> TermId {
+    with_global(|ar| ar.bv_to_nat(x))
+}
+pub fn gbv_shr(x: TermId, k: u32) -> TermId {
+    with_global(|ar| ar.bv_shr(x, k))
+}
+pub fn gload8(memory: &str, index: TermId) -> TermId {
+    with_global(|ar| ar.load8(memory, index))
+}
+pub fn gfold(
+    recurrence: &str,
+    memory: &str,
+    low: TermId,
+    high: TermId,
+    init: TermId,
+    step_var: &str,
+    acc_var: &str,
+    step: TermId,
+) -> TermId {
+    with_global(|ar| ar.fold(recurrence, memory, low, high, init, step_var, acc_var, step))
+}
+pub fn gsubstitute(root: TermId, name: crate::arena::SymbolId, sort: Sort, value: TermId) -> TermId {
+    with_global(|ar| ar.substitute(root, name, sort, value))
+}
+pub fn gintern_symbol(name: &str) -> crate::arena::SymbolId {
+    with_global(|ar| ar.intern_symbol(name))
+}
+/// Simplify in the global arena - the production simplifier for
+/// arena-native producers.
+pub fn gsimplify(id: TermId) -> TermId {
+    with_global(|ar| crate::arena_simplify::simplify_arena(ar, id))
 }
 
 pub fn node_children(node: &Node) -> Vec<TermId> {

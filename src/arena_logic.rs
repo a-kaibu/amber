@@ -1481,6 +1481,15 @@ fn rebuild_linear_form_arena(
 /// legacy adoption discipline: the linear candidate is used only after
 /// the full semantic equality, including every truncating-subtraction
 /// guard, decides True under the hypotheses in scope.
+
+impl ANatCmp {
+    /// Decide in the global construction arena - the producer-migration
+    /// entry point for arena-native callers.
+    pub fn decide_under_global(&self, hypotheses: &[ANatCmp]) -> Result<Decision, String> {
+        crate::arena::with_global(|arena| self.decide_under(arena, hypotheses))
+    }
+}
+
 pub fn normalize_nat_under_arena(arena: &mut Arena, id: TermId, hypotheses: &[ANatCmp]) -> TermId {
     if arena.sort(id) != Sort::Nat {
         return id;
