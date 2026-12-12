@@ -152,12 +152,13 @@ single meaning used by every consumer:
 
 ```text
 enum ByteResolution {
-    Written(Term),        // exact byte value, produced by this execution
-    Copy { src: Term },   // byte equals initial memory at src position
-    Mapped { expr.. },    // byte defined by the positional map expression
-    Shadowed,             // unknown — a call may have written anything
-    Initial,              // provably never written: initial memory byte
-    Unresolvable,         // aliasing undecidable: the byte is unknown
+    Written(Term),   // exact byte value, produced by this execution -
+                     // copy and map forwarding instantiate their byte
+                     // values into this arm (the distinction the consumer
+                     // needs is written-vs-not, not why)
+    Shadowed,        // unknown — a call may have written anything
+    Initial,         // provably never written: initial memory byte
+    Unresolvable,    // aliasing/membership undecidable: byte unknown
 }
 
 fn resolve_byte(state, address, hypotheses) -> ByteResolution
@@ -178,6 +179,13 @@ the same miss-proofs the write-scan performs today.
 
 This lands before the arena migration reaches `symexec`/`stage3`, so
 the migration moves the unified shape rather than four divergent ones.
+
+Status update: implemented in 6378716 with one refinement over the
+sketch above - allocation separation applies to prefixes as *range
+containment*, not root membership, because root membership cannot
+decide the len-0 edge and a prefix is a range.  The exit-goal scan and
+the instruction-read path are both thin clients of `State::resolve_byte`
+now.
 
 ## Generator/checker separation: direction only
 

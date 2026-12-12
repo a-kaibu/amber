@@ -1,3 +1,4 @@
+pub mod arena;
 pub mod cbor;
 pub mod certcbor;
 pub mod cert;
