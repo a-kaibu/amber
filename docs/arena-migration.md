@@ -55,8 +55,12 @@ Continuation state - exact dependency order for the next slice:
    into the arena engine by default (fresh arena per hypothesis basis,
    thread-local).  Controls: AMBER_CONG_LEGACY=1 kill switch,
    AMBER_CONG_DUAL=1 dual-run validation returning the legacy verdict.
-   Validated: lib suite 462/462 with the arena engine active, DUAL mode
-   zero divergences on byte_sum_inductive and twoloop_certgen.
+   Validated: lib suite 462/462 with the arena engine active; DUAL mode
+   zero divergences on byte_sum_inductive and twoloop_certgen; sole-engine
+   passes of certgen_custom, filter2_certgen, workspace_custom, p0,
+   p1_stream --simd and zlib_stored.  No production caller bypasses the
+   bridge: every congruence query in symexec/stage3/proof goes through
+   the public entry points.
 6. Remaining consumers: symexec constructs terms natively in the arena
    (the deep producer migration), then proof/stage3/spec_audit state
    plumbing drops the conversion boundary, then certcbor direct table
