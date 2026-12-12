@@ -1,6 +1,51 @@
 # In-memory term arena migration
 
-Status: design accepted-in-principle, implementation in progress.
+Status: implementation in progress.  Landed so far (all on main):
+
+- 6378716 - memory-state unification (P1-3): `State::resolve_byte` is
+  the single byte-resolution operation; instruction reads and the
+  exit-goal scan are both thin clients.  Allocation separation applies
+  to prefixes as range containment.
+- 1206fe0 - arena substrate + substitution migration: `src/arena.rs`
+  carries the hash-consed maximal-sharing arena, iterative import/export
+  conversions, capture-avoiding substitution, free-variable collection
+  and alpha-equivalence, validated by differential tests against the
+  legacy implementation (13/13 green).  No consumer is migrated yet;
+  the algorithms land validated alongside legacy so consumers can flip
+  incrementally.
+
+Continuation state - exact dependency order for the next slice:
+
+1. The linear-arithmetic decision cluster is ONE indivisible migration
+   unit (logic.rs lines ~689-1990): `LinearForm`/`of`/`equal`,
+   `collect_linear_atoms`/`rebuild_linear_form`, `NatCmp::decide_under`
+   and its guarded/division-axiom/equality-elimination/slack/fixpoint/
+   sign-analysis layers, `fm_unsatisfiable`, and the helpers
+   `substitute_nat_linear`/`replace_term`/`collect_nat_subtractions`/
+   `collect_divs`.  `normalize_nat_under` depends on `decide_under`
+   (the adoption check), so normalization cannot migrate before it.
+2. THE subtlety of that port: linear-form atoms key on *strings* -
+   `Var` renders by Display (`name:Sort`), everything else by the
+   derived `Debug` format - and coefficient iteration order (lexicographic
+   by key) determines the associativity nesting of rebuilt terms, which
+   is observable downstream through structural congruence.  The faithful
+   port must replicate the renderings exactly on arena nodes (a
+   `debug_render`/`display_render` pair, itself differentially validated
+   on a corpus before use) and keep the `BTreeMap<String, i128>` keying;
+   replacing keys by TermIds is a tempting optimization that changes
+   rebuild order and is therefore a semantic delta, not a migration.
+3. Differential-validation pattern is established in `src/arena.rs`
+   tests: run legacy and arena operations on shared corpus inputs,
+   compare up to alpha-equivalence.  Reuse it operation by operation.
+4. After the decision cluster: the congruence engine in proof.rs
+   (CONG_CACHE/REWRITE_CACHE keying becomes id-based; the owner-retention
+   discipline disappears), then consumers in the order symexec -> proof/
+   stage3/spec_audit -> certcbor direct table adoption, per the strategy
+   below.
+
+Freshness naming discipline is already replicated in the arena
+substitution (`{binder}$f{N}` global counter).  Deep-chain conversions
+need the 64MiB-stack threading discipline the binaries use.
 Scope: the verifier's internal term representation, the memory-state
 model, and the proof engine's cache discipline.  Out of scope: new
 logical expressiveness, new instruction coverage, the surface language.
