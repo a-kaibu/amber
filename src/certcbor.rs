@@ -8,7 +8,7 @@
 //! rejected before any logic sees it.
 
 use crate::cbor::Value;
-use crate::logic::{NatCmp, Sort, Term};
+use crate::logic::Sort;
 use std::collections::HashMap;
 use std::rc::Rc;
 
@@ -1951,10 +1951,6 @@ pub fn decode_evidence_input(bytes: &[u8]) -> Result<EvidenceInputDoc, String> {
 mod tests {
     use super::*;
 
-    fn nat(v: u64) -> Rc<Term> {
-        Rc::new(Term::NatLit(v))
-    }
-
     #[test]
     fn interning_shares_structurally_across_terms() {
         let mut assembly = Assembler::new();
@@ -1989,23 +1985,22 @@ mod tests {
     #[test]
     fn roundtrip_through_tables() {
         let mut assembly = Assembler::new();
-        let original = Rc::new(Term::Fold {
-            recurrence: "rec",
-            memory: "mem",
-            low: nat(0),
-            high: Rc::new(Term::Var("n", Sort::Nat)),
-            init: Rc::new(Term::BvLit(Sort::Bv32, 42)),
-            step_var: "i",
-            acc_var: "acc",
-            step: Rc::new(Term::BvAdd(
-                Rc::new(Term::Var("acc", Sort::Bv32)),
-                Rc::new(Term::Zext(
+        let imported = crate::arena::gfold(
+            "rec",
+            "mem",
+            crate::arena::gnat_lit(0),
+            crate::arena::gvar("n", Sort::Nat),
+            crate::arena::gbv_lit(Sort::Bv32, 42),
+            "i",
+            "acc",
+            crate::arena::gbv_add(
+                crate::arena::gvar("acc", Sort::Bv32),
+                crate::arena::gzext(
                     Sort::Bv32,
-                    Rc::new(Term::Load8("mem", Rc::new(Term::Var("i", Sort::Nat)))),
-                )),
-            )),
-        });
-        let imported = crate::arena::import_global_cached(&original);
+                    crate::arena::gload8("mem", crate::arena::gvar("i", Sort::Nat)),
+                ),
+            ),
+        );
         let root = assembly.intern_global(imported);
         let tables = Tables::validate(
             assembly.symbols.clone(),
@@ -2052,45 +2047,33 @@ mod tests {
 
     fn sample_evidence() -> LoopEvidence {
         use crate::proof::{BvFact, MemoryFact, NatFact};
-        let i = Rc::new(Term::Var("i", Sort::Nat));
-        let n = Rc::new(Term::Var("n", Sort::Nat));
-        let byte = Rc::new(Term::Load8(
-            "mem0",
-            Rc::new(Term::NatAdd(i.clone(), n.clone())),
-        ));
-        let acc = Rc::new(Term::Var("acc", Sort::Bv32));
+        let i = crate::arena::gvar("i", Sort::Nat);
+        let n = crate::arena::gvar("n", Sort::Nat);
+        let byte = crate::arena::gload8("mem0", crate::arena::gnat_add(i, n));
+        let acc = crate::arena::gvar("acc", Sort::Bv32);
         LoopEvidence {
             head: 3,
             iter: "i",
-            bounds: vec![crate::proof::anatcmp_of(&NatCmp::Le(
-                nat(0).as_ref().clone(),
-                i.as_ref().clone(),
-            ))],
-            nats: vec![NatFact {
-                reg: 2,
-                value: crate::arena::import_global_cached(&Rc::new(i.as_ref().clone())),
-            }],
+            bounds: vec![crate::arena_logic::ANatCmp::Le(
+                crate::arena::gnat_lit(0),
+                i,
+            )],
+            nats: vec![NatFact { reg: 2, value: i }],
             bvs: vec![BvFact {
                 reg: 5,
-                value: crate::arena::import_global_cached(&Rc::new(Term::BvXor(
-                    acc,
-                    Rc::new(Term::Zext(Sort::Bv32, byte)),
-                ))),
+                value: crate::arena::gbv_xor(acc, crate::arena::gzext(Sort::Bv32, byte)),
             }],
             memory: vec![MemoryFact {
-                dst: crate::arena::import_global_cached(&Rc::new(Term::Var("dst", Sort::Nat))),
-                src: crate::arena::import_global_cached(&Rc::new(Term::Var("src", Sort::Nat))),
-                len: crate::arena::import_global_cached(&Rc::new(i.as_ref().clone())),
+                dst: crate::arena::gvar("dst", Sort::Nat),
+                src: crate::arena::gvar("src", Sort::Nat),
+                len: i,
             }],
             maps: Vec::new(),
-            measure: crate::arena::import_global_cached(&Rc::new(Term::NatSub(
-                n.clone(),
-                i.clone(),
-            ))),
-            measure_lower: crate::proof::anatcmp_of(&NatCmp::Le(
-                nat(0).as_ref().clone(),
-                nat(1).as_ref().clone(),
-            )),
+            measure: crate::arena::gnat_sub(n, i),
+            measure_lower: crate::arena_logic::ANatCmp::Le(
+                crate::arena::gnat_lit(0),
+                crate::arena::gnat_lit(1),
+            ),
         }
     }
 

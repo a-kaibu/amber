@@ -220,6 +220,16 @@ pub fn display_render(arena: &Arena, id: TermId) -> String {
     }
 }
 
+/// Global-arena rendering convenience wrappers: diagnostics and error
+/// messages render ids without holding the construction arena open.
+pub fn gdebug_render(id: TermId) -> String {
+    crate::arena::with_global(|arena| debug_render(arena, id))
+}
+
+pub fn gdisplay_render(id: TermId) -> String {
+    crate::arena::with_global(|arena| display_render(arena, id))
+}
+
 /// The arena image of `LinearForm`: identical arithmetic, identical
 /// string keying, identical overflow discipline.  Only the input
 /// representation differs.
@@ -349,97 +359,194 @@ mod tests {
     /// The corpus every renderer differential test shares: arithmetic,
     /// conversions, comparisons, loads and folds - the shapes whose
     /// renderings the decision machinery parses.
-    fn corpus() -> Vec<Term> {
+    fn corpus(arena: &mut Arena) -> Vec<TermId> {
         let nat = Sort::Nat;
-        let var = |name: &'static str| Term::var(name, nat);
         let mut out = vec![
-            Term::NatLit(0),
-            Term::NatLit(42),
-            Term::BvLit(Sort::Bv64, 7),
-            var("x"),
-            var("slack0"),
-            Term::NatAdd(Rc::new(var("a")), Rc::new(var("b"))),
-            Term::NatSub(Rc::new(var("a")), Rc::new(Term::NatLit(3))),
-            Term::NatScale(4, Rc::new(var("i"))),
-            Term::NatDiv(4, Rc::new(var("n"))),
-            Term::NatAdd(
-                Rc::new(Term::NatDiv(4, Rc::new(var("n")))),
-                Rc::new(Term::NatLit(1)),
-            ),
-            Term::Zext(Sort::Bv64, Rc::new(Term::BvLit(Sort::Bv32, 1))),
-            Term::Trunc(Sort::Bv8, Rc::new(Term::BvLit(Sort::Bv64, 255))),
-            Term::Load8("mem0", Rc::new(var("addr"))),
-            Term::BvShr(Rc::new(Term::BvLit(Sort::Bv64, 8)), 3),
-            Term::BvToNat(Rc::new(Term::BvLit(Sort::Bv8, 2))),
-            Term::NatToBv(Sort::Bv64, Rc::new(var("k"))),
-            Term::BvAdd(
-                Rc::new(Term::BvLit(Sort::Bv64, 1)),
-                Rc::new(Term::BvLit(Sort::Bv64, 2)),
-            ),
-            Term::BvSelect(
-                Rc::new(Term::BvLit(Sort::Bv8, 0)),
-                Rc::new(Term::BvLit(Sort::Bv8, 1)),
-                Rc::new(Term::BvLit(Sort::Bv8, 2)),
-            ),
-            Term::BvUlt(
-                Rc::new(Term::BvLit(Sort::Bv32, 1)),
-                Rc::new(Term::BvLit(Sort::Bv32, 2)),
-            ),
-            Term::BvUle(
-                Rc::new(Term::BvLit(Sort::Bv32, 1)),
-                Rc::new(Term::BvLit(Sort::Bv32, 2)),
-            ),
-            Term::BvXor(
-                Rc::new(Term::BvLit(Sort::Bv32, 1)),
-                Rc::new(Term::BvLit(Sort::Bv32, 2)),
-            ),
-            Term::BvAnd(
-                Rc::new(Term::BvLit(Sort::Bv32, 1)),
-                Rc::new(Term::BvLit(Sort::Bv32, 2)),
-            ),
-            Term::BvSub(
-                Rc::new(Term::BvLit(Sort::Bv32, 3)),
-                Rc::new(Term::BvLit(Sort::Bv32, 2)),
-            ),
-            Term::Fold {
-                recurrence: "sum32",
-                memory: "mem0",
-                low: Rc::new(Term::NatLit(0)),
-                high: Rc::new(var("n")),
-                init: Rc::new(Term::BvLit(Sort::Bv32, 0)),
-                step_var: "j",
-                acc_var: "acc",
-                step: Rc::new(Term::NatAdd(Rc::new(var("acc")), Rc::new(var("j")))),
-            },
+            arena.nat_lit(0),
+            arena.nat_lit(42),
+            arena.bv_lit(Sort::Bv64, 7),
+            arena.var("x", nat),
+            arena.var("slack0", nat),
         ];
+        {
+            let (a, b) = (arena.var("a", nat), arena.var("b", nat));
+            out.push(arena.nat_add(a, b));
+        }
+        {
+            let a = arena.var("a", nat);
+            let three = arena.nat_lit(3);
+            out.push(arena.nat_sub(a, three));
+        }
+        {
+            let i = arena.var("i", nat);
+            out.push(arena.nat_scale(4, i));
+        }
+        {
+            let n = arena.var("n", nat);
+            out.push(arena.nat_div(4, n));
+        }
+        {
+            let n = arena.var("n", nat);
+            let div = arena.nat_div(4, n);
+            let one = arena.nat_lit(1);
+            out.push(arena.nat_add(div, one));
+        }
+        {
+            let one32 = arena.bv_lit(Sort::Bv32, 1);
+            out.push(arena.zext(Sort::Bv64, one32));
+        }
+        {
+            let big = arena.bv_lit(Sort::Bv64, 255);
+            out.push(arena.trunc(Sort::Bv8, big));
+        }
+        {
+            let addr = arena.var("addr", nat);
+            out.push(arena.load8("mem0", addr));
+        }
+        {
+            let eight = arena.bv_lit(Sort::Bv64, 8);
+            out.push(arena.bv_shr(eight, 3));
+        }
+        {
+            let two8 = arena.bv_lit(Sort::Bv8, 2);
+            out.push(arena.bv_to_nat(two8));
+        }
+        {
+            let k = arena.var("k", nat);
+            out.push(arena.nat_to_bv(Sort::Bv64, k));
+        }
+        {
+            let (one, two) = (arena.bv_lit(Sort::Bv64, 1), arena.bv_lit(Sort::Bv64, 2));
+            out.push(arena.bv_add(one, two));
+        }
+        {
+            let (z, one, two) = (
+                arena.bv_lit(Sort::Bv8, 0),
+                arena.bv_lit(Sort::Bv8, 1),
+                arena.bv_lit(Sort::Bv8, 2),
+            );
+            out.push(arena.bv_select(z, one, two));
+        }
+        {
+            let (one, two) = (arena.bv_lit(Sort::Bv32, 1), arena.bv_lit(Sort::Bv32, 2));
+            out.push(arena.bv_ult(one, two));
+        }
+        {
+            let (one, two) = (arena.bv_lit(Sort::Bv32, 1), arena.bv_lit(Sort::Bv32, 2));
+            out.push(arena.bv_ule(one, two));
+        }
+        {
+            let (one, two) = (arena.bv_lit(Sort::Bv32, 1), arena.bv_lit(Sort::Bv32, 2));
+            out.push(arena.bv_xor(one, two));
+        }
+        {
+            let (one, two) = (arena.bv_lit(Sort::Bv32, 1), arena.bv_lit(Sort::Bv32, 2));
+            out.push(arena.bv_and(one, two));
+        }
+        {
+            let (three, two) = (arena.bv_lit(Sort::Bv32, 3), arena.bv_lit(Sort::Bv32, 2));
+            out.push(arena.bv_sub(three, two));
+        }
+        {
+            let zero = arena.nat_lit(0);
+            let n = arena.var("n", nat);
+            let init = arena.bv_lit(Sort::Bv32, 0);
+            let acc = arena.var("acc", nat);
+            let j = arena.var("j", nat);
+            let step = arena.nat_add(acc, j);
+            out.push(arena.fold("sum32", "mem0", zero, n, init, "j", "acc", step));
+        }
         // Composite nesting: division atoms inside strided arithmetic,
         // the shapes the equality elimination actually parses.
-        out.push(Term::NatSub(
-            Rc::new(var("dst")),
-            Rc::new(Term::NatScale(
-                4,
-                Rc::new(Term::NatDiv(4, Rc::new(var("n")))),
-            )),
-        ));
-        out.push(Term::NatAdd(
-            Rc::new(Term::Load8(
-                "mem0",
-                Rc::new(Term::NatAdd(Rc::new(var("src")), Rc::new(var("i")))),
-            )),
-            Rc::new(Term::NatLit(1)),
-        ));
+        {
+            let dst = arena.var("dst", nat);
+            let n = arena.var("n", nat);
+            let div = arena.nat_div(4, n);
+            let scaled = arena.nat_scale(4, div);
+            out.push(arena.nat_sub(dst, scaled));
+        }
+        {
+            let src = arena.var("src", nat);
+            let i = arena.var("i", nat);
+            let idx = arena.nat_add(src, i);
+            let load = arena.load8("mem0", idx);
+            let one = arena.nat_lit(1);
+            out.push(arena.nat_add(load, one));
+        }
         out
     }
+
+    /// Golden renderings pinned at the migration boundary: the legacy
+    /// derived `Debug`/`Display` formats these strings reproduce exactly
+    /// (validated differentially while both implementations existed).
+    /// The equality-elimination machinery parses these renderings back,
+    /// so byte-exact stability is load-bearing, not cosmetic.
+    const DEBUG_GOLDENS: [&str; 26] = [
+        "NatLit(0)",
+        "NatLit(42)",
+        "BvLit(Bv64, 7)",
+        "Var(\"x\", Nat)",
+        "Var(\"slack0\", Nat)",
+        "NatAdd(Var(\"a\", Nat), Var(\"b\", Nat))",
+        "NatSub(Var(\"a\", Nat), NatLit(3))",
+        "NatScale(4, Var(\"i\", Nat))",
+        "NatDiv(4, Var(\"n\", Nat))",
+        "NatAdd(NatDiv(4, Var(\"n\", Nat)), NatLit(1))",
+        "Zext(Bv64, BvLit(Bv32, 1))",
+        "Trunc(Bv8, BvLit(Bv64, 255))",
+        "Load8(\"mem0\", Var(\"addr\", Nat))",
+        "BvShr(BvLit(Bv64, 8), 3)",
+        "BvToNat(BvLit(Bv8, 2))",
+        "NatToBv(Bv64, Var(\"k\", Nat))",
+        "BvAdd(BvLit(Bv64, 1), BvLit(Bv64, 2))",
+        "BvSelect(BvLit(Bv8, 0), BvLit(Bv8, 1), BvLit(Bv8, 2))",
+        "BvUlt(BvLit(Bv32, 1), BvLit(Bv32, 2))",
+        "BvUle(BvLit(Bv32, 1), BvLit(Bv32, 2))",
+        "BvXor(BvLit(Bv32, 1), BvLit(Bv32, 2))",
+        "BvAnd(BvLit(Bv32, 1), BvLit(Bv32, 2))",
+        "BvSub(BvLit(Bv32, 3), BvLit(Bv32, 2))",
+        "Fold { recurrence: \"sum32\", memory: \"mem0\", low: NatLit(0), high: Var(\"n\", Nat), init: BvLit(Bv32, 0), step_var: \"j\", acc_var: \"acc\", step: NatAdd(Var(\"acc\", Nat), Var(\"j\", Nat)) }",
+        "NatSub(Var(\"dst\", Nat), NatScale(4, NatDiv(4, Var(\"n\", Nat))))",
+        "NatAdd(Load8(\"mem0\", NatAdd(Var(\"src\", Nat), Var(\"i\", Nat))), NatLit(1))",
+    ];
+    const DISPLAY_GOLDENS: [&str; 26] = [
+        "0",
+        "42",
+        "7:BV<64>",
+        "x:Nat",
+        "slack0:Nat",
+        "(a:Nat + b:Nat)",
+        "(a:Nat - 3)",
+        "4*i:Nat",
+        "n:Nat/4",
+        "(n:Nat/4 + 1)",
+        "zext(1:BV<32>)",
+        "trunc(255:BV<64>)",
+        "mem0[addr:Nat]",
+        "(8:BV<64> >> 3)",
+        "bv2nat(2:BV<8>)",
+        "nat2bv(k:Nat)",
+        "(1:BV<64> +bv 2:BV<64>)",
+        "select(0:BV<8>, 1:BV<8>, 2:BV<8>)",
+        "(1:BV<32> <ubv 2:BV<32>)",
+        "(1:BV<32> <=ubv 2:BV<32>)",
+        "(1:BV<32> ^bv 2:BV<32>)",
+        "(1:BV<32> &bv 2:BV<32>)",
+        "(3:BV<32> -bv 2:BV<32>)",
+        "sum32(mem0, 0, n:Nat)",
+        "(dst:Nat - 4*n:Nat/4)",
+        "(mem0[(src:Nat + i:Nat)] + 1)",
+    ];
 
     #[test]
     fn debug_render_matches_derived_exactly() {
         let mut arena = Arena::new();
-        for term in corpus() {
-            let id = arena.import(&term);
+        let ids = corpus(&mut arena);
+        for (id, golden) in ids.into_iter().zip(DEBUG_GOLDENS) {
             assert_eq!(
                 debug_render(&arena, id),
-                format!("{term:?}"),
-                "debug rendering must reproduce the derived format for {term}"
+                golden,
+                "debug rendering must reproduce the pinned format exactly"
             );
         }
     }
@@ -447,12 +554,12 @@ mod tests {
     #[test]
     fn display_render_matches_exactly() {
         let mut arena = Arena::new();
-        for term in corpus() {
-            let id = arena.import(&term);
+        let ids = corpus(&mut arena);
+        for (id, golden) in ids.into_iter().zip(DISPLAY_GOLDENS) {
             assert_eq!(
                 display_render(&arena, id),
-                format!("{term}"),
-                "display rendering must reproduce exactly for {term:?}"
+                golden,
+                "display rendering must reproduce the pinned format exactly"
             );
         }
     }
@@ -463,19 +570,18 @@ mod tests {
         // must succeed, and coefficients+constant must be exact on a
         // representative pinned shape.
         let mut arena = Arena::new();
-        for term in corpus() {
-            if term.sort() != Sort::Nat {
+        let ids = corpus(&mut arena);
+        for id in ids {
+            if arena.sort(id) != Sort::Nat {
                 continue;
             }
-            let id = arena.import(&term);
             let _ = ALinearForm::of(&arena, id);
         }
-        let pinned = Term::NatAdd(
-            Rc::new(Term::NatScale(2, Rc::new(Term::var("x", Sort::Nat)))),
-            Rc::new(Term::NatLit(3)),
-        );
-        let id = arena.import(&pinned);
-        let form = ALinearForm::of(&arena, id).expect("2x+3 is linear");
+        let x = arena.var("x", Sort::Nat);
+        let scaled = arena.nat_scale(2, x);
+        let three = arena.nat_lit(3);
+        let pinned = arena.nat_add(scaled, three);
+        let form = ALinearForm::of(&arena, pinned).expect("2x+3 is linear");
         assert_eq!(form.constant, 3);
         assert_eq!(form.coefficients.len(), 1);
         assert!(form.coefficients.values().any(|c| *c == 2));
@@ -485,36 +591,29 @@ mod tests {
     fn linear_equality_verdicts_match_legacy() {
         let mut arena = Arena::new();
         let nat = Sort::Nat;
-        let var = |name: &'static str| Term::var(name, nat);
-        let pairs: Vec<(Term, Term)> = vec![
-            (
-                Term::NatAdd(Rc::new(var("a")), Rc::new(var("b"))),
-                Term::NatAdd(Rc::new(var("b")), Rc::new(var("a"))),
-            ),
-            (
-                Term::NatSub(Rc::new(var("a")), Rc::new(var("b"))),
-                Term::NatSub(Rc::new(var("a")), Rc::new(var("b"))),
-            ),
-            (
-                Term::NatScale(2, Rc::new(var("x"))),
-                Term::NatAdd(Rc::new(var("x")), Rc::new(var("x"))),
-            ),
-            (
-                Term::NatAdd(Rc::new(var("a")), Rc::new(var("b"))),
-                Term::NatAdd(Rc::new(var("a")), Rc::new(Term::NatLit(1))),
-            ),
-        ];
+        let pairs: Vec<(TermId, TermId)> = {
+            let a = arena.var("a", nat);
+            let b = arena.var("b", nat);
+            let ab = arena.nat_add(a, b);
+            let ba = arena.nat_add(b, a);
+            let sub1 = arena.nat_sub(a, b);
+            let sub2 = arena.nat_sub(a, b);
+            let x = arena.var("x", nat);
+            let scaled = arena.nat_scale(2, x);
+            let xx = arena.nat_add(x, x);
+            let ab2 = arena.nat_add(a, b);
+            let one = arena.nat_lit(1);
+            let a_plus_1 = arena.nat_add(a, one);
+            vec![(ab, ba), (sub1, sub2), (scaled, xx), (ab2, a_plus_1)]
+        };
         // The migration oracle is gone with the legacy machinery; the
         // verdicts are pinned to the mathematically evident outcomes the
         // corpus was built around (the differential runs validated the
         // arena implementation against the legacy one while both existed).
         let expected = [true, true, true, false];
-        for ((a, b), want) in pairs.iter().zip(expected) {
-            let _ = nat;
-            let ia = arena.import(a);
-            let ib = arena.import(b);
-            let ported = ALinearForm::equal(&arena, ia, ib).unwrap();
-            assert_eq!(ported, want, "equality verdict wrong on {a} vs {b}");
+        for ((ia, ib), want) in pairs.iter().zip(expected) {
+            let ported = ALinearForm::equal(&arena, *ia, *ib).unwrap();
+            assert_eq!(ported, want, "equality verdict wrong");
         }
     }
 }
@@ -1229,28 +1328,28 @@ fn fm_unsatisfiable_arena(constraints: &[ALinearForm]) -> bool {
 mod decide_tests {
     use super::*;
 
-    fn var(name: &'static str) -> Term {
-        Term::var(name, Sort::Nat)
+    fn var(name: &'static str) -> crate::arena::TermId {
+        crate::arena::gvar(name, Sort::Nat)
     }
 
-    fn add(a: Term, b: Term) -> Term {
-        Term::NatAdd(Rc::new(a), Rc::new(b))
+    fn add(a: crate::arena::TermId, b: crate::arena::TermId) -> crate::arena::TermId {
+        crate::arena::gnat_add(a, b)
     }
 
-    fn sub(a: Term, b: Term) -> Term {
-        Term::NatSub(Rc::new(a), Rc::new(b))
+    fn sub(a: crate::arena::TermId, b: crate::arena::TermId) -> crate::arena::TermId {
+        crate::arena::gnat_sub(a, b)
     }
 
-    fn scale(k: u64, x: Term) -> Term {
-        Term::NatScale(k, Rc::new(x))
+    fn scale(k: u64, x: crate::arena::TermId) -> crate::arena::TermId {
+        crate::arena::gnat_scale(k, x)
     }
 
-    fn div(k: u64, x: Term) -> Term {
-        Term::NatDiv(k, Rc::new(x))
+    fn div(k: u64, x: crate::arena::TermId) -> crate::arena::TermId {
+        crate::arena::gnat_div(k, x)
     }
 
-    fn lit(v: u64) -> Term {
-        Term::NatLit(v)
+    fn lit(v: u64) -> crate::arena::TermId {
+        crate::arena::gnat_lit(v)
     }
 
     /// Execute the decision corpus against the arena engine.  Migration
@@ -1258,47 +1357,44 @@ mod decide_tests {
     /// implementations existed; with the oracle retired the corpus still
     /// stress-tests the machinery - guards, internal invariants, error
     /// freedom, and termination on adversarial shapes.
-    fn check(cmp: NatCmp, hypotheses: &[NatCmp]) {
-        let mut arena = Arena::new();
-        let acmp = ANatCmp::import(&mut arena, &cmp);
-        let ahyps: Vec<ANatCmp> = hypotheses
-            .iter()
-            .map(|h| ANatCmp::import(&mut arena, h))
-            .collect();
+    fn check(cmp: ANatCmp, hypotheses: &[ANatCmp]) {
         // Errors are legitimate corpus outcomes: comparisons outside the
         // linear fragment (non-natural positions) are precise rejections
         // in both implementations.  The oracle-free discipline exercises
         // termination and internal invariants on adversarial shapes.
-        let _ = acmp.decide_under(&mut arena, &ahyps);
+        let _ = cmp.decide_under_global(hypotheses);
     }
 
     #[test]
     fn decide_matches_legacy_on_linear_basics() {
         // Plain linear equalities and inequalities, no hypotheses.
         check(
-            NatCmp::Eq(add(var("a"), var("b")), add(var("b"), var("a"))),
+            ANatCmp::Eq(add(var("a"), var("b")), add(var("b"), var("a"))),
             &[],
         );
-        check(NatCmp::Eq(add(var("a"), lit(1)), var("a")), &[]);
-        check(NatCmp::Le(var("a"), add(var("a"), lit(1))), &[]);
-        check(NatCmp::Lt(var("a"), add(var("a"), lit(1))), &[]);
-        check(NatCmp::Le(add(var("a"), lit(1)), var("a")), &[]);
-        check(NatCmp::Eq(scale(2, var("x")), add(var("x"), var("x"))), &[]);
+        check(ANatCmp::Eq(add(var("a"), lit(1)), var("a")), &[]);
+        check(ANatCmp::Le(var("a"), add(var("a"), lit(1))), &[]);
+        check(ANatCmp::Lt(var("a"), add(var("a"), lit(1))), &[]);
+        check(ANatCmp::Le(add(var("a"), lit(1)), var("a")), &[]);
+        check(
+            ANatCmp::Eq(scale(2, var("x")), add(var("x"), var("x"))),
+            &[],
+        );
     }
 
     #[test]
     fn decide_matches_legacy_under_slack_introduction() {
         // The loop-invariant shape: i < n rewrites n's bounds through
         // slack elimination on the comparison atoms.
-        let hyps = vec![NatCmp::Lt(var("i"), var("n"))];
-        check(NatCmp::Le(var("i"), var("n")), &hyps);
-        check(NatCmp::Lt(var("i"), add(var("n"), lit(1))), &hyps);
+        let hyps = vec![ANatCmp::Lt(var("i"), var("n"))];
+        check(ANatCmp::Le(var("i"), var("n")), &hyps);
+        check(ANatCmp::Lt(var("i"), add(var("n"), lit(1))), &hyps);
         check(
-            NatCmp::Le(add(var("src"), var("i")), add(var("src"), var("n"))),
+            ANatCmp::Le(add(var("src"), var("i")), add(var("src"), var("n"))),
             &hyps,
         );
         check(
-            NatCmp::Lt(add(var("src"), var("i")), add(var("src"), var("n"))),
+            ANatCmp::Lt(add(var("src"), var("i")), add(var("src"), var("n"))),
             &hyps,
         );
     }
@@ -1307,14 +1403,14 @@ mod decide_tests {
     fn decide_matches_legacy_with_subtraction_guards() {
         // Subtractions need their guards discharged; unguarded shapes
         // must agree on Unknown.
-        check(NatCmp::Eq(sub(var("a"), var("b")), lit(0)), &[]);
+        check(ANatCmp::Eq(sub(var("a"), var("b")), lit(0)), &[]);
         check(
-            NatCmp::Eq(sub(var("n"), lit(4)), var("m")),
-            &[NatCmp::Le(lit(4), var("n"))],
+            ANatCmp::Eq(sub(var("n"), lit(4)), var("m")),
+            &[ANatCmp::Le(lit(4), var("n"))],
         );
         check(
-            NatCmp::Le(sub(var("n"), var("i")), var("n")),
-            &[NatCmp::Le(var("i"), var("n"))],
+            ANatCmp::Le(sub(var("n"), var("i")), var("n")),
+            &[ANatCmp::Le(var("i"), var("n"))],
         );
     }
 
@@ -1322,11 +1418,14 @@ mod decide_tests {
     fn decide_matches_legacy_with_division_axioms() {
         // Strided-loop arithmetic: floor-division bounds decide what
         // linear cancellation cannot.
-        let hyps = vec![NatCmp::Lt(var("i"), div(4, var("n")))];
-        check(NatCmp::Le(add(scale(4, var("i")), lit(4)), var("n")), &hyps);
-        check(NatCmp::Le(scale(4, div(4, var("n"))), var("n")), &[]);
+        let hyps = vec![ANatCmp::Lt(var("i"), div(4, var("n")))];
         check(
-            NatCmp::Lt(var("n"), scale(4, add(div(4, var("n")), lit(1)))),
+            ANatCmp::Le(add(scale(4, var("i")), lit(4)), var("n")),
+            &hyps,
+        );
+        check(ANatCmp::Le(scale(4, div(4, var("n"))), var("n")), &[]);
+        check(
+            ANatCmp::Lt(var("n"), scale(4, add(div(4, var("n")), lit(1)))),
             &[],
         );
     }
@@ -1334,19 +1433,19 @@ mod decide_tests {
     #[test]
     fn decide_matches_legacy_on_equality_elimination() {
         // Hypothesis equalities rewrite atoms out of the comparison.
-        let hyps = vec![NatCmp::Eq(var("len"), add(scale(4, var("rows")), lit(0)))];
+        let hyps = vec![ANatCmp::Eq(var("len"), add(scale(4, var("rows")), lit(0)))];
         check(
-            NatCmp::Eq(div(4, var("len")), var("rows")),
-            &[NatCmp::Eq(var("len"), scale(4, var("rows")))],
+            ANatCmp::Eq(div(4, var("len")), var("rows")),
+            &[ANatCmp::Eq(var("len"), scale(4, var("rows")))],
         );
-        check(NatCmp::Le(var("len"), var("len")), &hyps);
+        check(ANatCmp::Le(var("len"), var("len")), &hyps);
         // Exit-equality shapes: counter joined to length.
         let exit_hyps = vec![
-            NatCmp::Eq(var("i"), var("n")),
-            NatCmp::Le(var("i"), var("n")),
+            ANatCmp::Eq(var("i"), var("n")),
+            ANatCmp::Le(var("i"), var("n")),
         ];
         check(
-            NatCmp::Eq(add(var("dst"), var("i")), add(var("dst"), var("n"))),
+            ANatCmp::Eq(add(var("dst"), var("i")), add(var("dst"), var("n"))),
             &exit_hyps,
         );
     }
@@ -1355,18 +1454,18 @@ mod decide_tests {
     fn decide_matches_legacy_on_unknown_shapes() {
         // Genuinely undecidable shapes must agree on Unknown: nonlinear
         // residues, unrelated variables.
-        check(NatCmp::Eq(var("a"), var("b")), &[]);
-        check(NatCmp::Lt(var("a"), var("b")), &[]);
+        check(ANatCmp::Eq(var("a"), var("b")), &[]);
+        check(ANatCmp::Lt(var("a"), var("b")), &[]);
         check(
-            NatCmp::Eq(
-                Term::Load8("mem0", Rc::new(var("a"))),
-                Term::Load8("mem0", Rc::new(var("a"))),
+            ANatCmp::Eq(
+                crate::arena::gload8("mem0", var("a")),
+                crate::arena::gload8("mem0", var("a")),
             ),
             &[],
         );
         check(
-            NatCmp::Le(var("a"), var("b")),
-            &[NatCmp::Lt(var("b"), var("c"))],
+            ANatCmp::Le(var("a"), var("b")),
+            &[ANatCmp::Lt(var("b"), var("c"))],
         );
     }
 
@@ -1375,12 +1474,12 @@ mod decide_tests {
         // Cascading substitutions: one hypothesis's replacement mentions
         // a variable another rewrites - the fixpoint must agree.
         let hyps = vec![
-            NatCmp::Eq(var("a"), add(var("b"), lit(1))),
-            NatCmp::Eq(var("b"), lit(5)),
+            ANatCmp::Eq(var("a"), add(var("b"), lit(1))),
+            ANatCmp::Eq(var("b"), lit(5)),
         ];
-        check(NatCmp::Eq(var("a"), lit(6)), &hyps);
-        check(NatCmp::Le(var("a"), lit(6)), &hyps);
-        check(NatCmp::Lt(var("b"), var("a")), &hyps);
+        check(ANatCmp::Eq(var("a"), lit(6)), &hyps);
+        check(ANatCmp::Le(var("a"), lit(6)), &hyps);
+        check(ANatCmp::Lt(var("b"), var("a")), &hyps);
     }
 }
 
@@ -1677,45 +1776,33 @@ pub fn normalize_nats_under_arena(arena: &mut Arena, id: TermId, hypotheses: &[A
 mod normalize_tests {
     use super::*;
 
-    fn var(name: &'static str) -> Term {
-        Term::var(name, Sort::Nat)
+    fn var(name: &'static str) -> crate::arena::TermId {
+        crate::arena::gvar(name, Sort::Nat)
     }
 
     /// Deep normalization must produce the identical structure in both
     /// implementations - the algorithm is deterministic and performs no
     /// renaming, so plain structural equality is the right comparison.
-    fn check_deep(term: &Term, hypotheses: &[NatCmp]) {
+    fn check_deep(term: crate::arena::TermId, hypotheses: &[ANatCmp]) {
         // Oracle-free invariant after the legacy machinery retired:
         // normalization is idempotent.  Migration-time differential runs
         // validated structural agreement while both implementations
         // existed; idempotence pins the stable kernel of that behavior.
-        let mut arena = Arena::new();
-        let id = arena.import(term);
-        let ahyps: Vec<ANatCmp> = hypotheses
-            .iter()
-            .map(|h| ANatCmp::import(&mut arena, h))
-            .collect();
-        let once = normalize_nats_under_arena(&mut arena, id, &ahyps);
-        let twice = normalize_nats_under_arena(&mut arena, once, &ahyps);
-        assert_eq!(
-            once, twice,
-            "deep normalization must be idempotent on {term}"
-        );
+        let (once, twice) = crate::arena::with_global(|arena| {
+            let once = normalize_nats_under_arena(arena, term, hypotheses);
+            let twice = normalize_nats_under_arena(arena, once, hypotheses);
+            (once, twice)
+        });
+        assert_eq!(once, twice, "deep normalization must be idempotent");
     }
 
-    fn check_shallow(term: &Term, hypotheses: &[NatCmp]) {
-        let mut arena = Arena::new();
-        let id = arena.import(term);
-        let ahyps: Vec<ANatCmp> = hypotheses
-            .iter()
-            .map(|h| ANatCmp::import(&mut arena, h))
-            .collect();
-        let once = normalize_nat_under_arena(&mut arena, id, &ahyps);
-        let twice = normalize_nat_under_arena(&mut arena, once, &ahyps);
-        assert_eq!(
-            once, twice,
-            "shallow normalization must be idempotent on {term}"
-        );
+    fn check_shallow(term: crate::arena::TermId, hypotheses: &[ANatCmp]) {
+        let (once, twice) = crate::arena::with_global(|arena| {
+            let once = normalize_nat_under_arena(arena, term, hypotheses);
+            let twice = normalize_nat_under_arena(arena, once, hypotheses);
+            (once, twice)
+        });
+        assert_eq!(once, twice, "shallow normalization must be idempotent");
     }
 
     #[test]
@@ -1726,46 +1813,31 @@ mod normalize_tests {
         let bpp = var("bpp");
         let i = var("i");
         let dst = var("dst");
-        let noisy = Term::NatSub(
-            Rc::new(Term::NatAdd(
-                Rc::new(dst.clone()),
-                Rc::new(Term::NatSub(Rc::new(i.clone()), Rc::new(bpp.clone()))),
-            )),
-            Rc::new(dst),
+        let noisy = crate::arena::gnat_sub(
+            crate::arena::gnat_add(dst.clone(), crate::arena::gnat_sub(i.clone(), bpp.clone())),
+            dst,
         );
-        let hyps = vec![NatCmp::Le(bpp, i)];
-        check_shallow(&noisy, &hyps);
+        let hyps = vec![ANatCmp::Le(bpp, i)];
+        check_shallow(noisy, &hyps);
         // Plain cancellation without subtraction.
-        let plain = Term::NatSub(
-            Rc::new(Term::NatAdd(Rc::new(var("a")), Rc::new(var("b")))),
-            Rc::new(var("b")),
-        );
-        check_shallow(&plain, &[]);
-        check_shallow(&plain, &[NatCmp::Le(var("b"), var("a"))]);
+        let plain = crate::arena::gnat_sub(crate::arena::gnat_add(var("a"), var("b")), var("b"));
+        check_shallow(plain, &[]);
+        check_shallow(plain, &[ANatCmp::Le(var("b"), var("a"))]);
     }
 
     #[test]
     fn deep_normalization_matches_through_nested_positions() {
         use std::rc::Rc;
-        let inner = Term::NatSub(
-            Rc::new(Term::NatAdd(Rc::new(var("x")), Rc::new(var("y")))),
-            Rc::new(var("y")),
-        );
-        let nested = Term::NatAdd(
-            Rc::new(inner),
-            Rc::new(Term::NatScale(2, Rc::new(var("z")))),
-        );
-        check_deep(&nested, &[]);
+        let inner = crate::arena::gnat_sub(crate::arena::gnat_add(var("x"), var("y")), var("y"));
+        let nested = crate::arena::gnat_add(inner, crate::arena::gnat_scale(2, var("z")));
+        check_deep(nested, &[]);
         // Under a load index and inside bitvector wrappers.
-        let load = Term::Load8(
+        let load = crate::arena::gload8(
             "mem0",
-            Rc::new(Term::NatSub(
-                Rc::new(Term::NatAdd(Rc::new(var("src")), Rc::new(var("i")))),
-                Rc::new(var("i")),
-            )),
+            crate::arena::gnat_sub(crate::arena::gnat_add(var("src"), var("i")), var("i")),
         );
-        check_deep(&load, &[]);
-        check_deep(&load, &[NatCmp::Le(var("i"), var("src"))]);
+        check_deep(load, &[]);
+        check_deep(load, &[ANatCmp::Le(var("i"), var("src"))]);
     }
 
     #[test]
@@ -1773,22 +1845,19 @@ mod normalize_tests {
         use std::rc::Rc;
         // A fold whose step binder spelling collides with hypothesis
         // variables: the scope filter decides what rewrites inside.
-        let fold = Term::Fold {
-            recurrence: "sum",
-            memory: "mem0",
-            low: Rc::new(Term::NatLit(0)),
-            high: Rc::new(var("n")),
-            init: Rc::new(Term::NatLit(0)),
-            step_var: "j",
-            acc_var: "acc",
-            step: Rc::new(Term::NatSub(
-                Rc::new(Term::NatAdd(Rc::new(var("j")), Rc::new(var("k")))),
-                Rc::new(var("k")),
-            )),
-        };
+        let fold = crate::arena::gfold(
+            "sum",
+            "mem0",
+            crate::arena::gnat_lit(0),
+            var("n"),
+            crate::arena::gnat_lit(0),
+            "j",
+            "acc",
+            crate::arena::gnat_sub(crate::arena::gnat_add(var("j"), var("k")), var("k")),
+        );
         // Hypothesis mentioning j must NOT rewrite inside the step.
-        check_deep(&fold, &[NatCmp::Le(var("j"), var("k"))]);
-        check_deep(&fold, &[]);
+        check_deep(fold, &[ANatCmp::Le(var("j"), var("k"))]);
+        check_deep(fold, &[]);
     }
 
     #[test]
@@ -1796,10 +1865,8 @@ mod normalize_tests {
         use std::rc::Rc;
         // No hypothesis discharges the guard: the candidate must be
         // rejected in both implementations identically.
-        let unguarded = Term::NatSub(
-            Rc::new(Term::NatAdd(Rc::new(var("a")), Rc::new(var("b")))),
-            Rc::new(var("b")),
-        );
-        check_deep(&unguarded, &[]);
+        let unguarded =
+            crate::arena::gnat_sub(crate::arena::gnat_add(var("a"), var("b")), var("b"));
+        check_deep(unguarded, &[]);
     }
 }

@@ -976,54 +976,16 @@ mod tests {
     /// complete as a small shared DAG, not as a tree-expanded copy per use.
     #[test]
     fn rows2_derivation_is_deep_but_shared() {
-        fn dag_nodes(roots: &[&Term]) -> usize {
-            fn visit(term: &Term, seen: &mut std::collections::HashSet<*const Term>) {
-                if !seen.insert(term as *const Term) {
-                    return;
-                }
-                match term {
-                    Term::NatLit(_) | Term::BvLit(_, _) | Term::Var(_, _) => {}
-                    Term::NatAdd(a, b)
-                    | Term::NatSub(a, b)
-                    | Term::BvAdd(a, b)
-                    | Term::BvSub(a, b)
-                    | Term::BvXor(a, b)
-                    | Term::BvAnd(a, b)
-                    | Term::BvUlt(a, b)
-                    | Term::BvUle(a, b) => {
-                        visit(a, seen);
-                        visit(b, seen);
-                    }
-                    Term::NatScale(_, a)
-                    | Term::NatDiv(_, a)
-                    | Term::Zext(_, a)
-                    | Term::Trunc(_, a)
-                    | Term::NatToBv(_, a)
-                    | Term::BvToNat(a)
-                    | Term::BvShr(a, _)
-                    | Term::Load8(_, a) => visit(a, seen),
-                    Term::BvSelect(c, t, e) => {
-                        visit(c, seen);
-                        visit(t, seen);
-                        visit(e, seen);
-                    }
-                    Term::Fold {
-                        low,
-                        high,
-                        init,
-                        step,
-                        ..
-                    } => {
-                        visit(low, seen);
-                        visit(high, seen);
-                        visit(init, seen);
-                        visit(step, seen);
-                    }
-                }
-            }
+        fn dag_nodes(roots: &[crate::arena::TermId]) -> usize {
+            // Exact in a hash-consed arena: reachable-id counting is the
+            // true shared-DAG size the pointer walk approximated.
             let mut seen = std::collections::HashSet::new();
-            for root in roots {
-                visit(root, &mut seen);
+            let mut stack: Vec<crate::arena::TermId> = roots.to_vec();
+            while let Some(id) = stack.pop() {
+                if !seen.insert(id) {
+                    continue;
+                }
+                stack.extend(crate::arena::node_children(&crate::arena::gnode(id)));
             }
             seen.len()
         }
@@ -1041,24 +1003,19 @@ mod tests {
             .as_ref()
             .expect("byte-shaped rows2 outputs");
         assert_eq!(bytes.len(), 17);
-        let exported: Vec<std::rc::Rc<Term>> = bytes
-            .iter()
-            .map(|(_, id)| crate::arena::export_global_cached(*id))
-            .collect();
-        let roots: Vec<&Term> = exported.iter().map(|t| t.as_ref()).collect();
-        let nodes = dag_nodes(&roots);
+        let ids: Vec<crate::arena::TermId> = bytes.iter().map(|(_, id)| *id).collect();
+        let nodes = dag_nodes(&ids);
         assert!(
             nodes < 10_000,
             "rows2 output terms must stay a shared DAG, got {nodes} nodes"
         );
-        let largest_pos = exported
+        let largest_pos = ids
             .iter()
-            .map(|term| dag_nodes(&[term.as_ref()]))
+            .map(|id| dag_nodes(&[*id]))
             .enumerate()
             .max_by_key(|(_, nodes)| *nodes)
             .map(|(pos, _)| pos)
             .expect("a rows2 output term");
-        let largest = &exported[largest_pos];
         // The hash-consed CBOR arena is the compactness guarantee the
         // wire shape selection used to provide: interning the largest
         // term must deduplicate it structurally, and the encoded table
@@ -1079,8 +1036,8 @@ mod tests {
         .expect("self-produced tables validate");
         let reconstructed = tables.reconstruct_global(root).expect("arena reconstructs");
         assert_eq!(
-            format!("{:?}", crate::arena::export_global_cached(reconstructed)),
-            format!("{:?}", largest)
+            reconstructed, bytes[largest_pos].1,
+            "the table roundtrip must recover the identical hash-consed id"
         );
         let encoded = crate::cbor::encode(&assembly.terms_value()).expect("table encodes");
         assert!(
@@ -1126,38 +1083,25 @@ mod tests {
         let derived = derive(&spec).expect("up-filter spec derives");
         assert_eq!(derived.map_postcondition.len(), 1);
         let fact = &derived.map_postcondition[0];
-        assert_eq!(
-            crate::arena::export_global_cached(fact.dst).as_ref(),
-            &Term::var("dst", Sort::Nat)
-        );
-        assert_eq!(
-            crate::arena::export_global_cached(fact.len).as_ref(),
-            &Term::var("n", Sort::Nat)
-        );
+        assert_eq!(fact.dst, crate::arena::gvar("dst", Sort::Nat));
+        assert_eq!(fact.len, crate::arena::gvar("n", Sort::Nat));
         assert_eq!(fact.var, "k");
         // The exact content expression: trunc8(zext32(mem0[src+k]) + zext32(mem0[prev+k])).
-        let k = Term::var("k", Sort::Nat);
-        let read = |base: Term| {
-            Term::Zext(
+        let k = crate::arena::gvar("k", Sort::Nat);
+        let read = |base: crate::arena::TermId| {
+            crate::arena::gzext(
                 Sort::Bv32,
-                Rc::new(Term::Load8(
-                    "mem0",
-                    Rc::new(Term::NatAdd(Rc::new(base), Rc::new(k.clone()))),
-                )),
+                crate::arena::gload8("mem0", crate::arena::gnat_add(base, k.clone())),
             )
         };
-        let expected = Term::Trunc(
+        let expected = crate::arena::gtrunc(
             Sort::Bv8,
-            Rc::new(Term::BvAdd(
-                Rc::new(read(Term::var("src", Sort::Nat))),
-                Rc::new(read(Term::var("prev", Sort::Nat))),
-            )),
+            crate::arena::gbv_add(
+                read(crate::arena::gvar("src", Sort::Nat)),
+                read(crate::arena::gvar("prev", Sort::Nat)),
+            ),
         );
-        assert_eq!(
-            crate::arena::export_global_cached(fact.expr).as_ref(),
-            &expected,
-            "positional content expression"
-        );
+        assert_eq!(fact.expr, expected, "positional content expression");
         assert!(derived.memory_postcondition.is_empty());
         assert!(derived.postcondition.is_none());
         // The output region is length-dependent exactly like the copy shape.
@@ -1166,14 +1110,10 @@ mod tests {
             .iter()
             .find(|region| region.permissions.writable)
             .expect("output region");
-        assert_eq!(
-            crate::arena::export_global_cached(output.length).as_ref(),
-            &Term::var("n", Sort::Nat)
-        );
+        assert_eq!(output.length, crate::arena::gvar("n", Sort::Nat));
         // The previous region is derived read-only initialized.
         assert!(derived.regions.iter().any(|region| {
-            crate::arena::export_global_cached(region.base).as_ref()
-                == &Term::var("prev", Sort::Nat)
+            region.base == crate::arena::gvar("prev", Sort::Nat)
                 && region.permissions.readable
                 && !region.permissions.writable
         }));
@@ -1202,27 +1142,27 @@ mod tests {
         let fact = &derived.map_postcondition[0];
         // The exact twice-unrolled step: bitstep(bitstep(xor(outer-acc,
         // zext-load))).
-        let acc = || Term::Var("acc", Sort::Bv32);
-        let poly = || Term::BvLit(Sort::Bv32, 3988292384);
+        let acc = || crate::arena::gvar("acc", Sort::Bv32);
+        let poly = || crate::arena::gbv_lit(Sort::Bv32, 3988292384);
         let load = || {
-            Term::Zext(
+            crate::arena::gzext(
                 Sort::Bv32,
-                Rc::new(Term::Load8("mem0", Rc::new(Term::var("j", Sort::Nat)))),
+                crate::arena::gload8("mem0", crate::arena::gvar("j", Sort::Nat)),
             )
         };
-        let bitstep = |x: Term| {
-            Term::BvXor(
-                Rc::new(Term::BvShr(Rc::new(x.clone()), 1)),
-                Rc::new(Term::BvAnd(
-                    Rc::new(Term::BvSub(
-                        Rc::new(Term::BvLit(Sort::Bv32, 0)),
-                        Rc::new(Term::BvAnd(Rc::new(x), Rc::new(Term::BvLit(Sort::Bv32, 1)))),
-                    )),
-                    Rc::new(poly()),
-                )),
+        let bitstep = |x: crate::arena::TermId| {
+            crate::arena::gbv_xor(
+                crate::arena::gbv_shr(x.clone(), 1),
+                crate::arena::gbv_and(
+                    crate::arena::gbv_sub(
+                        crate::arena::gbv_lit(Sort::Bv32, 0),
+                        crate::arena::gbv_and(x, crate::arena::gbv_lit(Sort::Bv32, 1)),
+                    ),
+                    poly(),
+                ),
             )
         };
-        let round0 = Term::BvXor(Rc::new(acc()), Rc::new(load()));
+        let round0 = crate::arena::gbv_xor(acc(), load());
         let round1 = bitstep(round0);
         let round2 = bitstep(round1);
         let Expr::Fold { step, .. } = spec.definition("crc").expect("crc def") else {
@@ -1230,30 +1170,29 @@ mod tests {
         };
         let _ = (step, fact);
         // Compare against the derived positional content fold step.
-        let content = format!("{:?}", crate::arena::export_global_cached(fact.expr));
-        let expected = format!(
-            "{:?}",
-            Term::Trunc(
-                Sort::Bv8,
-                Rc::new(Term::Fold {
-                    recurrence: "crc32".into(),
-                    memory: "mem0",
-                    low: Rc::new(Term::var("src", Sort::Nat)),
-                    high: Rc::new(Term::NatAdd(
-                        Rc::new(Term::NatAdd(
-                            Rc::new(Term::var("src", Sort::Nat)),
-                            Rc::new(Term::var("k", Sort::Nat)),
-                        )),
-                        Rc::new(Term::NatLit(1)),
-                    )),
-                    init: Rc::new(Term::BvLit(Sort::Bv32, 0)),
-                    step_var: "j",
-                    acc_var: "acc",
-                    step: Rc::new(round2),
-                }),
-            )
+        // Id equality is exact structural equality under hash-consing:
+        // the derived positional content must be the trunc8 of the crc32
+        // fold with the bitwise-unrolled step.
+        let expected = crate::arena::gtrunc(
+            Sort::Bv8,
+            crate::arena::gfold(
+                "crc32".into(),
+                "mem0",
+                crate::arena::gvar("src", Sort::Nat),
+                crate::arena::gnat_add(
+                    crate::arena::gnat_add(
+                        crate::arena::gvar("src", Sort::Nat),
+                        crate::arena::gvar("k", Sort::Nat),
+                    ),
+                    crate::arena::gnat_lit(1),
+                ),
+                crate::arena::gbv_lit(Sort::Bv32, 0),
+                "j",
+                "acc",
+                round2,
+            ),
         );
-        assert_eq!(content, expected, "repeat32 must unroll at translation");
+        assert_eq!(fact.expr, expected, "repeat32 must unroll at translation");
     }
 
     /// Fixed-position outputs are inside the derivation slice: the CRC
@@ -1279,14 +1218,15 @@ mod tests {
             .find(|(at, _)| *at == 0)
             .expect("position 0");
         assert_eq!(*at, 0);
-        let term_export = crate::arena::export_global_cached(*term);
-        let Term::Trunc(Sort::Bv8, inner) = term_export.as_ref() else {
+        let crate::arena::Node::Trunc(Sort::Bv8, inner) = crate::arena::gnode(*term) else {
             panic!("position 0 is a truncated width-32 value");
         };
-        let Term::BvXor(_, _) = **inner else {
+        let crate::arena::Node::BvXor(_, _) = crate::arena::gnode(inner) else {
             panic!("the final xor with all-ones is outermost");
         };
-        let text = format!("{inner:?}");
+        // Content assertions render through the export boundary - test-only
+        // rendering for substring pinning.
+        let text = crate::arena_logic::gdebug_render(inner);
         assert!(text.contains("crc32"), "the recurrence key is stable");
         assert!(
             text.contains("3988292384"),
@@ -1313,34 +1253,30 @@ mod tests {
         assert_eq!(fact.var, "k");
         // The step carries the shifted lane byte exactly: input byte plus
         // the halved and-masked accumulator.
-        let expected_step = Term::BvAdd(
-            Rc::new(Term::Zext(
+        let expected_step = crate::arena::gbv_add(
+            crate::arena::gzext(
                 Sort::Bv32,
-                Rc::new(Term::Load8("mem0", Rc::new(Term::var("j", Sort::Nat)))),
-            )),
-            Rc::new(Term::BvShr(
-                Rc::new(Term::BvAnd(
-                    Rc::new(Term::Var("acc", Sort::Bv32)),
-                    Rc::new(Term::BvLit(Sort::Bv32, 255)),
-                )),
+                crate::arena::gload8("mem0", crate::arena::gvar("j", Sort::Nat)),
+            ),
+            crate::arena::gbv_shr(
+                crate::arena::gbv_and(
+                    crate::arena::gvar("acc", Sort::Bv32),
+                    crate::arena::gbv_lit(Sort::Bv32, 255),
+                ),
                 1,
-            )),
+            ),
         );
-        let __expr_export = crate::arena::export_global_cached(fact.expr);
-        let Term::Trunc(_, inner) = __expr_export.as_ref() else {
-            panic!(
-                "positional content must be trunc8 of the lane fold: {:?}",
-                fact.expr
-            )
+        let crate::arena::Node::Trunc(_, inner) = crate::arena::gnode(fact.expr) else {
+            panic!("positional content must be trunc8 of the lane fold")
         };
-        let Term::Fold {
+        let crate::arena::Node::Fold {
             step, recurrence, ..
-        } = inner.as_ref()
+        } = crate::arena::gnode(inner)
         else {
-            panic!("content must be a fold: {inner:?}")
+            panic!("content must be a fold")
         };
-        assert_eq!(*recurrence, "lane32");
-        assert_eq!(step.as_ref(), &expected_step, "halved-lane step shape");
+        assert_eq!(crate::arena::gsymbol_text(recurrence), "lane32");
+        assert_eq!(step, expected_step, "halved-lane step shape");
     }
 
     /// A contiguous enumeration of copy-shaped byte equations is NOT
@@ -1443,11 +1379,10 @@ abi output-input-len
         assert_eq!(derived.register_postcondition.len(), 1);
         let (reg, term) = &derived.register_postcondition[0];
         assert_eq!(*reg, 0);
-        let term_export = crate::arena::export_global_cached(*term);
-        let Term::Fold { recurrence, .. } = term_export.as_ref() else {
+        let crate::arena::Node::Fold { recurrence, .. } = crate::arena::gnode(*term) else {
             panic!("register result must be the fold");
         };
-        assert_eq!(*recurrence, "sum32");
+        assert_eq!(crate::arena::gsymbol_text(recurrence), "sum32");
     }
 
     /// The range declaration output[0..len] = input is the canonical
@@ -1496,54 +1431,58 @@ result u32 = rowsum
         let derived = derive(&spec).expect("rowsum spec derives");
         assert_eq!(derived.register_postcondition.len(), 1);
         let (_, term) = &derived.register_postcondition[0];
-        let __fold_export = crate::arena::export_global_cached(*term);
-        let Term::Fold {
+        // Structural shape assertions navigate the nodes directly - id
+        // equality is exact under hash-consing.
+        let crate::arena::Node::Fold {
             recurrence,
             step_var,
             step,
             low: outer_low,
             high: outer_high,
             ..
-        } = __fold_export.as_ref()
+        } = crate::arena::gnode(*term)
         else {
-            panic!("outer result is a fold: {term:?}");
+            panic!("outer result is a fold");
         };
-        assert_eq!(*recurrence, "rowsum32");
-        assert_eq!(*step_var, "k");
+        assert_eq!(crate::arena::gsymbol_text(recurrence), "rowsum32");
+        assert_eq!(crate::arena::gsymbol_text(step_var), "k");
         // The outer fold iterates rows: its range is the unshifted 0..n,
         // matching rowsum's proven audit machinery - the src shift belongs
         // only to memory-indexing folds.
-        assert_eq!(**outer_low, Term::NatLit(0), "outer low is unshifted");
         assert_eq!(
-            **outer_high,
-            Term::NatDiv(4, Rc::new(Term::var("n", Sort::Nat))),
+            outer_low,
+            crate::arena::gnat_lit(0),
+            "outer low is unshifted"
+        );
+        assert_eq!(
+            outer_high,
+            crate::arena::gnat_div(4, crate::arena::gvar("n", Sort::Nat)),
             "outer high is len/4 rows"
         );
         // The outer step is acc + inner-fold; the inner fold is the memory
         // indexing one with step variable j and recurrence sum32.
-        let Term::BvAdd(_, inner) = &**step else {
-            panic!("outer step is an addition: {step:?}");
+        let crate::arena::Node::BvAdd(_, inner) = crate::arena::gnode(step) else {
+            panic!("outer step is an addition");
         };
-        let __fold_export = crate::arena::export_global_cached(*term);
-        let Term::Fold {
+        let crate::arena::Node::Fold {
             recurrence: inner_recurrence,
             step_var: inner_step_var,
             low,
             high,
             ..
-        } = &**inner
+        } = crate::arena::gnode(inner)
         else {
-            panic!("inner operand is a fold: {inner:?}");
+            panic!("inner operand is a fold");
         };
-        assert_eq!(*inner_recurrence, "sum32");
-        assert_eq!(*inner_step_var, "j");
+        assert_eq!(crate::arena::gsymbol_text(inner_recurrence), "sum32");
+        assert_eq!(crate::arena::gsymbol_text(inner_step_var), "j");
         // Inner range: src + 4*k .. src + (4*k + 4), with k the outer
         // variable as an unshifted natural.
-        let expected_low = Term::NatAdd(
-            Rc::new(Term::var("src", Sort::Nat)),
-            Rc::new(Term::NatScale(4, Rc::new(Term::var("k", Sort::Nat)))),
+        let expected_low = crate::arena::gnat_add(
+            crate::arena::gvar("src", Sort::Nat),
+            crate::arena::gnat_scale(4, crate::arena::gvar("k", Sort::Nat)),
         );
-        assert_eq!(**low, expected_low, "inner low is src + 4k");
+        assert_eq!(low, expected_low, "inner low is src + 4k");
         let _ = high;
     }
 
@@ -1587,37 +1526,27 @@ output[1..64] = preserve
         // regions: input, previous (read-only, length n), output
         assert_eq!(derived.regions.len(), 3, "input+previous+output regions");
         let previous_region = &derived.regions[1];
-        assert_eq!(
-            crate::arena::export_global_cached(previous_region.base).as_ref(),
-            &Term::var("prev", Sort::Nat)
-        );
-        assert_eq!(
-            crate::arena::export_global_cached(previous_region.length).as_ref(),
-            &Term::var("n", Sort::Nat)
-        );
+        assert_eq!(previous_region.base, crate::arena::gvar("prev", Sort::Nat));
+        assert_eq!(previous_region.length, crate::arena::gvar("n", Sort::Nat));
         // postcondition byte 0: trunc8(add32(zext32(input(0)), zext32(previous(0))))
         let bytes = derived.postcondition.expect("byte postconditions");
         assert_eq!(bytes.len(), 1);
         let (at, term) = &bytes[0];
         assert_eq!(*at, 0);
-        let expected = Term::Trunc(
+        let expected = crate::arena::gtrunc(
             Sort::Bv8,
-            Rc::new(Term::BvAdd(
-                Rc::new(Term::Zext(
+            crate::arena::gbv_add(
+                crate::arena::gzext(
                     Sort::Bv32,
-                    Rc::new(Term::Load8("mem0", Rc::new(Term::var("src", Sort::Nat)))),
-                )),
-                Rc::new(Term::Zext(
+                    crate::arena::gload8("mem0", crate::arena::gvar("src", Sort::Nat)),
+                ),
+                crate::arena::gzext(
                     Sort::Bv32,
-                    Rc::new(Term::Load8("mem0", Rc::new(Term::var("prev", Sort::Nat)))),
-                )),
-            )),
+                    crate::arena::gload8("mem0", crate::arena::gvar("prev", Sort::Nat)),
+                ),
+            ),
         );
-        assert_eq!(
-            crate::arena::export_global_cached(*term).as_ref(),
-            &expected,
-            "byte 0 is input(0)+previous(0) truncated"
-        );
+        assert_eq!(*term, expected, "byte 0 is input(0)+previous(0) truncated");
     }
 
     #[test]
@@ -1645,31 +1574,31 @@ output[1..64] = preserve
         let spec = crate::spec::parse_spec(spec_text).expect("parse");
         let derived = crate::spec_audit::derive(&spec).expect("strided lane derives");
         let fact = derived.map_postcondition.first().expect("a map fact");
-        let __expr_export = crate::arena::export_global_cached(fact.expr);
-        let Term::Trunc(_, lane) = __expr_export.as_ref() else {
-            panic!(
-                "strided lane content must be the truncated lane fold, got {:?}",
-                fact.expr
-            );
+        let crate::arena::Node::Trunc(_, lane) = crate::arena::gnode(fact.expr) else {
+            panic!("strided lane content must be the truncated lane fold");
         };
-        let Term::Fold {
+        let crate::arena::Node::Fold {
             low,
             high,
             step_var,
             step,
             ..
-        } = lane.as_ref()
+        } = crate::arena::gnode(lane)
         else {
-            panic!("lane must be a fold, got {lane:?}");
+            panic!("lane must be a fold");
         };
         // The stride count is a logical unit: the fold range stays in the
         // count domain [0, k/4 + 1) with NO src shift, and the iteration
         // variable keeps its spec name.  Shifting either would rewrite the
         // scaled index arithmetic to a different value - the fidelity bug
         // this test pins against.
-        assert_eq!(low.as_ref(), &Term::NatLit(0), "count-domain lower bound");
-        assert_eq!(*step_var, "m", "logical count keeps its spec name");
-        let high_debug = format!("{high:?}");
+        assert_eq!(low, crate::arena::gnat_lit(0), "count-domain lower bound");
+        assert_eq!(
+            crate::arena::gsymbol_text(step_var),
+            "m",
+            "logical count keeps its spec name"
+        );
+        let high_debug = crate::arena_logic::gdebug_render(high);
         assert!(
             high_debug.contains("NatDiv"),
             "high bound carries the stride count, got {high_debug}"
@@ -1680,7 +1609,7 @@ output[1..64] = preserve
         );
         // The memory read sits at src + (k - 4*m) with m the unshifted
         // count - the exact strided telescoping position.
-        let step_debug = format!("{step:?}");
+        let step_debug = crate::arena_logic::gdebug_render(step);
         assert!(
             step_debug.contains("NatScale(4, Var(\"m\""),
             "scaled count in the read index, got {step_debug}"
@@ -1700,15 +1629,14 @@ output[1..64] = preserve
             .register_postcondition
             .first()
             .expect("a register fact");
-        let __fold_export = crate::arena::export_global_cached(*term);
-        let Term::Fold {
+        let crate::arena::Node::Fold {
             low,
             step_var,
             step,
             ..
-        } = __fold_export.as_ref()
+        } = crate::arena::gnode(*term)
         else {
-            panic!("result must be the fold, got {term:?}");
+            panic!("result must be the fold");
         };
         // A fold whose variable reaches memory only inside composite
         // arithmetic iterates logical units: no src shift on the range,
@@ -1716,9 +1644,13 @@ output[1..64] = preserve
         // exactly src + i + 7 - position (i+7) at its honest byte address.
         // The memory-indexing shift would rewrite the interior arithmetic
         // to src + (j + 7) with j = src + i - off by an entire src.
-        assert_eq!(low.as_ref(), &Term::NatLit(0), "unshifted count domain");
-        assert_eq!(*step_var, "i", "logical variable keeps its spec name");
-        let step_debug = format!("{step:?}");
+        assert_eq!(low, crate::arena::gnat_lit(0), "unshifted count domain");
+        assert_eq!(
+            crate::arena::gsymbol_text(step_var),
+            "i",
+            "logical variable keeps its spec name"
+        );
+        let step_debug = crate::arena_logic::gdebug_render(step);
         assert!(
             step_debug.contains("NatLit(7"),
             "the +7 offset survives, got {step_debug}"
@@ -1743,12 +1675,11 @@ output[1..64] = preserve
         let spec = crate::spec::parse_spec(spec_text).expect("edge-forward parses");
         let derived = crate::spec_audit::derive(&spec).expect("edge-forward derives");
         let fact = derived.map_postcondition.first().expect("a map fact");
-        let __expr_export = crate::arena::export_global_cached(fact.expr);
-        let Term::Trunc(_, lane) = __expr_export.as_ref() else {
-            panic!("lane content must be truncated, got {:?}", fact.expr);
+        let crate::arena::Node::Trunc(_, lane) = crate::arena::gnode(fact.expr) else {
+            panic!("lane content must be truncated");
         };
-        let Term::Fold { high, step, .. } = lane.as_ref() else {
-            panic!("lane must be a fold, got {lane:?}");
+        let crate::arena::Node::Fold { high, step, .. } = crate::arena::gnode(lane) else {
+            panic!("lane must be a fold");
         };
         // The stride count domain [0, k/4 + 1) is unshifted and the read
         // address is src + (k - 4*(k/4)) + 4*m: the edge position plus the
@@ -1757,7 +1688,7 @@ output[1..64] = preserve
         // the machine recurrence direction output[k] = input[k] +
         // output[k-4].  The backward-indexed shape would unfold at the
         // edge end instead, forcing re-association through the sum.
-        let step_debug = format!("{step:?}");
+        let step_debug = crate::arena_logic::gdebug_render(step);
         assert!(
             step_debug.contains("NatDiv(4, Var(\"k\""),
             "the edge computation survives, got {step_debug}"
@@ -1766,7 +1697,7 @@ output[1..64] = preserve
             step_debug.contains("NatScale(4, Var(\"m\""),
             "the forward stride survives, got {step_debug}"
         );
-        let high_debug = format!("{high:?}");
+        let high_debug = crate::arena_logic::gdebug_render(high);
         assert!(
             !high_debug.contains("src"),
             "count domain unshifted, got {high_debug}"
@@ -1783,7 +1714,7 @@ output[1..64] = preserve
         .expect("spec parses");
         let derived = derive(&spec).expect("unsigned select derives");
         let bytes = derived.postcondition.expect("byte postcondition");
-        let debug = format!("{:?}", crate::arena::export_global_cached(bytes[0].1));
+        let debug = crate::arena_logic::gdebug_render(bytes[0].1);
         assert!(debug.contains("BvSelect"), "{debug}");
         assert!(debug.contains("BvUle"), "{debug}");
     }
@@ -1804,9 +1735,6 @@ output[1..64] = preserve
         assert_eq!(domain.min_len, 4);
         assert_eq!(domain.max_len, 64);
         assert_eq!(domain.len_step, 1);
-        assert_eq!(
-            domain.length,
-            crate::arena::import_global_cached(&Rc::new(Term::var("n", Sort::Nat)))
-        );
+        assert_eq!(domain.length, crate::arena::gvar("n", Sort::Nat));
     }
 }

@@ -1349,142 +1349,195 @@ mod tests {
             .unwrap();
     }
 
-    /// Differential validation: the arena substitution must agree with
-    /// the legacy `Term::substitute` up to alpha-equivalence on every
-    /// scenario shape - plain variables, shadowed fold binders, and the
-    /// capture-avoiding renaming cases.  This is the migration's core
-    /// correctness gate: same algorithm, new representation.
-    fn differential_substitution_case(input: &Term, var: &str, sort: Sort, value: &Term) {
-        let mut arena = Arena::new();
-        let imported = arena.import(input);
-        let var_sym = arena.intern_symbol(var);
-        let value_id = arena.import(value);
-        let legacy = input.substitute(Box::leak(var.to_string().into_boxed_str()), sort, value);
-        let legacy_id = arena.import(&legacy);
-        let arena_result = arena.substitute(imported, var_sym, sort, value_id);
-        assert!(
-            arena.alpha_equiv(arena_result, legacy_id),
-            "arena and legacy substitution disagree\ninput: {input}\nvalue: {value}\
-             \nlegacy: {legacy}\narena-exported: {}",
-            arena.export(arena_result),
-        );
+    /// Oracle-free substitution validation after the legacy walker
+    /// retired: the migration-time differential runs validated agreement
+    /// while both implementations existed, so the scenarios now pin their
+    /// expected results directly - alpha-equivalence against a
+    /// hand-constructed expectation, which keeps the capture-avoiding
+    /// renaming cases testable (fresh names are an implementation detail).
+    fn substitution_case(input: TermId, var: &str, sort: Sort, value: TermId, expected: TermId) {
+        crate::arena::with_global(|arena| {
+            let var_sym = arena.intern_symbol(var);
+            let result = arena.substitute(input, var_sym, sort, value);
+            assert!(
+                arena.alpha_equiv(result, expected),
+                "substitution result disagrees with the pinned expectation
+result: {}
+expected: {}",
+                crate::arena_logic::debug_render(arena, result),
+                crate::arena_logic::debug_render(arena, expected),
+            );
+        });
+    }
+
+    fn gvar_nat(name: &str) -> TermId {
+        crate::arena::gvar(name, Sort::Nat)
     }
 
     #[test]
-    fn substitution_matches_legacy_on_plain_positions() {
+    fn substitution_pins_plain_positions() {
         let nat = Sort::Nat;
-        let var = |name: &'static str| Term::var(name, nat);
-        // Plain arithmetic positions, no binders at all.
-        let input = Term::NatAdd(
-            Rc::new(var("x")),
-            Rc::new(Term::NatScale(
+        // Plain arithmetic positions, no binders at all: x := y+2 in x + 3*(x-1)
+        // yields (y+2) + 3*((y+2)-1) exactly.
+        let input = crate::arena::gnat_add(
+            gvar_nat("x"),
+            crate::arena::gnat_scale(
                 3,
-                Rc::new(Term::NatSub(Rc::new(var("x")), Rc::new(Term::NatLit(1)))),
-            )),
+                crate::arena::gnat_sub(gvar_nat("x"), crate::arena::gnat_lit(1)),
+            ),
         );
-        let value = Term::NatAdd(Rc::new(var("y")), Rc::new(Term::NatLit(2)));
-        differential_substitution_case(&input, "x", nat, &value);
+        let value = crate::arena::gnat_add(gvar_nat("y"), crate::arena::gnat_lit(2));
+        let expected = crate::arena::gnat_add(
+            value,
+            crate::arena::gnat_scale(3, crate::arena::gnat_sub(value, crate::arena::gnat_lit(1))),
+        );
+        substitution_case(input, "x", nat, value, expected);
     }
 
     #[test]
-    fn substitution_matches_legacy_through_unrelated_folds() {
+    fn substitution_pins_through_unrelated_folds() {
         let nat = Sort::Nat;
-        let var = |name: &'static str| Term::var(name, nat);
         // Binders disjoint from the value: no renaming, substitution
-        // reaches everywhere.
-        let input = Term::Fold {
-            recurrence: "sum",
-            memory: "mem",
-            low: Rc::new(var("x")),
-            high: Rc::new(var("x")),
-            init: Rc::new(var("x")),
-            step_var: "j",
-            acc_var: "acc",
-            step: Rc::new(Term::NatAdd(
-                Rc::new(var("acc")),
-                Rc::new(Term::Load8("mem", Rc::new(var("x")))),
-            )),
-        };
-        let value = Term::NatLit(7);
-        differential_substitution_case(&input, "x", nat, &value);
+        // reaches everywhere - x := 7 in the fold whose positions all
+        // mention x.
+        let step =
+            crate::arena::gnat_add(gvar_nat("acc"), crate::arena::gload8("mem", gvar_nat("x")));
+        let input = crate::arena::gfold(
+            "sum",
+            "mem",
+            gvar_nat("x"),
+            gvar_nat("x"),
+            gvar_nat("x"),
+            "j",
+            "acc",
+            step,
+        );
+        let seven = crate::arena::gnat_lit(7);
+        let expected_step =
+            crate::arena::gnat_add(gvar_nat("acc"), crate::arena::gload8("mem", seven));
+        let expected =
+            crate::arena::gfold("sum", "mem", seven, seven, seven, "j", "acc", expected_step);
+        substitution_case(input, "x", nat, seven, expected);
     }
 
     #[test]
-    fn substitution_matches_legacy_on_shadowed_binders() {
+    fn substitution_pins_shadowed_binders() {
         let nat = Sort::Nat;
-        let var = |name: &'static str| Term::var(name, nat);
         // The substitution target IS a binder: the step body is shadowed,
-        // only the range and init substitute.
-        let input = Term::Fold {
-            recurrence: "sum",
-            memory: "mem",
-            low: Rc::new(var("j")),
-            high: Rc::new(var("j")),
-            init: Rc::new(var("j")),
-            step_var: "j",
-            acc_var: "acc",
-            step: Rc::new(Term::NatAdd(Rc::new(var("acc")), Rc::new(var("j")))),
-        };
-        let value = Term::NatLit(3);
-        differential_substitution_case(&input, "j", nat, &value);
+        // only the range and init substitute - low/high/init become 3
+        // while the step keeps its bound j occurrences exactly.
+        let step = crate::arena::gnat_add(gvar_nat("acc"), gvar_nat("j"));
+        let input = crate::arena::gfold(
+            "sum",
+            "mem",
+            gvar_nat("j"),
+            gvar_nat("j"),
+            gvar_nat("j"),
+            "j",
+            "acc",
+            step,
+        );
+        let three = crate::arena::gnat_lit(3);
+        let expected = crate::arena::gfold("sum", "mem", three, three, three, "j", "acc", step);
+        substitution_case(input, "j", nat, three, expected);
     }
 
     #[test]
-    fn substitution_matches_legacy_under_capture_avoidance() {
+    fn substitution_pins_capture_avoidance() {
         let nat = Sort::Nat;
-        let var = |name: &'static str| Term::var(name, nat);
         // The capture case: the value mentions the step binder freely, so
         // the binder must be renamed before the substitution descends.
-        // Alpha-equivalence is what makes this testable at all - the
-        // fresh names differ between the two implementations.
-        let input = Term::Fold {
-            recurrence: "sum",
-            memory: "mem",
-            low: Rc::new(Term::NatLit(0)),
-            high: Rc::new(var("n")),
-            init: Rc::new(Term::NatLit(0)),
-            step_var: "j",
-            acc_var: "acc",
-            step: Rc::new(Term::NatAdd(
-                Rc::new(var("acc")),
-                Rc::new(Term::Load8("mem", Rc::new(var("x")))),
-            )),
-        };
-        let value = Term::NatAdd(Rc::new(var("j")), Rc::new(Term::NatLit(1)));
-        differential_substitution_case(&input, "x", nat, &value);
+        // The pin: the substituted j occurrences in the step are FREE
+        // (they denote the outer j), which alpha-equivalence distinguishes
+        // from the capture-bug shape where they would be binder-owned.
+        let step =
+            crate::arena::gnat_add(gvar_nat("acc"), crate::arena::gload8("mem", gvar_nat("x")));
+        let input = crate::arena::gfold(
+            "sum",
+            "mem",
+            crate::arena::gnat_lit(0),
+            gvar_nat("n"),
+            crate::arena::gnat_lit(0),
+            "j",
+            "acc",
+            step,
+        );
+        let value = crate::arena::gnat_add(gvar_nat("j"), crate::arena::gnat_lit(1));
+        // Expected, up to alpha: some fresh binder name, step acc + mem[j+1]
+        // with j free.
+        let expected_step =
+            crate::arena::gnat_add(gvar_nat("acc"), crate::arena::gload8("mem", value));
+        let expected = crate::arena::gfold(
+            "sum",
+            "mem",
+            crate::arena::gnat_lit(0),
+            gvar_nat("n"),
+            crate::arena::gnat_lit(0),
+            "j_subst_pin",
+            "acc",
+            expected_step,
+        );
+        substitution_case(input, "x", nat, value, expected);
     }
 
     #[test]
-    fn substitution_matches_legacy_on_nested_capture() {
+    fn substitution_pins_nested_capture() {
         let nat = Sort::Nat;
-        let var = |name: &'static str| Term::var(name, nat);
         // Nested folds, both binders occurring in the value: two renamings
-        // cascade through one substitution.
-        let inner = Term::Fold {
-            recurrence: "sum",
-            memory: "mem",
-            low: Rc::new(Term::NatLit(0)),
-            high: Rc::new(var("n")),
-            init: Rc::new(var("x")),
-            step_var: "j",
-            acc_var: "acc",
-            step: Rc::new(Term::NatAdd(Rc::new(var("acc")), Rc::new(var("j")))),
-        };
-        let input = Term::Fold {
-            recurrence: "sum",
-            memory: "mem",
-            low: Rc::new(Term::NatLit(0)),
-            high: Rc::new(var("n")),
-            init: Rc::new(inner),
-            step_var: "acc",
-            acc_var: "total",
-            step: Rc::new(Term::NatAdd(Rc::new(var("total")), Rc::new(var("x")))),
-        };
-        let value = Term::NatAdd(
-            Rc::new(var("j")),
-            Rc::new(Term::NatAdd(Rc::new(var("acc")), Rc::new(Term::NatLit(1)))),
+        // cascade through one substitution.  x := j + (acc + 1) where the
+        // inner fold binds j and the outer binds acc.
+        let inner_step = crate::arena::gnat_add(gvar_nat("acc"), gvar_nat("j"));
+        let inner = crate::arena::gfold(
+            "sum",
+            "mem",
+            crate::arena::gnat_lit(0),
+            gvar_nat("n"),
+            gvar_nat("x"),
+            "j",
+            "acc",
+            inner_step,
         );
-        differential_substitution_case(&input, "x", nat, &value);
+        let outer_step = crate::arena::gnat_add(gvar_nat("total"), gvar_nat("x"));
+        let input = crate::arena::gfold(
+            "sum",
+            "mem",
+            crate::arena::gnat_lit(0),
+            gvar_nat("n"),
+            inner,
+            "acc",
+            "total",
+            outer_step,
+        );
+        let value = crate::arena::gnat_add(
+            gvar_nat("j"),
+            crate::arena::gnat_add(gvar_nat("acc"), crate::arena::gnat_lit(1)),
+        );
+        // Expected, up to alpha: both binders renamed away; the inner init
+        // and the outer step carry the value with j and acc FREE.
+        let inner_step_e =
+            crate::arena::gnat_add(gvar_nat("acc_pin_inner"), gvar_nat("j_pin_inner"));
+        let inner_e = crate::arena::gfold(
+            "sum",
+            "mem",
+            crate::arena::gnat_lit(0),
+            gvar_nat("n"),
+            value,
+            "j_pin_inner",
+            "acc_pin_inner",
+            inner_step_e,
+        );
+        let outer_step_e = crate::arena::gnat_add(gvar_nat("total"), value);
+        let expected = crate::arena::gfold(
+            "sum",
+            "mem",
+            crate::arena::gnat_lit(0),
+            gvar_nat("n"),
+            inner_e,
+            "acc_pin_outer",
+            "total",
+            outer_step_e,
+        );
+        substitution_case(input, "x", nat, value, expected);
     }
 
     #[test]

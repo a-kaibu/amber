@@ -795,218 +795,215 @@ mod tests {
     /// on the adversarial corpus.  Migration-time differential runs
     /// validated structural agreement with the legacy implementation
     /// while both existed.
-    fn differential(case: &Term) {
-        let mut arena = Arena::new();
-        let id = arena.import(case);
-        let out = simplify_arena(&mut arena, id);
-        let again = simplify_arena(&mut arena, out);
+    fn differential(case: crate::arena::TermId) {
+        let out = crate::arena::gsimplify(case);
+        let again = crate::arena::gsimplify(out);
         assert_eq!(
             out,
             again,
-            "simplification must be idempotent on {case:?}: {} vs {}",
-            arena.export(out),
-            arena.export(again),
+            "simplification must be idempotent: {} vs {}",
+            crate::arena_logic::gdisplay_render(out),
+            crate::arena_logic::gdisplay_render(again),
         );
         assert_eq!(
-            arena.sort(out),
-            case.sort(),
-            "simplification must preserve the sort of {case:?}"
+            crate::arena::gsort(out),
+            crate::arena::gsort(case),
+            "simplification must preserve the sort"
         );
     }
 
-    fn var(name: &str, sort: Sort) -> Term {
-        let leaked: &'static str = Box::leak(name.to_string().into_boxed_str());
-        Term::var(leaked, sort)
+    fn var(name: &str, sort: Sort) -> crate::arena::TermId {
+        crate::arena::gvar(name, sort)
     }
 
     #[test]
     fn literal_arithmetic_folds_identically() {
         // nat: 3+4, partial subtraction, scales, divisions
-        let three = Rc::new(Term::NatLit(3));
-        let four = Rc::new(Term::NatLit(4));
-        differential(&Term::NatAdd(three.clone(), four.clone()));
-        differential(&Term::NatSub(four.clone(), three.clone()));
-        differential(&Term::NatSub(three.clone(), four.clone()));
-        differential(&Term::NatScale(6, three.clone()));
-        differential(&Term::NatDiv(4, Rc::new(Term::NatLit(20))));
+        let three = crate::arena::gnat_lit(3);
+        let four = crate::arena::gnat_lit(4);
+        differential(crate::arena::gnat_add(three, four));
+        differential(crate::arena::gnat_sub(four, three));
+        differential(crate::arena::gnat_sub(three, four));
+        differential(crate::arena::gnat_scale(6, three));
+        differential(crate::arena::gnat_div(4, crate::arena::gnat_lit(20)));
         // bv literals
-        let x = Rc::new(Term::BvLit(Sort::Bv32, 7));
-        let y = Rc::new(Term::BvLit(Sort::Bv32, 9));
-        differential(&Term::BvAdd(x.clone(), y.clone()));
-        differential(&Term::BvSub(x.clone(), y.clone()));
-        differential(&Term::BvUlt(x.clone(), y.clone()));
-        differential(&Term::BvUle(y.clone(), x.clone()));
+        let x = crate::arena::gbv_lit(Sort::Bv32, 7);
+        let y = crate::arena::gbv_lit(Sort::Bv32, 9);
+        differential(crate::arena::gbv_add(x, y));
+        differential(crate::arena::gbv_sub(x, y));
+        differential(crate::arena::gbv_ult(x, y));
+        differential(crate::arena::gbv_ule(y, x));
         // xor self-cancellation
-        let v = Rc::new(var("v", Sort::Bv32));
-        differential(&Term::BvXor(v.clone(), v.clone()));
-        differential(&Term::BvAnd(v.clone(), v.clone()));
+        let v = var("v", Sort::Bv32);
+        differential(crate::arena::gbv_xor(v, v));
+        differential(crate::arena::gbv_and(v, v));
     }
 
     #[test]
     fn cursor_canonicalization_matches() {
         // (x+c1)+c2 joins to x+(c1+c2): the machine/spec cursor join.
-        let n = Rc::new(var("n", Sort::Nat));
-        let inner = Term::NatAdd(n.clone(), Rc::new(Term::NatLit(1)));
-        differential(&Term::NatAdd(Rc::new(inner), Rc::new(Term::NatLit(1))));
+        let n = var("n", Sort::Nat);
+        let inner = crate::arena::gnat_add(n, crate::arena::gnat_lit(1));
+        differential(crate::arena::gnat_add(inner, crate::arena::gnat_lit(1)));
         // (x-1)-1 joins to x-2
-        let inner2 = Term::NatSub(n.clone(), Rc::new(Term::NatLit(1)));
-        differential(&Term::NatSub(Rc::new(inner2), Rc::new(Term::NatLit(1))));
+        let inner2 = crate::arena::gnat_sub(n, crate::arena::gnat_lit(1));
+        differential(crate::arena::gnat_sub(inner2, crate::arena::gnat_lit(1)));
         // (x+3)-5 rewrites through the literal algebra
-        let inner3 = Term::NatAdd(n.clone(), Rc::new(Term::NatLit(3)));
-        differential(&Term::NatSub(Rc::new(inner3), Rc::new(Term::NatLit(5))));
+        let inner3 = crate::arena::gnat_add(n, crate::arena::gnat_lit(3));
+        differential(crate::arena::gnat_sub(inner3, crate::arena::gnat_lit(5)));
     }
 
     #[test]
     fn strided_lane_division_identities_match() {
         // (k-4)/4 = k/4 - 1 - the strided lane join
-        let k = Rc::new(var("k", Sort::Nat));
-        let sub = Term::NatSub(k.clone(), Rc::new(Term::NatLit(4)));
-        differential(&Term::NatDiv(4, Rc::new(sub)));
+        let k = var("k", Sort::Nat);
+        let sub = crate::arena::gnat_sub(k, crate::arena::gnat_lit(4));
+        differential(crate::arena::gnat_div(4, sub));
         // (k+4)/4 = k/4 + 1
-        let add = Term::NatAdd(k.clone(), Rc::new(Term::NatLit(4)));
-        differential(&Term::NatDiv(4, Rc::new(add)));
+        let add = crate::arena::gnat_add(k, crate::arena::gnat_lit(4));
+        differential(crate::arena::gnat_div(4, add));
     }
 
     #[test]
     fn nat2bv_distribution_matches() {
         // nat2bv(n-45) -> nat2bv(n)-45, the ring homomorphism
-        let n = Rc::new(var("n", Sort::Nat));
-        let sub = Term::NatSub(n.clone(), Rc::new(Term::NatLit(45)));
-        differential(&Term::NatToBv(Sort::Bv64, Rc::new(sub)));
+        let n = var("n", Sort::Nat);
+        let sub = crate::arena::gnat_sub(n, crate::arena::gnat_lit(45));
+        differential(crate::arena::gnat_to_bv(Sort::Bv64, sub));
         // nat2bv(n+11) distributes additively
-        let add = Term::NatAdd(n.clone(), Rc::new(Term::NatLit(11)));
-        differential(&Term::NatToBv(Sort::Bv64, Rc::new(add)));
+        let add = crate::arena::gnat_add(n, crate::arena::gnat_lit(11));
+        differential(crate::arena::gnat_to_bv(Sort::Bv64, add));
         // the composed spec shape: 11+(nat2bv(n)-56) joins with nat2bv(n)-45
-        let sub2 = Term::NatSub(n.clone(), Rc::new(Term::NatLit(56)));
-        let nb = Term::NatToBv(Sort::Bv64, Rc::new(sub2));
-        differential(&Term::BvAdd(
-            Rc::new(Term::BvLit(Sort::Bv64, 11)),
-            Rc::new(nb),
+        let sub2 = crate::arena::gnat_sub(n, crate::arena::gnat_lit(56));
+        let nb = crate::arena::gnat_to_bv(Sort::Bv64, sub2);
+        differential(crate::arena::gbv_add(
+            crate::arena::gbv_lit(Sort::Bv64, 11),
+            nb,
         ));
     }
 
     #[test]
     fn trunc_zext_collapse_matches() {
         // trunc8(zext32(x)) with x: bv8 collapses to x
-        let x = Rc::new(var("x", Sort::Bv8));
-        let zext = Term::Zext(Sort::Bv32, x.clone());
-        differential(&Term::Trunc(Sort::Bv8, Rc::new(zext)));
+        let x = var("x", Sort::Bv8);
+        let zext = crate::arena::gzext(Sort::Bv32, x);
+        differential(crate::arena::gtrunc(Sort::Bv8, zext));
         // trunc distributes over ring ops when narrowing is clean:
         // trunc8(zext32(x) +32 zext32(y)) = x +8 y
-        let y = Rc::new(var("y", Sort::Bv8));
-        let zx = Term::Zext(Sort::Bv32, x.clone());
-        let zy = Term::Zext(Sort::Bv32, y.clone());
-        let sum = Term::BvAdd(Rc::new(zx), Rc::new(zy));
-        differential(&Term::Trunc(Sort::Bv8, Rc::new(sum)));
+        let y = var("y", Sort::Bv8);
+        let zx = crate::arena::gzext(Sort::Bv32, x);
+        let zy = crate::arena::gzext(Sort::Bv32, y);
+        let sum = crate::arena::gbv_add(zx, zy);
+        differential(crate::arena::gtrunc(Sort::Bv8, sum));
         // zext(zext(x)) collapses
-        let z1 = Term::Zext(Sort::Bv32, x.clone());
-        differential(&Term::Zext(Sort::Bv64, Rc::new(z1)));
+        let z1 = crate::arena::gzext(Sort::Bv32, x);
+        differential(crate::arena::gzext(Sort::Bv64, z1));
     }
 
     #[test]
     fn select_identities_match() {
         // select(c, 1, 0) with comparison c collapses to c
-        let a = Rc::new(var("a", Sort::Bv32));
-        let b = Rc::new(var("b", Sort::Bv32));
-        let cmp = Rc::new(Term::BvUlt(a.clone(), b.clone()));
-        differential(&Term::BvSelect(
+        let a = var("a", Sort::Bv32);
+        let b = var("b", Sort::Bv32);
+        let cmp = crate::arena::gbv_ult(a, b);
+        differential(crate::arena::gbv_select(
             cmp,
-            Rc::new(Term::BvLit(Sort::Bv32, 1)),
-            Rc::new(Term::BvLit(Sort::Bv32, 0)),
+            crate::arena::gbv_lit(Sort::Bv32, 1),
+            crate::arena::gbv_lit(Sort::Bv32, 0),
         ));
         // select(a <=u b, x, y) canonicalizes to the ult-first shape
-        let ule = Rc::new(Term::BvUle(a.clone(), b.clone()));
-        differential(&Term::BvSelect(
+        let ule = crate::arena::gbv_ule(a, b);
+        differential(crate::arena::gbv_select(
             ule,
-            Rc::new(var("x", Sort::Bv32)),
-            Rc::new(var("y", Sort::Bv32)),
+            var("x", Sort::Bv32),
+            var("y", Sort::Bv32),
         ));
         // constant condition selects the branch
-        differential(&Term::BvSelect(
-            Rc::new(Term::BvLit(Sort::Bv32, 1)),
-            Rc::new(var("x", Sort::Bv32)),
-            Rc::new(var("y", Sort::Bv32)),
+        differential(crate::arena::gbv_select(
+            crate::arena::gbv_lit(Sort::Bv32, 1),
+            var("x", Sort::Bv32),
+            var("y", Sort::Bv32),
         ));
         // identical branches collapse
-        let z = Rc::new(var("z", Sort::Bv32));
-        differential(&Term::BvSelect(
-            Rc::new(Term::BvLit(Sort::Bv32, 0)),
-            z.clone(),
-            z.clone(),
+        let z = var("z", Sort::Bv32);
+        differential(crate::arena::gbv_select(
+            crate::arena::gbv_lit(Sort::Bv32, 0),
+            z,
+            z,
         ));
     }
 
     #[test]
     fn commutative_canonicalization_matches() {
         // operand order canonicalizes identically in both implementations
-        let a = Rc::new(var("alpha", Sort::Bv64));
-        let b = Rc::new(var("beta", Sort::Bv64));
-        differential(&Term::BvAdd(a.clone(), b.clone()));
-        differential(&Term::BvAdd(b.clone(), a.clone()));
-        differential(&Term::BvXor(a.clone(), b.clone()));
-        differential(&Term::BvXor(b.clone(), a.clone()));
-        differential(&Term::BvAnd(a.clone(), b.clone()));
+        let a = var("alpha", Sort::Bv64);
+        let b = var("beta", Sort::Bv64);
+        differential(crate::arena::gbv_add(a, b));
+        differential(crate::arena::gbv_add(b, a));
+        differential(crate::arena::gbv_xor(a, b));
+        differential(crate::arena::gbv_xor(b, a));
+        differential(crate::arena::gbv_and(a, b));
         // arithmetic-congruent naturals must order identically:
         // (src+(i+1))-1 against src+i inside a commutative parent
-        let src = Rc::new(var("src", Sort::Nat));
-        let i = Rc::new(var("i", Sort::Nat));
-        let machine_form = Term::NatSub(
-            Rc::new(Term::NatAdd(
-                src.clone(),
-                Rc::new(Term::NatAdd(i.clone(), Rc::new(Term::NatLit(1)))),
-            )),
-            Rc::new(Term::NatLit(1)),
+        let src = var("src", Sort::Nat);
+        let i = var("i", Sort::Nat);
+        let machine_form = crate::arena::gnat_sub(
+            crate::arena::gnat_add(src, crate::arena::gnat_add(i, crate::arena::gnat_lit(1))),
+            crate::arena::gnat_lit(1),
         );
-        let spec_form = Term::NatAdd(src.clone(), i.clone());
-        let parent = Term::BvAnd(
-            Rc::new(Term::NatToBv(Sort::Bv64, Rc::new(machine_form))),
-            Rc::new(Term::NatToBv(Sort::Bv64, Rc::new(spec_form))),
+        let spec_form = crate::arena::gnat_add(src, i);
+        let parent = crate::arena::gbv_and(
+            crate::arena::gnat_to_bv(Sort::Bv64, machine_form),
+            crate::arena::gnat_to_bv(Sort::Bv64, spec_form),
         );
-        differential(&parent);
+        differential(parent);
     }
 
     #[test]
     fn shifts_and_conversions_match() {
-        let x = Rc::new(var("x", Sort::Bv64));
+        let x = var("x", Sort::Bv64);
         // shr(shr(x, 4), 4) joins to shr(x, 8)
-        let inner = Term::BvShr(x.clone(), 4);
-        differential(&Term::BvShr(Rc::new(inner), 4));
+        let inner = crate::arena::gbv_shr(x, 4);
+        differential(crate::arena::gbv_shr(inner, 4));
         // bv2nat of a literal evaluates
-        differential(&Term::BvToNat(Rc::new(Term::BvLit(Sort::Bv32, 300))));
+        differential(crate::arena::gbv_to_nat(crate::arena::gbv_lit(
+            Sort::Bv32,
+            300,
+        )));
         // xor-one-conj rule: 1 ^ (x & 1) is the zero test
-        let one = Rc::new(Term::BvLit(Sort::Bv32, 1));
-        let conj = Term::BvAnd(Rc::new(var("w", Sort::Bv32)), one.clone());
-        differential(&Term::BvXor(one, Rc::new(conj)));
+        let one = crate::arena::gbv_lit(Sort::Bv32, 1);
+        let conj = crate::arena::gbv_and(var("w", Sort::Bv32), one);
+        differential(crate::arena::gbv_xor(one, conj));
     }
 
     #[test]
     fn deep_fixpoint_matches() {
         // a deep chain exercising the fixpoint: nested additions with
         // literals cascading through distribution and reassociation
-        let n = Rc::new(var("n", Sort::Nat));
-        let mut acc: Term = (**(&n)).clone();
+        let n = var("n", Sort::Nat);
+        let mut acc = n;
         for k in 0..8u64 {
-            acc = Term::NatAdd(Rc::new(acc), Rc::new(Term::NatLit(1)));
+            acc = crate::arena::gnat_add(acc, crate::arena::gnat_lit(1));
             if k % 2 == 1 {
-                acc = Term::NatSub(Rc::new(acc), Rc::new(Term::NatLit(1)));
+                acc = crate::arena::gnat_sub(acc, crate::arena::gnat_lit(1));
             }
         }
-        differential(&acc);
+        differential(acc);
         // machine-shaped byte-lane arithmetic: nested trunc/zext over
         // ring operations with select interleaving
-        let x = Rc::new(var("x", Sort::Bv8));
-        let y = Rc::new(var("y", Sort::Bv8));
-        let zx = Term::Zext(Sort::Bv32, x.clone());
-        let zy = Term::Zext(Sort::Bv32, y.clone());
-        let sum = Term::BvAdd(Rc::new(zx), Rc::new(zy));
-        let sel = Term::BvSelect(
-            Rc::new(Term::BvUle(
-                Rc::new(Term::BvLit(Sort::Bv32, 3)),
-                Rc::new(Term::Zext(Sort::Bv32, x.clone())),
-            )),
-            Rc::new(sum),
-            Rc::new(Term::BvLit(Sort::Bv32, 0)),
+        let x = var("x", Sort::Bv8);
+        let y = var("y", Sort::Bv8);
+        let zx = crate::arena::gzext(Sort::Bv32, x);
+        let zy = crate::arena::gzext(Sort::Bv32, y);
+        let sum = crate::arena::gbv_add(zx, zy);
+        let sel = crate::arena::gbv_select(
+            crate::arena::gbv_ule(
+                crate::arena::gbv_lit(Sort::Bv32, 3),
+                crate::arena::gzext(Sort::Bv32, x),
+            ),
+            sum,
+            crate::arena::gbv_lit(Sort::Bv32, 0),
         );
-        differential(&Term::Trunc(Sort::Bv8, Rc::new(sel)));
+        differential(crate::arena::gtrunc(Sort::Bv8, sel));
     }
 }

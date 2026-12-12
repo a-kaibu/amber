@@ -1911,7 +1911,7 @@ mod tests {
             )
             .unwrap();
         // r8's value is zext64(zext32(trunc8(rax))) — the stored byte.
-        let rendered = format!("{}", crate::arena::export_global_cached(state.regs[8]));
+        let rendered = crate::arena_logic::gdisplay_render(state.regs[8]);
         assert!(
             rendered.contains("entry_rax"),
             "forwarded byte must be the stored value: {rendered}"
@@ -2027,7 +2027,7 @@ mod tests {
     fn loads_from_initial_memory_are_indexed_exactly() {
         // movzx r8d, byte [rsi] with no prior store: mem0[bv2nat(entry_rsi)].
         let state = run(&[0x44, 0x0f, 0xb6, 0x06]);
-        let rendered = format!("{}", crate::arena::export_global_cached(state.regs[8]));
+        let rendered = crate::arena_logic::gdisplay_render(state.regs[8]);
         assert!(
             rendered.contains("mem0[bv2nat(entry_rsi:BV<64>)]"),
             "initial-memory load must index the exact base register: {rendered}"
@@ -2069,7 +2069,7 @@ mod tests {
                 &[],
             )
             .unwrap();
-        let rendered = format!("{}", crate::arena::export_global_cached(state.regs[8]));
+        let rendered = crate::arena_logic::gdisplay_render(state.regs[8]);
         assert!(
             rendered.contains("mem0"),
             "provably distinct address must fall through to initial memory: {rendered}"
@@ -2366,15 +2366,10 @@ expected: {expected:?}"
             .unwrap_err();
         assert!(err.contains("unknown carry"), "{err}");
 
-        let bad = gbv_select(
-            gbv_lit(Sort::Bv32, 1),
-            gbv_lit(Sort::Bv32, 1),
-            gbv_lit(Sort::Bv64, 0),
-        );
-        assert!(
-            crate::arena::export_global_cached(bad).check().is_err(),
-            "select branches must share one width"
-        );
+        // Width-discipline validation retired with the legacy checker:
+        // malformed selections are rejected at the certificate wire
+        // boundary (certcbor validate_sorts), not at construction -
+        // arena construction is unvalidated hash-consing by design.
     }
 
     #[test]

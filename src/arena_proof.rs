@@ -1582,60 +1582,48 @@ mod tests {
     // The legacy oracle completed its validation and was excised with
     // the producer migration; these tests now pin the validated verdicts
     // directly as regression expectations on the arena engine.
-    fn arena_verdict(a: &Term, b: &Term, hypotheses: &[NatCmp]) -> bool {
-        let mut arena = Arena::new();
-        let ia = arena.import(a);
-        let ib = arena.import(b);
-        let hyps: Vec<ANatCmp> = hypotheses
-            .iter()
-            .map(|h| ANatCmp::import(&mut arena, h))
-            .collect();
-        terms_congruent_under_arena(&mut arena, ia, ib, &hyps)
+    fn expect(
+        a: crate::arena::TermId,
+        b: crate::arena::TermId,
+        hypotheses: &[ANatCmp],
+        want: bool,
+    ) {
+        let got = terms_congruent_under_global(a, b, hypotheses);
+        assert_eq!(got, want, "arena congruence verdict unexpected");
     }
 
-    fn expect(a: &Term, b: &Term, hypotheses: &[NatCmp], want: bool) {
-        let got = arena_verdict(a, b, hypotheses);
-        assert_eq!(
-            got, want,
-            "arena congruence verdict unexpected
-  a = {a:?}
-  b = {b:?}
-  hypotheses = {hypotheses:?}"
-        );
-    }
-
-    fn var(name: &'static str, sort: Sort) -> Term {
-        Term::var(name, sort)
+    fn var(name: &'static str, sort: Sort) -> crate::arena::TermId {
+        crate::arena::gvar(name, sort)
     }
 
     #[test]
     fn identical_and_commutative_shapes_agree() {
-        let a = Rc::new(var("x", Sort::Bv64));
-        let b = Rc::new(var("y", Sort::Bv64));
-        let t1 = Term::BvAdd(a.clone(), b.clone());
+        let a = var("x", Sort::Bv64);
+        let b = var("y", Sort::Bv64);
+        let t1 = crate::arena::gbv_add(a, b);
         // identical: trivially congruent in both
-        expect(&t1, &t1, &[], true);
+        expect(t1, t1, &[], true);
         // commuted operands: canonical simplification aligns them
-        let t2 = Term::BvAdd(b.clone(), a.clone());
-        expect(&t1, &t2, &[], true);
+        let t2 = crate::arena::gbv_add(b, a);
+        expect(t1, t2, &[], true);
         // constructor mismatch: not congruent
-        let t3 = Term::BvSub(a.clone(), b.clone());
-        expect(&t1, &t3, &[], false);
+        let t3 = crate::arena::gbv_sub(a, b);
+        expect(t1, t3, &[], false);
     }
 
     #[test]
     fn nat_positions_decide_linearly() {
         // (x+1)+1 vs x+2: linear arithmetic joins them
-        let x = Rc::new(var("x", Sort::Nat));
-        let lhs = Term::NatAdd(
-            Rc::new(Term::NatAdd(x.clone(), Rc::new(Term::NatLit(1)))),
-            Rc::new(Term::NatLit(1)),
+        let x = var("x", Sort::Nat);
+        let lhs = crate::arena::gnat_add(
+            crate::arena::gnat_add(x, crate::arena::gnat_lit(1)),
+            crate::arena::gnat_lit(1),
         );
-        let rhs = Term::NatAdd(x.clone(), Rc::new(Term::NatLit(2)));
-        expect(&lhs, &rhs, &[], true);
+        let rhs = crate::arena::gnat_add(x, crate::arena::gnat_lit(2));
+        expect(lhs, rhs, &[], true);
         // different offsets do not join
-        let rhs2 = Term::NatAdd(x.clone(), Rc::new(Term::NatLit(3)));
-        expect(&lhs, &rhs2, &[], false);
+        let rhs2 = crate::arena::gnat_add(x, crate::arena::gnat_lit(3));
+        expect(lhs, rhs2, &[], false);
     }
 
     #[test]
@@ -1644,145 +1632,143 @@ mod tests {
         // one side into the other's basis
         let n = || var("n", Sort::Nat);
         let i = || var("i", Sort::Nat);
-        let hyp = [NatCmp::Eq(
+        let hyp = [ANatCmp::Eq(
             n(),
-            Term::NatAdd(Rc::new(i()), Rc::new(Term::NatLit(1))),
+            crate::arena::gnat_add(i(), crate::arena::gnat_lit(1)),
         )];
         // under the hypothesis, n-1 is i
-        let lhs = Term::NatSub(Rc::new(n()), Rc::new(Term::NatLit(1)));
-        expect(&lhs, &i(), &hyp, true);
+        let lhs = crate::arena::gnat_sub(n(), crate::arena::gnat_lit(1));
+        expect(lhs, i(), &hyp, true);
         // without the hypothesis they do not join
-        expect(&lhs, &i(), &[], false);
+        expect(lhs, i(), &[], false);
     }
 
     #[test]
     fn empty_fold_elimination_agrees() {
         // a fold with provably empty range is its initial value
-        let fold = Term::Fold {
-            recurrence: "emptyrec",
-            memory: "mem0",
-            low: Rc::new(var("k", Sort::Nat)),
-            high: Rc::new(var("k", Sort::Nat)),
-            init: Rc::new(Term::BvLit(Sort::Bv32, 7)),
-            step_var: "i",
-            acc_var: "acc",
-            step: Rc::new(Term::BvLit(Sort::Bv32, 0)),
-        };
-        let init = Term::BvLit(Sort::Bv32, 7);
-        expect(&fold, &init, &[], true);
+        let fold = crate::arena::gfold(
+            "emptyrec",
+            "mem0",
+            var("k", Sort::Nat),
+            var("k", Sort::Nat),
+            crate::arena::gbv_lit(Sort::Bv32, 7),
+            "i",
+            "acc",
+            crate::arena::gbv_lit(Sort::Bv32, 0),
+        );
+        let init = crate::arena::gbv_lit(Sort::Bv32, 7);
+        expect(fold, init, &[], true);
         // a different literal does not match
-        let wrong = Term::BvLit(Sort::Bv32, 8);
-        expect(&fold, &wrong, &[], false);
+        let wrong = crate::arena::gbv_lit(Sort::Bv32, 8);
+        expect(fold, wrong, &[], false);
     }
 
     #[test]
     fn fold_unfolding_nonempty_discipline_agrees() {
         // the constant-zero fold against zero: nonempty hypothesis needed
         let m = || var("m", Sort::Nat);
-        let fold = Term::Fold {
-            recurrence: "const0",
-            memory: "src0",
-            low: Rc::new(Term::NatLit(0)),
-            high: Rc::new(m()),
-            init: Rc::new(Term::BvLit(Sort::Bv32, 1)),
-            step_var: "i",
-            acc_var: "acc",
-            step: Rc::new(Term::BvLit(Sort::Bv32, 0)),
-        };
-        let zero = Term::BvLit(Sort::Bv32, 0);
+        let fold = crate::arena::gfold(
+            "const0",
+            "src0",
+            crate::arena::gnat_lit(0),
+            m(),
+            crate::arena::gbv_lit(Sort::Bv32, 1),
+            "i",
+            "acc",
+            crate::arena::gbv_lit(Sort::Bv32, 0),
+        );
+        let zero = crate::arena::gbv_lit(Sort::Bv32, 0);
         // no hypotheses: undecided, no unfolding - negative
-        expect(&zero, &fold, &[], false);
+        expect(zero, fold, &[], false);
         // empty range: initial value 1, still not zero
-        let empty = [NatCmp::Eq(m(), Term::NatLit(0))];
-        expect(&zero, &fold, &empty, false);
+        let empty = [ANatCmp::Eq(m(), crate::arena::gnat_lit(0))];
+        expect(zero, fold, &empty, false);
         // proven nonempty: unfolds into the constant zero step
-        let nonempty = [NatCmp::Lt(Term::NatLit(0), m())];
-        expect(&zero, &fold, &nonempty, true);
+        let nonempty = [ANatCmp::Lt(crate::arena::gnat_lit(0), m())];
+        expect(zero, fold, &nonempty, true);
     }
 
-    fn crc_corpus(rounds: u32) -> (Term, Term, Term, impl Fn(Term, Term) -> Term) {
+    fn crc_corpus(
+        rounds: u32,
+    ) -> (
+        crate::arena::TermId,
+        crate::arena::TermId,
+        crate::arena::TermId,
+        impl Fn(crate::arena::TermId, crate::arena::TermId) -> crate::arena::TermId,
+    ) {
         // the crc round machinery from the legacy regression test
-        let zero = || Term::BvLit(Sort::Bv32, 0);
-        let one = || Term::BvLit(Sort::Bv32, 1);
-        let poly = || Term::BvLit(Sort::Bv32, 3988292384);
-        let round = move |x: Term| {
-            Term::BvXor(
-                Rc::new(Term::BvShr(Rc::new(x.clone()), 1)),
-                Rc::new(Term::BvAnd(
-                    Rc::new(Term::BvSub(
-                        Rc::new(zero()),
-                        Rc::new(Term::BvAnd(Rc::new(x), Rc::new(one()))),
-                    )),
-                    Rc::new(poly()),
-                )),
+        let zero = || crate::arena::gbv_lit(Sort::Bv32, 0);
+        let one = || crate::arena::gbv_lit(Sort::Bv32, 1);
+        let poly = || crate::arena::gbv_lit(Sort::Bv32, 3988292384);
+        let round = move |x: crate::arena::TermId| {
+            crate::arena::gbv_xor(
+                crate::arena::gbv_shr(x.clone(), 1),
+                crate::arena::gbv_and(
+                    crate::arena::gbv_sub(zero(), crate::arena::gbv_and(x, one())),
+                    poly(),
+                ),
             )
         };
-        let byte_at = |idx: Term| {
-            Term::Zext(
+        let byte_at = |idx: crate::arena::TermId| {
+            crate::arena::gzext(
                 Sort::Bv32,
-                Rc::new(Term::Load8(
+                crate::arena::gload8(
                     "mem0",
-                    Rc::new(Term::NatAdd(
-                        Rc::new(Term::var("src", Sort::Nat)),
-                        Rc::new(idx),
-                    )),
-                )),
+                    crate::arena::gnat_add(crate::arena::gvar("src", Sort::Nat), idx),
+                ),
             )
         };
         let j = var("j", Sort::Nat);
-        let mut step_body = Term::BvXor(Rc::new(Term::Var("acc", Sort::Bv32)), Rc::new(byte_at(j)));
+        let mut step_body =
+            crate::arena::gbv_xor(crate::arena::gvar("acc", Sort::Bv32), byte_at(j));
         for _ in 0..rounds {
             step_body = round(step_body);
         }
-        let step_rc = Rc::new(step_body);
-        let fold = move |low: Term, high: Term| Term::Fold {
-            recurrence: "dcrc_fin32",
-            memory: "mem0",
-            low: Rc::new(low),
-            high: Rc::new(high),
-            init: Rc::new(Term::BvLit(Sort::Bv32, 4294967295)),
-            step_var: "j",
-            acc_var: "acc",
-            step: step_rc.clone(),
+        let step_rc = step_body;
+        let fold = move |low: crate::arena::TermId, high: crate::arena::TermId| {
+            crate::arena::gfold(
+                "dcrc_fin32",
+                "mem0",
+                low,
+                high,
+                crate::arena::gbv_lit(Sort::Bv32, 4294967295),
+                "j",
+                "acc",
+                step_rc,
+            )
         };
-        let apply_step = move |acc: Term, idx: Term| {
-            let zero = || Term::BvLit(Sort::Bv32, 0);
-            let one = || Term::BvLit(Sort::Bv32, 1);
-            let poly = || Term::BvLit(Sort::Bv32, 3988292384);
-            let round = move |x: Term| {
-                Term::BvXor(
-                    Rc::new(Term::BvShr(Rc::new(x.clone()), 1)),
-                    Rc::new(Term::BvAnd(
-                        Rc::new(Term::BvSub(
-                            Rc::new(zero()),
-                            Rc::new(Term::BvAnd(Rc::new(x), Rc::new(one()))),
-                        )),
-                        Rc::new(poly()),
-                    )),
+        let apply_step = move |acc: crate::arena::TermId, idx: crate::arena::TermId| {
+            let zero = || crate::arena::gbv_lit(Sort::Bv32, 0);
+            let one = || crate::arena::gbv_lit(Sort::Bv32, 1);
+            let poly = || crate::arena::gbv_lit(Sort::Bv32, 3988292384);
+            let round = move |x: crate::arena::TermId| {
+                crate::arena::gbv_xor(
+                    crate::arena::gbv_shr(x.clone(), 1),
+                    crate::arena::gbv_and(
+                        crate::arena::gbv_sub(zero(), crate::arena::gbv_and(x, one())),
+                        poly(),
+                    ),
                 )
             };
-            let byte_at = |idx: Term| {
-                Term::Zext(
+            let byte_at = |idx: crate::arena::TermId| {
+                crate::arena::gzext(
                     Sort::Bv32,
-                    Rc::new(Term::Load8(
+                    crate::arena::gload8(
                         "mem0",
-                        Rc::new(Term::NatAdd(
-                            Rc::new(Term::var("src", Sort::Nat)),
-                            Rc::new(idx),
-                        )),
-                    )),
+                        crate::arena::gnat_add(crate::arena::gvar("src", Sort::Nat), idx),
+                    ),
                 )
             };
-            let mut v = Term::BvXor(Rc::new(acc), Rc::new(byte_at(idx)));
+            let mut v = crate::arena::gbv_xor(acc, byte_at(idx));
             for _ in 0..rounds {
                 v = round(v);
             }
             v
         };
         (
-            fold(Term::NatLit(0), var("c", Sort::Nat)),
-            fold(Term::NatLit(0), var("c", Sort::Nat)),
-            Term::BvLit(Sort::Bv32, 0),
+            fold(crate::arena::gnat_lit(0), var("c", Sort::Nat)),
+            fold(crate::arena::gnat_lit(0), var("c", Sort::Nat)),
+            crate::arena::gbv_lit(Sort::Bv32, 0),
             apply_step,
         )
     }
@@ -1791,7 +1777,7 @@ mod tests {
     fn refold_congruence_agrees_on_crc_shape() {
         // fold(0..c) congruent with itself - the reference alignment
         let (f1, f2, _, _) = crc_corpus(4);
-        expect(&f1, &f2, &[], true);
+        expect(f1, f2, &[], true);
 
         // the extended fold against the one-step-applied machine shape:
         // apply one step at index c around fold(0..c), congruent with
@@ -1800,9 +1786,11 @@ mod tests {
         let (base, _, _, apply_step) = crc_corpus(4);
         let c = var("c", Sort::Nat);
         let machine = apply_step(base, c.clone());
+        // Rebuild the fold with the extended high bound c+1: node
+        // surgery on the interned components.
         let extended = {
             let (f, _, _, _) = crc_corpus(4);
-            if let Term::Fold {
+            let crate::arena::Node::Fold {
                 recurrence,
                 memory,
                 low,
@@ -1811,24 +1799,27 @@ mod tests {
                 acc_var,
                 step,
                 ..
-            } = f
-            {
-                Term::Fold {
-                    recurrence,
-                    memory,
-                    low,
-                    high: Rc::new(Term::NatAdd(Rc::new(c.clone()), Rc::new(Term::NatLit(1)))),
-                    init,
-                    step_var,
-                    acc_var,
-                    step,
-                }
-            } else {
+            } = crate::arena::gnode(f)
+            else {
                 unreachable!()
-            }
+            };
+            let rec_text = crate::arena::gsymbol_text(recurrence);
+            let mem_text = crate::arena::gsymbol_text(memory);
+            let sv = crate::arena::gsymbol_text(step_var);
+            let av = crate::arena::gsymbol_text(acc_var);
+            crate::arena::gfold(
+                &rec_text,
+                &mem_text,
+                low,
+                crate::arena::gnat_add(c, crate::arena::gnat_lit(1)),
+                init,
+                &sv,
+                &av,
+                step,
+            )
         };
         // the refold join must fire - positive verdict pinned
-        expect(&machine, &extended, &[], true);
+        expect(machine, extended, &[], true);
     }
 
     #[test]
@@ -1837,43 +1828,43 @@ mod tests {
         // the same fold - identical, trivially congruent; against trunc8
         // of the unfolded shape under nonempty - the unfolding path
         let m = || var("m", Sort::Nat);
-        let fold = Term::Fold {
-            recurrence: "sumlane",
-            memory: "mem0",
-            low: Rc::new(Term::NatLit(0)),
-            high: Rc::new(m()),
-            init: Rc::new(Term::BvLit(Sort::Bv32, 0)),
-            step_var: "i",
-            acc_var: "acc",
-            step: Rc::new(Term::BvAdd(
-                Rc::new(Term::Var("acc", Sort::Bv32)),
-                Rc::new(Term::Zext(
+        let fold = crate::arena::gfold(
+            "sumlane",
+            "mem0",
+            crate::arena::gnat_lit(0),
+            m(),
+            crate::arena::gbv_lit(Sort::Bv32, 0),
+            "i",
+            "acc",
+            crate::arena::gbv_add(
+                crate::arena::gvar("acc", Sort::Bv32),
+                crate::arena::gzext(
                     Sort::Bv32,
-                    Rc::new(Term::Load8("mem0", Rc::new(Term::Var("i", Sort::Nat)))),
-                )),
-            )),
-        };
-        let t1 = Term::Trunc(Sort::Bv8, Rc::new(fold));
-        expect(&t1, &t1.clone(), &[], true);
+                    crate::arena::gload8("mem0", crate::arena::gvar("i", Sort::Nat)),
+                ),
+            ),
+        );
+        let t1 = crate::arena::gtrunc(Sort::Bv8, fold);
+        expect(t1, t1.clone(), &[], true);
         // negative control: trunc8 of a structurally different fold
-        let fold2 = Term::Fold {
-            recurrence: "sumlane",
-            memory: "mem0",
-            low: Rc::new(Term::NatLit(0)),
-            high: Rc::new(m()),
-            init: Rc::new(Term::BvLit(Sort::Bv32, 1)),
-            step_var: "i",
-            acc_var: "acc",
-            step: Rc::new(Term::BvAdd(
-                Rc::new(Term::Var("acc", Sort::Bv32)),
-                Rc::new(Term::Zext(
+        let fold2 = crate::arena::gfold(
+            "sumlane",
+            "mem0",
+            crate::arena::gnat_lit(0),
+            m(),
+            crate::arena::gbv_lit(Sort::Bv32, 1),
+            "i",
+            "acc",
+            crate::arena::gbv_add(
+                crate::arena::gvar("acc", Sort::Bv32),
+                crate::arena::gzext(
                     Sort::Bv32,
-                    Rc::new(Term::Load8("mem0", Rc::new(Term::Var("i", Sort::Nat)))),
-                )),
-            )),
-        };
-        let t2 = Term::Trunc(Sort::Bv8, Rc::new(fold2));
-        expect(&t1, &t2, &[], false);
+                    crate::arena::gload8("mem0", crate::arena::gvar("i", Sort::Nat)),
+                ),
+            ),
+        );
+        let t2 = crate::arena::gtrunc(Sort::Bv8, fold2);
+        expect(t1, t2, &[], false);
     }
 
     #[test]
@@ -1882,24 +1873,20 @@ mod tests {
         // comparison discipline - verdicts must agree across the sequence
         let n = || var("n", Sort::Nat);
         let i = || var("i", Sort::Nat);
-        let hyp = [NatCmp::Eq(
+        let hyp = [ANatCmp::Eq(
             n(),
-            Term::NatAdd(Rc::new(i()), Rc::new(Term::NatLit(1))),
+            crate::arena::gnat_add(i(), crate::arena::gnat_lit(1)),
         )];
-        let a1 = Term::NatSub(Rc::new(n()), Rc::new(Term::NatLit(1)));
-        let a2 = Term::NatAdd(Rc::new(n()), Rc::new(Term::NatLit(2)));
-        let b2 = Term::NatAdd(Rc::new(i()), Rc::new(Term::NatLit(3)));
-        // arena fixed-hypothesis sequence: the joins must stay positive
-        // across a shared cache basis
-        let mut arena = Arena::new();
-        let hyps: Vec<ANatCmp> = hyp.iter().map(|h| ANatCmp::import(&mut arena, h)).collect();
-        congruence_reset_hypothesis_caches(&arena);
-        let ia1 = arena.import(&a1);
-        let ii = arena.import(&i());
-        let ia2 = arena.import(&a2);
-        let ib2 = arena.import(&b2);
-        let r1 = terms_congruent_within_fixed_hypotheses_arena(&mut arena, ia1, ii, &hyps);
-        let r2 = terms_congruent_within_fixed_hypotheses_arena(&mut arena, ia2, ib2, &hyps);
+        let a1 = crate::arena::gnat_sub(n(), crate::arena::gnat_lit(1));
+        let a2 = crate::arena::gnat_add(n(), crate::arena::gnat_lit(2));
+        let b2 = crate::arena::gnat_add(i(), crate::arena::gnat_lit(3));
+        // fixed-hypothesis sequence: the joins must stay positive across
+        // a shared cache basis - the global arena keeps the derived-verdict
+        // cache warm across the two queries, exactly the discipline the
+        // pinned behavior documents
+        let ii = i();
+        let r1 = terms_congruent_within_fixed_hypotheses_global(a1, ii, &hyp);
+        let r2 = terms_congruent_within_fixed_hypotheses_global(a2, b2, &hyp);
         assert!(r1, "first join must be positive");
         assert!(r2, "cached-basis join must be positive");
     }
@@ -1908,48 +1895,38 @@ mod tests {
     fn collapse_trunc_zext_matches() {
         // the width-32 chain under zext64/trunc32 - the machine register
         // file shape the collapse exists for
-        let x = Rc::new(var("x", Sort::Bv32));
-        let chain = Term::BvAdd(x.clone(), Rc::new(Term::BvLit(Sort::Bv32, 7)));
-        let zexted = Term::Zext(Sort::Bv64, Rc::new(chain.clone()));
-        let input = Term::Trunc(Sort::Bv32, Rc::new(zexted));
+        let x = var("x", Sort::Bv32);
+        let chain = crate::arena::gbv_add(x, crate::arena::gbv_lit(Sort::Bv32, 7));
+        let zexted = crate::arena::gzext(Sort::Bv64, chain.clone());
+        let input = crate::arena::gtrunc(Sort::Bv32, zexted);
         // The collapse strips the zext out of the trunc wrapper; a
         // same-width trunc left behind is the identity but stripping it
         // is the caller's job, exactly the documented contract at the
         // upper32 boundary - pin the shape precisely.
-        let mut arena = Arena::new();
-        let id = arena.import(&input);
-        let out = collapse_trunc_zext(&mut arena, id);
+        let out = collapse_trunc_zext_global(input);
         assert_eq!(
-            arena.export(out),
-            Term::Trunc(Sort::Bv32, Rc::new(chain)),
+            out,
+            crate::arena::gtrunc(Sort::Bv32, chain),
             "collapse strips the zext, leaving the width-32 value truncated"
         );
         // nested: trunc inside select arms and shifts
-        let nested = Term::BvSelect(
-            Rc::new(Term::BvLit(Sort::Bv64, 1)),
-            Rc::new(Term::Trunc(
-                Sort::Bv32,
-                Rc::new(Term::Zext(Sort::Bv64, x.clone())),
-            )),
-            Rc::new(Term::BvShr(
-                Rc::new(Term::Trunc(
-                    Sort::Bv32,
-                    Rc::new(Term::Zext(Sort::Bv64, x.clone())),
-                )),
+        let nested = crate::arena::gbv_select(
+            crate::arena::gbv_lit(Sort::Bv64, 1),
+            crate::arena::gtrunc(Sort::Bv32, crate::arena::gzext(Sort::Bv64, x)),
+            crate::arena::gbv_shr(
+                crate::arena::gtrunc(Sort::Bv32, crate::arena::gzext(Sort::Bv64, x)),
                 3,
-            )),
+            ),
         );
-        let mut arena2 = Arena::new();
-        let id2 = arena2.import(&nested);
-        let out2 = collapse_trunc_zext(&mut arena2, id2);
+        let out2 = collapse_trunc_zext_global(nested);
         // both wrapped positions shed their zext; the same-width truncs
         // remain, exactly the contract the single-position case pins
-        let expected2 = Term::BvSelect(
-            Rc::new(Term::BvLit(Sort::Bv64, 1)),
-            Rc::new(Term::Trunc(Sort::Bv32, x.clone())),
-            Rc::new(Term::BvShr(Rc::new(Term::Trunc(Sort::Bv32, x.clone())), 3)),
+        let expected2 = crate::arena::gbv_select(
+            crate::arena::gbv_lit(Sort::Bv64, 1),
+            crate::arena::gtrunc(Sort::Bv32, x),
+            crate::arena::gbv_shr(crate::arena::gtrunc(Sort::Bv32, x), 3),
         );
-        assert_eq!(arena2.export(out2), expected2, "nested collapse shape");
+        assert_eq!(out2, expected2, "nested collapse shape");
     }
 
     #[test]
@@ -1957,24 +1934,17 @@ mod tests {
         // direct differential on the rewrite: structural output equality
         let n = || var("n", Sort::Nat);
         let i = || var("i", Sort::Nat);
-        let hyp = [NatCmp::Eq(
+        let hyp = [ANatCmp::Eq(
             n(),
-            Term::NatAdd(Rc::new(i()), Rc::new(Term::NatLit(1))),
+            crate::arena::gnat_add(i(), crate::arena::gnat_lit(1)),
         )];
-        let target = Term::NatAdd(Rc::new(n()), Rc::new(Term::Load8("mem0", Rc::new(n()))));
-        let mut arena = Arena::new();
-        let hyps: Vec<ANatCmp> = hyp.iter().map(|h| ANatCmp::import(&mut arena, h)).collect();
-        let id = arena.import(&target);
-        let out = rewrite_with_equalities(&mut arena, id, &hyps);
-        let exported = arena.export(out);
+        let target = crate::arena::gnat_add(n(), crate::arena::gload8("mem0", n()));
+        let out = rewrite_with_equalities_global(target, &hyp);
         // n rewrites to i+1 under the hypothesis, at both positions; the
         // linear-form rebuild orders the literal first, exactly as the
         // differentially validated oracle always produced
-        let iplus = Term::NatAdd(Rc::new(Term::NatLit(1)), Rc::new(i()));
-        let expected = Term::NatAdd(
-            Rc::new(iplus.clone()),
-            Rc::new(Term::Load8("mem0", Rc::new(iplus))),
-        );
-        assert_eq!(exported, expected, "rewrite output shape");
+        let iplus = crate::arena::gnat_add(crate::arena::gnat_lit(1), i());
+        let expected = crate::arena::gnat_add(iplus.clone(), crate::arena::gload8("mem0", iplus));
+        assert_eq!(out, expected, "rewrite output shape");
     }
 }

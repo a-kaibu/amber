@@ -16,12 +16,12 @@
 //! Nothing here is algorithm-specific: the sum shape appears only in test
 //! evidence, never in the checker.
 
-use crate::arena::{TermId, export_global_cached, import_global_cached};
+use crate::arena::TermId;
 use crate::arena_logic::ANatCmp;
 use crate::arena_proof::{
     terms_congruent_under_global, terms_congruent_within_fixed_hypotheses_global,
 };
-use crate::logic::{Decision, NatCmp, Sort, Term};
+use crate::logic::{Decision, Sort};
 use crate::symexec::State;
 use crate::x86::{Cfg, Insn, Placed, build_cfg};
 use std::collections::BTreeMap;
@@ -329,20 +329,6 @@ impl LoopEvidence {
                 }
             })
             .collect()
-    }
-}
-
-/// Legacy-surface evidence construction helper: the evidence fields are
-/// arena-side, but construction sites (composition machinery and tests)
-/// still write the dense legacy syntax - every term crosses the boundary
-/// exactly once here.
-pub fn anatcmp_of(cmp: &crate::logic::NatCmp) -> crate::arena_logic::ANatCmp {
-    use crate::arena_logic::ANatCmp;
-    let conv = |t: &Term| crate::arena::import_global_cached(&Rc::new(t.clone()));
-    match cmp {
-        crate::logic::NatCmp::Le(a, b) => ANatCmp::Le(conv(a), conv(b)),
-        crate::logic::NatCmp::Lt(a, b) => ANatCmp::Lt(conv(a), conv(b)),
-        crate::logic::NatCmp::Eq(a, b) => ANatCmp::Eq(conv(a), conv(b)),
     }
 }
 
@@ -1157,38 +1143,32 @@ pub enum Verdict {
 mod tests {
     use super::*;
 
-    /// Test construction stays in the legacy surface syntax (dense and
-    /// familiar); every term crosses into the arena exactly once through
-    /// this helper at evidence-fact construction.
-    fn imp<T: std::borrow::Borrow<Term>>(t: T) -> crate::arena::TermId {
-        crate::arena::import_global_cached(&Rc::new(t.borrow().clone()))
+    /// Test construction is arena-native: this helper is the identity
+    /// left over from the import era, kept so the fixture call sites
+    /// read unchanged.  Call sites pass either owned ids or references;
+    /// both collapse to the id itself.
+    fn imp<T: std::borrow::Borrow<crate::arena::TermId>>(t: T) -> crate::arena::TermId {
+        *t.borrow()
     }
 
-    fn natcmp_le(a: Term, b: Term) -> ANatCmp {
-        ANatCmp::Le(imp(&a), imp(&b))
+    fn natcmp_le(a: crate::arena::TermId, b: crate::arena::TermId) -> ANatCmp {
+        ANatCmp::Le(a, b)
     }
-    fn natcmp_lt(a: Term, b: Term) -> ANatCmp {
-        ANatCmp::Lt(imp(&a), imp(&b))
+    fn natcmp_lt(a: crate::arena::TermId, b: crate::arena::TermId) -> ANatCmp {
+        ANatCmp::Lt(a, b)
     }
-    fn natcmp_eq(a: Term, b: Term) -> ANatCmp {
-        ANatCmp::Eq(imp(&a), imp(&b))
-    }
-
-    /// Legacy-in, legacy-out shaping over the arena rewrite: tests keep
-    /// their dense structural assertions while the machinery underneath
-    /// is the production engine.
-    fn rewrite_eq(t: &Term, hyp: &[ANatCmp]) -> Term {
-        let id = imp(t);
-        let out = crate::arena::with_global(|ar| {
-            crate::arena_proof::rewrite_with_equalities(ar, id, hyp)
-        });
-        crate::arena::export_global_cached(out).as_ref().clone()
+    fn natcmp_eq(a: crate::arena::TermId, b: crate::arena::TermId) -> ANatCmp {
+        ANatCmp::Eq(a, b)
     }
 
-    fn collapse_tz(t: &Term) -> Term {
-        let id = imp(t.clone());
-        let out = crate::arena::with_global(|ar| crate::arena_proof::collapse_trunc_zext(ar, id));
-        crate::arena::export_global_cached(out).as_ref().clone()
+    /// Id-in, id-out shaping over the arena rewrite: comparisons are id
+    /// equality, exact under hash-consing.
+    fn rewrite_eq(t: crate::arena::TermId, hyp: &[ANatCmp]) -> crate::arena::TermId {
+        crate::arena::with_global(|ar| crate::arena_proof::rewrite_with_equalities(ar, t, hyp))
+    }
+
+    fn collapse_tz(t: crate::arena::TermId) -> crate::arena::TermId {
+        crate::arena::with_global(|ar| crate::arena_proof::collapse_trunc_zext(ar, t))
     }
 
     /// The upper-zero boundary check: zero-extension shapes pass by
@@ -1200,30 +1180,36 @@ mod tests {
     #[test]
     fn upper32_zero_holds_exactly_for_zero_extended_shapes() {
         use crate::logic::Sort;
-        let payload = Term::BvAdd(
-            Rc::new(Term::var("x", Sort::Bv32)),
-            Rc::new(Term::BvLit(Sort::Bv32, 7)),
+        let payload = crate::arena::gbv_add(
+            crate::arena::gvar("x", Sort::Bv32),
+            crate::arena::gbv_lit(Sort::Bv32, 7),
         );
         // zext64 of a width-32 value: zero in the upper half by construction.
-        let zexted = Term::Zext(Sort::Bv64, Rc::new(payload.clone()));
+        let zexted = crate::arena::gzext(Sort::Bv64, payload.clone());
         assert!(upper32_zero_holds(imp(&zexted), &[]));
         // The same payload at full width with no extension discipline:
         // nothing constrains the upper half.
-        let wide = Term::Zext(Sort::Bv64, Rc::new(payload.clone()));
-        let mangled = Term::BvAdd(Rc::new(wide), Rc::new(Term::BvLit(Sort::Bv64, 1)));
+        let wide = crate::arena::gzext(Sort::Bv64, payload.clone());
+        let mangled = crate::arena::gbv_add(wide, crate::arena::gbv_lit(Sort::Bv64, 1));
         assert!(
             !upper32_zero_holds(imp(&mangled), &[]),
             "a 64-bit addition can carry into or above bit 32"
         );
         // A bare 64-bit variable: arbitrary upper bits.
-        assert!(!upper32_zero_holds(imp(Term::var("r", Sort::Bv64)), &[]));
+        assert!(!upper32_zero_holds(
+            imp(crate::arena::gvar("r", Sort::Bv64)),
+            &[]
+        ));
         // Width-32 terms trivially have no upper half.
         assert!(upper32_zero_holds(imp(&payload), &[]));
         // Literals within the low half are provably zero-extended.
-        assert!(upper32_zero_holds(imp(Term::BvLit(Sort::Bv64, 42)), &[]));
+        assert!(upper32_zero_holds(
+            imp(crate::arena::gbv_lit(Sort::Bv64, 42)),
+            &[]
+        ));
         // Literals with upper bits set must not pass.
         assert!(!upper32_zero_holds(
-            imp(Term::BvLit(Sort::Bv64, 1 << 32)),
+            imp(crate::arena::gbv_lit(Sort::Bv64, 1 << 32)),
             &[]
         ));
     }
@@ -1234,27 +1220,29 @@ mod tests {
     /// gap in the chain never proves anything.
     #[test]
     fn map_fact_write_chain_establishes_peeled_prefixes() {
-        let dst = Term::var("dst", Sort::Nat);
-        let src = Term::var("src", Sort::Nat);
-        let k = Term::var("k", Sort::Nat);
+        let dst = crate::arena::gvar("dst", Sort::Nat);
+        let src = crate::arena::gvar("src", Sort::Nat);
+        let k = crate::arena::gvar("k", Sort::Nat);
         // Positional content: the input byte at the position (the peeled
         // edge shape - output[k] = input(k) before the lane starts).
-        let expr = Term::Load8(
-            "mem0",
-            Rc::new(Term::NatAdd(Rc::new(src.clone()), Rc::new(k.clone()))),
-        );
+        let expr = crate::arena::gload8("mem0", crate::arena::gnat_add(src.clone(), k.clone()));
         let make_state = |count: usize, corrupt: Option<usize>| {
             let mut state = crate::symexec::State::entry("mem0");
             for position in 0..count {
                 let content = if corrupt == Some(position) {
-                    Term::Load8("mem0", Rc::new(Term::NatLit(99)))
+                    crate::arena::gload8("mem0", crate::arena::gnat_lit(99))
                 } else {
-                    expr.substitute("k", Sort::Nat, &Term::NatLit(position as u64))
+                    crate::arena::gsubstitute(
+                        expr,
+                        crate::arena::gintern_symbol("k"),
+                        Sort::Nat,
+                        crate::arena::gnat_lit(position as u64),
+                    )
                 };
                 state.writes.push(crate::symexec::Write {
-                    address: crate::arena::gsimplify(imp(Term::NatAdd(
-                        Rc::new(dst.clone()),
-                        Rc::new(Term::NatLit(position as u64)),
+                    address: crate::arena::gsimplify(imp(crate::arena::gnat_add(
+                        dst.clone(),
+                        crate::arena::gnat_lit(position as u64),
                     ))),
                     value: crate::arena::gsimplify(imp(&content)),
                     region: None,
@@ -1267,7 +1255,7 @@ mod tests {
         let decision = map_fact_holds(
             &state,
             imp(&dst),
-            imp(Term::NatLit(3)),
+            imp(crate::arena::gnat_lit(3)),
             "k",
             imp(&expr),
             &[],
@@ -1282,7 +1270,7 @@ mod tests {
         let decision2 = map_fact_holds(
             &state,
             imp(&dst),
-            imp(Term::NatLit(2)),
+            imp(crate::arena::gnat_lit(2)),
             "k",
             imp(&expr),
             &[],
@@ -1300,7 +1288,7 @@ mod tests {
         let decision3 = map_fact_holds(
             &corrupted,
             imp(&dst),
-            imp(Term::NatLit(3)),
+            imp(crate::arena::gnat_lit(3)),
             "k",
             imp(&expr),
             &[],
@@ -1320,18 +1308,18 @@ mod tests {
     /// refuse to unfold unless the hypotheses prove the range non-empty.
     #[test]
     fn fold_unfolding_requires_proven_nonempty_range() {
-        let m = || Term::Var("m", Sort::Nat);
-        let fold = Term::Fold {
-            recurrence: "const0",
-            memory: "src0",
-            low: Rc::new(Term::NatLit(0)),
-            high: Rc::new(m()),
-            init: Rc::new(Term::BvLit(Sort::Bv32, 1)),
-            step_var: "i",
-            acc_var: "acc",
-            step: Rc::new(Term::BvLit(Sort::Bv32, 0)),
-        };
-        let zero = Term::BvLit(Sort::Bv32, 0);
+        let m = || crate::arena::gvar("m", Sort::Nat);
+        let fold = crate::arena::gfold(
+            "const0",
+            "src0",
+            crate::arena::gnat_lit(0),
+            m(),
+            crate::arena::gbv_lit(Sort::Bv32, 1),
+            "i",
+            "acc",
+            crate::arena::gbv_lit(Sort::Bv32, 0),
+        );
+        let zero = crate::arena::gbv_lit(Sort::Bv32, 0);
         // No hypotheses: m may be 0, where the fold is its initial value 1,
         // not 0 — the unfolded congruence would be unsound.
         assert!(
@@ -1339,14 +1327,14 @@ mod tests {
             "undecided range must not unfold"
         );
         // m == 0 proven: the fold is 1, still not the zero step shape.
-        let empty = [natcmp_eq(m(), Term::NatLit(0))];
+        let empty = [natcmp_eq(m(), crate::arena::gnat_lit(0))];
         assert!(
             !fold_congruent(imp(&zero), imp(&fold), &empty),
             "empty range is the initial value, not the step"
         );
         // 0 < m proven: the one-step expansion of a constant-zero step is
         // exactly zero, so the congruence holds.
-        let nonempty = [natcmp_lt(Term::NatLit(0), m())];
+        let nonempty = [natcmp_lt(crate::arena::gnat_lit(0), m())];
         assert!(
             fold_congruent(imp(&zero), imp(&fold), &nonempty),
             "proven non-empty range unfolds soundly"
@@ -1486,15 +1474,15 @@ mod tests {
 
     #[test]
     fn hypotheses_infeasible_requires_an_exact_contradiction() {
-        let n = Term::var("n", Sort::Nat);
+        let n = crate::arena::gvar("n", Sort::Nat);
         let impossible = [
-            natcmp_eq(n.clone(), Term::NatLit(0)),
-            natcmp_lt(Term::NatLit(0), n.clone()),
+            natcmp_eq(n.clone(), crate::arena::gnat_lit(0)),
+            natcmp_lt(crate::arena::gnat_lit(0), n.clone()),
         ];
         assert!(hypotheses_infeasible(&impossible));
         let possible = [
-            natcmp_eq(n.clone(), Term::NatLit(0)),
-            natcmp_le(Term::NatLit(0), n),
+            natcmp_eq(n.clone(), crate::arena::gnat_lit(0)),
+            natcmp_le(crate::arena::gnat_lit(0), n),
         ];
         assert!(!hypotheses_infeasible(&possible));
     }
@@ -1507,29 +1495,27 @@ mod tests {
         // length domain 60 <= n the conjunction is unreachable, so the exit
         // state must be pruned before its giant composed output terms ever
         // reach congruence search.
-        let n = Term::var("n", Sort::Nat);
-        let c = Term::var("c", Sort::Nat);
-        let sub = |x: Term, k: u64| Term::NatSub(Rc::new(x), Rc::new(Term::NatLit(k)));
+        let n = crate::arena::gvar("n", Sort::Nat);
+        let c = crate::arena::gvar("c", Sort::Nat);
+        let sub =
+            |x: crate::arena::TermId, k: u64| crate::arena::gnat_sub(x, crate::arena::gnat_lit(k));
         let mut chain = sub(n.clone(), 45);
         for _ in 0..11 {
             chain = sub(chain, 1);
         }
         let hyps = vec![
-            natcmp_le(Term::NatLit(60), n.clone()),
-            natcmp_le(n.clone(), Term::NatLit(64)),
-            natcmp_le(Term::NatLit(0), c.clone()),
+            natcmp_le(crate::arena::gnat_lit(60), n.clone()),
+            natcmp_le(n.clone(), crate::arena::gnat_lit(64)),
+            natcmp_le(crate::arena::gnat_lit(0), c.clone()),
             natcmp_lt(c.clone(), sub(n.clone(), 41)),
             natcmp_eq(
-                Term::NatSub(
-                    Rc::new(Term::NatSub(
-                        Rc::new(sub(n.clone(), 41)),
-                        Rc::new(c.clone()),
-                    )),
-                    Rc::new(Term::NatLit(1)),
+                crate::arena::gnat_sub(
+                    crate::arena::gnat_sub(sub(n.clone(), 41), c.clone()),
+                    crate::arena::gnat_lit(1),
                 ),
-                Term::NatLit(0),
+                crate::arena::gnat_lit(0),
             ),
-            natcmp_eq(chain, Term::NatLit(0)),
+            natcmp_eq(chain, crate::arena::gnat_lit(0)),
         ];
         assert!(hypotheses_infeasible(&hyps));
     }
@@ -1564,17 +1550,17 @@ mod tests {
     #[test]
     fn readback_rewrite_uses_exact_correspondence() {
         let mut state = State::entry("mem0");
-        state.nats[6] = Some(imp(Term::NatAdd(
-            Rc::new(Term::var("src", Sort::Nat)),
-            Rc::new(Term::var("i", Sort::Nat)),
+        state.nats[6] = Some(imp(crate::arena::gnat_add(
+            crate::arena::gvar("src", Sort::Nat),
+            crate::arena::gvar("i", Sort::Nat),
         )));
         let readback = crate::arena::gbv_to_nat(state.regs[6]);
         let rewritten = rewrite_readbacks(readback, &state.nats, &state.regs);
         assert_eq!(
             rewritten,
-            imp(Term::NatAdd(
-                Rc::new(Term::var("src", Sort::Nat)),
-                Rc::new(Term::var("i", Sort::Nat))
+            imp(crate::arena::gnat_add(
+                crate::arena::gvar("src", Sort::Nat),
+                crate::arena::gvar("i", Sort::Nat)
             )),
             "bv2nat of a register with exact nat correspondence must rewrite"
         );
@@ -1588,37 +1574,43 @@ mod tests {
             head: 1,
             iter: "i",
             bounds: vec![
-                natcmp_le(Term::NatLit(0), Term::var("i", Sort::Nat)),
-                natcmp_le(Term::var("i", Sort::Nat), Term::var("n", Sort::Nat)),
+                natcmp_le(
+                    crate::arena::gnat_lit(0),
+                    crate::arena::gvar("i", Sort::Nat),
+                ),
+                natcmp_le(
+                    crate::arena::gvar("i", Sort::Nat),
+                    crate::arena::gvar("n", Sort::Nat),
+                ),
             ],
             nats: vec![NatFact {
                 reg: 2,
-                value: imp(Term::NatSub(
-                    Rc::new(Term::var("n", Sort::Nat)),
-                    Rc::new(Term::var("i", Sort::Nat)),
+                value: imp(crate::arena::gnat_sub(
+                    crate::arena::gvar("n", Sort::Nat),
+                    crate::arena::gvar("i", Sort::Nat),
                 )),
             }],
             bvs: vec![],
             memory: vec![],
             maps: vec![],
-            measure: imp(Term::NatSub(
-                Rc::new(Term::var("n", Sort::Nat)),
-                Rc::new(Term::var("i", Sort::Nat)),
+            measure: imp(crate::arena::gnat_sub(
+                crate::arena::gvar("n", Sort::Nat),
+                crate::arena::gvar("i", Sort::Nat),
             )),
             measure_lower: natcmp_le(
-                Term::NatLit(0),
-                Term::NatSub(
-                    Rc::new(Term::var("n", Sort::Nat)),
-                    Rc::new(Term::var("i", Sort::Nat)),
+                crate::arena::gnat_lit(0),
+                crate::arena::gnat_sub(
+                    crate::arena::gvar("n", Sort::Nat),
+                    crate::arena::gvar("i", Sort::Nat),
                 ),
             ),
         };
-        let state = assume_invariant("mem0", &evidence, imp(Term::var("i", Sort::Nat)));
+        let state = assume_invariant("mem0", &evidence, imp(crate::arena::gvar("i", Sort::Nat)));
         let decision = invariant_holds(
             &state,
             &evidence,
-            imp(Term::var("i", Sort::Nat)),
-            &evidence.hypotheses(imp(Term::var("i", Sort::Nat))),
+            imp(crate::arena::gvar("i", Sort::Nat)),
+            &evidence.hypotheses(imp(crate::arena::gvar("i", Sort::Nat))),
             &[],
         )
         .expect("decision");
@@ -1628,59 +1620,61 @@ mod tests {
     /// The byte_sum accumulator invariant including the fold: the exact
     /// shape of the B4 proof obligation.
     fn sum_evidence(head: usize) -> LoopEvidence {
-        let i = Term::var("i", Sort::Nat);
-        let n = Term::var("n", Sort::Nat);
-        let src = Term::var("src", Sort::Nat);
-        let fold = |high: Term| Term::Fold {
-            recurrence: "sum32",
-            memory: "mem0",
-            low: Rc::new(src.clone()),
-            high: Rc::new(high),
-            init: Rc::new(Term::BvLit(Sort::Bv32, 0)),
-            step_var: "j",
-            acc_var: "acc",
-            step: Rc::new(Term::BvAdd(
-                Rc::new(Term::Var("acc", Sort::Bv32)),
-                Rc::new(Term::Zext(
-                    Sort::Bv32,
-                    Rc::new(Term::Load8("mem0", Rc::new(Term::var("j", Sort::Nat)))),
-                )),
-            )),
+        let i = crate::arena::gvar("i", Sort::Nat);
+        let n = crate::arena::gvar("n", Sort::Nat);
+        let src = crate::arena::gvar("src", Sort::Nat);
+        let fold = |high: crate::arena::TermId| {
+            crate::arena::gfold(
+                "sum32",
+                "mem0",
+                src.clone(),
+                high,
+                crate::arena::gbv_lit(Sort::Bv32, 0),
+                "j",
+                "acc",
+                crate::arena::gbv_add(
+                    crate::arena::gvar("acc", Sort::Bv32),
+                    crate::arena::gzext(
+                        Sort::Bv32,
+                        crate::arena::gload8("mem0", crate::arena::gvar("j", Sort::Nat)),
+                    ),
+                ),
+            )
         };
         LoopEvidence {
             head,
             iter: "i",
             bounds: vec![
-                natcmp_le(Term::NatLit(0), i.clone()),
+                natcmp_le(crate::arena::gnat_lit(0), i.clone()),
                 natcmp_lt(i.clone(), n.clone()),
             ],
             nats: vec![
                 NatFact {
                     reg: 2,
-                    value: imp(Term::NatSub(Rc::new(n.clone()), Rc::new(i.clone()))),
+                    value: imp(crate::arena::gnat_sub(n.clone(), i.clone())),
                 },
                 NatFact {
                     reg: 6,
-                    value: imp(Term::NatAdd(Rc::new(src.clone()), Rc::new(i.clone()))),
+                    value: imp(crate::arena::gnat_add(src.clone(), i.clone())),
                 },
                 // Frame fact: the output pointer is loop-invariant.
                 NatFact {
                     reg: 7,
-                    value: imp(Term::var("dst", Sort::Nat)),
+                    value: imp(crate::arena::gvar("dst", Sort::Nat)),
                 },
             ],
             bvs: vec![BvFact {
                 reg: 0,
-                value: imp(fold(Term::NatAdd(Rc::new(src.clone()), Rc::new(i.clone())))),
+                value: imp(fold(crate::arena::gnat_add(src.clone(), i.clone()))),
             }],
             memory: vec![],
             maps: vec![],
-            measure: imp(Term::NatSub(Rc::new(n), Rc::new(i))),
+            measure: imp(crate::arena::gnat_sub(n, i)),
             measure_lower: natcmp_le(
-                Term::NatLit(0),
-                Term::NatSub(
-                    Rc::new(Term::var("n", Sort::Nat)),
-                    Rc::new(Term::var("i", Sort::Nat)),
+                crate::arena::gnat_lit(0),
+                crate::arena::gnat_sub(
+                    crate::arena::gvar("n", Sort::Nat),
+                    crate::arena::gvar("i", Sort::Nat),
                 ),
             ),
         }
@@ -1694,42 +1688,41 @@ mod tests {
     /// shape the rows2 crc2-to-adler transition must join.
     #[test]
     fn transition_step_over_fold_joins_completed_fold() {
-        let c = Term::var("c", Sort::Nat);
-        let n = Term::var("n", Sort::Nat);
-        let fold = |high: Term| Term::Fold {
-            recurrence: "dcrc",
-            memory: "mem0",
-            low: Rc::new(Term::NatLit(0)),
-            high: Rc::new(high),
-            init: Rc::new(Term::BvLit(Sort::Bv32, 0)),
-            step_var: "j",
-            acc_var: "acc",
-            step: Rc::new(Term::BvAdd(
-                Rc::new(Term::Var("acc", Sort::Bv32)),
-                Rc::new(Term::Zext(
-                    Sort::Bv32,
-                    Rc::new(Term::Load8("mem0", Rc::new(Term::var("j", Sort::Nat)))),
-                )),
-            )),
+        let c = crate::arena::gvar("c", Sort::Nat);
+        let n = crate::arena::gvar("n", Sort::Nat);
+        let fold = |high: crate::arena::TermId| {
+            crate::arena::gfold(
+                "dcrc",
+                "mem0",
+                crate::arena::gnat_lit(0),
+                high,
+                crate::arena::gbv_lit(Sort::Bv32, 0),
+                "j",
+                "acc",
+                crate::arena::gbv_add(
+                    crate::arena::gvar("acc", Sort::Bv32),
+                    crate::arena::gzext(
+                        Sort::Bv32,
+                        crate::arena::gload8("mem0", crate::arena::gvar("j", Sort::Nat)),
+                    ),
+                ),
+            )
         };
-        let n41 = Term::NatSub(Rc::new(n.clone()), Rc::new(Term::NatLit(41)));
+        let n41 = crate::arena::gnat_sub(n.clone(), crate::arena::gnat_lit(41));
         // machine: step applied at index c over the partial fold(0..c)
-        let machine = Term::BvAdd(
-            Rc::new(fold(c.clone())),
-            Rc::new(Term::Zext(
-                Sort::Bv32,
-                Rc::new(Term::Load8("mem0", Rc::new(c.clone()))),
-            )),
+        let machine = crate::arena::gbv_add(
+            fold(c.clone()),
+            crate::arena::gzext(Sort::Bv32, crate::arena::gload8("mem0", c.clone())),
         );
         let spec = fold(n41.clone());
         let hypotheses = vec![
-            natcmp_le(Term::NatLit(60), n.clone()),
+            natcmp_le(crate::arena::gnat_lit(60), n.clone()),
             natcmp_eq(
-                Term::NatSub(
-                    Rc::new(Term::NatSub(Rc::new(n41.clone()), Rc::new(c.clone()))),
-                    Rc::new(Term::NatLit(1)),
+                crate::arena::gnat_sub(
+                    crate::arena::gnat_sub(n41.clone(), c.clone()),
+                    crate::arena::gnat_lit(1),
                 ),
-                Term::NatLit(0),
+                crate::arena::gnat_lit(0),
             ),
         ];
         assert!(
@@ -1747,78 +1740,71 @@ mod tests {
     /// the crc state over the four trailer bytes after the fold completes.
     #[test]
     fn nested_crc_steps_over_fold_join_extended_fold() {
-        let c = Term::var("c", Sort::Nat);
-        let poly = || Term::BvLit(Sort::Bv32, 3988292384);
-        let zero = || Term::BvLit(Sort::Bv32, 0);
-        let one = || Term::BvLit(Sort::Bv32, 1);
-        let round = |x: Term| {
-            Term::BvXor(
-                Rc::new(Term::BvShr(Rc::new(x.clone()), 1)),
-                Rc::new(Term::BvAnd(
-                    Rc::new(Term::BvSub(
-                        Rc::new(zero()),
-                        Rc::new(Term::BvAnd(Rc::new(x), Rc::new(one()))),
-                    )),
-                    Rc::new(poly()),
-                )),
+        let c = crate::arena::gvar("c", Sort::Nat);
+        let poly = || crate::arena::gbv_lit(Sort::Bv32, 3988292384);
+        let zero = || crate::arena::gbv_lit(Sort::Bv32, 0);
+        let one = || crate::arena::gbv_lit(Sort::Bv32, 1);
+        let round = |x: crate::arena::TermId| {
+            crate::arena::gbv_xor(
+                crate::arena::gbv_shr(x.clone(), 1),
+                crate::arena::gbv_and(
+                    crate::arena::gbv_sub(zero(), crate::arena::gbv_and(x, one())),
+                    poly(),
+                ),
             )
         };
-        let byte_at = |idx: Term| {
-            Term::Zext(
+        let byte_at = |idx: crate::arena::TermId| {
+            crate::arena::gzext(
                 Sort::Bv32,
-                Rc::new(Term::Load8(
+                crate::arena::gload8(
                     "mem0",
-                    Rc::new(Term::NatAdd(
-                        Rc::new(Term::var("src", Sort::Nat)),
-                        Rc::new(idx),
-                    )),
-                )),
+                    crate::arena::gnat_add(crate::arena::gvar("src", Sort::Nat), idx),
+                ),
             )
         };
-        let j = Term::var("j", Sort::Nat);
+        let j = crate::arena::gvar("j", Sort::Nat);
         let rounds: u32 = std::env::var("AMBER_TEST_ROUNDS")
             .ok()
             .and_then(|v| v.parse().ok())
             .unwrap_or(8);
-        let mut step_body = Term::BvXor(
-            Rc::new(Term::Var("acc", Sort::Bv32)),
-            Rc::new(byte_at(j.clone())),
-        );
+        let mut step_body =
+            crate::arena::gbv_xor(crate::arena::gvar("acc", Sort::Bv32), byte_at(j.clone()));
         for _ in 0..rounds {
             step_body = round(step_body);
         }
-        let step_rc = Rc::new(step_body);
-        let fold = |low: Term, high: Term| Term::Fold {
-            recurrence: "dcrc_fin32",
-            memory: "mem0",
-            low: Rc::new(low),
-            high: Rc::new(high),
-            init: Rc::new(Term::BvLit(Sort::Bv32, 4294967295)),
-            step_var: "j",
-            acc_var: "acc",
-            step: step_rc.clone(),
+        let fold = |low: crate::arena::TermId, high: crate::arena::TermId| {
+            crate::arena::gfold(
+                "dcrc_fin32",
+                "mem0",
+                low,
+                high,
+                crate::arena::gbv_lit(Sort::Bv32, 4294967295),
+                "j",
+                "acc",
+                step_body,
+            )
         };
-        let apply_step = |acc: Term, idx: Term| {
-            let mut v = Term::BvXor(Rc::new(acc), Rc::new(byte_at(idx)));
+        let apply_step = |acc: crate::arena::TermId, idx: crate::arena::TermId| {
+            let mut v = crate::arena::gbv_xor(acc, byte_at(idx));
             for _ in 0..rounds {
                 v = round(v);
             }
             v
         };
         // machine: four byte steps applied around fold(0..c), indices c, c+1, c+2, c+3
-        let mut machine = fold(Term::NatLit(0), c.clone());
+        let mut machine = fold(crate::arena::gnat_lit(0), c.clone());
         for k in 0..4u64 {
             let idx = if k == 0 {
                 c.clone()
             } else {
-                Term::NatAdd(Rc::new(c.clone()), Rc::new(Term::NatLit(k)))
+                crate::arena::gnat_add(c.clone(), crate::arena::gnat_lit(k))
             };
             machine = apply_step(machine, idx);
         }
         // spec: the extended fold covering four more steps
         let spec = fold(
-            Term::NatLit(0),
-            Term::NatAdd(Rc::new(c.clone()), Rc::new(Term::NatLit(4))),
+            crate::arena::gnat_lit(0),
+            crate::arena::gnat_add(c.clone(), crate::arena::gnat_lit(4)),
         );
         assert!(
             crate::arena_proof::terms_congruent_under_global(imp(&machine), imp(&spec), &[]),
@@ -1829,59 +1815,52 @@ mod tests {
     /// collapse to the extended fold structurally, in negligible time.
     #[test]
     fn refold_collapses_nested_crc_steps_to_extended_fold() {
-        let c = Term::var("c", Sort::Nat);
-        let poly = || Term::BvLit(Sort::Bv32, 3988292384);
-        let zero = || Term::BvLit(Sort::Bv32, 0);
-        let one = || Term::BvLit(Sort::Bv32, 1);
-        let round = |x: Term| {
-            Term::BvXor(
-                Rc::new(Term::BvShr(Rc::new(x.clone()), 1)),
-                Rc::new(Term::BvAnd(
-                    Rc::new(Term::BvSub(
-                        Rc::new(zero()),
-                        Rc::new(Term::BvAnd(Rc::new(x), Rc::new(one()))),
-                    )),
-                    Rc::new(poly()),
-                )),
+        let c = crate::arena::gvar("c", Sort::Nat);
+        let poly = || crate::arena::gbv_lit(Sort::Bv32, 3988292384);
+        let zero = || crate::arena::gbv_lit(Sort::Bv32, 0);
+        let one = || crate::arena::gbv_lit(Sort::Bv32, 1);
+        let round = |x: crate::arena::TermId| {
+            crate::arena::gbv_xor(
+                crate::arena::gbv_shr(x.clone(), 1),
+                crate::arena::gbv_and(
+                    crate::arena::gbv_sub(zero(), crate::arena::gbv_and(x, one())),
+                    poly(),
+                ),
             )
         };
-        let byte_at = |idx: Term| {
-            Term::Zext(
+        let byte_at = |idx: crate::arena::TermId| {
+            crate::arena::gzext(
                 Sort::Bv32,
-                Rc::new(Term::Load8(
+                crate::arena::gload8(
                     "mem0",
-                    Rc::new(Term::NatAdd(
-                        Rc::new(Term::var("src", Sort::Nat)),
-                        Rc::new(idx),
-                    )),
-                )),
+                    crate::arena::gnat_add(crate::arena::gvar("src", Sort::Nat), idx),
+                ),
             )
         };
-        let j = Term::var("j", Sort::Nat);
+        let j = crate::arena::gvar("j", Sort::Nat);
         let rounds: u32 = std::env::var("AMBER_TEST_ROUNDS")
             .ok()
             .and_then(|v| v.parse().ok())
             .unwrap_or(8);
-        let mut step_body = Term::BvXor(
-            Rc::new(Term::Var("acc", Sort::Bv32)),
-            Rc::new(byte_at(j.clone())),
-        );
+        let mut step_body =
+            crate::arena::gbv_xor(crate::arena::gvar("acc", Sort::Bv32), byte_at(j.clone()));
         for _ in 0..rounds {
             step_body = round(step_body);
         }
-        let step_rc = Rc::new(step_body);
-        let fold = |low: Term, high: Term| Term::Fold {
-            recurrence: "dcrc_fin32",
-            memory: "mem0",
-            low: Rc::new(low),
-            high: Rc::new(high),
-            init: Rc::new(Term::BvLit(Sort::Bv32, 4294967295)),
-            step_var: "j",
-            acc_var: "acc",
-            step: step_rc.clone(),
+        let fold = |low: crate::arena::TermId, high: crate::arena::TermId| {
+            crate::arena::gfold(
+                "dcrc_fin32",
+                "mem0",
+                low,
+                high,
+                crate::arena::gbv_lit(Sort::Bv32, 4294967295),
+                "j",
+                "acc",
+                step_body,
+            )
         };
-        let apply_step = |acc: Term, idx: Term| {
-            let mut v = Term::BvXor(Rc::new(acc), Rc::new(byte_at(idx)));
+        let apply_step = |acc: crate::arena::TermId, idx: crate::arena::TermId| {
+            let mut v = crate::arena::gbv_xor(acc, byte_at(idx));
             for _ in 0..rounds {
                 v = round(v);
             }
@@ -1895,7 +1874,7 @@ mod tests {
             .ok()
             .and_then(|v| v.parse().ok())
             .unwrap_or(1);
-        let mut machine = fold(Term::NatLit(0), c.clone());
+        let mut machine = fold(crate::arena::gnat_lit(0), c.clone());
         for k in 0..steps {
             let idx = if k == 0 {
                 c.clone()
@@ -1903,7 +1882,7 @@ mod tests {
                 // the machine writes c+k as iterated increments; canonical
                 // simplification collapses them, so write the collapsed
                 // form directly here - the matcher sees simplified terms.
-                Term::NatAdd(Rc::new(c.clone()), Rc::new(Term::NatLit(k)))
+                crate::arena::gnat_add(c.clone(), crate::arena::gnat_lit(k))
             };
             machine = apply_step(machine, idx);
         }
@@ -1917,15 +1896,18 @@ mod tests {
         let collapsed_id = crate::arena::with_global(|ar| {
             crate::arena_proof::refold_step_applications_fixpoint(ar, simplified_id)
         });
-        let collapsed = crate::arena::export_global_cached(collapsed_id);
-        let expected_high = Term::NatAdd(Rc::new(c.clone()), Rc::new(Term::NatLit(steps)));
-        match collapsed.as_ref() {
-            Term::Fold {
+        let expected_high = crate::arena::gnat_add(c.clone(), crate::arena::gnat_lit(steps));
+        match crate::arena::gnode(collapsed_id) {
+            crate::arena::Node::Fold {
                 high, recurrence, ..
             } => {
-                assert_eq!(recurrence, &"dcrc_fin32", "refolded fold recurrence");
                 assert_eq!(
-                    **high, expected_high,
+                    crate::arena::gsymbol_text(recurrence),
+                    "dcrc_fin32",
+                    "refolded fold recurrence"
+                );
+                assert_eq!(
+                    high, expected_high,
                     "refolded fold must extend the range by four"
                 );
             }
@@ -1939,36 +1921,30 @@ mod tests {
     /// missing.
     #[test]
     fn machine_byte_step_simplifies_to_step_body_shape() {
-        let poly = || Term::BvLit(Sort::Bv32, 3988292384);
-        let zero = || Term::BvLit(Sort::Bv32, 0);
-        let one = || Term::BvLit(Sort::Bv32, 1);
+        let poly = || crate::arena::gbv_lit(Sort::Bv32, 3988292384);
+        let zero = || crate::arena::gbv_lit(Sort::Bv32, 0);
+        let one = || crate::arena::gbv_lit(Sort::Bv32, 1);
         // spec arrangement: (X >> 1) ^ ((0 - (X & 1)) & poly)
-        let spec_round = |x: Term| {
-            Term::BvXor(
-                Rc::new(Term::BvShr(Rc::new(x.clone()), 1)),
-                Rc::new(Term::BvAnd(
-                    Rc::new(Term::BvSub(
-                        Rc::new(zero()),
-                        Rc::new(Term::BvAnd(Rc::new(x), Rc::new(one()))),
-                    )),
-                    Rc::new(poly()),
-                )),
+        let spec_round = |x: crate::arena::TermId| {
+            crate::arena::gbv_xor(
+                crate::arena::gbv_shr(x.clone(), 1),
+                crate::arena::gbv_and(
+                    crate::arena::gbv_sub(zero(), crate::arena::gbv_and(x, one())),
+                    poly(),
+                ),
             )
         };
         // machine arrangement: (poly & (0 - (1 & X))) ^ (X >> 1)
-        let machine_round = |x: Term| {
-            Term::BvXor(
-                Rc::new(Term::BvAnd(
-                    Rc::new(poly()),
-                    Rc::new(Term::BvSub(
-                        Rc::new(zero()),
-                        Rc::new(Term::BvAnd(Rc::new(one()), Rc::new(x.clone()))),
-                    )),
-                )),
-                Rc::new(Term::BvShr(Rc::new(x), 1)),
+        let machine_round = |x: crate::arena::TermId| {
+            crate::arena::gbv_xor(
+                crate::arena::gbv_and(
+                    poly(),
+                    crate::arena::gbv_sub(zero(), crate::arena::gbv_and(one(), x.clone())),
+                ),
+                crate::arena::gbv_shr(x, 1),
             )
         };
-        let acc = || Term::Var("acc", Sort::Bv32);
+        let acc = || crate::arena::gvar("acc", Sort::Bv32);
         let mut s_side = acc();
         let mut m_side = acc();
         for _ in 0..8 {
@@ -1989,85 +1965,75 @@ mod tests {
     /// in both the xor and the and.  Eight rounds per byte step.
     #[test]
     fn crc_round_step_over_fold_joins_completed_fold() {
-        let c = Term::var("c", Sort::Nat);
-        let n = Term::var("n", Sort::Nat);
-        let poly = || Term::BvLit(Sort::Bv32, 3988292384);
-        let zero = || Term::BvLit(Sort::Bv32, 0);
-        let one = || Term::BvLit(Sort::Bv32, 1);
+        let c = crate::arena::gvar("c", Sort::Nat);
+        let n = crate::arena::gvar("n", Sort::Nat);
+        let poly = || crate::arena::gbv_lit(Sort::Bv32, 3988292384);
+        let zero = || crate::arena::gbv_lit(Sort::Bv32, 0);
+        let one = || crate::arena::gbv_lit(Sort::Bv32, 1);
         // spec step body over step var j, accumulator acc (spec arrangement)
-        let spec_round = |x: Term| {
-            Term::BvXor(
-                Rc::new(Term::BvShr(Rc::new(x.clone()), 1)),
-                Rc::new(Term::BvAnd(
-                    Rc::new(Term::BvSub(
-                        Rc::new(zero()),
-                        Rc::new(Term::BvAnd(Rc::new(x), Rc::new(one()))),
-                    )),
-                    Rc::new(poly()),
-                )),
+        let spec_round = |x: crate::arena::TermId| {
+            crate::arena::gbv_xor(
+                crate::arena::gbv_shr(x.clone(), 1),
+                crate::arena::gbv_and(
+                    crate::arena::gbv_sub(zero(), crate::arena::gbv_and(x, one())),
+                    poly(),
+                ),
             )
         };
-        let byte_at = |idx: Term| {
-            Term::Zext(
+        let byte_at = |idx: crate::arena::TermId| {
+            crate::arena::gzext(
                 Sort::Bv32,
-                Rc::new(Term::Load8(
+                crate::arena::gload8(
                     "mem0",
-                    Rc::new(Term::NatAdd(
-                        Rc::new(Term::NatAdd(
-                            Rc::new(Term::var("src", Sort::Nat)),
-                            Rc::new(idx),
-                        )),
-                        Rc::new(Term::NatLit(37)),
-                    )),
-                )),
+                    crate::arena::gnat_add(
+                        crate::arena::gnat_add(crate::arena::gvar("src", Sort::Nat), idx),
+                        crate::arena::gnat_lit(37),
+                    ),
+                ),
             )
         };
-        let j = Term::var("j", Sort::Nat);
-        let mut spec_step = Term::BvXor(
-            Rc::new(Term::Var("acc", Sort::Bv32)),
-            Rc::new(byte_at(j.clone())),
-        );
+        let j = crate::arena::gvar("j", Sort::Nat);
+        let mut spec_step =
+            crate::arena::gbv_xor(crate::arena::gvar("acc", Sort::Bv32), byte_at(j.clone()));
         for _ in 0..8 {
             spec_step = spec_round(spec_step);
         }
-        let spec_step_rc = Rc::new(spec_step);
-        let fold = |high: Term| Term::Fold {
-            recurrence: "dcrc_fin32",
-            memory: "mem0",
-            low: Rc::new(Term::NatLit(0)),
-            high: Rc::new(high),
-            init: Rc::new(Term::BvLit(Sort::Bv32, 4294967295)),
-            step_var: "j",
-            acc_var: "acc",
-            step: spec_step_rc.clone(),
-        };
-        // machine arrangement: byte-first xor, mask-first rounds
-        let machine_round = |x: Term| {
-            Term::BvXor(
-                Rc::new(Term::BvAnd(
-                    Rc::new(poly()),
-                    Rc::new(Term::BvSub(
-                        Rc::new(zero()),
-                        Rc::new(Term::BvAnd(Rc::new(one()), Rc::new(x.clone()))),
-                    )),
-                )),
-                Rc::new(Term::BvShr(Rc::new(x), 1)),
+        let fold = |high: crate::arena::TermId| {
+            crate::arena::gfold(
+                "dcrc_fin32",
+                "mem0",
+                crate::arena::gnat_lit(0),
+                high,
+                crate::arena::gbv_lit(Sort::Bv32, 4294967295),
+                "j",
+                "acc",
+                spec_step,
             )
         };
-        let mut machine_step = Term::BvXor(Rc::new(byte_at(c.clone())), Rc::new(fold(c.clone())));
+        // machine arrangement: byte-first xor, mask-first rounds
+        let machine_round = |x: crate::arena::TermId| {
+            crate::arena::gbv_xor(
+                crate::arena::gbv_and(
+                    poly(),
+                    crate::arena::gbv_sub(zero(), crate::arena::gbv_and(one(), x.clone())),
+                ),
+                crate::arena::gbv_shr(x, 1),
+            )
+        };
+        let mut machine_step = crate::arena::gbv_xor(byte_at(c.clone()), fold(c.clone()));
         for _ in 0..8 {
             machine_step = machine_round(machine_step);
         }
-        let n41 = Term::NatSub(Rc::new(n.clone()), Rc::new(Term::NatLit(41)));
+        let n41 = crate::arena::gnat_sub(n.clone(), crate::arena::gnat_lit(41));
         let spec = fold(n41.clone());
         let hypotheses = vec![
-            natcmp_le(Term::NatLit(60), n.clone()),
+            natcmp_le(crate::arena::gnat_lit(60), n.clone()),
             natcmp_eq(
-                Term::NatSub(
-                    Rc::new(Term::NatSub(Rc::new(n41.clone()), Rc::new(c.clone()))),
-                    Rc::new(Term::NatLit(1)),
+                crate::arena::gnat_sub(
+                    crate::arena::gnat_sub(n41.clone(), c.clone()),
+                    crate::arena::gnat_lit(1),
                 ),
-                Term::NatLit(0),
+                crate::arena::gnat_lit(0),
             ),
         ];
         assert!(
@@ -2091,11 +2057,11 @@ mod tests {
             .find(|(k, _)| *k == PathKind::Preservation)
             .expect("preservation path");
         let evidence = sum_evidence(cfg.loops[0].head);
-        let i = Term::var("i", Sort::Nat);
+        let i = crate::arena::gvar("i", Sort::Nat);
         let mut state = assume_invariant("mem0", &evidence, imp(&i));
         let hypotheses = evidence.hypotheses(imp(&i));
         let arrival = execute_path(&cfg, preservation, &mut state, &hypotheses).expect("execution");
-        let next = Term::NatAdd(Rc::new(i.clone()), Rc::new(Term::NatLit(1)));
+        let next = crate::arena::gnat_add(i.clone(), crate::arena::gnat_lit(1));
         let decision =
             invariant_holds(&state, &evidence, imp(&next), &arrival, &[]).expect("decision");
         assert_eq!(
@@ -2140,29 +2106,29 @@ mod tests {
     }
 
     fn copy_evidence(head: usize) -> LoopEvidence {
-        let i = Term::var("i", Sort::Nat);
-        let n = Term::var("n", Sort::Nat);
-        let src = Term::var("src", Sort::Nat);
-        let dst = Term::var("dst", Sort::Nat);
+        let i = crate::arena::gvar("i", Sort::Nat);
+        let n = crate::arena::gvar("n", Sort::Nat);
+        let src = crate::arena::gvar("src", Sort::Nat);
+        let dst = crate::arena::gvar("dst", Sort::Nat);
         LoopEvidence {
             head,
             iter: "i",
             bounds: vec![
-                natcmp_le(Term::NatLit(0), i.clone()),
+                natcmp_le(crate::arena::gnat_lit(0), i.clone()),
                 natcmp_lt(i.clone(), n.clone()),
             ],
             nats: vec![
                 NatFact {
                     reg: 2,
-                    value: imp(Term::NatSub(Rc::new(n.clone()), Rc::new(i.clone()))),
+                    value: imp(crate::arena::gnat_sub(n.clone(), i.clone())),
                 },
                 NatFact {
                     reg: 6,
-                    value: imp(Term::NatAdd(Rc::new(src.clone()), Rc::new(i.clone()))),
+                    value: imp(crate::arena::gnat_add(src.clone(), i.clone())),
                 },
                 NatFact {
                     reg: 7,
-                    value: imp(Term::NatAdd(Rc::new(dst.clone()), Rc::new(i.clone()))),
+                    value: imp(crate::arena::gnat_add(dst.clone(), i.clone())),
                 },
             ],
             bvs: vec![],
@@ -2172,12 +2138,12 @@ mod tests {
                 len: imp(i.clone()),
             }],
             maps: vec![],
-            measure: imp(Term::NatSub(Rc::new(n), Rc::new(i))),
+            measure: imp(crate::arena::gnat_sub(n, i)),
             measure_lower: natcmp_le(
-                Term::NatLit(0),
-                Term::NatSub(
-                    Rc::new(Term::var("n", Sort::Nat)),
-                    Rc::new(Term::var("i", Sort::Nat)),
+                crate::arena::gnat_lit(0),
+                crate::arena::gnat_sub(
+                    crate::arena::gvar("n", Sort::Nat),
+                    crate::arena::gvar("i", Sort::Nat),
                 ),
             ),
         }
@@ -2191,10 +2157,10 @@ mod tests {
         let cfg = build_cfg(&placed, bytes.len()).unwrap();
         let paths = enumerate_paths(&cfg);
         let evidence = copy_evidence(cfg.loops[0].head);
-        let i = Term::var("i", Sort::Nat);
-        let n = Term::var("n", Sort::Nat);
-        let src = Term::var("src", Sort::Nat);
-        let dst = Term::var("dst", Sort::Nat);
+        let i = crate::arena::gvar("i", Sort::Nat);
+        let n = crate::arena::gvar("n", Sort::Nat);
+        let src = crate::arena::gvar("src", Sort::Nat);
+        let dst = crate::arena::gvar("dst", Sort::Nat);
 
         // --- Initialization: invariant at i=0, including the empty prefix.
         let (_, init_path) = paths
@@ -2207,7 +2173,14 @@ mod tests {
         entry.nats[7] = Some(imp(dst.clone()));
         let init_arrival = execute_path(&cfg, init_path, &mut entry, &[]).expect("init exec");
         assert_eq!(
-            invariant_holds(&entry, &evidence, imp(Term::NatLit(0)), &init_arrival, &[]).unwrap(),
+            invariant_holds(
+                &entry,
+                &evidence,
+                imp(crate::arena::gnat_lit(0)),
+                &init_arrival,
+                &[]
+            )
+            .unwrap(),
             Decision::True,
             "initialization must establish the invariant including the empty copy prefix"
         );
@@ -2233,7 +2206,7 @@ mod tests {
         let hypotheses = evidence.hypotheses(imp(&i));
         let body_arrival =
             execute_path(&cfg, preservation, &mut body, &hypotheses).expect("body exec");
-        let next = Term::NatAdd(Rc::new(i.clone()), Rc::new(Term::NatLit(1)));
+        let next = crate::arena::gnat_add(i.clone(), crate::arena::gnat_lit(1));
         assert_eq!(
             invariant_holds(&body, &evidence, imp(&next), &body_arrival, &[]).unwrap(),
             Decision::True,
@@ -2320,10 +2293,10 @@ mod tests {
         let cfg = build_cfg(&placed, bytes.len()).unwrap();
         let paths = enumerate_paths(&cfg);
         let evidence = sum_evidence(cfg.loops[0].head);
-        let i = Term::var("i", Sort::Nat);
-        let n = Term::var("n", Sort::Nat);
-        let src = Term::var("src", Sort::Nat);
-        let dst = Term::var("dst", Sort::Nat);
+        let i = crate::arena::gvar("i", Sort::Nat);
+        let n = crate::arena::gvar("n", Sort::Nat);
+        let src = crate::arena::gvar("src", Sort::Nat);
+        let dst = crate::arena::gvar("dst", Sort::Nat);
 
         // The footprint: input read-only initialized, output writable.
         // Disjointness is the caller precondition (FFI boundary) — the
@@ -2361,7 +2334,7 @@ mod tests {
         entry.nats[7] = Some(imp(dst.clone()));
         let init_arrival =
             execute_path(&cfg, init_path, &mut entry, &[]).expect("initialization execution");
-        let zero = Term::NatLit(0);
+        let zero = crate::arena::gnat_lit(0);
         let decision = invariant_holds(&entry, &evidence, imp(&zero), &init_arrival, &[])
             .expect("init decision");
         assert_eq!(
@@ -2379,7 +2352,7 @@ mod tests {
         let hypotheses = evidence.hypotheses(imp(&i));
         let body_arrival =
             execute_path(&cfg, preservation, &mut body, &hypotheses).expect("body execution");
-        let next = Term::NatAdd(Rc::new(i.clone()), Rc::new(Term::NatLit(1)));
+        let next = crate::arena::gnat_add(i.clone(), crate::arena::gnat_lit(1));
         assert_eq!(
             invariant_holds(&body, &evidence, imp(&next), &body_arrival, &[]).unwrap(),
             Decision::True
@@ -2427,35 +2400,35 @@ mod tests {
             "the loop-exit edge must contribute its zero-test equality"
         );
         // The full sum the postcondition refers to.
-        let full_sum = Term::Fold {
-            recurrence: "sum32",
-            memory: "mem0",
-            low: Rc::new(src.clone()),
-            high: Rc::new(Term::NatAdd(Rc::new(src.clone()), Rc::new(n.clone()))),
-            init: Rc::new(Term::BvLit(Sort::Bv32, 0)),
-            step_var: "j",
-            acc_var: "acc",
-            step: Rc::new(Term::BvAdd(
-                Rc::new(Term::Var("acc", Sort::Bv32)),
-                Rc::new(Term::Zext(
+        let full_sum = crate::arena::gfold(
+            "sum32",
+            "mem0",
+            src.clone(),
+            crate::arena::gnat_add(src.clone(), n.clone()),
+            crate::arena::gbv_lit(Sort::Bv32, 0),
+            "j",
+            "acc",
+            crate::arena::gbv_add(
+                crate::arena::gvar("acc", Sort::Bv32),
+                crate::arena::gzext(
                     Sort::Bv32,
-                    Rc::new(Term::Load8("mem0", Rc::new(Term::var("j", Sort::Nat)))),
-                )),
-            )),
-        };
+                    crate::arena::gload8("mem0", crate::arena::gvar("j", Sort::Nat)),
+                ),
+            ),
+        );
         // Postcondition: mem'[dst+k] = trunc8(shr32(full_sum, 8k)) for k in 0..4.
         let mut post_ok = true;
         for k in 0..4u32 {
-            let expected = Term::Trunc(
+            let expected = crate::arena::gtrunc(
                 Sort::Bv8,
-                Rc::new(if k == 0 {
-                    full_sum.clone()
+                if k == 0 {
+                    full_sum
                 } else {
-                    Term::BvShr(Rc::new(full_sum.clone()), k * 8)
-                }),
+                    crate::arena::gbv_shr(full_sum, k * 8)
+                },
             );
             // Find the write at dst+k in the write log.
-            let address = Term::NatAdd(Rc::new(dst.clone()), Rc::new(Term::NatLit(u64::from(k))));
+            let address = crate::arena::gnat_add(dst.clone(), crate::arena::gnat_lit(u64::from(k)));
             let mut matched = false;
             for write in tail.writes.iter().rev() {
                 if matches!(
@@ -2514,46 +2487,52 @@ mod tests {
             head: cfg.loops[0].head,
             iter: "i",
             bounds: vec![
-                natcmp_le(Term::NatLit(0), Term::var("i", Sort::Nat)),
-                natcmp_lt(Term::var("i", Sort::Nat), Term::var("n", Sort::Nat)),
+                natcmp_le(
+                    crate::arena::gnat_lit(0),
+                    crate::arena::gvar("i", Sort::Nat),
+                ),
+                natcmp_lt(
+                    crate::arena::gvar("i", Sort::Nat),
+                    crate::arena::gvar("n", Sort::Nat),
+                ),
             ],
             nats: vec![
                 NatFact {
                     reg: 2,
-                    value: imp(Term::NatSub(
-                        Rc::new(Term::var("n", Sort::Nat)),
-                        Rc::new(Term::var("i", Sort::Nat)),
+                    value: imp(crate::arena::gnat_sub(
+                        crate::arena::gvar("n", Sort::Nat),
+                        crate::arena::gvar("i", Sort::Nat),
                     )),
                 },
                 NatFact {
                     reg: 6,
-                    value: imp(Term::NatAdd(
-                        Rc::new(Term::var("src", Sort::Nat)),
-                        Rc::new(Term::var("i", Sort::Nat)),
+                    value: imp(crate::arena::gnat_add(
+                        crate::arena::gvar("src", Sort::Nat),
+                        crate::arena::gvar("i", Sort::Nat),
                     )),
                 },
             ],
             bvs: vec![],
             memory: vec![],
             maps: vec![],
-            measure: imp(Term::NatSub(
-                Rc::new(Term::var("n", Sort::Nat)),
-                Rc::new(Term::var("i", Sort::Nat)),
+            measure: imp(crate::arena::gnat_sub(
+                crate::arena::gvar("n", Sort::Nat),
+                crate::arena::gvar("i", Sort::Nat),
             )),
             measure_lower: natcmp_le(
-                Term::NatLit(0),
-                Term::NatSub(
-                    Rc::new(Term::var("n", Sort::Nat)),
-                    Rc::new(Term::var("i", Sort::Nat)),
+                crate::arena::gnat_lit(0),
+                crate::arena::gnat_sub(
+                    crate::arena::gvar("n", Sort::Nat),
+                    crate::arena::gvar("i", Sort::Nat),
                 ),
             ),
         };
-        let i = Term::var("i", Sort::Nat);
+        let i = crate::arena::gvar("i", Sort::Nat);
         let mut state = assume_invariant("mem0", &evidence, imp(&i));
         let hypotheses = evidence.hypotheses(imp(&i));
         let arrival = execute_path(&cfg, preservation, &mut state, &hypotheses).expect("execution");
         // After one iteration the invariant must hold at i+1.
-        let next = Term::NatAdd(Rc::new(i.clone()), Rc::new(Term::NatLit(1)));
+        let next = crate::arena::gnat_add(i.clone(), crate::arena::gnat_lit(1));
         let decision =
             invariant_holds(&state, &evidence, imp(&next), &arrival, &[]).expect("decision");
         assert_eq!(
@@ -2591,35 +2570,35 @@ mod tests {
         // same basis - the congruence then decides arithmetic positions
         // that were incommensurable before.
         let hyp = [natcmp_eq(
-            Term::NatSub(
-                Rc::new(Term::NatSub(
-                    Rc::new(Term::var("n", Sort::Nat)),
-                    Rc::new(Term::var("i", Sort::Nat)),
-                )),
-                Rc::new(Term::NatLit(1)),
+            crate::arena::gnat_sub(
+                crate::arena::gnat_sub(
+                    crate::arena::gvar("n", Sort::Nat),
+                    crate::arena::gvar("i", Sort::Nat),
+                ),
+                crate::arena::gnat_lit(1),
             ),
-            Term::NatLit(0),
+            crate::arena::gnat_lit(0),
         )];
         // The exit comparison shape: the unfolded fold iterates at
         // (src+n)-1 while the machine chain reads at src+i.  Joined by
         // the equality in either direction, both phrases land in one
         // atom basis where the linear arithmetic is congruent.
-        let unfold_pos = Term::NatSub(
-            Rc::new(Term::NatAdd(
-                Rc::new(Term::var("src", Sort::Nat)),
-                Rc::new(Term::var("n", Sort::Nat)),
-            )),
-            Rc::new(Term::NatLit(1)),
+        let unfold_pos = crate::arena::gnat_sub(
+            crate::arena::gnat_add(
+                crate::arena::gvar("src", Sort::Nat),
+                crate::arena::gvar("n", Sort::Nat),
+            ),
+            crate::arena::gnat_lit(1),
         );
-        let machine_pos = Term::NatAdd(
-            Rc::new(Term::var("src", Sort::Nat)),
-            Rc::new(Term::var("i", Sort::Nat)),
+        let machine_pos = crate::arena::gnat_add(
+            crate::arena::gvar("src", Sort::Nat),
+            crate::arena::gvar("i", Sort::Nat),
         );
-        let rw_u = rewrite_eq(&unfold_pos, &hyp);
-        let rw_m = rewrite_eq(&machine_pos, &hyp);
+        let rw_u = rewrite_eq(unfold_pos, &hyp);
+        let rw_m = rewrite_eq(machine_pos, &hyp);
         assert!(
             crate::arena_proof::terms_congruent_under_global(imp(&rw_u), imp(&rw_m), &hyp),
-            "joined positions must congrue: {rw_u} vs {rw_m}"
+            "joined positions must congrue"
         );
         // And at least one of them must have changed - the join is real.
         assert!(rw_u != unfold_pos || rw_m != machine_pos);
@@ -2628,23 +2607,23 @@ mod tests {
     #[test]
     fn equality_rewriting_absent_is_identity() {
         // No equality hypothesis: the rewrite must not touch anything.
-        let term = Term::NatAdd(
-            Rc::new(Term::var("src", Sort::Nat)),
-            Rc::new(Term::var("n", Sort::Nat)),
+        let term = crate::arena::gnat_add(
+            crate::arena::gvar("src", Sort::Nat),
+            crate::arena::gvar("n", Sort::Nat),
         );
         let hyp = [natcmp_lt(
-            Term::var("i", Sort::Nat),
-            Term::var("n", Sort::Nat),
+            crate::arena::gvar("i", Sort::Nat),
+            crate::arena::gvar("n", Sort::Nat),
         )];
-        assert_eq!(rewrite_eq(&term, &hyp), term);
+        assert_eq!(rewrite_eq(term, &hyp), term);
         // Inequalities are not rewriting rules - an equality-shaped claim
         // that does not solve must not rewrite either.  2*n = 4 has no
         // unit-coefficient atom and stays untouched.
         let nonunit = [natcmp_eq(
-            Term::NatScale(2, Rc::new(Term::var("n", Sort::Nat))),
-            Term::NatLit(4),
+            crate::arena::gnat_scale(2, crate::arena::gvar("n", Sort::Nat)),
+            crate::arena::gnat_lit(4),
         )];
-        assert_eq!(rewrite_eq(&term, &nonunit), term);
+        assert_eq!(rewrite_eq(term, &nonunit), term);
     }
 
     #[test]
@@ -2654,22 +2633,22 @@ mod tests {
         // the orientation at every round rather than succeeding by a
         // single shallow coincidence.
         let poly = 3988292384;
-        let round = |x: Term, swap: bool| {
-            let shifted = Term::BvShr(Rc::new(x.clone()), 1);
-            let mask = Term::BvAnd(
-                Rc::new(Term::BvSub(
-                    Rc::new(Term::BvLit(Sort::Bv32, 0)),
-                    Rc::new(Term::BvAnd(Rc::new(x), Rc::new(Term::BvLit(Sort::Bv32, 1)))),
-                )),
-                Rc::new(Term::BvLit(Sort::Bv32, poly)),
+        let round = |x: crate::arena::TermId, swap: bool| {
+            let shifted = crate::arena::gbv_shr(x.clone(), 1);
+            let mask = crate::arena::gbv_and(
+                crate::arena::gbv_sub(
+                    crate::arena::gbv_lit(Sort::Bv32, 0),
+                    crate::arena::gbv_and(x, crate::arena::gbv_lit(Sort::Bv32, 1)),
+                ),
+                crate::arena::gbv_lit(Sort::Bv32, poly),
             );
             if swap {
-                Term::BvXor(Rc::new(mask), Rc::new(shifted))
+                crate::arena::gbv_xor(mask, shifted)
             } else {
-                Term::BvXor(Rc::new(shifted), Rc::new(mask))
+                crate::arena::gbv_xor(shifted, mask)
             }
         };
-        let x = Term::var("x", Sort::Bv32);
+        let x = crate::arena::gvar("x", Sort::Bv32);
         let forward = round(round(x.clone(), false), false);
         let backward = round(round(x, true), true);
         assert!(
@@ -2679,24 +2658,24 @@ mod tests {
 
         // A different polynomial is not the same recurrence: commutativity
         // must never become an approximation of bitwise content.
-        let wrong_mask = Term::BvAnd(
-            Rc::new(Term::BvSub(
-                Rc::new(Term::BvLit(Sort::Bv32, 0)),
-                Rc::new(Term::BvAnd(
-                    Rc::new(Term::var("x", Sort::Bv32)),
-                    Rc::new(Term::BvLit(Sort::Bv32, 1)),
-                )),
-            )),
-            Rc::new(Term::BvLit(Sort::Bv32, 2197175160)),
+        let wrong_mask = crate::arena::gbv_and(
+            crate::arena::gbv_sub(
+                crate::arena::gbv_lit(Sort::Bv32, 0),
+                crate::arena::gbv_and(
+                    crate::arena::gvar("x", Sort::Bv32),
+                    crate::arena::gbv_lit(Sort::Bv32, 1),
+                ),
+            ),
+            crate::arena::gbv_lit(Sort::Bv32, 2197175160),
         );
-        let wrong = Term::BvXor(
-            Rc::new(Term::BvShr(Rc::new(Term::var("x", Sort::Bv32)), 1)),
-            Rc::new(wrong_mask),
+        let wrong = crate::arena::gbv_xor(
+            crate::arena::gbv_shr(crate::arena::gvar("x", Sort::Bv32), 1),
+            wrong_mask,
         );
         assert!(
             !crate::arena_proof::terms_congruent_under_global(
                 imp(&wrong),
-                imp(round(Term::var("x", Sort::Bv32), true)),
+                imp(round(crate::arena::gvar("x", Sort::Bv32), true)),
                 &[],
             ),
             "a wrong polynomial must not congrue under operand permutation"
@@ -2707,17 +2686,14 @@ mod tests {
     fn collapse_trunc_zext_strips_width_wrapper() {
         // trunc8(zext64(x32)) is exactly trunc8(x32): the register-file
         // zero-extension never manufactures low bits.
-        let lane = Term::Load8("mem0", Rc::new(Term::NatLit(0)));
-        let x32 = Term::BvAdd(
-            Rc::new(Term::Zext(Sort::Bv32, Rc::new(lane.clone()))),
-            Rc::new(Term::BvLit(Sort::Bv32, 7)),
+        let lane = crate::arena::gload8("mem0", crate::arena::gnat_lit(0));
+        let x32 = crate::arena::gbv_add(
+            crate::arena::gzext(Sort::Bv32, lane.clone()),
+            crate::arena::gbv_lit(Sort::Bv32, 7),
         );
-        let wrapped = Term::Trunc(
-            Sort::Bv8,
-            Rc::new(Term::Zext(Sort::Bv64, Rc::new(x32.clone()))),
-        );
-        let collapsed = collapse_tz(&wrapped);
-        let expected = Term::Trunc(Sort::Bv8, Rc::new(x32));
+        let wrapped = crate::arena::gtrunc(Sort::Bv8, crate::arena::gzext(Sort::Bv64, x32.clone()));
+        let collapsed = collapse_tz(wrapped);
+        let expected = crate::arena::gtrunc(Sort::Bv8, x32);
         assert_eq!(collapsed, expected);
     }
 
@@ -2725,11 +2701,11 @@ mod tests {
     fn collapse_trunc_zext_leaves_plain_forms() {
         // A trunc of a non-zext is untouched: the collapse is exact, not
         // a normalization pass.
-        let x = Term::BvLit(Sort::Bv64, 9);
-        let plain = Term::Trunc(Sort::Bv8, Rc::new(x));
-        assert_eq!(collapse_tz(&plain), plain);
+        let x = crate::arena::gbv_lit(Sort::Bv64, 9);
+        let plain = crate::arena::gtrunc(Sort::Bv8, x);
+        assert_eq!(collapse_tz(plain), plain);
         // And a bare zext with no trunc wrapper is untouched.
-        let zext = Term::Zext(Sort::Bv64, Rc::new(Term::BvLit(Sort::Bv32, 3)));
-        assert_eq!(collapse_tz(&zext), zext);
+        let zext = crate::arena::gzext(Sort::Bv64, crate::arena::gbv_lit(Sort::Bv32, 3));
+        assert_eq!(collapse_tz(zext), zext);
     }
 }

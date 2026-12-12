@@ -180,8 +180,8 @@ pub fn split_under(
     if ANatCmp::Le(offset, region.length).decide_under_global(hypotheses)? != Decision::True {
         return Err(format!(
             "split offset {} is not provably within region length {}",
-            crate::arena::export_global_cached(offset),
-            crate::arena::export_global_cached(region.length),
+            crate::arena_logic::gdisplay_render(offset),
+            crate::arena_logic::gdisplay_render(region.length),
         ));
     }
     let lower = Region::new(
@@ -233,8 +233,8 @@ impl RegionSet {
                         return Err(format!(
                             "regions {} and {} are not provably disjoint ({decision:?}): \
                              cannot construct a sound footprint",
-                            crate::arena::export_global_cached(regions[i].base),
-                            crate::arena::export_global_cached(regions[j].base)
+                            crate::arena_logic::gdisplay_render(regions[i].base),
+                            crate::arena_logic::gdisplay_render(regions[j].base)
                         ));
                     }
                 }

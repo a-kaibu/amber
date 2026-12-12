@@ -74,9 +74,6 @@ fn hex_decode(hex: &str) -> Result<[u8; 32], String> {
 }
 
 /// Wrap a value term shallowly — the children already share through Rc.
-fn rc(term: &Term) -> Rc<Term> {
-    Rc::new(term.clone())
-}
 
 // ---------------------------------------------------------------------------
 // Generation side.
@@ -447,7 +444,7 @@ pub fn derive_callee_effect(goal: &ContractDoc) -> Result<crate::stage3::CalleeE
             .ok_or_else(|| {
                 format!(
                     "term {} is not a bare ABI parameter",
-                    crate::arena::export_global_cached(term)
+                    crate::arena_logic::gdisplay_render(term)
                 )
             })
     };
@@ -491,7 +488,7 @@ pub fn derive_callee_effect(goal: &ContractDoc) -> Result<crate::stage3::CalleeE
             _ => {
                 return Err(format!(
                     "ABI binding {} is not a bare variable - contract instantiation cannot map actuals",
-                    crate::arena::export_global_cached(*bound)
+                    crate::arena_logic::gdisplay_render(*bound)
                 ));
             }
         }
@@ -698,23 +695,23 @@ mod tests {
     /// the 2n shape, certificate chaining the callee bundle.
     fn copy2_chain() -> (Vec<u8>, Vec<u8>, Vec<u8>) {
         let (text, caller_span, callee_span) = copy2_text();
-        let n = Term::var("n", Sort::Nat);
-        let dst = Term::var("dst", Sort::Nat);
-        let src = Term::var("src", Sort::Nat);
-        let two_n = Term::NatAdd(Rc::new(n.clone()), Rc::new(n.clone()));
+        let n = crate::arena::gvar("n", Sort::Nat);
+        let dst = crate::arena::gvar("dst", Sort::Nat);
+        let src = crate::arena::gvar("src", Sort::Nat);
+        let two_n = crate::arena::gnat_add(n.clone(), n.clone());
         let regions = vec![
             crate::region::Region::new(
                 "mem0",
-                crate::arena::import_global_cached(&Rc::new(src.clone())),
-                crate::arena::import_global_cached(&Rc::new(two_n.clone())),
+                src.clone(),
+                two_n.clone(),
                 TestPermissions::READ,
                 true,
             )
             .expect("input region"),
             crate::region::Region::new(
                 "mem0",
-                crate::arena::import_global_cached(&Rc::new(dst.clone())),
-                crate::arena::import_global_cached(&Rc::new(two_n.clone())),
+                dst.clone(),
+                two_n.clone(),
                 TestPermissions::WRITE,
                 false,
             )
@@ -722,20 +719,14 @@ mod tests {
         ];
         let memory_postcondition = vec![
             TestMemoryFact {
-                dst: crate::arena::import_global_cached(&Rc::new(dst.clone())),
-                src: crate::arena::import_global_cached(&Rc::new(src.clone())),
-                len: crate::arena::import_global_cached(&Rc::new(n.clone())),
+                dst: dst.clone(),
+                src: src.clone(),
+                len: n.clone(),
             },
             TestMemoryFact {
-                dst: crate::arena::import_global_cached(&Rc::new(Term::NatAdd(
-                    Rc::new(dst.clone()),
-                    Rc::new(n.clone()),
-                ))),
-                src: crate::arena::import_global_cached(&Rc::new(Term::NatAdd(
-                    Rc::new(src.clone()),
-                    Rc::new(n.clone()),
-                ))),
-                len: crate::arena::import_global_cached(&Rc::new(n.clone())),
+                dst: crate::arena::gnat_add(dst.clone(), n.clone()),
+                src: crate::arena::gnat_add(src.clone(), n.clone()),
+                len: n.clone(),
             },
         ];
         let audit_input = EntryAudit {
@@ -743,14 +734,10 @@ mod tests {
             evidence: copy_evidence().0,
             additional_evidence: Vec::new(),
             length_domain: None,
-            bindings: vec![
-                (7, crate::arena::import_global_cached(&Rc::new(dst.clone()))),
-                (6, crate::arena::import_global_cached(&Rc::new(src.clone()))),
-                (2, crate::arena::import_global_cached(&Rc::new(n.clone()))),
-            ],
+            bindings: vec![(7, dst.clone()), (6, src.clone()), (2, n.clone())],
             regions,
             postcondition: None,
-            output_base: crate::arena::import_global_cached(&Rc::new(dst.clone())),
+            output_base: dst.clone(),
             text: Some(text.clone()),
             entry_span: Some(caller_span),
             callee_spans: vec![callee_span],
