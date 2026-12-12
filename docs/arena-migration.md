@@ -37,11 +37,32 @@ Continuation state - exact dependency order for the next slice:
 3. Differential-validation pattern is established in `src/arena.rs`
    tests: run legacy and arena operations on shared corpus inputs,
    compare up to alpha-equivalence.  Reuse it operation by operation.
-4. After the decision cluster: the congruence engine in proof.rs
-   (CONG_CACHE/REWRITE_CACHE keying becomes id-based; the owner-retention
-   discipline disappears), then consumers in the order symexec -> proof/
-   stage3/spec_audit -> certcbor direct table adoption, per the strategy
-   below.
+4. After the decision cluster - LANDED in 6712f41 as src/arena_logic.rs
+   (renderings, ALinearForm, the full ANatCmp decision procedure,
+   normalize layer, all differentially validated).
+5. NEXT: the congruence engine in proof.rs.  Dependency map, measured:
+   - terms_equal_dag (proof.rs:2260) - trivial in the arena: id equality
+     IS the answer, the whole function disappears;
+   - rewrite_with_equalities (proof.rs:1218) - moderate, uses
+     substitute_nat_linear-style rewriting already ported;
+   - simplify (symexec.rs:612/813, simplify_once_rc + the thread-local
+     memo) - THE large dependency: the bitwise/natural simplifier, must
+     port before congruence since congruence calls it at the boundary;
+   - refold_step_applications(+fixpoint) (proof.rs:2012/2343) and the
+     unfold machinery - the fold algebra, moderate;
+   - terms_congruent_core/core_uncached/congruence_deep
+     (proof.rs:2559/2591/2676) - the recursion itself; CONG_CACHE and
+     REWRITE_CACHE become id-keyed and CONG_OWNERS disappears entirely -
+     the owner-retention discipline exists only because pointers dangle,
+     and ids cannot;
+   - terms_congruent_under_body (proof.rs:2417) - the boundary pipeline.
+   Differential-validation harness for it: congruence is positive-only
+   and deterministic, so verdicts must match exactly on a corpus of the
+   machine's real comparison shapes (wide bitwise chains, fold
+   frontiers, division arithmetic); the existing AMBER_DEBUG_CONG
+   instrumentation shows the pipeline stages to compare against.
+6. Then consumers in the order symexec -> proof/stage3/spec_audit ->
+   certcbor direct table adoption, per the strategy below.
 
 Freshness naming discipline is already replicated in the arena
 substitution (`{binder}$f{N}` global counter).  Deep-chain conversions
