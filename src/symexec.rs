@@ -108,6 +108,37 @@ pub struct PrefixMap {
 /// template interference analysis is over these ranges - after fold
 /// relocation the remaining reads are exactly the ones still dependent on
 /// memory as it stood at the call instant.
+/// The single meaning of "what byte lives at this address now", shared
+/// by instruction reads, invariant validation and exit-goal checking.
+/// Before this unification the instruction-read path resolved through
+/// writes, copy prefixes, map prefixes and call shadows, while the
+/// exit-goal scan consulted the write log alone and treated everything
+/// else as initial memory - a byte overwritten through a summarized copy
+/// could read as its initial contents there, which is not an
+/// approximation but a wrong value.
+#[derive(Debug, Clone)]
+pub enum ByteResolution {
+    /// The byte is exactly this value, justified by the execution's own
+    /// writes or by an inductive write summary (copy prefix or map
+    /// prefix).  The term may read initial memory at shifted positions -
+    /// that is exact, not approximate.
+    Written(Term),
+    /// Every write, prefix and shadow provably misses the address: the
+    /// byte is exactly the initial memory contents.  This is not an
+    /// approximation either - memory the execution never touches does
+    /// not change - but the miss proof is part of the meaning, not an
+    /// assumption.
+    Initial,
+    /// The byte lies inside an opaque call footprint: a call may have
+    /// written anything there.
+    Shadowed,
+    /// Aliasing or membership arithmetic was undecidable somewhere along
+    /// the resolution - the byte might be written or initial and this
+    /// execution cannot tell which.  Consumers never guess: reads are
+    /// unsupported, exit goals unproved.
+    Unresolvable,
+}
+
 pub fn memory_ranges_of(term: &Term) -> Vec<(Term, Term)> {
     let mut ranges = Vec::new();
     collect_memory_ranges(term, &mut ranges);
@@ -2328,16 +2359,23 @@ impl State {
         Ok(None)
     }
 
-    fn read_byte_provenance(
+    /// The one byte-resolution operation every consumer shares: scan the
+    /// write log newest-first, then the copy prefixes, then the map
+    /// prefixes, then the call shadows, with anything unwritten falling
+    /// through to initial memory.  Undecidable arithmetic never falls
+    /// through - a byte that MIGHT be written is not its initial
+    /// contents, so undecidable membership anywhere makes the resolution
+    /// Unresolvable rather than Initial.
+    pub fn resolve_byte(
         &self,
         address: &Term,
         hypotheses: &[NatCmp],
-    ) -> Result<(Term, bool), String> {
+    ) -> Result<ByteResolution, String> {
         // The read's own region is decided once per load, not once per
         // write in the scan.  A write provably inside a DIFFERENT contract
-        // region cannot alias at all — distinct regions are disjoint
+        // region cannot alias at all - distinct regions are disjoint
         // allocations (the ambient domain condition copy provenance
-        // already relies on) — so those writes skip with no arithmetic.
+        // already relies on) - so those writes skip with no arithmetic.
         let read_region = self.extent_index(address, hypotheses)?;
         for write in self.writes.iter().rev() {
             if let (Some(read), Some(written)) = (read_region, write.region) {
@@ -2349,102 +2387,174 @@ impl State {
                 NatCmp::Eq(write.address.clone(), address.clone()).decide_under(hypotheses)?;
             match equality {
                 // Newest-first: the first exact match is the newest write
-                // to this address — exact forwarding.
-                Decision::True => return Ok((write.value.clone(), true)),
+                // to this address - exact forwarding.
+                Decision::True => return Ok(ByteResolution::Written(write.value.clone())),
                 Decision::False => continue,
-                // A newer write that MIGHT alias shadows everything older —
-                // unless allocation separation settles it: distinct contract
-                // regions are disjoint allocations (the same ambient domain
-                // condition copy-source provenance already relies on), so a
-                // write provably inside one region cannot equal a read
-                // provably inside another.  Containment must decide True
-                // under the hypotheses in scope; anything less stays
-                // unsupported rather than guessing.
+                // A newer write that MIGHT alias shadows everything older.
                 Decision::Unknown => {
-                    // Same-region or region-unknown writes cannot be
-                    // skipped by allocation separation: the undecidable
-                    // overlap is genuinely unsupported.
-                    return Err(format!(
-                        "load at {address} has undecidable aliasing with a newer store — unsupported"
-                    ));
+                    return Ok(ByteResolution::Unresolvable);
                 }
             }
         }
         // Copy-prefix forwarding: an address provably inside a summarized
         // prefix reads the initial memory at the shifted position.  The
-        // shift arithmetic is exact natural arithmetic.
+        // shift arithmetic is exact natural arithmetic.  Undecidable
+        // membership is tracked, not fallen through: the byte might be
+        // the copied value, so reading initial memory would be a guess.
+        let mut undecided_membership = false;
         for prefix in &self.prefixes {
+            // Allocation separation first: a prefix provably rooted in a
+            // different contract region than the read cannot cover it at
+            // all - distinct regions are disjoint allocations, the same
+            // ambient fact the write scan relies on.  The membership
+            // arithmetic alone cannot decide disjointness of src+i
+            // against dst..dst+len when the regions differ, so without
+            // this skip every cross-region read would be unresolvable.
+            let prefix_region =
+                self.range_extent_index(&prefix.dst, &prefix.len, hypotheses)?;
+            if let (Some(read), Some(pfx)) = (read_region, prefix_region) {
+                if read != pfx {
+                    continue;
+                }
+            }
             let inside_low = crate::logic::NatCmp::Le(prefix.dst.clone(), address.clone())
                 .decide_under(hypotheses)?;
             let end = Term::NatAdd(Rc::new(prefix.dst.clone()), Rc::new(prefix.len.clone()));
             let inside_high =
                 crate::logic::NatCmp::Lt(address.clone(), end).decide_under(hypotheses)?;
-            if inside_low == Decision::True && inside_high == Decision::True {
-                let shifted = Term::NatAdd(
-                    Rc::new(prefix.src.clone()),
-                    Rc::new(Term::NatSub(
-                        Rc::new(address.clone()),
-                        Rc::new(prefix.dst.clone()),
-                    )),
-                );
-                return Ok((Term::Load8(self.memory, Rc::new(shifted)), true));
+            match (inside_low, inside_high) {
+                (Decision::True, Decision::True) => {
+                    let shifted = Term::NatAdd(
+                        Rc::new(prefix.src.clone()),
+                        Rc::new(Term::NatSub(
+                            Rc::new(address.clone()),
+                            Rc::new(prefix.dst.clone()),
+                        )),
+                    );
+                    return Ok(ByteResolution::Written(Term::Load8(
+                        self.memory,
+                        Rc::new(shifted),
+                    )));
+                }
+                (Decision::False, _) | (_, Decision::False) => {}
+                _ => undecided_membership = true,
             }
         }
         // Map-prefix forwarding: an address provably inside a summarized
         // pointwise map reads the positional content with the position
-        // variable bound to the offset.  This is the lane-recurrence
-        // readback: a filter reading its own already-written output
-        // positions receives exactly the content the invariant establishes
-        // - the recursion unfolds one positional reference at a time,
-        // never eagerly.
+        // variable bound to the offset.  Same membership discipline as
+        // the copy prefixes.
         for prefix in &self.map_prefixes {
+            // Same allocation-separation skip as the copy prefixes.
+            let prefix_region =
+                self.range_extent_index(&prefix.dst, &prefix.len, hypotheses)?;
+            if let (Some(read), Some(pfx)) = (read_region, prefix_region) {
+                if read != pfx {
+                    continue;
+                }
+            }
             let inside_low = crate::logic::NatCmp::Le(prefix.dst.clone(), address.clone())
                 .decide_under(hypotheses)?;
             let end = Term::NatAdd(Rc::new(prefix.dst.clone()), Rc::new(prefix.len.clone()));
             let inside_high =
                 crate::logic::NatCmp::Lt(address.clone(), end).decide_under(hypotheses)?;
-            if inside_low == Decision::True && inside_high == Decision::True {
-                let raw_position =
-                    Term::NatSub(Rc::new(address.clone()), Rc::new(prefix.dst.clone()));
-                // Canonicalize before capture-avoiding substitution: the
-                // raw address arithmetic often is `(dst + (i-bpp)) - dst`.
-                // Substituting that noise through every quotient and load
-                // index of a lane fold makes structural congruence needlessly
-                // fail; the guarded linear normalization computes the same
-                // position once, at the boundary.
-                let position = crate::logic::normalize_nat_under(&raw_position, hypotheses);
-                return Ok((
-                    prefix
-                        .expr
-                        .substitute(prefix.var, crate::logic::Sort::Nat, &position),
-                    true,
-                ));
+            match (inside_low, inside_high) {
+                (Decision::True, Decision::True) => {
+                    let raw_position =
+                        Term::NatSub(Rc::new(address.clone()), Rc::new(prefix.dst.clone()));
+                    // Canonicalize before capture-avoiding substitution:
+                    // the raw address arithmetic often is
+                    // `(dst + (i-bpp)) - dst`.  Substituting that noise
+                    // through every quotient and load index of a lane fold
+                    // makes structural congruence needlessly fail; the
+                    // guarded linear normalization computes the same
+                    // position once, at the boundary.
+                    let position = crate::logic::normalize_nat_under(&raw_position, hypotheses);
+                    return Ok(ByteResolution::Written(prefix.expr.substitute(
+                        prefix.var,
+                        crate::logic::Sort::Nat,
+                        &position,
+                    )));
+                }
+                (Decision::False, _) | (_, Decision::False) => {}
+                _ => undecided_membership = true,
             }
         }
         // Shadowed extents are opaque: a read provably inside one (and not
-        // resolved above) or with undecidable overlap is unsupported —
-        // reading the initial memory there would be unsound.
-        let mut undecided_shadow = false;
+        // resolved above) is genuinely unknown.
         for (base, len) in &self.shadows {
             let inside_low = NatCmp::Le(base.clone(), address.clone()).decide_under(hypotheses)?;
             let end = Term::NatAdd(Rc::new(base.clone()), Rc::new(len.clone()));
             let inside_high = NatCmp::Lt(address.clone(), end).decide_under(hypotheses)?;
             match (inside_low, inside_high) {
                 (Decision::True, Decision::True) => {
-                    return Err(format!(
-                        "load at {address} reads memory written opaquely by a call — unsupported"
-                    ));
+                    return Ok(ByteResolution::Shadowed);
                 }
                 (Decision::False, _) | (_, Decision::False) => {}
-                _ => undecided_shadow = true,
+                _ => undecided_membership = true,
             }
         }
-        if undecided_shadow {
-            return Err(format!(
-                "load at {address} has undecidable overlap with a call footprint — unsupported"
-            ));
+        if undecided_membership {
+            return Ok(ByteResolution::Unresolvable);
         }
-        Ok((Term::Load8(self.memory, Rc::new(address.clone())), false))
+        // Every write, prefix and shadow provably misses: the byte is
+        // exactly its initial contents - not an approximation, because
+        // memory the execution never touches does not change.
+        Ok(ByteResolution::Initial)
+    }
+
+    /// Load resolution together with initialization provenance, the
+    /// instruction-execution client of the one byte resolution.  The
+    /// boolean is true exactly when the returned byte is justified by the
+    /// current execution's own writes or by an inductive write summary -
+    /// never for a fallthrough read of initial memory.  Bytes the
+    /// resolution cannot justify are unsupported here: symbolic
+    /// execution cannot continue with an unknown value.
+    /// Which separation extent the whole range `[base, base+len)` is
+    /// provably inside, if any.  Containment - not root membership - is
+    /// the sound test for a range: a prefix rooted inside one allocation
+    /// but extending past its end would overlap whatever follows, so
+    /// both ends must be proven inside.  Undecided is None, never a
+    /// guess.
+    fn range_extent_index(
+        &self,
+        base: &Term,
+        len: &Term,
+        hypotheses: &[NatCmp],
+    ) -> Result<Option<usize>, String> {
+        for (idx, (rbase, rlen)) in self.separation.iter().enumerate() {
+            let low = NatCmp::Le(rbase.clone(), base.clone()).decide_under(hypotheses)?;
+            if low != Decision::True {
+                continue;
+            }
+            let range_end = Term::NatAdd(Rc::new(base.clone()), Rc::new(len.clone()));
+            let extent_end = Term::NatAdd(Rc::new(rbase.clone()), Rc::new(rlen.clone()));
+            let high = NatCmp::Le(range_end, extent_end).decide_under(hypotheses)?;
+            if high == Decision::True {
+                return Ok(Some(idx));
+            }
+        }
+        Ok(None)
+    }
+
+    fn read_byte_provenance(
+        &self,
+        address: &Term,
+        hypotheses: &[NatCmp],
+    ) -> Result<(Term, bool), String> {
+        match self.resolve_byte(address, hypotheses)? {
+            ByteResolution::Written(value) => Ok((value, true)),
+            ByteResolution::Initial => Ok((
+                Term::Load8(self.memory, Rc::new(address.clone())),
+                false,
+            )),
+            ByteResolution::Shadowed => Err(format!(
+                "load at {address} reads memory written opaquely by a call - unsupported"
+            )),
+            ByteResolution::Unresolvable => Err(format!(
+                "load at {address} has undecidable aliasing or membership - unsupported"
+            )),
+        }
     }
 
     /// Decide whether ZF is set, using the natural interpretation when one

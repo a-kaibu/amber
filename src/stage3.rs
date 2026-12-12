@@ -629,105 +629,94 @@ fn check_exit_goals(
                 Rc::new(entry.output_base.clone()),
                 Rc::new(Term::NatLit(*offset)),
             );
-            let mut matched = false;
-            for write in state.writes.iter().rev() {
-                // Newest-first scan for the write that determines this
-                // output byte.  Only a write proven to hit the address may
-                // be adopted, and only a write proven to MISS it may be
-                // skipped: when aliasing is undecidable the newer write
-                // could overwrite the byte, so no older value is sound to
-                // use — the byte's value is unprovable on this path.
-                match NatCmp::Eq(write.address.clone(), address.clone()).decide_under(arrival) {
-                    Ok(Decision::True) => {
-                        matched = true;
-                        // The write value stays in its recorded shape:
-                        // pre-simplifying would distribute the byte trunc
-                        // into the chain, where it blocks at shift
-                        // positions and destroys the width-matched forms
-                        // the congruence recursion aligns exactly.  The
-                        // congruence normalizes internally whenever the
-                        // collapsed forms are the ones that match.
-                        // Hypothesis-equality rewriting joins the exit
-                        // arithmetic before structural comparison: the
-                        // stored chain is phrased in the loop counter,
-                        // the postcondition in the length, and only the
-                        // exit equality joins them.  Sound — the equality
-                        // holds on this path.
-                        let value = crate::proof::rewrite_with_equalities(&write.value, arrival);
-                        let value = crate::proof::collapse_trunc_zext(&value);
-                        // Exit states are seeded from the loop invariant:
-                        // carried chains reference the loop-head entry_rN
-                        // variables, whose values the seed correspondences
-                        // pin exactly - the same bridge as invariant
-                        // validation, sound for the same reason.
-                        let value = crate::proof::rewrite_head_leaf_bridges(&value, bridge_nats);
-                        let expected = crate::proof::rewrite_with_equalities(expected, arrival);
-                        let expected = crate::proof::collapse_trunc_zext(&expected);
-                        let expected =
-                            crate::proof::rewrite_head_leaf_bridges(&expected, bridge_nats);
-                        if std::env::var("AMBER_DUMP_GOAL").is_ok() && *offset == 0 {
-                            eprintln!("GOAL-VALUE-BEGIN");
-                            eprintln!("{value:?}");
-                            eprintln!("GOAL-EXPECTED-BEGIN");
-                            eprintln!("{expected:?}");
-                            eprintln!("GOAL-HYPOTHESES-BEGIN");
-                            for hyp in arrival {
-                                eprintln!("{hyp:?}");
-                            }
-                            eprintln!("GOAL-END");
-                        }
-                        if !crate::proof::terms_congruent_within_fixed_hypotheses(
-                            &value, &expected, arrival,
-                        ) {
-                            return Some(fail(
-                                Verdict::Unproved,
-                                format!(
-                                    "output byte {offset}: stored {value} does not match {expected}"
-                                ),
-                            ));
-                        }
-                        break;
-                    }
-                    Ok(Decision::False) => {}
-                    _ => {
-                        return Some(fail(
-                            Verdict::Unproved,
-                            format!(
-                                "output byte {offset}: newer write at {} may alias the address; cannot decide",
-                                write.address
-                            ),
-                        ));
-                    }
+            // One byte resolution, shared with the instruction-read
+            // path: the exit scan used to consult the write log alone,
+            // so a byte overwritten through a summarized copy or map
+            // prefix read as its initial contents here - wrong values
+            // for value obligations, and unsound acceptances for
+            // preservation obligations.  resolve_byte resolves through
+            // writes, copy prefixes, map prefixes and call shadows with
+            // the same priority as execution, and Initial carries the
+            // miss proof every write-scan performed by hand.
+            let resolution = match state.resolve_byte(&address, arrival) {
+                Ok(resolution) => resolution,
+                Err(reason) => {
+                    return Some(fail(Verdict::Unsupported, reason));
                 }
-            }
-            if !matched {
-                // No write reached the position on this path — and every
-                // write was required to be provably elsewhere before this
-                // point, so the byte is exactly its initial-memory
-                // contents.  That is not an approximation: memory the
-                // machine never touches does not change.  Preservation
-                // obligations compare against the initial contents and
-                // hold trivially; value obligations (zero fill, computed
-                // bytes) compare the arbitrary initial byte against the
-                // expected value and fail exactly as they must.
-                let base_plus = crate::symexec::simplify(&Term::NatAdd(
-                    Rc::new(entry.output_base.clone()),
-                    Rc::new(Term::NatLit(*offset)),
-                ));
-                let initial = Term::Load8("mem0", Rc::new(base_plus));
-                let expected = crate::proof::rewrite_with_equalities(expected, arrival);
-                let expected = crate::proof::collapse_trunc_zext(&expected);
-                let expected = crate::proof::rewrite_head_leaf_bridges(&expected, bridge_nats);
-                if !crate::proof::terms_congruent_within_fixed_hypotheses(
-                    &initial, &expected, arrival,
-                ) {
+            };
+            let raw_value = match resolution {
+                crate::symexec::ByteResolution::Written(value) => value,
+                crate::symexec::ByteResolution::Initial => {
+                    // Exactly the initial contents - the miss proofs are
+                    // part of the resolution, not an assumption.
+                    // Preservation obligations compare against the initial
+                    // contents and hold trivially; value obligations
+                    // compare the arbitrary initial byte against the
+                    // expected value and fail exactly as they must.
+                    let base_plus = crate::symexec::simplify(&Term::NatAdd(
+                        Rc::new(entry.output_base.clone()),
+                        Rc::new(Term::NatLit(*offset)),
+                    ));
+                    Term::Load8("mem0", Rc::new(base_plus))
+                }
+                crate::symexec::ByteResolution::Shadowed => {
                     return Some(fail(
                         Verdict::Unproved,
                         format!(
-                            "output byte {offset}: unwritten initial contents do not match {expected}"
+                            "output byte {offset}: an opaque call may have written the byte; cannot resolve"
                         ),
                     ));
                 }
+                crate::symexec::ByteResolution::Unresolvable => {
+                    return Some(fail(
+                        Verdict::Unproved,
+                        format!(
+                            "output byte {offset}: aliasing or membership is undecidable; cannot resolve the byte"
+                        ),
+                    ));
+                }
+            };
+            // The resolved value stays in its recorded shape:
+            // pre-simplifying would distribute the byte trunc into the
+            // chain, where it blocks at shift positions and destroys the
+            // width-matched forms the congruence recursion aligns
+            // exactly.  The congruence normalizes internally whenever the
+            // collapsed forms are the ones that match.
+            // Hypothesis-equality rewriting joins the exit arithmetic
+            // before structural comparison: the stored chain is phrased
+            // in the loop counter, the postcondition in the length, and
+            // only the exit equality joins them.  Sound - the equality
+            // holds on this path.
+            let value = crate::proof::rewrite_with_equalities(&raw_value, arrival);
+            let value = crate::proof::collapse_trunc_zext(&value);
+            // Exit states are seeded from the loop invariant: carried
+            // chains reference the loop-head entry_rN variables, whose
+            // values the seed correspondences pin exactly - the same
+            // bridge as invariant validation, sound for the same reason.
+            let value = crate::proof::rewrite_head_leaf_bridges(&value, bridge_nats);
+            let expected = crate::proof::rewrite_with_equalities(expected, arrival);
+            let expected = crate::proof::collapse_trunc_zext(&expected);
+            let expected = crate::proof::rewrite_head_leaf_bridges(&expected, bridge_nats);
+            if std::env::var("AMBER_DUMP_GOAL").is_ok() && *offset == 0 {
+                eprintln!("GOAL-VALUE-BEGIN");
+                eprintln!("{value:?}");
+                eprintln!("GOAL-EXPECTED-BEGIN");
+                eprintln!("{expected:?}");
+                eprintln!("GOAL-HYPOTHESES-BEGIN");
+                for hyp in arrival {
+                    eprintln!("{hyp:?}");
+                }
+                eprintln!("GOAL-END");
+            }
+            if !crate::proof::terms_congruent_within_fixed_hypotheses(
+                &value, &expected, arrival,
+            ) {
+                return Some(fail(
+                    Verdict::Unproved,
+                    format!(
+                        "output byte {offset}: stored {value} does not match {expected}"
+                    ),
+                ));
             }
         }
     }

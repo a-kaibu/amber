@@ -4031,6 +4031,17 @@ mod tests {
             .find(|(k, _)| *k == PathKind::Preservation)
             .expect("preservation path");
         let mut body = assume_invariant("mem0", &evidence, &i);
+        // The disjointness of the two allocations is part of this test's
+        // model - production states always carry the contract's
+        // separation extents, and the unified byte resolution needs them
+        // to prove the copy prefix cannot cover a source read.  Before
+        // the unification this state silently fell through to initial
+        // memory instead, which happened to be right here and would have
+        // been wrong for overlapping regions.
+        body.separation = vec![
+            (src.clone(), n.clone()),
+            (dst.clone(), n.clone()),
+        ];
         let hypotheses = evidence.hypotheses(&i);
         let body_arrival =
             execute_path(&cfg, preservation, &mut body, &hypotheses).expect("body exec");

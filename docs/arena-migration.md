@@ -1,0 +1,206 @@
+# In-memory term arena migration
+
+Status: design accepted-in-principle, implementation in progress.
+Scope: the verifier's internal term representation, the memory-state
+model, and the proof engine's cache discipline.  Out of scope: new
+logical expressiveness, new instruction coverage, the surface language.
+
+## Why
+
+Three independent pressures converge on the same refactor:
+
+1. **Cache soundness.**  The proof engine memoizes by `Rc` pointer
+   identity.  Every such cache must prove the keyed nodes outlive their
+   entries; the substitution memo's ephemeral alpha-renaming tree
+   violated exactly that and produced nondeterministic wrong hits
+   (fixed in 8c580c1 by owner retention).  Each new pointer-keyed cache
+   re-opens the same obligation.  Hash-consed stable ids eliminate the
+   entire class: a `TermId` is a small integer whose referent is
+   immortal for the arena's lifetime, so `(TermId, TermId)` cache keys
+   can neither dangle nor be reused.
+
+2. **Structural equality cost.**  Congruence, substitution, normalization
+   and simplification all recurse structurally over shared dag positions;
+   the engine carries per-call-site memo tables to stay polynomial.
+   With hash-consing, structural equality is an integer comparison and
+   the dag is maximal-shared by construction: the memo tables for
+   *equality* disappear, and the remaining memo tables (rewrite results,
+   congruence verdicts) key on ids directly.
+
+3. **Representation drift.**  The CBOR wire format is already a
+   hash-consed arena of flat integer-op nodes (`src/certcbor.rs`).  The
+   in-memory representation is a different, pointer-based tree.  Every
+   document encode/decode converts between them structurally.  Aligning
+   the internal arena with the wire arena makes serialization a table
+   copy and — more importantly — makes the *validator's* structural
+   invariants (topological order, hash-consed uniqueness) true of the
+   internal representation at all times, so canonicality stops being a
+   wire-only property.
+
+Non-goal: making logical equivalence cheap.  Ids decide only structural
+equality; arithmetic congruence, linear normalization and the fold
+calculus remain proof-search problems with exactly the same logical
+content as today.
+
+## Design
+
+### Arena
+
+```text
+struct Arena {
+    nodes:   Vec<Node>,          // index = TermId, immutable once pushed
+    cons:    HashMap<NodeKey, TermId>,   // hash-consing table
+    symbols: Vec<Box<str>>,      // index = SymbolId
+    symcons: HashMap<Box<str>, SymbolId>,
+}
+
+type TermId   = u32;
+type SymbolId = u32;
+
+enum Node {
+    NatLit(u64),
+    BvLit(Sort, u64),
+    Var(SymbolId, Sort),
+    NatAdd(TermId, TermId),
+    ... // one variant per Term constructor
+    Fold {
+        recurrence: SymbolId,
+        memory:     SymbolId,
+        low:   TermId,
+        high:  TermId,
+        init:  TermId,
+        step_var: SymbolId,
+        acc_var:  SymbolId,
+        step:  TermId,
+    },
+}
+```
+
+Construction is arena-mediated and maximal-sharing:
+
+```text
+fn add(&mut self, n: Node) -> TermId      // hash-cons
+fn bvadd(&mut self, a: TermId, b: TermId) -> TermId  // per-variant helpers
+```
+
+`TermId: Copy + Eq` — structural equality is `==`.  Node operands are
+fixed-size so `Node` stays small; children before parents by
+construction, which is exactly the wire format's topological invariant.
+
+### Binders: names now, de Bruijn later (maybe)
+
+The first migration keeps `step_var`/`acc_var` as interned *names*.
+Alpha-renaming and the capture-avoidance machinery keep their current
+semantics — only the string type changes.  De Bruijn indices would make
+alpha-equivalence structural and delete the renaming machinery, but they
+change the meaning of every fold manipulation site at once; doing that
+inside the representation migration compounds two risky semantic moves.
+Re-evaluate after the migration is green: if the renaming machinery
+still shows up in profiles or bug reports, a follow-up migration of the
+fold representation alone is a much smaller diff.
+
+`Box::leak` string interning disappears entirely: every variable,
+recurrence and memory name becomes a `SymbolId` into the arena's table.
+Long-running processes (LSP, proof services) stop leaking.
+
+### Memory, not memory objects
+
+Memory identities (`mem0` etc.) become `SymbolId`s like any other name.
+The memory *state* model is a separate unification — see below.
+
+### Migration strategy: strangler, green at every commit
+
+The `Term`/`Rc<Term>` graph has ~2300 use sites; a big-bang migration
+is not reviewable.  Sequence:
+
+1. `src/arena.rs`: Arena/Node/TermId/SymbolId, hash-consing, per-variant
+   constructors, `Term` → `TermId` import and `TermId` → `Term` export
+   conversions, unit tests including maximal-sharing and roundtrips.
+2. Migrate the algorithms with the worst pointer-keyed caching first:
+   `Term::substitute` and the deep normalizers in `logic.rs`, then the
+   congruence engine in `proof.rs`.  These are the sites where owner
+   retention, taint tracking and pointer hygiene are subtlest; the arena
+   deletes that machinery outright.
+3. Migrate the producers: `symexec.rs` state construction, then
+   `spec_audit`/`stage3`/`cert` contract paths.
+4. Migrate the codec boundary last: `certcbor` encode becomes a table
+   copy; decode validates and adopts the table directly.
+5. Remove `Rc<Term>` when no consumer remains.
+
+Each step is a commit with the full gate suite green.  Steps 2–4 convert
+at module boundaries where unavoidable; conversions are exact and local.
+
+A hard rule for the whole migration: **no algorithm changes**.  Ordering
+heuristics, fuel discipline, unfold depths, hypothesis scope filtering —
+everything byte-for-byte as today.  Where hash-consing changes sharing
+topology (and therefore cache-hit rates and runtime), that is acceptable
+performance drift, never a semantic delta.
+
+## Memory-state unification (P1-3), independent of the arena
+
+`State` today carries four overlapping memory descriptions — `writes`,
+`prefixes`, `map_prefixes`, `shadows` — and the consumers do not agree
+on what they mean:
+
+- instruction reads resolve through all four in a priority order;
+- exit-goal byte checks consult `writes` and fall back to initial memory
+  only, so a byte described by a copy or map prefix is invisible there;
+- the invariant validation uses yet another projection.
+
+The unification introduces one operation — **byte resolution** — with a
+single meaning used by every consumer:
+
+```text
+enum ByteResolution {
+    Written(Term),        // exact byte value, produced by this execution
+    Copy { src: Term },   // byte equals initial memory at src position
+    Mapped { expr.. },    // byte defined by the positional map expression
+    Shadowed,             // unknown — a call may have written anything
+    Initial,              // provably never written: initial memory byte
+    Unresolvable,         // aliasing undecidable: the byte is unknown
+}
+
+fn resolve_byte(state, address, hypotheses) -> ByteResolution
+```
+
+Priority: newest write that provably hits; then copy-prefix membership;
+then map-prefix membership; then shadow coverage (unknown); then
+initial, which requires proving *every* write/prefix/shadow misses.
+Anything undecidable is `Unresolvable`, and consumers decide case-by-case
+whether that is a failure (exit goals) or a fall-through (reads during
+execution need the opaque-load conservative path).
+
+Exit-goal checking is then a thin client: resolve the byte, compare
+against the obligation with the same congruence basis as today.  The
+"unwritten means initial" rule is no longer a separate approximation —
+it is the `Initial` arm of the one resolution operation, justified by
+the same miss-proofs the write-scan performs today.
+
+This lands before the arena migration reaches `symexec`/`stage3`, so
+the migration moves the unified shape rather than four divergent ones.
+
+## Generator/checker separation: direction only
+
+The review's architectural target — a small checker validating proof
+artifacts produced by an untrusted, heuristic-rich generator — is
+endorsed, but it is *not* part of this migration.  What this migration
+does for it: hash-consed ids, canonical internal representation and one
+memory-resolution semantics are the prerequisites for writing down what
+a "proof artifact" even is.  The separation itself is designed after the
+arena lands, against the concrete shape of the migrated engine.
+
+## Risks
+
+- **Hash-consing changes sharing topology** - cache-hit rates and thus
+  runtimes move in both directions.  Mitigation: the timing gates
+  (certgen family) catch regressions; per-step measurement before
+  committing.
+- **Node-key hashing cost** on the hot path.  Node keys are small and
+  the hash is constant-work; the equality recursions it deletes are not.
+  Measure, do not assume.
+- **Partial-migration boundary churn** - converting `Rc<Term>` and
+  `TermId` at module boundaries can cost more than it saves
+  mid-migration.  Accept it as transitional; the end state has no
+  boundary.
+- **Recursion depth** - iterative export/import where the CBOR codec
+  already proved the pattern (10k-deep chains).
