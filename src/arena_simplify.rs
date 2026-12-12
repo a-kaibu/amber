@@ -1,0 +1,964 @@
+//! The arena image of the symexec simplifier: the bottom-up memoized
+//! traversal, the shallow rewrite rules (`simplify_local`), commutative
+//! canonicalization and the fixpoint driver.
+//!
+//! Migration discipline: exact replication.  Every rewrite rule is
+//! transcribed rule-for-rule; the differences are the representation
+//! wins - memo keys are TermIds (no owner retention), structural
+//! equality in rules is id equality, and the linear-form hashing of
+//! natural positions reuses the ported `ALinearForm` with identical
+//! string keys so canonical ordering is bit-identical.
+
+use crate::arena::{Arena, Node, TermId};
+use crate::arena_logic::ALinearForm;
+use crate::logic::Sort;
+
+fn width_mask(width: u32) -> u64 {
+    if width >= 64 {
+        u64::MAX
+    } else {
+        (1u64 << width) - 1
+    }
+}
+
+/// The total structural order key - exact legacy discipline: constructor
+/// rank first, then the structural hash, with natural positions hashed
+/// by linear form so arithmetic-congruent representations order
+/// identically.  Hash construction replicates the legacy bit-for-bit:
+/// DefaultHasher over the same string keys and coefficients.
+fn constructor_rank(node: &Node) -> u8 {
+    match node {
+        Node::NatLit(_) => 0,
+        Node::BvLit(_, _) => 1,
+        Node::Var(_, _) => 2,
+        Node::NatAdd(_, _) => 3,
+        Node::NatSub(_, _) => 4,
+        Node::NatScale(_, _) => 5,
+        Node::NatDiv(_, _) => 6,
+        Node::Zext(_, _) => 7,
+        Node::Trunc(_, _) => 8,
+        Node::NatToBv(_, _) => 9,
+        Node::BvAdd(_, _) => 10,
+        Node::BvSub(_, _) => 11,
+        Node::BvXor(_, _) => 12,
+        Node::BvAnd(_, _) => 13,
+        Node::BvUlt(_, _) => 14,
+        Node::BvUle(_, _) => 15,
+        Node::BvSelect(..) => 16,
+        Node::BvToNat(_) => 17,
+        Node::BvShr(_, _) => 18,
+        Node::Load8(_, _) => 19,
+        Node::Fold { .. } => 20,
+    }
+}
+
+fn order_key(arena: &Arena, id: TermId) -> (u8, u64) {
+    use std::collections::hash_map::DefaultHasher;
+    use std::hash::{Hash, Hasher};
+    fn combine(seed: u64, x: u64) -> u64 {
+        let mut h = seed ^ x.wrapping_mul(0x9E3779B97F4A7C15);
+        h ^= h >> 29;
+        h = h.wrapping_mul(0xBF58476D1CE4E5B9);
+        h ^ (h >> 32)
+    }
+    fn walk(arena: &Arena, id: TermId, memo: &mut std::collections::HashMap<TermId, u64>) -> u64 {
+        if let Some(hit) = memo.get(&id) {
+            return *hit;
+        }
+        let value = walk_compute(arena, id, memo);
+        memo.insert(id, value);
+        value
+    }
+    fn walk_compute(arena: &Arena, id: TermId, memo: &mut std::collections::HashMap<TermId, u64>) -> u64 {
+        // Natural positions hash by their linear form - exact legacy
+        // discipline, same string keys, same coefficient stream.
+        if arena.sort(id) == Sort::Nat {
+            if let Ok(form) = ALinearForm::of(arena, id) {
+                let mut h = DefaultHasher::new();
+                form.constant.hash(&mut h);
+                for (atom, coefficient) in &form.coefficients {
+                    atom.hash(&mut h);
+                    coefficient.hash(&mut h);
+                }
+                return h.finish();
+            }
+        }
+        let node = arena.node(id);
+        let mut h = DefaultHasher::new();
+        std::mem::discriminant(node).hash(&mut h);
+        let base = h.finish();
+        match node {
+            Node::NatLit(v) | Node::BvLit(_, v) => combine(base, *v),
+            Node::BvShr(inner, k) => combine(combine(base, walk(arena, *inner, memo)), u64::from(*k)),
+            Node::NatScale(k, inner) | Node::NatDiv(k, inner) => {
+                combine(combine(base, *k), walk(arena, *inner, memo))
+            }
+            Node::Zext(_, inner)
+            | Node::Trunc(_, inner)
+            | Node::NatToBv(_, inner)
+            | Node::BvToNat(inner)
+            | Node::Load8(_, inner) => combine(base, walk(arena, *inner, memo)),
+            Node::NatAdd(a, b)
+            | Node::NatSub(a, b)
+            | Node::BvAdd(a, b)
+            | Node::BvSub(a, b)
+            | Node::BvXor(a, b)
+            | Node::BvAnd(a, b)
+            | Node::BvUlt(a, b)
+            | Node::BvUle(a, b) => combine(combine(base, walk(arena, *a, memo)), walk(arena, *b, memo)),
+            Node::BvSelect(c, t, e) => combine(
+                combine(combine(base, walk(arena, *c, memo)), walk(arena, *t, memo)),
+                walk(arena, *e, memo),
+            ),
+            Node::Var(name, _) => {
+                let mut h2 = base;
+                for byte in arena.symbol(*name).bytes() {
+                    h2 = combine(h2, u64::from(byte));
+                }
+                h2
+            }
+            Node::Fold {
+                low,
+                high,
+                init,
+                step,
+                ..
+            } => {
+                let x = combine(base, walk(arena, *low, memo));
+                let x = combine(x, walk(arena, *high, memo));
+                let x = combine(x, walk(arena, *init, memo));
+                combine(x, walk(arena, *step, memo))
+            }
+        }
+    }
+    let mut memo = std::collections::HashMap::new();
+    (constructor_rank(arena.node(id)), walk(arena, id, &mut memo))
+}
+
+/// Canonicalize the operand order of the commutative bitvector
+/// operators - exact legacy discipline: addition, xor, conjunction
+/// reorder by the total order key.
+fn order_commutative(arena: &mut Arena, id: TermId) -> TermId {
+    match arena.node(id).clone() {
+        Node::BvAdd(a, b) => {
+            if order_key(arena, a) > order_key(arena, b) {
+                arena.bv_add(b, a)
+            } else {
+                id
+            }
+        }
+        Node::BvXor(a, b) => {
+            if order_key(arena, a) > order_key(arena, b) {
+                arena.bv_xor(b, a)
+            } else {
+                id
+            }
+        }
+        Node::BvAnd(a, b) => {
+            if order_key(arena, a) > order_key(arena, b) {
+                arena.bv_and(b, a)
+            } else {
+                id
+            }
+        }
+        _ => id,
+    }
+}
+
+// ---------------------------------------------------------------------------
+// simplify_local: the shallow rewrite rules, transcribed rule-for-rule
+// from symexec.rs.  Structural equality `a == b` in the legacy guards is
+// id equality here - exactly the same relation under hash-consing.
+// ---------------------------------------------------------------------------
+
+fn simplify_shallow_arena(arena: &mut Arena, id: TermId) -> TermId {
+    simplify_arena(arena, id)
+}
+
+fn simplify_local(arena: &mut Arena, id: TermId) -> TermId {
+    match arena.node(id).clone() {
+        // Literal natural arithmetic evaluates exactly.  Subtraction is
+        // partial in this logic, so it folds only when the mathematical
+        // difference exists.
+        Node::NatAdd(a, b) => {
+            if let (Node::NatLit(x), Node::NatLit(y)) = (arena.node(a).clone(), arena.node(b).clone()) {
+                if let Some(sum) = x.checked_add(y) {
+                    return arena.nat_lit(sum);
+                }
+            }
+            // (x+c1)+c2 = x+(c1+c2): machine cursors increment one byte at
+            // a time while spec arithmetic phrases the same position as
+            // one constant offset.
+            if let Node::NatAdd(x, d1) = arena.node(a).clone() {
+                if let (Node::NatLit(c1), Node::NatLit(c2)) = (arena.node(d1).clone(), arena.node(b).clone()) {
+                    let sum = arena.nat_lit(c1 + c2);
+                    return arena.nat_add(x, sum);
+                }
+            }
+            if let Node::NatAdd(x, d1) = arena.node(b).clone() {
+                if let (Node::NatLit(c1), Node::NatLit(c2)) = (arena.node(d1).clone(), arena.node(a).clone()) {
+                    let sum = arena.nat_lit(c1 + c2);
+                    return arena.nat_add(x, sum);
+                }
+            }
+            id
+        }
+        Node::NatSub(a, b) => {
+            if let (Node::NatLit(x), Node::NatLit(y)) = (arena.node(a).clone(), arena.node(b).clone()) {
+                if x >= y {
+                    return arena.nat_lit(x - y);
+                }
+            }
+            // (x-a)-b = x-(a+b) for literals: meaningful exactly when
+            // x >= a+b on both sides.
+            if let Node::NatSub(x, d1) = arena.node(a).clone() {
+                if let (Node::NatLit(c1), Node::NatLit(c2)) = (arena.node(d1).clone(), arena.node(b).clone()) {
+                    let sum = arena.nat_lit(c1 + c2);
+                    return arena.nat_sub(x, sum);
+                }
+            }
+            // (x+a)-b with literals: x+(a-b) when a >= b, x-(b-a) when a < b.
+            if let Node::NatAdd(x, d1) = arena.node(a).clone() {
+                if let (Node::NatLit(c1), Node::NatLit(c2)) = (arena.node(d1).clone(), arena.node(b).clone()) {
+                    if c1 >= c2 {
+                        let diff = arena.nat_lit(c1 - c2);
+                        return arena.nat_add(x, diff);
+                    }
+                    let diff = arena.nat_lit(c2 - c1);
+                    return arena.nat_sub(x, diff);
+                }
+            }
+            id
+        }
+        Node::NatScale(k, inner) => {
+            if let Node::NatLit(x) = arena.node(inner).clone() {
+                if let Some(product) = k.checked_mul(x) {
+                    return arena.nat_lit(product);
+                }
+            }
+            id
+        }
+        Node::NatDiv(stride, inner) => {
+            if let Node::NatLit(x) = arena.node(inner).clone() {
+                if stride > 0 {
+                    return arena.nat_lit(x / stride);
+                }
+            }
+            // floor((x - stride*c)/stride) = floor(x/stride) - c, exact
+            // even with truncating natural subtraction.
+            let multiple_of_stride = |arena: &Arena, term: TermId| -> Option<u64> {
+                match arena.node(term).clone() {
+                    Node::NatLit(m) if m > 0 && m % stride == 0 => Some(m / stride),
+                    Node::NatScale(scale, c) if scale == stride => {
+                        if let Node::NatLit(c) = arena.node(c).clone() {
+                            if c > 0 { Some(c) } else { None }
+                        } else {
+                            None
+                        }
+                    }
+                    _ => None,
+                }
+            };
+            if let Node::NatSub(x, d) = arena.node(inner).clone() {
+                if let Some(c) = multiple_of_stride(arena, d) {
+                    let q = arena.nat_div(stride, x);
+                    let cl = arena.nat_lit(c);
+                    return arena.nat_sub(q, cl);
+                }
+            }
+            // floor((x + stride*c)/stride) = floor(x/stride) + c, no guard.
+            if let Node::NatAdd(a, b) = arena.node(inner).clone() {
+                let pair = [(a, b), (b, a)];
+                let shifted = pair.iter().find_map(|&(x, d)| {
+                    multiple_of_stride(arena, d).map(|c| {
+                        let q = arena.nat_div(stride, x);
+                        let cl = arena.nat_lit(c);
+                        arena.nat_add(q, cl)
+                    })
+                });
+                if let Some(shifted) = shifted {
+                    return shifted;
+                }
+            }
+            id
+        }
+        Node::BvXor(a, b) if a == b => {
+            let width = arena.sort(a).bv_width().unwrap_or(64);
+            arena.bv_lit(
+                match width {
+                    8 => Sort::Bv8,
+                    32 => Sort::Bv32,
+                    _ => Sort::Bv64,
+                },
+                0,
+            )
+        }
+        Node::BvAnd(a, b) if a == b => a,
+        // 1 ^ (x & 1) is exactly the zero test of the low bit.
+        Node::BvXor(a, b)
+            if matches!(arena.node(a).clone(), Node::BvLit(_, 1))
+                != matches!(arena.node(b).clone(), Node::BvLit(_, 1)) =>
+        {
+            let conj = if matches!(arena.node(a).clone(), Node::BvLit(_, 1)) {
+                b
+            } else {
+                a
+            };
+            if let Node::BvAnd(x, d) = arena.node(conj).clone() {
+                if matches!(arena.node(x).clone(), Node::BvLit(_, 1))
+                    || matches!(arena.node(d).clone(), Node::BvLit(_, 1))
+                {
+                    let zero = arena.bv_lit(arena.sort(conj), 0);
+                    return arena.bv_ule(conj, zero);
+                }
+            }
+            id
+        }
+        Node::NatToBv(sort, inner) => {
+            // nat2bv is a modular-ring homomorphism: distribution over
+            // natural addition is exact always, over subtraction exact
+            // whenever the subtraction is meaningful.
+            let width = sort.bv_width().unwrap_or(64);
+            if let Node::NatSub(x, d) = arena.node(inner).clone() {
+                if let Node::NatLit(k) = arena.node(d).clone() {
+                    let base = arena.nat_to_bv(sort, x);
+                    let lit = arena.bv_lit(sort, k & width_mask(width));
+                    return arena.bv_sub(base, lit);
+                }
+            }
+            if let Node::NatAdd(x, d) = arena.node(inner).clone() {
+                for (base, lit) in [(x, d), (d, x)] {
+                    if let Node::NatLit(k) = arena.node(lit).clone() {
+                        let nb = arena.nat_to_bv(sort, base);
+                        let kl = arena.bv_lit(sort, k & width_mask(width));
+                        return arena.bv_add(nb, kl);
+                    }
+                }
+            }
+            id
+        }
+        Node::BvAdd(a, b) => {
+            if let (Node::BvLit(s, x), Node::BvLit(_, y)) = (arena.node(a).clone(), arena.node(b).clone()) {
+                let mask = width_mask(s.bv_width().unwrap_or(64));
+                let sum = x.wrapping_add(y) & mask;
+                return arena.bv_lit(s, sum);
+            }
+            if matches!(arena.node(b).clone(), Node::BvLit(_, 0)) {
+                return a;
+            }
+            if matches!(arena.node(a).clone(), Node::BvLit(_, 0)) {
+                return b;
+            }
+            // Modular ring algebra with literals is exact in every ring.
+            for (lit, sub) in [(a, b), (b, a)] {
+                if let (Node::BvLit(ls, k1), Node::BvSub(x, d)) = (arena.node(lit).clone(), arena.node(sub).clone())
+                {
+                    if let Node::BvLit(_, k2) = arena.node(d).clone() {
+                        let w = ls.bv_width().unwrap_or(64);
+                        let mask = width_mask(w);
+                        let (k1, k2) = (k1 & mask, k2 & mask);
+                        if k2 >= k1 {
+                            let kl = arena.bv_lit(ls, k2 - k1);
+                            return arena.bv_sub(x, kl);
+                        }
+                        let kl = arena.bv_lit(ls, k1 - k2);
+                        return arena.bv_add(x, kl);
+                    }
+                }
+                if let (Node::BvLit(ls, k1), Node::BvAdd(x, d)) = (arena.node(lit).clone(), arena.node(sub).clone())
+                {
+                    if let Node::BvLit(_, k2) = arena.node(d).clone() {
+                        let w = ls.bv_width().unwrap_or(64);
+                        let mask = width_mask(w);
+                        let sum = (k1 & mask).wrapping_add(k2 & mask) & mask;
+                        let kl = arena.bv_lit(ls, sum);
+                        return arena.bv_add(x, kl);
+                    }
+                }
+            }
+            id
+        }
+        Node::BvSub(a, b) => {
+            if let (Node::BvLit(s, x), Node::BvLit(_, y)) = (arena.node(a).clone(), arena.node(b).clone()) {
+                let mask = width_mask(s.bv_width().unwrap_or(64));
+                let diff = x.wrapping_sub(y) & mask;
+                return arena.bv_lit(s, diff);
+            }
+            if let Node::BvLit(_, 0) = arena.node(b).clone() {
+                return a;
+            }
+            // (x-k1)-k2 = x-(k1+k2) in the modular ring.
+            if let Node::BvSub(x, d1) = arena.node(a).clone() {
+                if let (Node::BvLit(ls, k1), Node::BvLit(_, k2)) = (arena.node(d1).clone(), arena.node(b).clone()) {
+                    let w = ls.bv_width().unwrap_or(64);
+                    let mask = width_mask(w);
+                    let sum = (k1 & mask).wrapping_add(k2 & mask) & mask;
+                    let kl = arena.bv_lit(ls, sum);
+                    return arena.bv_sub(x, kl);
+                }
+            }
+            if matches!(arena.node(b).clone(), Node::BvLit(_, 0)) {
+                return a;
+            }
+            id
+        }
+        Node::BvUlt(a, b) => {
+            if let (Node::BvLit(s, x), Node::BvLit(_, y)) = (arena.node(a).clone(), arena.node(b).clone()) {
+                let mask = width_mask(s.bv_width().unwrap_or(64));
+                let bit = u64::from((x & mask) < (y & mask));
+                return arena.bv_lit(s, bit);
+            }
+            if a == b {
+                let s = arena.sort(a);
+                return arena.bv_lit(s, 0);
+            }
+            id
+        }
+        Node::BvUle(a, b) => {
+            if let (Node::BvLit(s, x), Node::BvLit(_, y)) = (arena.node(a).clone(), arena.node(b).clone()) {
+                let mask = width_mask(s.bv_width().unwrap_or(64));
+                let bit = u64::from((x & mask) <= (y & mask));
+                return arena.bv_lit(s, bit);
+            }
+            if a == b {
+                let s = arena.sort(a);
+                return arena.bv_lit(s, 1);
+            }
+            // Zero is the unsigned minimum at every width.
+            if matches!(arena.node(a).clone(), Node::BvLit(_, 0)) {
+                let s = arena.sort(a);
+                return arena.bv_lit(s, 1);
+            }
+            id
+        }
+        Node::BvSelect(condition, then, otherwise) => {
+            // Zero-extension preserves zeroness exactly.
+            if let Node::Zext(_, source) = arena.node(condition).clone() {
+                if arena.sort(source).bv_width().is_some() {
+                    return arena.bv_select(source, then, otherwise);
+                }
+            }
+            // A comparison already is the numeric zero/one bit: identity
+            // and complement coercions.
+            if let (Node::BvLit(ts, tv), Node::BvLit(es, ev)) =
+                (arena.node(then).clone(), arena.node(otherwise).clone())
+            {
+                if ts == es && arena.sort(condition) == ts {
+                    if let Some(width) = ts.bv_width() {
+                        let mask = width_mask(width);
+                        let then_one = tv & mask == 1;
+                        let then_zero = tv & mask == 0;
+                        let else_one = ev & mask == 1;
+                        let else_zero = ev & mask == 0;
+                        if then_one
+                            && else_zero
+                            && matches!(arena.node(condition).clone(), Node::BvUlt(..) | Node::BvUle(..))
+                        {
+                            return condition;
+                        }
+                        if then_zero && else_one {
+                            match arena.node(condition).clone() {
+                                Node::BvUlt(x, y) => {
+                                    let (x, y) = (x, y);
+                                    return arena.bv_ule(y, x);
+                                }
+                                Node::BvUle(x, y) => {
+                                    let (x, y) = (x, y);
+                                    return arena.bv_ult(y, x);
+                                }
+                                _ => {}
+                            }
+                        }
+                    }
+                }
+            }
+            // unsigned comparison complement: select(a <=u b, x, y) is
+            // select(b <u a, y, x).
+            if let Node::BvUle(x, y) = arena.node(condition).clone() {
+                let (x, y) = (x, y);
+                let flipped = arena.bv_ult(y, x);
+                return arena.bv_select(flipped, otherwise, then);
+            }
+            if let Node::BvLit(sort2, value) = arena.node(condition).clone() {
+                let mask = width_mask(sort2.bv_width().unwrap_or(64));
+                return if value & mask != 0 { then } else { otherwise };
+            }
+            if then == otherwise {
+                return then;
+            }
+            id
+        }
+        Node::Trunc(sort, inner) => {
+            if let Node::BvLit(_, value) = arena.node(inner).clone() {
+                let masked = value & width_mask(sort.bv_width().unwrap_or(64));
+                return arena.bv_lit(sort, masked);
+            }
+            // Truncation distributes over the ring operations, firing only
+            // when both narrowed operands land at or below the target
+            // width - never oscillate.
+            let distributes = match arena.node(inner).clone() {
+                Node::BvAdd(a, b) => Some((0u8, a, b)),
+                Node::BvSub(a, b) => Some((1u8, a, b)),
+                Node::BvXor(a, b) => Some((2u8, a, b)),
+                Node::BvAnd(a, b) => Some((3u8, a, b)),
+                _ => None,
+            };
+            if let Some((op, a, b)) = distributes {
+                let narrow = |arena: &mut Arena, t: TermId| -> TermId {
+                    let tr = arena.trunc(sort, t);
+                    simplify_shallow_arena(arena, tr)
+                };
+                let na = narrow(arena, a);
+                let nb = narrow(arena, b);
+                let fire = !matches!(arena.node(na).clone(), Node::Trunc(..))
+                    && !matches!(arena.node(nb).clone(), Node::Trunc(..));
+                let target_width = sort.bv_width().unwrap_or(64);
+                let width_of = |arena: &Arena, t: TermId| arena.sort(t).bv_width().unwrap_or(64);
+                let fire = fire || (width_of(arena, na) <= target_width && width_of(arena, nb) <= target_width);
+                if fire {
+                    return match op {
+                        0 => arena.bv_add(na, nb),
+                        1 => arena.bv_sub(na, nb),
+                        2 => arena.bv_xor(na, nb),
+                        _ => arena.bv_and(na, nb),
+                    };
+                }
+            }
+            // Truncation distributes over select exactly, same narrowing
+            // discipline.
+            if let Node::BvSelect(condition, then, otherwise) = arena.node(inner).clone() {
+                let (condition, then, otherwise) = (condition, then, otherwise);
+                let narrow = |arena: &mut Arena, t: TermId| -> TermId {
+                    let tr = arena.trunc(sort, t);
+                    simplify_shallow_arena(arena, tr)
+                };
+                let nt = narrow(arena, then);
+                let ne = narrow(arena, otherwise);
+                let fire = !matches!(arena.node(nt).clone(), Node::Trunc(..))
+                    && !matches!(arena.node(ne).clone(), Node::Trunc(..));
+                let target_width = sort.bv_width().unwrap_or(64);
+                let width_of = |arena: &Arena, t: TermId| arena.sort(t).bv_width().unwrap_or(64);
+                let fire = fire || (width_of(arena, nt) <= target_width && width_of(arena, ne) <= target_width);
+                if fire {
+                    return arena.bv_select(condition, nt, ne);
+                }
+            }
+            // trunc(zext(x)) collapses exactly.
+            if let Node::Zext(zsort, x) = arena.node(inner).clone() {
+                let (zsort, x) = (zsort, x);
+                let wx = arena.sort(x).bv_width().unwrap_or(64);
+                let wt = sort.bv_width().unwrap_or(64);
+                let wz = zsort.bv_width().unwrap_or(64);
+                if wx <= wt && wt <= wz {
+                    if wx == wt {
+                        return x;
+                    }
+                    return arena.zext(sort, x);
+                }
+                if wt < wx && wt <= wz {
+                    return arena.trunc(sort, x);
+                }
+                if arena.sort(x) == sort {
+                    return x;
+                }
+            }
+            id
+        }
+        Node::Zext(sort, inner) => {
+            if let Node::BvLit(_, value) = arena.node(inner).clone() {
+                let masked = value & width_mask(sort.bv_width().unwrap_or(64));
+                return arena.bv_lit(sort, masked);
+            }
+            // zext(zext(x)) collapses to the outer zext.
+            if let Node::Zext(_, x) = arena.node(inner).clone() {
+                return arena.zext(sort, x);
+            }
+            id
+        }
+        Node::BvToNat(inner) => {
+            if let Node::BvLit(sort2, value) = arena.node(inner).clone() {
+                let masked = value & width_mask(sort2.bv_width().unwrap_or(64));
+                return arena.nat_lit(masked);
+            }
+            id
+        }
+        Node::BvShr(inner, amount) => {
+            if let Node::BvLit(sort2, value) = arena.node(inner).clone() {
+                let width = sort2.bv_width().unwrap_or(64);
+                let mask = width_mask(width);
+                let shifted = (value & mask) >> amount;
+                return arena.bv_lit(sort2, shifted);
+            }
+            // shr(shr(x, a), b) = shr(x, a + b) within width.
+            if let Node::BvShr(x, inner_amount) = arena.node(inner).clone() {
+                let width = arena.sort(x).bv_width().unwrap_or(64);
+                if inner_amount + amount < width {
+                    return arena.bv_shr(x, inner_amount + amount);
+                }
+            }
+            id
+        }
+        _ => id,
+    }
+}
+
+// ---------------------------------------------------------------------------
+// The bottom-up driver: memoized traversal, per-node local rewrite plus
+// commutative canonicalization, iterated to a fixpoint.  Memo keys are
+// TermIds - no owner retention, no dangling, no reuse hazard.
+// ---------------------------------------------------------------------------
+
+fn simplify_once_rc_arena(arena: &mut Arena, root: TermId) -> TermId {
+    use std::collections::HashMap;
+    fn pass(arena: &mut Arena, id: TermId, memo: &mut HashMap<TermId, TermId>) -> TermId {
+        if let Some(hit) = memo.get(&id) {
+            return *hit;
+        }
+        let node = arena.node(id).clone();
+        let rebuilt = match node {
+            Node::Zext(s, inner) => {
+                let ch = pass(arena, inner, memo);
+                arena.zext(s, ch)
+            }
+            Node::Trunc(s, inner) => {
+                let ch = pass(arena, inner, memo);
+                arena.trunc(s, ch)
+            }
+            Node::NatToBv(s, inner) => {
+                let ch = pass(arena, inner, memo);
+                arena.nat_to_bv(s, ch)
+            }
+            Node::BvAdd(a, b) => {
+                let (sa, sb) = (pass(arena, a, memo), pass(arena, b, memo));
+                arena.bv_add(sa, sb)
+            }
+            Node::BvSub(a, b) => {
+                let (sa, sb) = (pass(arena, a, memo), pass(arena, b, memo));
+                arena.bv_sub(sa, sb)
+            }
+            Node::BvXor(a, b) => {
+                let (sa, sb) = (pass(arena, a, memo), pass(arena, b, memo));
+                arena.bv_xor(sa, sb)
+            }
+            Node::BvAnd(a, b) => {
+                let (sa, sb) = (pass(arena, a, memo), pass(arena, b, memo));
+                arena.bv_and(sa, sb)
+            }
+            Node::BvUlt(a, b) => {
+                let (sa, sb) = (pass(arena, a, memo), pass(arena, b, memo));
+                arena.bv_ult(sa, sb)
+            }
+            Node::BvUle(a, b) => {
+                let (sa, sb) = (pass(arena, a, memo), pass(arena, b, memo));
+                arena.bv_ule(sa, sb)
+            }
+            Node::BvSelect(c, t, e) => {
+                let sc = pass(arena, c, memo);
+                let st = pass(arena, t, memo);
+                let se = pass(arena, e, memo);
+                arena.bv_select(sc, st, se)
+            }
+            Node::BvShr(inner, k) => {
+                let ch = pass(arena, inner, memo);
+                arena.bv_shr(ch, k)
+            }
+            Node::BvToNat(inner) => {
+                let ch = pass(arena, inner, memo);
+                arena.bv_to_nat(ch)
+            }
+            Node::NatAdd(a, b) => {
+                let (sa, sb) = (pass(arena, a, memo), pass(arena, b, memo));
+                arena.nat_add(sa, sb)
+            }
+            Node::NatSub(a, b) => {
+                let (sa, sb) = (pass(arena, a, memo), pass(arena, b, memo));
+                arena.nat_sub(sa, sb)
+            }
+            Node::NatScale(k, inner) => {
+                let ch = pass(arena, inner, memo);
+                arena.nat_scale(k, ch)
+            }
+            Node::NatDiv(k, inner) => {
+                let ch = pass(arena, inner, memo);
+                arena.nat_div(k, ch)
+            }
+            Node::Load8(memory, index) => {
+                let ch = pass(arena, index, memo);
+                arena.intern(Node::Load8(memory, ch))
+            }
+            Node::Fold {
+                recurrence,
+                memory,
+                low,
+                high,
+                init,
+                step_var,
+                acc_var,
+                step,
+            } => {
+                let sl = pass(arena, low, memo);
+                let sh = pass(arena, high, memo);
+                let si = pass(arena, init, memo);
+                // Do not simplify the step body while it remains under the
+                // fold binder - exact legacy discipline.
+                arena.intern(Node::Fold {
+                    recurrence,
+                    memory,
+                    low: sl,
+                    high: sh,
+                    init: si,
+                    step_var,
+                    acc_var,
+                    step,
+                })
+            }
+            _ => id,
+        };
+        let local = simplify_local(arena, rebuilt);
+        let out = order_commutative(arena, local);
+        memo.insert(id, out);
+        out
+    }
+    let mut memo = HashMap::new();
+    pass(arena, root, &mut memo)
+}
+
+/// The public simplifier: iterate the bottom-up pass to a fixpoint,
+/// exactly the legacy 32-iteration bound.  Every rule is
+/// semantics-preserving, so any iteration count is sound; the bound only
+/// guards against a rewrite cycle.
+pub fn simplify_arena(arena: &mut Arena, id: TermId) -> TermId {
+    let mut current = simplify_once_rc_arena(arena, id);
+    for _ in 0..32 {
+        let next = simplify_once_rc_arena(arena, current);
+        if next == current {
+            break;
+        }
+        current = next;
+    }
+    current
+}
+
+// ---------------------------------------------------------------------------
+// Differential tests: the arena simplifier must produce results
+// structurally identical to the legacy simplifier, compared through the
+// export bridge.  Deterministic rewriting makes equality (not merely
+// equivalence) the right oracle.
+// ---------------------------------------------------------------------------
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::arena::Arena;
+    use crate::logic::{Sort, Term};
+    use std::rc::Rc;
+
+    fn legacy(term: &Term) -> Term {
+        crate::symexec::simplify(term)
+    }
+
+    fn differential(case: &Term) {
+        let expected = legacy(case);
+        let mut arena = Arena::new();
+        let id = arena.import(case);
+        let out = simplify_arena(&mut arena, id);
+        let exported = arena.export(out);
+        assert_eq!(
+            exported, expected,
+            "simplify divergence on input {case:?}: arena {exported:?} vs legacy {expected:?}"
+        );
+    }
+
+    fn var(name: &str, sort: Sort) -> Term {
+        let leaked: &'static str = Box::leak(name.to_string().into_boxed_str());
+        Term::var(leaked, sort)
+    }
+
+    #[test]
+    fn literal_arithmetic_folds_identically() {
+        // nat: 3+4, partial subtraction, scales, divisions
+        let three = Rc::new(Term::NatLit(3));
+        let four = Rc::new(Term::NatLit(4));
+        differential(&Term::NatAdd(three.clone(), four.clone()));
+        differential(&Term::NatSub(four.clone(), three.clone()));
+        differential(&Term::NatSub(three.clone(), four.clone()));
+        differential(&Term::NatScale(6, three.clone()));
+        differential(&Term::NatDiv(4, Rc::new(Term::NatLit(20))));
+        // bv literals
+        let x = Rc::new(Term::BvLit(Sort::Bv32, 7));
+        let y = Rc::new(Term::BvLit(Sort::Bv32, 9));
+        differential(&Term::BvAdd(x.clone(), y.clone()));
+        differential(&Term::BvSub(x.clone(), y.clone()));
+        differential(&Term::BvUlt(x.clone(), y.clone()));
+        differential(&Term::BvUle(y.clone(), x.clone()));
+        // xor self-cancellation
+        let v = Rc::new(var("v", Sort::Bv32));
+        differential(&Term::BvXor(v.clone(), v.clone()));
+        differential(&Term::BvAnd(v.clone(), v.clone()));
+    }
+
+    #[test]
+    fn cursor_canonicalization_matches() {
+        // (x+c1)+c2 joins to x+(c1+c2): the machine/spec cursor join.
+        let n = Rc::new(var("n", Sort::Nat));
+        let inner = Term::NatAdd(n.clone(), Rc::new(Term::NatLit(1)));
+        differential(&Term::NatAdd(Rc::new(inner), Rc::new(Term::NatLit(1))));
+        // (x-1)-1 joins to x-2
+        let inner2 = Term::NatSub(n.clone(), Rc::new(Term::NatLit(1)));
+        differential(&Term::NatSub(Rc::new(inner2), Rc::new(Term::NatLit(1))));
+        // (x+3)-5 rewrites through the literal algebra
+        let inner3 = Term::NatAdd(n.clone(), Rc::new(Term::NatLit(3)));
+        differential(&Term::NatSub(Rc::new(inner3), Rc::new(Term::NatLit(5))));
+    }
+
+    #[test]
+    fn strided_lane_division_identities_match() {
+        // (k-4)/4 = k/4 - 1 - the strided lane join
+        let k = Rc::new(var("k", Sort::Nat));
+        let sub = Term::NatSub(k.clone(), Rc::new(Term::NatLit(4)));
+        differential(&Term::NatDiv(4, Rc::new(sub)));
+        // (k+4)/4 = k/4 + 1
+        let add = Term::NatAdd(k.clone(), Rc::new(Term::NatLit(4)));
+        differential(&Term::NatDiv(4, Rc::new(add)));
+    }
+
+    #[test]
+    fn nat2bv_distribution_matches() {
+        // nat2bv(n-45) -> nat2bv(n)-45, the ring homomorphism
+        let n = Rc::new(var("n", Sort::Nat));
+        let sub = Term::NatSub(n.clone(), Rc::new(Term::NatLit(45)));
+        differential(&Term::NatToBv(Sort::Bv64, Rc::new(sub)));
+        // nat2bv(n+11) distributes additively
+        let add = Term::NatAdd(n.clone(), Rc::new(Term::NatLit(11)));
+        differential(&Term::NatToBv(Sort::Bv64, Rc::new(add)));
+        // the composed spec shape: 11+(nat2bv(n)-56) joins with nat2bv(n)-45
+        let sub2 = Term::NatSub(n.clone(), Rc::new(Term::NatLit(56)));
+        let nb = Term::NatToBv(Sort::Bv64, Rc::new(sub2));
+        differential(&Term::BvAdd(Rc::new(Term::BvLit(Sort::Bv64, 11)), Rc::new(nb)));
+    }
+
+    #[test]
+    fn trunc_zext_collapse_matches() {
+        // trunc8(zext32(x)) with x: bv8 collapses to x
+        let x = Rc::new(var("x", Sort::Bv8));
+        let zext = Term::Zext(Sort::Bv32, x.clone());
+        differential(&Term::Trunc(Sort::Bv8, Rc::new(zext)));
+        // trunc distributes over ring ops when narrowing is clean:
+        // trunc8(zext32(x) +32 zext32(y)) = x +8 y
+        let y = Rc::new(var("y", Sort::Bv8));
+        let zx = Term::Zext(Sort::Bv32, x.clone());
+        let zy = Term::Zext(Sort::Bv32, y.clone());
+        let sum = Term::BvAdd(Rc::new(zx), Rc::new(zy));
+        differential(&Term::Trunc(Sort::Bv8, Rc::new(sum)));
+        // zext(zext(x)) collapses
+        let z1 = Term::Zext(Sort::Bv32, x.clone());
+        differential(&Term::Zext(Sort::Bv64, Rc::new(z1)));
+    }
+
+    #[test]
+    fn select_identities_match() {
+        // select(c, 1, 0) with comparison c collapses to c
+        let a = Rc::new(var("a", Sort::Bv32));
+        let b = Rc::new(var("b", Sort::Bv32));
+        let cmp = Rc::new(Term::BvUlt(a.clone(), b.clone()));
+        differential(&Term::BvSelect(
+            cmp,
+            Rc::new(Term::BvLit(Sort::Bv32, 1)),
+            Rc::new(Term::BvLit(Sort::Bv32, 0)),
+        ));
+        // select(a <=u b, x, y) canonicalizes to the ult-first shape
+        let ule = Rc::new(Term::BvUle(a.clone(), b.clone()));
+        differential(&Term::BvSelect(
+            ule,
+            Rc::new(var("x", Sort::Bv32)),
+            Rc::new(var("y", Sort::Bv32)),
+        ));
+        // constant condition selects the branch
+        differential(&Term::BvSelect(
+            Rc::new(Term::BvLit(Sort::Bv32, 1)),
+            Rc::new(var("x", Sort::Bv32)),
+            Rc::new(var("y", Sort::Bv32)),
+        ));
+        // identical branches collapse
+        let z = Rc::new(var("z", Sort::Bv32));
+        differential(&Term::BvSelect(
+            Rc::new(Term::BvLit(Sort::Bv32, 0)),
+            z.clone(),
+            z.clone(),
+        ));
+    }
+
+    #[test]
+    fn commutative_canonicalization_matches() {
+        // operand order canonicalizes identically in both implementations
+        let a = Rc::new(var("alpha", Sort::Bv64));
+        let b = Rc::new(var("beta", Sort::Bv64));
+        differential(&Term::BvAdd(a.clone(), b.clone()));
+        differential(&Term::BvAdd(b.clone(), a.clone()));
+        differential(&Term::BvXor(a.clone(), b.clone()));
+        differential(&Term::BvXor(b.clone(), a.clone()));
+        differential(&Term::BvAnd(a.clone(), b.clone()));
+        // arithmetic-congruent naturals must order identically:
+        // (src+(i+1))-1 against src+i inside a commutative parent
+        let src = Rc::new(var("src", Sort::Nat));
+        let i = Rc::new(var("i", Sort::Nat));
+        let machine_form = Term::NatSub(
+            Rc::new(Term::NatAdd(
+                src.clone(),
+                Rc::new(Term::NatAdd(i.clone(), Rc::new(Term::NatLit(1)))),
+            )),
+            Rc::new(Term::NatLit(1)),
+        );
+        let spec_form = Term::NatAdd(src.clone(), i.clone());
+        let parent = Term::BvAnd(
+            Rc::new(Term::NatToBv(Sort::Bv64, Rc::new(machine_form))),
+            Rc::new(Term::NatToBv(Sort::Bv64, Rc::new(spec_form))),
+        );
+        differential(&parent);
+    }
+
+    #[test]
+    fn shifts_and_conversions_match() {
+        let x = Rc::new(var("x", Sort::Bv64));
+        // shr(shr(x, 4), 4) joins to shr(x, 8)
+        let inner = Term::BvShr(x.clone(), 4);
+        differential(&Term::BvShr(Rc::new(inner), 4));
+        // bv2nat of a literal evaluates
+        differential(&Term::BvToNat(Rc::new(Term::BvLit(Sort::Bv32, 300))));
+        // xor-one-conj rule: 1 ^ (x & 1) is the zero test
+        let one = Rc::new(Term::BvLit(Sort::Bv32, 1));
+        let conj = Term::BvAnd(Rc::new(var("w", Sort::Bv32)), one.clone());
+        differential(&Term::BvXor(one, Rc::new(conj)));
+    }
+
+    #[test]
+    fn deep_fixpoint_matches() {
+        // a deep chain exercising the fixpoint: nested additions with
+        // literals cascading through distribution and reassociation
+        let n = Rc::new(var("n", Sort::Nat));
+        let mut acc: Term = (**(&n)).clone();
+        for k in 0..8u64 {
+            acc = Term::NatAdd(Rc::new(acc), Rc::new(Term::NatLit(1)));
+            if k % 2 == 1 {
+                acc = Term::NatSub(Rc::new(acc), Rc::new(Term::NatLit(1)));
+            }
+        }
+        differential(&acc);
+        // machine-shaped byte-lane arithmetic: nested trunc/zext over
+        // ring operations with select interleaving
+        let x = Rc::new(var("x", Sort::Bv8));
+        let y = Rc::new(var("y", Sort::Bv8));
+        let zx = Term::Zext(Sort::Bv32, x.clone());
+        let zy = Term::Zext(Sort::Bv32, y.clone());
+        let sum = Term::BvAdd(Rc::new(zx), Rc::new(zy));
+        let sel = Term::BvSelect(
+            Rc::new(Term::BvUle(
+                Rc::new(Term::BvLit(Sort::Bv32, 3)),
+                Rc::new(Term::Zext(Sort::Bv32, x.clone())),
+            )),
+            Rc::new(sum),
+            Rc::new(Term::BvLit(Sort::Bv32, 0)),
+        );
+        differential(&Term::Trunc(Sort::Bv8, Rc::new(sel)));
+    }
+}

@@ -1,5 +1,6 @@
 pub mod arena;
 pub mod arena_logic;
+pub mod arena_simplify;
 pub mod cbor;
 pub mod certcbor;
 pub mod cert;
