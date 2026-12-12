@@ -129,15 +129,15 @@ fn custom_input_to_audit(
     }
     let mut bindings = Vec::new();
     for (reg, term) in input.bindings.as_ref().expect("hand-written checked") {
-        bindings.push((*reg, term.as_ref().clone()));
+        bindings.push((*reg, amber_machine_poc::arena::import_global_cached(term)));
     }
     let mut regions = Vec::new();
     for region in input.regions.as_ref().expect("hand-written checked") {
         regions.push(
             amber_machine_poc::region::Region::new(
                 cert::intern(&region.memory),
-                region.base.as_ref().clone(),
-                region.length.as_ref().clone(),
+                amber_machine_poc::arena::import_global_cached(&region.base),
+                amber_machine_poc::arena::import_global_cached(&region.length),
                 amber_machine_poc::region::Permissions {
                     readable: region.readable,
                     writable: region.writable,
@@ -150,15 +150,20 @@ fn custom_input_to_audit(
     let postcondition = input.postcondition.as_ref().map(|bytes| {
         bytes
             .iter()
-            .map(|(offset, term)| (*offset, term.as_ref().clone()))
+            .map(|(offset, term)| {
+                (
+                    *offset,
+                    amber_machine_poc::arena::import_global_cached(term),
+                )
+            })
             .collect()
     });
     let mut memory_postcondition = Vec::new();
     for fact in input.memory_postcondition.iter().flatten() {
         memory_postcondition.push(amber_machine_poc::proof::MemoryFact {
-            dst: fact.dst.as_ref().clone(),
-            src: fact.src.as_ref().clone(),
-            len: fact.len.as_ref().clone(),
+            dst: amber_machine_poc::arena::import_global_cached(&fact.dst),
+            src: amber_machine_poc::arena::import_global_cached(&fact.src),
+            len: amber_machine_poc::arena::import_global_cached(&fact.len),
         });
     }
     Ok(stage3::EntryAudit {
@@ -169,12 +174,9 @@ fn custom_input_to_audit(
         bindings,
         regions,
         postcondition,
-        output_base: input
-            .output_base
-            .as_ref()
-            .expect("hand-written checked")
-            .as_ref()
-            .clone(),
+        output_base: amber_machine_poc::arena::import_global_cached(
+            input.output_base.as_ref().expect("hand-written checked"),
+        ),
         text: None,
         entry_span: None,
         callee_spans: Vec::new(),
@@ -421,7 +423,7 @@ fn run() -> Result<(), String> {
                 bindings,
                 regions,
                 postcondition: None,
-                output_base: Term::var("dst", Sort::Nat),
+                output_base: amber_machine_poc::arena::gvar("dst", Sort::Nat),
                 text: None,
                 entry_span: None,
                 callee_spans: Vec::new(),
@@ -469,7 +471,7 @@ fn run() -> Result<(), String> {
                 bindings: callee_bindings,
                 regions: callee_regions,
                 postcondition: None,
-                output_base: Term::var("dst", Sort::Nat),
+                output_base: amber_machine_poc::arena::gvar("dst", Sort::Nat),
                 text: None,
                 entry_span: None,
                 callee_spans: Vec::new(),
@@ -492,40 +494,41 @@ fn run() -> Result<(), String> {
             // The caller copies 2n bytes as two fixed chunks of 32 — its
             // audit contract is concrete: input and output extents of 64,
             // range equality over both halves.
-            let dst = Term::var("dst", Sort::Nat);
-            let src = Term::var("src", Sort::Nat);
-            let thirty_two = Term::NatLit(32);
-            let sixty_four = Term::NatLit(64);
+            let dst = amber_machine_poc::arena::gvar("dst", Sort::Nat);
+            let src = amber_machine_poc::arena::gvar("src", Sort::Nat);
+            let thirty_two = amber_machine_poc::arena::gnat_lit(32);
+            let sixty_four = amber_machine_poc::arena::gnat_lit(64);
             let regions = vec![
                 amber_machine_poc::region::Region::new(
                     "mem0",
-                    src.clone(),
-                    sixty_four.clone(),
+                    src,
+                    sixty_four,
                     amber_machine_poc::region::Permissions::READ,
                     true,
                 )
                 .map_err(|e| e.to_string())?,
                 amber_machine_poc::region::Region::new(
                     "mem0",
-                    dst.clone(),
-                    sixty_four.clone(),
+                    dst,
+                    sixty_four,
                     amber_machine_poc::region::Permissions::WRITE,
                     false,
                 )
                 .map_err(|e| e.to_string())?,
             ];
-            let plus32 =
-                |base: &Term| Term::NatAdd(Rc::new(base.clone()), Rc::new(Term::NatLit(32)));
+            let plus32 = |base: amber_machine_poc::arena::TermId| {
+                amber_machine_poc::arena::gnat_add(base, amber_machine_poc::arena::gnat_lit(32))
+            };
             let memory_postcondition = vec![
                 amber_machine_poc::proof::MemoryFact {
-                    dst: dst.clone(),
-                    src: src.clone(),
-                    len: thirty_two.clone(),
+                    dst,
+                    src,
+                    len: thirty_two,
                 },
                 amber_machine_poc::proof::MemoryFact {
-                    dst: plus32(&dst),
-                    src: plus32(&src),
-                    len: thirty_two.clone(),
+                    dst: plus32(dst),
+                    src: plus32(src),
+                    len: thirty_two,
                 },
             ];
             let audit_input = stage3::EntryAudit {
@@ -533,7 +536,7 @@ fn run() -> Result<(), String> {
                 evidence: stage3::copy_evidence().0,
                 additional_evidence: Vec::new(),
                 length_domain: None,
-                bindings: vec![(7, dst.clone()), (6, src.clone())],
+                bindings: vec![(7, dst), (6, src)],
                 regions,
                 postcondition: None,
                 output_base: dst.clone(),

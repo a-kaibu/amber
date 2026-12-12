@@ -129,7 +129,7 @@ pub fn produce_contract(
         abi: audit_input
             .bindings
             .iter()
-            .map(|(reg, value)| (*reg, rc(value)))
+            .map(|(reg, value)| (*reg, crate::arena::export_global_cached(*value)))
             .collect(),
         length_domain: audit_input
             .length_domain
@@ -152,11 +152,11 @@ pub fn produce_contract(
                 initialized: region.initialized,
             })
             .collect(),
-        output_base: rc(&audit_input.output_base),
+        output_base: crate::arena::export_global_cached(audit_input.output_base),
         output_bytes: audit_input.postcondition.as_ref().map(|bytes| {
             bytes
                 .iter()
-                .map(|(offset, value)| (*offset, rc(value)))
+                .map(|(offset, value)| (*offset, crate::arena::export_global_cached(*value)))
                 .collect()
         }),
         output_prefixes: memory_prefixes
@@ -180,7 +180,7 @@ pub fn produce_contract(
         register_results: audit_input
             .register_postcondition
             .iter()
-            .map(|(reg, value)| (*reg, rc(value)))
+            .map(|(reg, value)| (*reg, crate::arena::export_global_cached(*value)))
             .collect(),
     };
     certcbor::encode_contract(&doc)
@@ -218,13 +218,13 @@ fn contract_semantics(
 ) -> Result<
     (
         Option<LengthDomain>,
-        Vec<(u8, Term)>,
+        Vec<(u8, crate::arena::TermId)>,
         Vec<Region>,
-        Option<Vec<(u64, Term)>>,
+        Option<Vec<(u64, crate::arena::TermId)>>,
         Vec<MemoryFact>,
         Vec<MapFact>,
-        Vec<(u8, Term)>,
-        Term,
+        Vec<(u8, crate::arena::TermId)>,
+        crate::arena::TermId,
     ),
     String,
 > {
@@ -248,7 +248,7 @@ fn contract_semantics(
     };
     let mut bindings = Vec::new();
     for (reg, value) in &goal.abi {
-        bindings.push((*reg, value.as_ref().clone()));
+        bindings.push((*reg, crate::arena::import_global_cached(value)));
     }
     let mut regions = Vec::new();
     for region in &goal.regions {
@@ -266,7 +266,7 @@ fn contract_semantics(
     let postcondition = goal.output_bytes.as_ref().map(|bytes| {
         bytes
             .iter()
-            .map(|(offset, value)| (*offset, value.as_ref().clone()))
+            .map(|(offset, value)| (*offset, crate::arena::import_global_cached(value)))
             .collect()
     });
     let mut memory_postcondition = Vec::new();
@@ -288,7 +288,7 @@ fn contract_semantics(
     }
     let mut register_postcondition = Vec::new();
     for (reg, value) in &goal.register_results {
-        register_postcondition.push((*reg, value.as_ref().clone()));
+        register_postcondition.push((*reg, crate::arena::import_global_cached(value)));
     }
     Ok((
         length_domain,
@@ -298,7 +298,7 @@ fn contract_semantics(
         memory_postcondition,
         map_postcondition,
         register_postcondition,
-        goal.output_base.as_ref().clone(),
+        crate::arena::import_global_cached(&goal.output_base),
     ))
 }
 
@@ -671,7 +671,7 @@ mod tests {
             bindings,
             regions,
             postcondition: None,
-            output_base: Term::var("dst", Sort::Nat),
+            output_base: crate::arena::gvar("dst", Sort::Nat),
             text: None,
             entry_span: None,
             callee_spans: Vec::new(),
@@ -737,10 +737,14 @@ mod tests {
             evidence: copy_evidence().0,
             additional_evidence: Vec::new(),
             length_domain: None,
-            bindings: vec![(7, dst.clone()), (6, src.clone()), (2, n.clone())],
+            bindings: vec![
+                (7, crate::arena::import_global_cached(&Rc::new(dst.clone()))),
+                (6, crate::arena::import_global_cached(&Rc::new(src.clone()))),
+                (2, crate::arena::import_global_cached(&Rc::new(n.clone()))),
+            ],
             regions,
             postcondition: None,
-            output_base: dst.clone(),
+            output_base: crate::arena::import_global_cached(&Rc::new(dst.clone())),
             text: Some(text.clone()),
             entry_span: Some(caller_span),
             callee_spans: vec![callee_span],
@@ -842,7 +846,7 @@ mod tests {
             bindings,
             regions,
             postcondition: None,
-            output_base: Term::var("dst", Sort::Nat),
+            output_base: crate::arena::gvar("dst", Sort::Nat),
             text: None,
             entry_span: None,
             callee_spans: Vec::new(),

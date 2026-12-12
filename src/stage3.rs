@@ -48,15 +48,15 @@ pub struct EntryAudit {
     /// the audit proves the stronger universal-natural statement.
     pub length_domain: Option<LengthDomain>,
     /// ABI bindings: entry register index to natural parameter term.
-    pub bindings: Vec<(u8, Term)>,
+    pub bindings: Vec<(u8, TermId)>,
     /// Contract footprint: regions the entry may access.  Disjointness of
     /// input and output is the caller precondition at the FFI boundary.
     pub regions: Vec<Region>,
     /// Output postcondition: for each byte offset in the output region,
     /// the expected value expression, or None to skip byte-level checking.
-    pub postcondition: Option<Vec<(u64, Term)>>,
+    pub postcondition: Option<Vec<(u64, TermId)>>,
     /// Output base parameter (natural term, e.g. `dst`).
-    pub output_base: Term,
+    pub output_base: TermId,
     /// Whole linked text, when the entry makes direct calls.  Call rel32
     /// displacements are fixed for the linked layout, so a body decoded
     /// in isolation yields meaningless call targets: auditing an entry
@@ -87,7 +87,7 @@ pub struct EntryAudit {
     /// Register-result postcondition `(register, value term)`: at every
     /// reachable exit the low 32 bits of the register must hold the term.
     /// The integer-returning contract shape — no output memory involved.
-    pub register_postcondition: Vec<(u8, Term)>,
+    pub register_postcondition: Vec<(u8, TermId)>,
 }
 
 /// The memory-effect shape of one callee, in parameter registers —
@@ -289,7 +289,7 @@ pub fn audit(entry: &EntryAudit) -> AuditReport {
         state.strict_provenance = loop_strict;
         state.separation = separation_extents(entry);
         for (reg, value) in &entry.bindings {
-            state.nats[*reg as usize] = Some(import_global_cached(&Rc::new(value.clone())));
+            state.nats[*reg as usize] = Some(*value);
         }
         state
     };
@@ -341,7 +341,7 @@ pub fn audit(entry: &EntryAudit) -> AuditReport {
                     .iter()
                     .map(|(reg, value)| NatFact {
                         reg: *reg,
-                        value: import_global_cached(&Rc::new(value.clone())),
+                        value: *value,
                     })
                     .collect();
                 match invariant_holds(
@@ -494,7 +494,7 @@ pub fn audit(entry: &EntryAudit) -> AuditReport {
                         .iter()
                         .map(|(reg, value)| NatFact {
                             reg: *reg,
-                            value: import_global_cached(&Rc::new(value.clone())),
+                            value: *value,
                         })
                         .collect();
                     exit_states.push((state, arrival, bridge_nats));
@@ -631,10 +631,9 @@ fn check_exit_goals(
         collapse_trunc_zext_global, rewrite_with_equalities_global, terms_congruent_under_global,
         terms_congruent_within_fixed_hypotheses_global,
     };
-    // Contract terms are decode-side legacy: import each once at this
-    // boundary.  Imports memoize; the audit path is arena-native
-    // throughout below.
-    let output_base = import_global_cached(&Rc::new(entry.output_base.clone()));
+    // Contract terms are arena-side end to end: the audit path is
+    // arena-native throughout, no conversion boundary remains here.
+    let output_base = entry.output_base;
     if let Some(expected_bytes) = &entry.postcondition {
         // Every byte comparison of this exit state shares the one arrival
         // hypothesis basis, so the congruence cache is sound to retain
@@ -644,11 +643,11 @@ fn check_exit_goals(
         crate::arena::with_global(|arena| {
             crate::arena_proof::congruence_reset_hypothesis_caches(arena)
         });
-        for (offset, expected_legacy) in expected_bytes {
+        for (offset, expected_id) in expected_bytes {
             if std::env::var("AMBER_DEBUG_PROOF").is_ok() {
                 eprintln!("exit goal byte {offset} start");
             }
-            let expected = import_global_cached(&Rc::new(expected_legacy.clone()));
+            let expected = *expected_id;
             let address = gnat_add(output_base, gnat_lit(*offset));
             // One byte resolution, shared with the instruction-read
             // path: the exit scan used to consult the write log alone,
@@ -719,8 +718,8 @@ fn check_exit_goals(
             }
         }
     }
-    for (reg, expected_legacy) in &entry.register_postcondition {
-        let expected = import_global_cached(&Rc::new(expected_legacy.clone()));
+    for (reg, expected) in &entry.register_postcondition {
+        let expected = *expected;
         let actual = gsimplify(gtrunc(crate::logic::Sort::Bv32, state.regs[*reg as usize]));
         let rewritten = crate::proof::rewrite_readbacks(actual, &state.nats, &state.regs);
         let simplified = gsimplify(rewritten);
@@ -798,10 +797,10 @@ fn check_exit_goals(
 /// would carry.  Parameterized by the logical variables n, src, dst.
 pub fn byte_sum_evidence() -> (
     LoopEvidence,
-    Vec<(u8, Term)>,
+    Vec<(u8, TermId)>,
     Vec<Region>,
-    Vec<(u64, Term)>,
-    Term,
+    Vec<(u64, TermId)>,
+    TermId,
 ) {
     let i = Term::var("i", Sort::Nat);
     let n = Term::var("n", Sort::Nat);
@@ -871,7 +870,11 @@ pub fn byte_sum_evidence() -> (
             ),
         )),
     };
-    let bindings = vec![(2u8, n.clone()), (6u8, src.clone()), (7u8, dst.clone())];
+    let bindings = vec![
+        (2u8, crate::arena::gvar("n", Sort::Nat)),
+        (6u8, crate::arena::gvar("src", Sort::Nat)),
+        (7u8, crate::arena::gvar("dst", Sort::Nat)),
+    ];
     let regions = vec![
         Region::new(
             "mem0",
@@ -891,22 +894,28 @@ pub fn byte_sum_evidence() -> (
         .expect("region"),
     ];
     let full_sum = fold(Term::NatAdd(Rc::new(src.clone()), Rc::new(n.clone())));
-    let postcondition: Vec<(u64, Term)> = (0..4u64)
+    let postcondition: Vec<(u64, TermId)> = (0..4u64)
         .map(|k| {
             (
                 k,
-                Term::Trunc(
+                import_global_cached(&Rc::new(Term::Trunc(
                     Sort::Bv8,
                     Rc::new(if k == 0 {
                         full_sum.clone()
                     } else {
                         Term::BvShr(Rc::new(full_sum.clone()), (k as u32) * 8)
                     }),
-                ),
+                ))),
             )
         })
         .collect();
-    (evidence, bindings, regions, postcondition, dst)
+    (
+        evidence,
+        bindings,
+        regions,
+        postcondition,
+        crate::arena::gvar("dst", Sort::Nat),
+    )
 }
 
 /// The range postcondition of a copy: the full input extent is copied
@@ -920,7 +929,7 @@ pub fn copy_memory_postcondition() -> Vec<MemoryFact> {
 }
 
 /// The copy_disjoint evidence.
-pub fn copy_evidence() -> (LoopEvidence, Vec<(u8, Term)>, Vec<Region>) {
+pub fn copy_evidence() -> (LoopEvidence, Vec<(u8, TermId)>, Vec<Region>) {
     let i = Term::var("i", Sort::Nat);
     let n = Term::var("n", Sort::Nat);
     let src = Term::var("src", Sort::Nat);
@@ -974,7 +983,11 @@ pub fn copy_evidence() -> (LoopEvidence, Vec<(u8, Term)>, Vec<Region>) {
             ),
         )),
     };
-    let bindings = vec![(2u8, n.clone()), (6u8, src.clone()), (7u8, dst.clone())];
+    let bindings = vec![
+        (2u8, crate::arena::gvar("n", Sort::Nat)),
+        (6u8, crate::arena::gvar("src", Sort::Nat)),
+        (7u8, crate::arena::gvar("dst", Sort::Nat)),
+    ];
     let regions = vec![
         Region::new(
             "mem0",
@@ -1184,7 +1197,7 @@ fn audit_compositional(
         state.calls = contracts.clone();
         state.separation = separation_extents(entry);
         for (reg, value) in &entry.bindings {
-            state.nats[*reg as usize] = Some(import_global_cached(&Rc::new(value.clone())));
+            state.nats[*reg as usize] = Some(*value);
         }
         let arrival = match execute_path(cfg, path, &mut state, &base_hypotheses) {
             Ok(accumulated) => accumulated,
@@ -1277,7 +1290,7 @@ fn audit_compositional(
                 .iter()
                 .map(|(reg, value)| NatFact {
                     reg: *reg,
-                    value: import_global_cached(&Rc::new(value.clone())),
+                    value: *value,
                 })
                 .collect();
             if let Some(report) = check_exit_goals(entry, &state, &arrival, &bridge_nats) {
@@ -1478,19 +1491,19 @@ mod tests {
             additional_evidence: additional,
             length_domain: None,
             bindings: vec![
-                (2, Term::var("n", Sort::Nat)),
-                (1, Term::var("m", Sort::Nat)),
+                (2, crate::arena::gvar("n", Sort::Nat)),
+                (1, crate::arena::gvar("m", Sort::Nat)),
             ],
             regions: vec![],
             postcondition: None,
-            output_base: Term::NatLit(0),
+            output_base: crate::arena::gnat_lit(0),
             text: None,
             entry_span: None,
             callee_spans: Vec::new(),
             callee_effects: Vec::new(),
             memory_postcondition: vec![],
             map_postcondition: vec![],
-            register_postcondition: vec![(0, Term::BvLit(Sort::Bv32, 0))],
+            register_postcondition: vec![(0, crate::arena::gbv_lit(Sort::Bv32, 0))],
         }
     }
 
@@ -1645,7 +1658,7 @@ mod tests {
             bindings,
             regions,
             postcondition: None,
-            output_base: Term::var("dst", Sort::Nat),
+            output_base: crate::arena::gvar("dst", Sort::Nat),
             text: None,
             entry_span: None,
             callee_spans: Vec::new(),
@@ -1675,8 +1688,8 @@ mod tests {
             length_domain: None,
             bindings,
             regions,
-            postcondition: Some(vec![(0, Term::NatLit(7))]),
-            output_base: Term::var("dst", Sort::Nat),
+            postcondition: Some(vec![(0, crate::arena::gnat_lit(7))]),
+            output_base: crate::arena::gvar("dst", Sort::Nat),
             text: None,
             entry_span: None,
             callee_spans: Vec::new(),
@@ -1814,10 +1827,14 @@ mod tests {
             evidence: copy_evidence().0,
             additional_evidence: Vec::new(),
             length_domain: None,
-            bindings: vec![(7, dst.clone()), (6, src.clone()), (2, n.clone())],
+            bindings: vec![
+                (7, crate::arena::import_global_cached(&Rc::new(dst.clone()))),
+                (6, crate::arena::import_global_cached(&Rc::new(src.clone()))),
+                (2, crate::arena::import_global_cached(&Rc::new(n.clone()))),
+            ],
             regions,
             postcondition: None,
-            output_base: dst.clone(),
+            output_base: crate::arena::import_global_cached(&Rc::new(dst.clone())),
             text: Some(text),
             entry_span: Some(caller_span),
             callee_spans: vec![callee_span],
@@ -1872,7 +1889,7 @@ mod tests {
             bindings,
             regions,
             postcondition: None,
-            output_base: Term::var("dst", Sort::Nat),
+            output_base: crate::arena::gvar("dst", Sort::Nat),
             text: None,
             entry_span: None,
             callee_spans: Vec::new(),
@@ -1962,7 +1979,7 @@ mod tests {
             bindings,
             regions,
             postcondition: None,
-            output_base: Term::var("dst", Sort::Nat),
+            output_base: crate::arena::gvar("dst", Sort::Nat),
             text: None,
             entry_span: None,
             callee_spans: Vec::new(),
@@ -2021,7 +2038,7 @@ mod tests {
         )
     }
 
-    fn up_evidence() -> (LoopEvidence, Vec<(u8, Term)>, Vec<Region>) {
+    fn up_evidence() -> (LoopEvidence, Vec<(u8, TermId)>, Vec<Region>) {
         let i = Term::var("i", Sort::Nat);
         let n = Term::var("n", Sort::Nat);
         let src = Term::var("src", Sort::Nat);
@@ -2082,10 +2099,19 @@ mod tests {
             )),
         };
         let bindings = vec![
-            (1u8, n.clone()),
-            (2u8, prev.clone()),
-            (6u8, src.clone()),
-            (7u8, dst.clone()),
+            (1u8, crate::arena::import_global_cached(&Rc::new(n.clone()))),
+            (
+                2u8,
+                crate::arena::import_global_cached(&Rc::new(prev.clone())),
+            ),
+            (
+                6u8,
+                crate::arena::import_global_cached(&Rc::new(src.clone())),
+            ),
+            (
+                7u8,
+                crate::arena::import_global_cached(&Rc::new(dst.clone())),
+            ),
         ];
         let regions = vec![
             Region::new(
@@ -2129,7 +2155,7 @@ mod tests {
             bindings,
             regions,
             postcondition: None,
-            output_base: dst.clone(),
+            output_base: crate::arena::import_global_cached(&Rc::new(dst.clone())),
             text: None,
             entry_span: None,
             callee_spans: Vec::new(),
@@ -2186,7 +2212,7 @@ mod tests {
             bindings,
             regions,
             postcondition: None,
-            output_base: dst.clone(),
+            output_base: crate::arena::import_global_cached(&Rc::new(dst.clone())),
             text: None,
             entry_span: None,
             callee_spans: Vec::new(),
@@ -2554,10 +2580,14 @@ mod tests {
             evidence: copy_evidence().0,
             additional_evidence: Vec::new(),
             length_domain: None,
-            bindings: vec![(7, dst.clone()), (6, src.clone()), (2, n.clone())],
+            bindings: vec![
+                (7, crate::arena::import_global_cached(&Rc::new(dst.clone()))),
+                (6, crate::arena::import_global_cached(&Rc::new(src.clone()))),
+                (2, crate::arena::import_global_cached(&Rc::new(n.clone()))),
+            ],
             regions,
             postcondition: None,
-            output_base: dst.clone(),
+            output_base: crate::arena::import_global_cached(&Rc::new(dst.clone())),
             text: Some(text.clone()),
             entry_span: Some(caller_span),
             callee_spans: vec![callee_span],
@@ -2665,7 +2695,10 @@ mod tests {
             evidence: copy_evidence().0,
             additional_evidence: Vec::new(),
             length_domain: None,
-            bindings: vec![(6, n.clone()), (7, src.clone())],
+            bindings: vec![
+                (6, crate::arena::import_global_cached(&Rc::new(n.clone()))),
+                (7, crate::arena::import_global_cached(&Rc::new(src.clone()))),
+            ],
             regions: vec![
                 Region::new(
                     "mem0",
@@ -2677,7 +2710,7 @@ mod tests {
                 .expect("input region"),
             ],
             postcondition: None,
-            output_base: Term::NatLit(0),
+            output_base: crate::arena::gnat_lit(0),
             text: Some(text.clone()),
             entry_span: Some(caller_span),
             callee_spans: vec![callee_span],
@@ -2691,7 +2724,10 @@ mod tests {
             }],
             memory_postcondition: Vec::new(),
             map_postcondition: Vec::new(),
-            register_postcondition: vec![(0, doubled)],
+            register_postcondition: vec![(
+                0,
+                crate::arena::import_global_cached(&Rc::new(doubled.clone())),
+            )],
         }
     }
 
@@ -2799,7 +2835,13 @@ mod tests {
             evidence: copy_evidence().0,
             additional_evidence: Vec::new(),
             length_domain: None,
-            bindings: vec![(7, arena.clone()), (6, n.clone())],
+            bindings: vec![
+                (
+                    7,
+                    crate::arena::import_global_cached(&Rc::new(arena.clone())),
+                ),
+                (6, crate::arena::import_global_cached(&Rc::new(n.clone()))),
+            ],
             regions: vec![
                 Region::new(
                     "mem0",
@@ -2830,7 +2872,7 @@ mod tests {
                 .expect("output region"),
             ],
             postcondition: None,
-            output_base: output.clone(),
+            output_base: crate::arena::import_global_cached(&Rc::new(output.clone())),
             text: Some(text.clone()),
             entry_span: Some(caller_span),
             callee_spans: vec![callee_span],
@@ -2970,7 +3012,13 @@ mod tests {
             evidence: copy_evidence().0,
             additional_evidence: Vec::new(),
             length_domain: None,
-            bindings: vec![(7, arena.clone()), (6, n.clone())],
+            bindings: vec![
+                (
+                    7,
+                    crate::arena::import_global_cached(&Rc::new(arena.clone())),
+                ),
+                (6, crate::arena::import_global_cached(&Rc::new(n.clone()))),
+            ],
             regions: vec![
                 Region::new(
                     "mem0",
@@ -2990,7 +3038,7 @@ mod tests {
                 .expect("scratch region"),
             ],
             postcondition: None,
-            output_base: Term::NatLit(0),
+            output_base: crate::arena::gnat_lit(0),
             text: Some(text.clone()),
             entry_span: Some(caller_span),
             callee_spans: vec![copy_span, sum_span],
@@ -3017,7 +3065,10 @@ mod tests {
             ],
             memory_postcondition: Vec::new(),
             map_postcondition: Vec::new(),
-            register_postcondition: vec![(0, fold_over(input.clone(), input_end))],
+            register_postcondition: vec![(
+                0,
+                crate::arena::import_global_cached(&Rc::new(fold_over(input.clone(), input_end))),
+            )],
         }
     }
 
@@ -3043,7 +3094,10 @@ mod tests {
             Rc::new(arena.clone()),
             Rc::new(Term::NatAdd(Rc::new(n.clone()), Rc::new(Term::NatLit(1)))),
         );
-        input.register_postcondition = vec![(0, fold_over(arena, past_end))];
+        input.register_postcondition = vec![(
+            0,
+            crate::arena::import_global_cached(&Rc::new(fold_over(arena, past_end))),
+        )];
         let report = audit(&input);
         assert!(
             !matches!(report.verdict, Verdict::Verified),
@@ -3275,7 +3329,10 @@ mod tests {
             evidence,
             additional_evidence: Vec::new(),
             length_domain: None,
-            bindings: vec![(7, src.clone()), (6, n.clone())],
+            bindings: vec![
+                (7, crate::arena::import_global_cached(&Rc::new(src.clone()))),
+                (6, crate::arena::import_global_cached(&Rc::new(n.clone()))),
+            ],
             regions: vec![
                 Region::new(
                     "mem0",
@@ -3290,7 +3347,7 @@ mod tests {
                 .expect("input region"),
             ],
             postcondition: None,
-            output_base: Term::NatLit(0),
+            output_base: crate::arena::gnat_lit(0),
             text: Some(text.clone()),
             entry_span: Some(caller_span),
             callee_spans: vec![callee_span],
@@ -3307,7 +3364,10 @@ mod tests {
             }],
             memory_postcondition: Vec::new(),
             map_postcondition: Vec::new(),
-            register_postcondition: vec![(0, rowsum_fold(n.clone()))],
+            register_postcondition: vec![(
+                0,
+                crate::arena::import_global_cached(&Rc::new(rowsum_fold(n.clone()))),
+            )],
         }
     }
 
@@ -3379,7 +3439,10 @@ mod tests {
         let n = Term::var("n", Sort::Nat);
         let src = Term::var("src", Sort::Nat);
         let whole = Term::NatAdd(Rc::new(src.clone()), Rc::new(n.clone()));
-        input.register_postcondition = vec![(0, sum32_fold(whole))];
+        input.register_postcondition = vec![(
+            0,
+            crate::arena::import_global_cached(&Rc::new(sum32_fold(whole))),
+        )];
         let report = audit(&input);
         assert!(
             matches!(report.verdict, Verdict::Refuted | Verdict::Unproved),
@@ -3517,7 +3580,6 @@ mod tests {
     fn mismatched_body_span_bytes_are_invalid_evidence() {
         let (text, caller_span, callee_span) = copy2_text();
         let (evidence, bindings, regions) = copy_evidence();
-        let dst = Term::var("dst", Sort::Nat);
         let mut wrong_body = text[caller_span.0..caller_span.1].to_vec();
         wrong_body[0] ^= 1; // body disagrees with the text at the span
         let report = audit(&EntryAudit {
@@ -3528,7 +3590,7 @@ mod tests {
             bindings,
             regions,
             postcondition: None,
-            output_base: dst,
+            output_base: crate::arena::gvar("dst", Sort::Nat),
             text: Some(text),
             entry_span: Some(caller_span),
             callee_spans: vec![callee_span],
@@ -3559,7 +3621,7 @@ mod tests {
             bindings,
             regions,
             postcondition: None,
-            output_base: Term::var("dst", Sort::Nat),
+            output_base: crate::arena::gvar("dst", Sort::Nat),
             text: None,
             entry_span: None,
             callee_spans: Vec::new(),
@@ -3582,7 +3644,7 @@ mod tests {
             bindings: bindings2,
             regions: regions2,
             postcondition: None,
-            output_base: Term::var("dst", Sort::Nat),
+            output_base: crate::arena::gvar("dst", Sort::Nat),
             text: None,
             entry_span: None,
             callee_spans: Vec::new(),
@@ -3635,7 +3697,7 @@ mod tests {
             bindings,
             regions,
             postcondition: None,
-            output_base: Term::var("dst", Sort::Nat),
+            output_base: crate::arena::gvar("dst", Sort::Nat),
             text: None,
             entry_span: None,
             callee_spans: Vec::new(),
@@ -3698,7 +3760,7 @@ mod tests {
             bindings,
             regions,
             postcondition: None,
-            output_base: Term::var("dst", Sort::Nat),
+            output_base: crate::arena::gvar("dst", Sort::Nat),
             text: None,
             entry_span: None,
             callee_spans: Vec::new(),

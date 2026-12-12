@@ -326,15 +326,35 @@ Validation of the producer migration:
   pipeline; regression tests pin oracle-validated outputs where the
   differential oracle completed its work and was excised.
 
+Landed since (branch arena-symexec):
+
+- e957178: certcbor direct tables - intern_global walks the shared
+  arena DAG in the legacy walker's exact post-order, reconstruct_global
+  builds ids through pure hash-consing constructors in one forward
+  sweep.  MemoryFact/MapFact carry TermId end to end.  Legacy
+  comparison codec paths deleted.  Validated: 463/463 + all six
+  certgen gates (byte_sum, filter2, custom, twoloop, sub4, inductive).
+- 14185e6: region machinery arena-native - containment/disjointness/
+  split legality decide through ANatCmp::decide_under_global, the
+  per-access memory-safety hot path drops its export conversions, and
+  export_hypotheses is dead and removed.  Validated end to end.
+- (in progress) contract surface: EntryAudit bindings/postcondition/
+  output_base/register_postcondition and spec_audit's DerivedContract
+  carry TermId; cert.rs/certgen convert at the document boundary.
+
 Remaining arcs, in dependency order:
 
-1. certcbor direct tables: intern arena ids without the legacy
-   roundtrip (Assembler::intern_term/reconstruct operate on legacy
-   trees today).  The conversion shims at the evidence boundary mark
-   exactly where the direct tables land.  Wire format unchanged.
-2. MemoryFact/MapFact fields are legacy at rest; the same conversion
-   discipline applies when they migrate.
-3. Rc<Term> removal: region.rs is the last legacy-at-rest consumer of
-   consequence, then contract/spec outer surfaces, then the legacy
-   decision machinery in logic.rs and the dead legacy simplify copy in
-   symexec.rs.
+1. spec internals: the derivation machinery in spec_audit is
+   legacy-shaped construction logic (n()/src()/dst() helpers, nat_add
+   canonicalization, fold elaboration).  It produces arena output
+   through boundary imports now; full migration interns during
+   elaboration instead.
+2. The legacy cluster deletion: logic.rs decision machinery
+   (production-dead, tests only), the legacy simplify copy in symexec
+   (production-dead, contractprobe's diagnostic use excepted),
+   LinearForm, the legacy NatCmp type.
+3. certcbor document layer: ContractDoc and its fact docs are the
+   wire payload representation, legacy at rest by design - they can
+   adopt TermId once nothing constructs them through legacy syntax.
+4. Term enum removal: possible only after 1-3, since the spec parser
+   and doc layer construct legacy syntax trees.

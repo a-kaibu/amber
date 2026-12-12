@@ -33,17 +33,33 @@ use std::rc::Rc;
 /// loop evidence, which stays user-written in this slice.
 pub struct DerivedContract {
     pub length_domain: Option<crate::stage3::LengthDomain>,
-    pub bindings: Vec<(u8, Term)>,
+    pub bindings: Vec<(u8, crate::arena::TermId)>,
     pub regions: Vec<Region>,
-    pub postcondition: Option<Vec<(u64, Term)>>,
-    pub output_base: Term,
+    pub postcondition: Option<Vec<(u64, crate::arena::TermId)>>,
+    pub output_base: crate::arena::TermId,
     pub memory_postcondition: Vec<MemoryFact>,
     pub map_postcondition: Vec<crate::proof::MapFact>,
-    pub register_postcondition: Vec<(u8, Term)>,
+    pub register_postcondition: Vec<(u8, crate::arena::TermId)>,
 }
 
 fn n() -> Term {
     Term::var("n", Sort::Nat)
+}
+
+/// Legacy-shaped terms import once at the contract surface.
+fn gimp(term: &Term) -> crate::arena::TermId {
+    crate::arena::import_global_cached(&std::rc::Rc::new(term.clone()))
+}
+
+fn gimp_vec(items: &[(u8, Term)]) -> Vec<(u8, crate::arena::TermId)> {
+    items
+        .iter()
+        .map(|(reg, value)| (*reg, gimp(value)))
+        .collect()
+}
+
+fn gimp_bytes(items: &[(u64, Term)]) -> Vec<(u64, crate::arena::TermId)> {
+    items.iter().map(|(at, value)| (*at, gimp(value))).collect()
 }
 
 /// Region construction crosses into the arena: the derivation machinery
@@ -855,13 +871,13 @@ pub fn derive(spec: &Spec) -> Result<DerivedContract, String> {
         };
         return Ok(DerivedContract {
             length_domain,
-            bindings,
+            bindings: gimp_vec(&bindings),
             regions,
             postcondition: None,
-            output_base: dst(),
+            output_base: gimp(&dst()),
             memory_postcondition: Vec::new(),
             map_postcondition: vec![fact],
-            register_postcondition,
+            register_postcondition: gimp_vec(&register_postcondition),
         });
     } else if copy {
         (
@@ -951,17 +967,17 @@ pub fn derive(spec: &Spec) -> Result<DerivedContract, String> {
     };
     Ok(DerivedContract {
         length_domain,
-        bindings,
+        bindings: gimp_vec(&bindings),
         regions,
         map_postcondition: Vec::new(),
-        postcondition,
+        postcondition: postcondition.as_deref().map(gimp_bytes),
         output_base: if integer_result {
-            Term::NatLit(0)
+            crate::arena::gnat_lit(0)
         } else {
-            dst()
+            gimp(&dst())
         },
         memory_postcondition,
-        register_postcondition,
+        register_postcondition: gimp_vec(&register_postcondition),
     })
 }
 
@@ -1048,23 +1064,30 @@ mod tests {
             .as_ref()
             .expect("byte-shaped rows2 outputs");
         assert_eq!(bytes.len(), 17);
-        let roots: Vec<&Term> = bytes.iter().map(|(_, term)| term).collect();
+        let exported: Vec<std::rc::Rc<Term>> = bytes
+            .iter()
+            .map(|(_, id)| crate::arena::export_global_cached(*id))
+            .collect();
+        let roots: Vec<&Term> = exported.iter().map(|t| t.as_ref()).collect();
         let nodes = dag_nodes(&roots);
         assert!(
             nodes < 10_000,
             "rows2 output terms must stay a shared DAG, got {nodes} nodes"
         );
-        let largest = bytes
+        let largest_pos = exported
             .iter()
-            .map(|(_, term)| term)
-            .max_by_key(|term| dag_nodes(&[term]))
+            .map(|term| dag_nodes(&[term.as_ref()]))
+            .enumerate()
+            .max_by_key(|(_, nodes)| *nodes)
+            .map(|(pos, _)| pos)
             .expect("a rows2 output term");
+        let largest = &exported[largest_pos];
         // The hash-consed CBOR arena is the compactness guarantee the
         // wire shape selection used to provide: interning the largest
         // term must deduplicate it structurally, and the encoded table
         // stays small even though the tree expansion is exponential.
         let mut assembly = crate::certcbor::Assembler::new();
-        let root = assembly.intern_term(largest);
+        let root = assembly.intern_global(bytes[largest_pos].1);
         assert!(
             assembly.nodes.len() < 20_000,
             "rows2 arena must deduplicate the shared DAG, got {} nodes",
@@ -1077,8 +1100,11 @@ mod tests {
             &[],
         )
         .expect("self-produced tables validate");
-        let reconstructed = tables.reconstruct(root).expect("arena reconstructs");
-        assert_eq!(format!("{:?}", reconstructed), format!("{:?}", largest));
+        let reconstructed = tables.reconstruct_global(root).expect("arena reconstructs");
+        assert_eq!(
+            format!("{:?}", crate::arena::export_global_cached(reconstructed)),
+            format!("{:?}", largest)
+        );
         let encoded = crate::cbor::encode(&assembly.terms_value()).expect("table encodes");
         assert!(
             encoded.len() < 2_000_000,
@@ -1276,7 +1302,8 @@ mod tests {
             .find(|(at, _)| *at == 0)
             .expect("position 0");
         assert_eq!(*at, 0);
-        let Term::Trunc(Sort::Bv8, inner) = term else {
+        let term_export = crate::arena::export_global_cached(*term);
+        let Term::Trunc(Sort::Bv8, inner) = term_export.as_ref() else {
             panic!("position 0 is a truncated width-32 value");
         };
         let Term::BvXor(_, _) = **inner else {
@@ -1370,7 +1397,8 @@ abi output-input-len
             .expect("per-byte obligations");
         assert_eq!(bytes.len(), 64);
         for (at, term) in bytes {
-            let Term::Trunc(_, inner) = term else {
+            let term_export2 = crate::arena::export_global_cached(*term);
+            let Term::Trunc(_, inner) = term_export2.as_ref() else {
                 panic!("byte {at} must stay a trunc8 equation: {term}");
             };
             let Term::Load8(memory, index) = inner.as_ref() else {
@@ -1415,7 +1443,13 @@ abi output-input-len
 ",
         );
         let derived = derive(&spec).expect("input-len spec derives");
-        assert_eq!(derived.bindings, vec![(6u8, n()), (7u8, src())]);
+        assert_eq!(
+            derived.bindings,
+            vec![
+                (6u8, crate::arena::gvar("n", Sort::Nat)),
+                (7u8, crate::arena::gvar("src", Sort::Nat)),
+            ]
+        );
         assert_eq!(derived.regions.len(), 1);
         assert!(
             derived.regions[0]
@@ -1433,8 +1467,9 @@ abi output-input-len
         assert_eq!(derived.register_postcondition.len(), 1);
         let (reg, term) = &derived.register_postcondition[0];
         assert_eq!(*reg, 0);
-        let Term::Fold { recurrence, .. } = term else {
-            panic!("register result must be the fold, got {term:?}");
+        let term_export = crate::arena::export_global_cached(*term);
+        let Term::Fold { recurrence, .. } = term_export.as_ref() else {
+            panic!("register result must be the fold");
         };
         assert_eq!(*recurrence, "sum32");
     }
@@ -1485,6 +1520,7 @@ result u32 = rowsum
         let derived = derive(&spec).expect("rowsum spec derives");
         assert_eq!(derived.register_postcondition.len(), 1);
         let (_, term) = &derived.register_postcondition[0];
+        let __fold_export = crate::arena::export_global_cached(*term);
         let Term::Fold {
             recurrence,
             step_var,
@@ -1492,7 +1528,7 @@ result u32 = rowsum
             low: outer_low,
             high: outer_high,
             ..
-        } = term
+        } = __fold_export.as_ref()
         else {
             panic!("outer result is a fold: {term:?}");
         };
@@ -1512,6 +1548,7 @@ result u32 = rowsum
         let Term::BvAdd(_, inner) = &**step else {
             panic!("outer step is an addition: {step:?}");
         };
+        let __fold_export = crate::arena::export_global_cached(*term);
         let Term::Fold {
             recurrence: inner_recurrence,
             step_var: inner_step_var,
@@ -1551,21 +1588,25 @@ output[1..64] = preserve
         let derived = derive(&spec).expect("previous-len spec derives");
         // bindings: rcx=n, rdx=prev, rsi=src, rdi=dst
         assert_eq!(derived.bindings.len(), 4);
-        assert!(derived.bindings.contains(&(1u8, Term::var("n", Sort::Nat))));
         assert!(
             derived
                 .bindings
-                .contains(&(2u8, Term::var("prev", Sort::Nat)))
+                .contains(&(1u8, crate::arena::gvar("n", Sort::Nat)))
         );
         assert!(
             derived
                 .bindings
-                .contains(&(6u8, Term::var("src", Sort::Nat)))
+                .contains(&(2u8, crate::arena::gvar("prev", Sort::Nat)))
         );
         assert!(
             derived
                 .bindings
-                .contains(&(7u8, Term::var("dst", Sort::Nat)))
+                .contains(&(6u8, crate::arena::gvar("src", Sort::Nat)))
+        );
+        assert!(
+            derived
+                .bindings
+                .contains(&(7u8, crate::arena::gvar("dst", Sort::Nat)))
         );
         // regions: input, previous (read-only, length n), output
         assert_eq!(derived.regions.len(), 3, "input+previous+output regions");
@@ -1596,7 +1637,11 @@ output[1..64] = preserve
                 )),
             )),
         );
-        assert_eq!(*term, expected, "byte 0 is input(0)+previous(0) truncated");
+        assert_eq!(
+            crate::arena::export_global_cached(*term).as_ref(),
+            &expected,
+            "byte 0 is input(0)+previous(0) truncated"
+        );
     }
 
     #[test]
@@ -1679,12 +1724,13 @@ output[1..64] = preserve
             .register_postcondition
             .first()
             .expect("a register fact");
+        let __fold_export = crate::arena::export_global_cached(*term);
         let Term::Fold {
             low,
             step_var,
             step,
             ..
-        } = term
+        } = __fold_export.as_ref()
         else {
             panic!("result must be the fold, got {term:?}");
         };
@@ -1761,7 +1807,10 @@ output[1..64] = preserve
         .expect("spec parses");
         let derived = derive(&spec).expect("unsigned select derives");
         let bytes = derived.postcondition.expect("byte postcondition");
-        let debug = format!("{:?}", bytes[0].1);
+        let debug = format!(
+            "{:?}",
+            crate::arena::export_global_cached(bytes[0].1)
+        );
         assert!(debug.contains("BvSelect"), "{debug}");
         assert!(debug.contains("BvUle"), "{debug}");
     }

@@ -99,29 +99,27 @@ fn run() {
         eprintln!("derive failed: {err}");
         std::process::exit(1);
     });
+    let exported: Vec<(u64, std::rc::Rc<Term>)> = derived
+        .postcondition
+        .as_ref()
+        .into_iter()
+        .flat_map(|bytes| bytes.iter())
+        .map(|(at, id)| (*at, amber_machine_poc::arena::export_global_cached(*id)))
+        .collect();
     if args.iter().any(|arg| arg == "--simplify") {
         let mut simplified_nodes = 0usize;
-        if let Some(bytes) = &derived.postcondition {
-            for (_, term) in bytes {
-                let simplified = amber_machine_poc::symexec::simplify(term);
-                simplified_nodes += dag_shape(&[&simplified]).0;
-            }
+        for (_, term) in &exported {
+            let simplified = amber_machine_poc::symexec::simplify(term);
+            simplified_nodes += dag_shape(&[&simplified]).0;
         }
         println!("{{\"simplified_nodes\":{}}}", simplified_nodes);
         return;
     }
-    let output_terms: Vec<&Term> = derived
-        .postcondition
-        .as_ref()
-        .into_iter()
-        .flat_map(|bytes| bytes.iter().map(|(_, term)| term))
-        .collect();
+    let output_terms: Vec<&Term> = exported.iter().map(|(_, term)| term.as_ref()).collect();
     let (nodes, edges) = dag_shape(&output_terms);
-    let largest = derived
-        .postcondition
-        .as_ref()
-        .into_iter()
-        .flat_map(|bytes| bytes.iter().map(|(_, term)| dag_shape(&[term]).0))
+    let largest = exported
+        .iter()
+        .map(|(_, term)| dag_shape(&[term.as_ref()]).0)
         .max()
         .unwrap_or(0);
     let stats = ProbeStats {
