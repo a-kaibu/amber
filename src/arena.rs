@@ -487,7 +487,7 @@ impl Arena {
             Node::BvSelect(_, a, _) => self.sort(*a),
             Node::BvShr(x, _) => self.sort(*x),
             Node::Load8(_, _) => Sort::Bv8,
-            Node::Fold { init, .. } => self.sort(*init),
+            Node::Fold { step, .. } => self.sort(*step),
         }
     }
 }
