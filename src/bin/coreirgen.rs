@@ -5,11 +5,13 @@
 //! whose implementation body is the backend output - byte-annotated so
 //! the artifact-first build independently revalidates every encoding.
 //!
-//! The `--compose` mode emits the composition artifact: the wrapper
-//! calls the byte-sum callee, the memory contract discharges at the
-//! call site, compilation inlines the callee, and the machine code is
-//! one piece - the composition discipline of Phase 2 end to end, with
-//! the audit validating the artifact exactly like any other.
+//! Modes beyond the sum32 artifact:
+//! - `--compose`: the composition artifact - the wrapper calls the
+//!   byte-sum callee, the memory contract discharges at the call site,
+//!   compilation inlines, and the machine code is one piece.
+//! - `--copy`: the write-side artifact - the byte-copy loop through the
+//!   pinned shim path, the first memory-writing machine code the Core
+//!   IR pipeline emits.
 //!
 //! The driver also emits the contract-set policy draft: exactly the
 //! mechanical derivation the workspace tooling performs - entry contract,
@@ -25,13 +27,22 @@
 //!
 //! Usage: coreirgen OUTPUT.amber
 //!    or: coreirgen --compose OUTPUT.amber   (the composition artifact)
+//!    or: coreirgen --copy OUTPUT.amber      (the write-side artifact)
 //!    or: coreirgen --bytes OUTPUT.bin       (the backend's flat machine code)
 
-use amber_machine_poc::coreir::{sum32_example, type_check, type_check_program};
+use amber_machine_poc::coreir::{copy8_example, sum32_example, type_check, type_check_program};
 use amber_machine_poc::coreir_compose::{inline_program, wrapper_example};
 use amber_machine_poc::coreir_x86::{Line, Lowered, lower, render_implementation};
 
 const SPEC: &str = "length 0..=64\nabi input-len\ndef sum = fold(i, 0, len, const32(0), add32(acc, zext32(input(i))))\nresult u32 = sum\n";
+
+// Fixed-length domain, exactly the copy2-chunked precedent: the bounded
+// verification path covers every byte of the physical output region at
+// every length of the domain, and a variable-length copy leaves the
+// beyond-prefix bytes needing preservation rules the compositional
+// evidence machinery owns - a spec-language boundary, not a Core IR
+// one.  The loop itself is length-parametric machine code regardless.
+const COPY_SPEC: &str = "length 64..=64\nabi output-input-len\noutput[0..len] = input\n";
 
 fn json_string(text: &str) -> String {
     let mut out = String::from("\"");
@@ -54,15 +65,26 @@ fn json_string(text: &str) -> String {
 /// entry contract, specification text, byte-annotated implementation and
 /// the instruction forms it declares.  Release review approves the
 /// contract set; the audit trusts it, never this compiler.
-fn emit_package(output: &str, package: &str, lowered: &Lowered) -> Result<(), String> {
+fn emit_contract_package(
+    output: &str,
+    package: &str,
+    entry: &str,
+    contract: &str,
+    spec_flat: &str,
+    lowered: &Lowered,
+) -> Result<(), String> {
     let body = render_implementation(lowered);
     let mut text = String::new();
     text.push_str(&format!("package {package}\n\n"));
-    text.push_str("contract sum32.words.v1 = spec {\n  length 0..=64\n  abi input-len\n");
-    text.push_str("  def sum = fold(i, 0, len, const32(0), add32(acc, zext32(input(i))))\n");
-    text.push_str("  result u32 = sum\n}\n\n");
+    text.push_str(&format!("contract {contract} = spec {{\n"));
+    for line in spec_flat.lines() {
+        text.push_str(&format!("  {line}\n"));
+    }
+    text.push_str("}\n\n");
     text.push_str("require_target x86-64-linux\n\n");
-    text.push_str("implementation x86-64-linux sum32 implements sum32.words.v1 {\n");
+    text.push_str(&format!(
+        "implementation x86-64-linux {entry} implements {contract} {{\n"
+    ));
     text.push_str(&body);
     text.push_str("}\n");
     std::fs::write(output, &text).map_err(|e| e.to_string())?;
@@ -87,8 +109,8 @@ fn emit_package(output: &str, package: &str, lowered: &Lowered) -> Result<(), St
         .collect::<Vec<_>>()
         .join(",\n");
     let lock = format!(
-        "{{\n  \"schema\": \"amber-machine-contract-set-v1\",\n  \"package\": \"{package}\",\n  \"test_corpus\": \"efc908b5072563e8aec3ac77e839979c40b9d65768a50ab1876541eadbeed4e8\",\n  \"targets\": {{\n    \"x86-64-linux\": {{\n      \"machine\": \"amd64-custom-v1\",\n      \"abi\": \"sysv-amd64-linux-entry-v1\",\n      \"loader\": \"elf64-fixed-rx-v1\"\n    }}\n  }},\n  \"stage\": \"{package}\",\n  \"custom_entries\": {{\n    \"sum32\": {{\n      \"contract\": \"sum32.words.v1\",\n      \"spec\": {},\n      \"native_forms\": [\n{}\n      ]\n    }}\n  }}\n}}\n",
-        json_string(SPEC),
+        "{{\n  \"schema\": \"amber-machine-contract-set-v1\",\n  \"package\": \"{package}\",\n  \"test_corpus\": \"efc908b5072563e8aec3ac77e839979c40b9d65768a50ab1876541eadbeed4e8\",\n  \"targets\": {{\n    \"x86-64-linux\": {{\n      \"machine\": \"amd64-custom-v1\",\n      \"abi\": \"sysv-amd64-linux-entry-v1\",\n      \"loader\": \"elf64-fixed-rx-v1\"\n    }}\n  }},\n  \"stage\": \"{package}\",\n  \"custom_entries\": {{\n    \"{entry}\": {{\n      \"contract\": \"{contract}\",\n      \"spec\": {},\n      \"native_forms\": [\n{}\n      ]\n    }}\n  }}\n}}\n",
+        json_string(spec_flat),
         forms_json
     );
     let lock_path = format!("{output}.contract-set.json");
@@ -122,14 +144,45 @@ fn main() -> Result<(), String> {
                 .map_err(|e| format!("internal: the composition must type check: {e}"))?;
             let inlined = inline_program(&program[0], &program)?;
             let composed = lower(&inlined)?;
-            emit_package(output, "amber-coreir-compose", &composed)?;
+            emit_contract_package(
+                output,
+                "amber-coreir-compose",
+                "sum32",
+                "sum32.words.v1",
+                SPEC,
+                &composed,
+            )?;
+        }
+        [_, flag, output] if flag == "--copy" => {
+            // the write-side artifact: the byte-copy loop through the
+            // pinned shim path - the first memory-writing machine code
+            // the Core IR pipeline emits, facing the same audit
+            let copy = copy8_example();
+            type_check(&copy)
+                .map_err(|e| format!("internal: the copy example must type check: {e}"))?;
+            let lowered_copy = lower(&copy)?;
+            emit_contract_package(
+                output,
+                "amber-coreir-copy",
+                "copy8",
+                "copy8.bytes.v1",
+                COPY_SPEC,
+                &lowered_copy,
+            )?;
         }
         [_, output] => {
-            emit_package(output, "amber-coreir-sum32", &lowered)?;
+            emit_contract_package(
+                output,
+                "amber-coreir-sum32",
+                "sum32",
+                "sum32.words.v1",
+                SPEC,
+                &lowered,
+            )?;
         }
         _ => {
             return Err(
-                "usage: coreirgen OUTPUT.amber | coreirgen --compose OUTPUT.amber | coreirgen --bytes OUTPUT.bin"
+                "usage: coreirgen OUTPUT.amber | coreirgen --compose OUTPUT.amber | coreirgen --copy OUTPUT.amber | coreirgen --bytes OUTPUT.bin"
                     .into(),
             );
         }

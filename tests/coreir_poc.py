@@ -163,6 +163,55 @@ def main():
     )
     print(f"composition x86-64-linux: verified ({report['detail']['obligations']} obligations)")
 
+    # --- The write-side artifact: the byte-copy loop - stores validated
+    # by the static memory discipline, lowered through the pinned shim
+    # path into the ABI-fixed auditable form - facing the same
+    # artifact-first audit.  The contract is the fixed-length output
+    # equation of the copy2-chunked precedent; the machine code is
+    # length-parametric regardless.
+    copy_source = out / "coreir-copy.amber"
+    result = subprocess.run(
+        [str(gen_binary()), "--copy", str(copy_source)],
+        capture_output=True, text=True, timeout=60,
+    )
+    assert result.returncode == 0, f"coreirgen --copy failed: {result.stderr.strip()}"
+    copy_lock = Path(str(copy_source) + ".contract-set.json")
+    assert copy_lock.exists(), "copy mode must emit the contract-set draft"
+
+    copy_artifact = out / "copy.elf"
+    report = cli(args.tool, "build", str(copy_source), "x86-64-linux", str(copy_artifact), timeout=60)
+    assert report["proof"] == "unknown", f"copy build failed: {report}"
+
+    report = cli(
+        args.tool, "verify", str(copy_artifact), str(layout_for(out, copy_artifact)),
+        str(copy_lock), args.prover, str(out / "copy-proof.json"), timeout=300,
+    )
+    assert report["proof"] == "verified", (
+        f"copy artifact not verified: {json.dumps(report)[:400]}"
+    )
+    print(f"copy x86-64-linux: verified ({report['detail']['obligations']} obligations)")
+
+    # mutation of the write-side artifact is never verified either:
+    # corrupt the store instruction's encoding byte
+    clayout = json.loads(Path(layout_for(out, copy_artifact)).read_bytes())
+    cstart, cend = clayout["entries"]["copy8"]
+    cbody = bytearray(copy_artifact.read_bytes())
+    store_at = cstart + bytes(copy_artifact.read_bytes()[cstart:cend]).index(bytes.fromhex("8807"))
+    cbody[store_at] ^= 0x07
+    cmutated = out / "copy-mutated.elf"
+    cmutated.write_bytes(bytes(cbody))
+    cmut_layout = out / "copy-mutated.elf.layout.json"
+    cmut_layout.write_bytes(Path(layout_for(out, copy_artifact)).read_bytes())
+    result = subprocess.run(
+        [str(Path(args.tool).resolve()), "verify", str(cmutated), str(cmut_layout),
+         str(copy_lock), str(Path(args.prover).resolve()), str(out / "copy-mutated-proof.json")],
+        capture_output=True, text=True, timeout=300,
+    )
+    verdict = json.loads(result.stdout)
+    assert verdict["proof"] != "verified", (
+        f"a corrupted write-side artifact must never verify, got {verdict['proof']}"
+    )
+
     print("core-ir proof-of-concept acceptance: all checks passed")
 
 

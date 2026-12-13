@@ -306,18 +306,51 @@ const SCRATCH: Reg = R11;
 
 struct Allocation {
     map: HashMap<ValueId, Reg>,
+    /// Copies the entry block must perform before anything else -
+    /// `(destination, source)`.  The store discipline uses exactly one:
+    /// the first parameter arrives in rdi, and rdi is scratch for the
+    /// store shims, so the value moves into the allocation pool up
+    /// front.
+    entry_copies: Vec<(Reg, Reg)>,
 }
 
 fn allocate(f: &Function) -> Result<Allocation, String> {
     let lv = liveness(f);
+    // The store discipline: shims clobber rdi and rax at every store
+    // point, so neither may hold a live SSA value anywhere.  rax leaves
+    // the allocation pool outright; rdi never was in it, but the first
+    // entry parameter arrives there - it copies into the pool up front
+    // and rdi becomes pure scratch.
+    let has_stores = f
+        .blocks
+        .iter()
+        .flat_map(|b| b.insts.iter())
+        .any(|i| matches!(i.op, Op::Store8(..)));
+    let pool: Vec<Reg> = POOL
+        .iter()
+        .copied()
+        .filter(|r| !(has_stores && *r == RAX))
+        .collect();
     let mut map: HashMap<ValueId, Reg> = HashMap::new();
-    let mut free: Vec<Reg> = POOL.to_vec();
-    // ABI pinning (input-len): rdi = base pointer, rsi = length.
-    let abi = [RDI, RSI];
+    let mut free: Vec<Reg> = pool.clone();
+    let mut entry_copies: Vec<(Reg, Reg)> = Vec::new();
+    // ABI pinning: rdi/rsi/rdx positional, the output-input-length shape
+    // and its prefixes.
+    let abi = [RDI, RSI, RDX];
     for (i, (v, _)) in f.blocks[0].params.iter().enumerate() {
         let reg = abi.get(i).copied().ok_or_else(|| {
-            "entry ABI supports at most two parameters in this proof of concept".to_string()
+            "entry ABI supports at most three parameters in this proof of concept".to_string()
         })?;
+        if has_stores && i == 0 {
+            // rdi is scratch under the store discipline: the parameter
+            // lives in the pool instead, copied at entry.
+            let home = free.pop().ok_or_else(|| {
+                "register pressure exceeds the proof-of-concept pool at the entry".to_string()
+            })?;
+            map.insert(*v, home);
+            entry_copies.push((home, RDI));
+            continue;
+        }
         map.insert(*v, reg);
         free.retain(|r| *r != reg);
     }
@@ -347,7 +380,7 @@ fn allocate(f: &Function) -> Result<Allocation, String> {
                 let last = last_use.get(&v).copied().unwrap_or(0);
                 if last <= pos && !live_out.contains(&v) {
                     if let Some(reg) = map.get(&v) {
-                        if POOL.contains(reg) && !free.contains(reg) {
+                        if pool.contains(reg) && !free.contains(reg) {
                             free.push(*reg);
                         }
                     }
@@ -362,7 +395,9 @@ fn allocate(f: &Function) -> Result<Allocation, String> {
             }
             // constants rematerialize at use sites and comparisons fuse
             // into their branch: neither occupies a register.
-            if !matches!(inst.op, Op::Const(..) | Op::Eq(..)) && !map.contains_key(&inst.result) {
+            if !matches!(inst.op, Op::Const(..) | Op::Eq(..) | Op::Store8(..))
+                && !map.contains_key(&inst.result)
+            {
                 let reg = free.pop().ok_or_else(|| {
                     format!("register pressure exceeds the proof-of-concept pool in block {b}")
                 })?;
@@ -373,7 +408,7 @@ fn allocate(f: &Function) -> Result<Allocation, String> {
             release_if_dead(v, block.insts.len(), &mut free, &map);
         }
     }
-    Ok(Allocation { map })
+    Ok(Allocation { map, entry_copies })
 }
 
 // ---------------------------------------------------------------------------
@@ -599,11 +634,25 @@ fn lower_inst(e: &mut Emit, f: &Function, alloc: &Allocation, inst: &Inst) -> Re
                 "call to {name} reached machine-code lowering - calls are compile-time                  composition and must be inlined away first (coreir_compose)"
             ));
         }
-        Op::Store8(..) => {
-            return Err(
-                "stores await the pinned-register backend path: the audit's decode                  vocabulary covers byte stores in the ABI-fixed output forms, and                  emitting anything else would produce machine code the audit cannot                  read - generation refuses rather than emitting unverifiable bytes"
-                    .into(),
-            );
+        Op::Store8(_, addr, byte) => {
+            // The pinned shim: the audit's decode vocabulary covers byte
+            // stores in the ABI-fixed output form, so the address moves
+            // to rdi and the byte to rax first.  Both are pure scratch
+            // under the store discipline - rax is out of the allocation
+            // pool and the entry parameter left rdi at the prologue, so
+            // the clobbering is exact rather than careful.  Only the low
+            // byte of rax is read by the store, so the full-width move
+            // needs no masking regardless of how the byte was computed.
+            match src_of(f, alloc, *addr) {
+                Src::R(r) => mov_rr(e, RDI, r, true),
+                Src::K(value) => mov_imm32(e, RDI, value as u32),
+            }
+            match src_of(f, alloc, *byte) {
+                Src::R(r) => mov_rr(e, RAX, r, true),
+                Src::K(value) => mov_imm32(e, RAX, value as u32),
+            }
+            e.ins(&[0x88, 0x07], "mov byte [rdi], al".into());
+            Ok(())
         }
     }
 }
@@ -746,6 +795,11 @@ pub fn lower(f: &Function) -> Result<Lowered, String> {
     let mut trampolines: Vec<(String, BlockId, Vec<(Reg, Src)>)> = Vec::new();
     for (b, block) in f.blocks.iter().enumerate() {
         e.label(format!("block{b}"));
+        if b == 0 {
+            for (dst, src) in &alloc.entry_copies {
+                mov_rr(&mut e, *dst, *src, true);
+            }
+        }
         for inst in &block.insts {
             lower_inst(&mut e, f, &alloc, inst)?;
         }
@@ -904,6 +958,36 @@ mod tests {
         assert!(
             text.iter().any(|t| *t == "tramp1f"),
             "the else-trampoline must be emitted: {text:?}"
+        );
+    }
+
+    /// The write side compiles: copy8 lowers through the pinned shim
+    /// path - every store is the ABI-fixed form, the address and byte
+    /// moved into place immediately before it.
+    #[test]
+    fn copy8_example_lowers_with_pinned_stores() {
+        let lowered = lower(&crate::coreir::copy8_example()).unwrap();
+        let text: Vec<&str> = lowered
+            .lines
+            .iter()
+            .map(|l| match l {
+                Line::Label(n) => n.as_str(),
+                Line::Inst { text, .. } => text.as_str(),
+                Line::Branch { text } => text.as_str(),
+            })
+            .collect();
+        for line in &text {
+            println!("{line}");
+        }
+        // exactly one store, in the loop body, in the auditable form
+        let stores: Vec<&&str> = text
+            .iter()
+            .filter(|t| **t == "mov byte [rdi], al")
+            .collect();
+        assert_eq!(
+            stores.len(),
+            1,
+            "the copy loop stores exactly once: {text:?}"
         );
     }
 
