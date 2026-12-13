@@ -510,3 +510,40 @@ two integer-returning callees composed in one caller - because the
 composition audit for it already runs.  The Phase 2 slice drives it
 through the language-level discipline instead of hand-written assembly
 and hand-supplied evidence.
+
+### Implementation status
+
+Landed and verified end to end:
+
+- the static memory discipline (`coreir_region.rs`): memory object
+  declarations on functions, loop invariants as ghost arithmetic,
+  branch-condition edge facts, and access justification by
+  Fourier-Motzkin elimination over the linear fragment - solver-less,
+  deterministic, soundly incomplete in the documented direction.
+  Region-illegal programs are rejected before machine code exists, and
+  lowering enforces the discipline.  Erasure is pinned as a regression
+  test: functions differing only in redundant ghost content lower to
+  byte-identical machine code.
+- contract discharge and composition by inlining (`coreir_compose.rs`):
+  call-site instantiation of the callee's memory contract with
+  containment proofs in the fragment; entry parameters substituted away
+  entirely during inlining - including inside ghost invariant
+  expressions, so the callee's loop invariant re-justifies the memory
+  use in the caller's context with no additional proof content.  The
+  composition artifact verifies through the unmodified artifact-first
+  audit (260 obligations), the audit never seeing the composition
+  machinery.
+
+Not yet landed, in rough priority order:
+
+- stores and the write side of the discipline: write effects, region
+  exclusivity, initialization establishment, and with them the frame
+  rule demonstration - memory outside a callee's write footprint
+  preserved, checked by the audit.  This is the critical-path item for
+  the phase's central claim.
+- arithmetic postconditions: result contracts beyond the memory
+  footprint, connecting the compile-time discipline to the register
+  postcondition vocabulary the audit already validates.
+- the invariant/evidence connection: compile-time ghost arithmetic as
+  the input shape of certificate generation for the inductive audit
+  path - the scaling story beyond bounded verification.
