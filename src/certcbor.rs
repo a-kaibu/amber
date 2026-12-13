@@ -340,6 +340,10 @@ pub struct Tables {
     pub symbols: Vec<String>,
     /// Typed operand arrays, op first.
     pub nodes: Vec<Vec<u64>>,
+    /// Lazily materialized wire-id to TermId correspondence.  The first
+    /// reconstruction builds every node exactly once; later root lookups
+    /// are O(1) instead of rebuilding the whole table per root.
+    built: std::cell::RefCell<Option<Vec<crate::arena::TermId>>>,
 }
 
 impl Tables {
@@ -464,7 +468,11 @@ impl Tables {
                 return Err(format!("symbol {garbage} is never used: not canonical"));
             }
         }
-        Ok(Tables { symbols, nodes })
+        Ok(Tables {
+            symbols,
+            nodes,
+            built: std::cell::RefCell::new(None),
+        })
     }
 
     /// Reconstruct directly into the global construction arena - the
@@ -474,6 +482,12 @@ impl Tables {
     pub fn reconstruct_global(&self, root: u64) -> Result<crate::arena::TermId, String> {
         if root as usize >= self.nodes.len() {
             return Err(format!("term node {root} missing"));
+        }
+        if let Some(table) = self.built.borrow().as_ref() {
+            return table
+                .get(root as usize)
+                .copied()
+                .ok_or_else(|| format!("term node {root} missing"));
         }
         let mut built: Vec<Option<crate::arena::TermId>> = vec![None; self.nodes.len()];
         for index in 0..self.nodes.len() {
@@ -529,7 +543,13 @@ impl Tables {
             };
             built[index] = Some(id);
         }
-        built[root as usize].ok_or_else(|| format!("term node {root} missing"))
+        let table: Vec<crate::arena::TermId> = built
+            .into_iter()
+            .map(|slot| slot.expect("every node built in topological order"))
+            .collect();
+        let result = table[root as usize];
+        *self.built.borrow_mut() = Some(table);
+        Ok(result)
     }
 
     /// Decode a comparison triple directly into the arena form.
