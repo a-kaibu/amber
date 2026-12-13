@@ -534,7 +534,7 @@ Landed and verified end to end:
   audit (260 obligations), the audit never seeing the composition
   machinery.
 
-Landed since, with one documented boundary:
+Landed since, closing the write end to end:
 
 - the write side of the compile-time discipline: Store8 as an effect
   (its SSA result is a token the type checker statically forbids using),
@@ -544,27 +544,37 @@ Landed since, with one documented boundary:
   - one writable declaration per object per function, same-object
   regions of different roles provably disjoint or rejected.  The copy8
   byte-copy loop passes the whole discipline statically.
+- the pinned-register backend path for stores: the audit's decode
+  vocabulary covers byte stores in the ABI-fixed forms only (`mov byte
+  [rdi], al` and displacement variants), so lowering emits the shim -
+  the address moves to rdi and the byte to rax at the store point, both
+  registers pure scratch under the store discipline (rax leaves the
+  allocation pool outright; the first entry parameter copies out of rdi
+  at the prologue).  Only the low byte of rax is read, so the full-width
+  moves need no masking.  The entry ABI extends to three parameters for
+  the output-input-length shape, and store result tokens never occupy
+  registers.  The byte-copy artifact compiles the whole pipeline end to
+  end and the artifact-first audit verifies it independently - 64
+  obligations against the fixed-length output equation of the
+  copy2-chunked precedent (the bounded verifier's output-coverage
+  discipline wants every output byte assigned at every length, so the
+  variable-length domain is out of its reach regardless of the compiler;
+  the machine code itself is length-parametric).  Corrupting the store's
+  encoding byte is never verified.  The acceptance harness now carries
+  three vertical slices - byte-sum, composition, and the write-side
+  copy - each facing the audit alone.
 
 Not yet landed, in rough priority order:
 
-- the pinned-register backend path for stores, the exact boundary of
-  the write end-to-end.  The audit's decode vocabulary covers byte
-  stores in the ABI-fixed forms only (`mov byte [rdi], al` and
-  displacement variants) - widening that vocabulary is trusted-base
-  surgery with its own semantic validation cost, so the near-term path
-  is generation-side: lower stores through shims that place the address
-  in rdi and the byte in rax at the store point, with both registers
-  reserved from the allocation pool.  The precise work items, scoped:
-  (a) extend the entry ABI beyond two parameters - the output-input-len
-  shape needs rdi/rsi/rdx; (b) reserve rax and rdi when stores exist,
-  with entry parameters copied out before any store point; (c) emit the
-  shim sequence at stores; (d) the copy contract and harness leg.
-  Until it lands, a store reaching lowering is a compile-time error -
-  generation refuses to emit machine code the audit cannot read.
-- the frame rule demonstration: memory outside a callee's write
-  footprint preserved, checked by the audit - needs the write
-  end-to-end above, plus footprint disjointness across the composition
-  boundary in `check_calls`.
+- write composition: a callee that writes memory, composed into a
+  caller.  The frame rule's substance turns out to be already implied
+  by the structure: the callee's write footprint must land inside the
+  caller's writable region it is handed (containment, already checked),
+  and exclusivity makes every other region of the same object disjoint
+  from that region - so the footprint is disjoint from everything else
+  the caller holds, with no additional proof content.  The remaining
+  work is the demonstration: the copy8 callee composed and compiled end
+  to end.
 - arithmetic postconditions: result contracts beyond the memory
   footprint, connecting the compile-time discipline to the register
   postcondition vocabulary the audit already validates.

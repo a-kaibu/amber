@@ -12,6 +12,10 @@
 //! - `--copy`: the write-side artifact - the byte-copy loop through the
 //!   pinned shim path, the first memory-writing machine code the Core
 //!   IR pipeline emits.
+//! - `--compose-copy`: the write composition artifact - a caller whose
+//!   body is one call to the byte-copy callee, the write handoff
+//!   discharged at the call site, inlined into one piece of machine
+//!   code.
 //!
 //! The driver also emits the contract-set policy draft: exactly the
 //! mechanical derivation the workspace tooling performs - entry contract,
@@ -28,10 +32,13 @@
 //! Usage: coreirgen OUTPUT.amber
 //!    or: coreirgen --compose OUTPUT.amber   (the composition artifact)
 //!    or: coreirgen --copy OUTPUT.amber      (the write-side artifact)
+//!    or: coreirgen --compose-copy OUTPUT.amber   (the write composition)
 //!    or: coreirgen --bytes OUTPUT.bin       (the backend's flat machine code)
 
 use amber_machine_poc::coreir::{copy8_example, sum32_example, type_check, type_check_program};
-use amber_machine_poc::coreir_compose::{inline_program, wrapper_example};
+use amber_machine_poc::coreir_compose::{
+    check_calls, copy_wrapper_example, inline_program, wrapper_example,
+};
 use amber_machine_poc::coreir_x86::{Line, Lowered, lower, render_implementation};
 
 const SPEC: &str = "length 0..=64\nabi input-len\ndef sum = fold(i, 0, len, const32(0), add32(acc, zext32(input(i))))\nresult u32 = sum\n";
@@ -153,6 +160,28 @@ fn main() -> Result<(), String> {
                 &composed,
             )?;
         }
+        [_, flag, output] if flag == "--compose-copy" => {
+            // the write composition: the caller's body is one call to
+            // the byte-copy callee - the callee's write footprint lands
+            // exactly in the caller's writable region, and the frame
+            // structure is the exclusivity discipline itself
+            let program = vec![copy_wrapper_example(), copy8_example()];
+            type_check_program(&program)
+                .map_err(|e| format!("internal: the write composition must type check: {e}"))?;
+            check_calls(&program[0], &program)
+                .map_err(|e| format!("internal: the write handoff must discharge: {e}"))?;
+            let inlined = inline_program(&program[0], &program)
+                .map_err(|e| format!("internal: inlining failed: {e}"))?;
+            let lowered = lower(&inlined)?;
+            emit_contract_package(
+                output,
+                "amber-coreir-compose-copy",
+                "copy_wrapper",
+                "copy8.bytes.v1",
+                COPY_SPEC,
+                &lowered,
+            )?;
+        }
         [_, flag, output] if flag == "--copy" => {
             // the write-side artifact: the byte-copy loop through the
             // pinned shim path - the first memory-writing machine code
@@ -182,7 +211,7 @@ fn main() -> Result<(), String> {
         }
         _ => {
             return Err(
-                "usage: coreirgen OUTPUT.amber | coreirgen --compose OUTPUT.amber | coreirgen --copy OUTPUT.amber | coreirgen --bytes OUTPUT.bin"
+                "usage: coreirgen OUTPUT.amber | coreirgen --compose OUTPUT.amber | coreirgen --copy OUTPUT.amber | coreirgen --compose-copy OUTPUT.amber | coreirgen --bytes OUTPUT.bin"
                     .into(),
             );
         }

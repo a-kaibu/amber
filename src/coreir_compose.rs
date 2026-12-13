@@ -437,6 +437,51 @@ pub fn wrapper_example() -> Function {
     }
 }
 
+/// The write-side identity composition: a caller whose entire body is
+/// one call to the byte-copy callee.  The callee writes the output
+/// object end to end - the composition discipline face of writes:
+/// the handoff containment discharges at the call site, and the frame
+/// structure falls out of exclusivity - the callee's write footprint
+/// can only overlap the caller's writable region it was handed, because
+/// every other region of the object is already disjoint from it.
+pub fn copy_wrapper_example() -> Function {
+    let dst_in = 0u32;
+    let src_in = 1u32;
+    let len_in = 2u32;
+    let result = 3u32;
+    Function {
+        name: "copy_wrapper".into(),
+        result_ty: Ty::I32,
+        mem: vec![
+            MemDecl {
+                obj: MemObj("mem0"),
+                base: RegionTerm::Param(src_in),
+                length: RegionTerm::Param(len_in),
+                readable: true,
+                writable: false,
+                initialized: true,
+            },
+            MemDecl {
+                obj: MemObj("mem1"),
+                base: RegionTerm::Param(dst_in),
+                length: RegionTerm::Param(len_in),
+                readable: false,
+                writable: true,
+                initialized: false,
+            },
+        ],
+        invariants: HashMap::new(),
+        blocks: vec![Block {
+            params: vec![(dst_in, Ty::I64), (src_in, Ty::I64), (len_in, Ty::I64)],
+            insts: vec![Inst {
+                result,
+                op: Op::Call("copy8", vec![dst_in, src_in, len_in]),
+            }],
+            term: Terminator::Ret(result),
+        }],
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -500,6 +545,49 @@ mod tests {
         crate::coreir_region::check_memory(&inlined).unwrap();
         // and the machine-code backend accepts it: the composition
         // compiles end to end
+        crate::coreir_x86::lower(&inlined).unwrap();
+    }
+
+    /// Write composition: the copy handoff discharges - the callee's
+    /// write footprint lands exactly in the caller's writable region.
+    #[test]
+    fn copy_handoff_passes() {
+        let program = vec![copy_wrapper_example(), crate::coreir::copy8_example()];
+        crate::coreir::type_check_program(&program).unwrap();
+        check_calls(&program[0], &program).unwrap();
+    }
+
+    /// A write handoff into a read-only region is statically rejected:
+    /// handing the input object as the output is exactly the aliasing
+    /// bug the discipline exists to catch.
+    #[test]
+    fn write_into_readonly_rejected() {
+        let mut wrapper = copy_wrapper_example();
+        // the handoff targets a region the caller holds read-only:
+        // containment arithmetic closes but the permission check must
+        // reject - writes can never flow into a read-only region
+        wrapper.mem[1].writable = false;
+        let program = vec![wrapper, crate::coreir::copy8_example()];
+        crate::coreir::type_check_program(&program).unwrap();
+        assert!(check_calls(&program[0], &program).is_err());
+    }
+
+    /// The write composition inlines and passes every static discipline:
+    /// the callee's stores re-justify against the caller's regions
+    /// with the cursor invariant carried through the substitution.
+    #[test]
+    fn inlined_copy_composition_passes_all_disciplines() {
+        let program = vec![copy_wrapper_example(), crate::coreir::copy8_example()];
+        let inlined = inline_program(&program[0], &program).unwrap();
+        assert!(
+            !inlined
+                .blocks
+                .iter()
+                .flat_map(|b| b.insts.iter())
+                .any(|i| matches!(i.op, Op::Call(..)))
+        );
+        crate::coreir::type_check(&inlined).unwrap();
+        crate::coreir_region::check_memory(&inlined).unwrap();
         crate::coreir_x86::lower(&inlined).unwrap();
     }
 

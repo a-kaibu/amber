@@ -212,6 +212,31 @@ def main():
         f"a corrupted write-side artifact must never verify, got {verdict['proof']}"
     )
 
+    # --- The write composition artifact: the caller whose body is one
+    # call to the byte-copy callee - the write handoff discharged at
+    # compile time, inlined, and facing the audit as one piece.
+    cc_source = out / "coreir-compose-copy.amber"
+    result = subprocess.run(
+        [str(gen_binary()), "--compose-copy", str(cc_source)],
+        capture_output=True, text=True, timeout=60,
+    )
+    assert result.returncode == 0, f"coreirgen --compose-copy failed: {result.stderr.strip()}"
+    cc_lock = Path(str(cc_source) + ".contract-set.json")
+    assert cc_lock.exists(), "compose-copy mode must emit the contract-set draft"
+
+    cc_artifact = out / "compose-copy.elf"
+    report = cli(args.tool, "build", str(cc_source), "x86-64-linux", str(cc_artifact), timeout=60)
+    assert report["proof"] == "unknown", f"compose-copy build failed: {report}"
+
+    report = cli(
+        args.tool, "verify", str(cc_artifact), str(layout_for(out, cc_artifact)),
+        str(cc_lock), args.prover, str(out / "compose-copy-proof.json"), timeout=300,
+    )
+    assert report["proof"] == "verified", (
+        f"write composition artifact not verified: {json.dumps(report)[:400]}"
+    )
+    print(f"write composition x86-64-linux: verified ({report['detail']['obligations']} obligations)")
+
     print("core-ir proof-of-concept acceptance: all checks passed")
 
 
