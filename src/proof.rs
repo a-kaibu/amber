@@ -18,7 +18,6 @@
 
 use crate::arena::TermId;
 use crate::arena_logic::ANatCmp;
-use crate::arena_proof::terms_congruent_under_global;
 use crate::logic::{Decision, Sort};
 use crate::symexec::State;
 use crate::x86::{Cfg, Insn};
@@ -131,8 +130,8 @@ pub fn rewrite_head_leaf_bridges(
             if let Node::Var(name, Sort::Bv64) = arena.node(inner) {
                 // Entry registers use architectural spellings for r0-r7
                 // (rax..rdi) and numeric spellings for r8-r15.
-                let reg = crate::arena::with_global(|ar| {
-                    let name = ar.symbol_text(name);
+                let reg = {
+                    let name = arena.symbol_text(name);
                     name.strip_prefix("entry_").and_then(|rest| match rest {
                         "rax" => Some(0),
                         "rcx" => Some(1),
@@ -144,7 +143,7 @@ pub fn rewrite_head_leaf_bridges(
                         "rdi" => Some(7),
                         numeric => numeric.strip_prefix('r').and_then(|d| d.parse::<u8>().ok()),
                     })
-                });
+                };
                 if let Some(reg) = reg {
                     if let Some(fact) = nats.iter().find(|f| f.reg == reg) {
                         return arena.nat_to_bv(Sort::Bv32, fact.value);
@@ -156,7 +155,7 @@ pub fn rewrite_head_leaf_bridges(
         Node::Trunc(srt, inner) => arena.trunc(srt, rewrite_head_leaf_bridges(arena, inner, nats)),
         Node::Zext(srt, inner) => arena.zext(srt, rewrite_head_leaf_bridges(arena, inner, nats)),
         Node::NatToBv(srt, inner) => arena.nat_to_bv(srt, rewrite_head_leaf_bridges(arena, inner, nats)),
-        Node::BvToNat(inner) => gbv_to_nat(rewrite_head_leaf_bridges(arena, inner, nats)),
+        Node::BvToNat(inner) => arena.bv_to_nat(rewrite_head_leaf_bridges(arena, inner, nats)),
         Node::BvAdd(a, b) => arena.bv_add(
             rewrite_head_leaf_bridges(arena, a, nats),
             rewrite_head_leaf_bridges(arena, b, nats),
@@ -199,7 +198,7 @@ pub fn rewrite_head_leaf_bridges(
         Node::NatDiv(k, inner) => arena.nat_div(k, rewrite_head_leaf_bridges(arena, inner, nats)),
         Node::Load8(memory, address) => {
             let address = rewrite_head_leaf_bridges(arena, address, nats);
-            crate::arena::with_global(|ar| ar.intern(Node::Load8(memory, address)))
+            arena.intern(Node::Load8(memory, address))
         }
         _ => term,
     }
@@ -228,7 +227,7 @@ pub fn rewrite_readbacks(
                     }
                 }
             }
-            gbv_to_nat(rewrite_readbacks(arena, inner, nats, regs))
+            arena.bv_to_nat(rewrite_readbacks(arena, inner, nats, regs))
         }
         Node::NatAdd(a, b) => arena.nat_add(
             rewrite_readbacks(arena, a, nats, regs),
@@ -275,7 +274,7 @@ pub fn rewrite_readbacks(
         Node::BvShr(inner, amount) => arena.bv_shr(rewrite_readbacks(arena, inner, nats, regs), amount),
         Node::Load8(memory, index) => {
             let index = rewrite_readbacks(arena, index, nats, regs);
-            crate::arena::with_global(|ar| ar.intern(Node::Load8(memory, index)))
+            arena.intern(Node::Load8(memory, index))
         }
         _ => term,
     }
@@ -511,12 +510,12 @@ pub fn resolve_loop_evidences(
 /// contradictions that the linear fragment cannot expose are simply not
 /// skipped - but every skip is sound: if the remaining hypotheses imply
 /// the negation of one hypothesis, their conjunction is unreachable.
-pub fn hypotheses_infeasible(hypotheses: &[ANatCmp]) -> bool {
+pub fn hypotheses_infeasible(arena: &crate::arena::Arena, hypotheses: &[ANatCmp]) -> bool {
     for (index, hypothesis) in hypotheses.iter().enumerate() {
         let mut rest = Vec::with_capacity(hypotheses.len() - 1);
         rest.extend_from_slice(&hypotheses[..index]);
         rest.extend_from_slice(&hypotheses[index + 1..]);
-        if matches!(hypothesis.decide_under_global(&rest), Ok(Decision::False)) {
+        if matches!(hypothesis.decide_under(arena, &rest), Ok(Decision::False)) {
             return true;
         }
     }
@@ -568,9 +567,7 @@ pub fn execute_path(
                                 started.elapsed(),
                             );
                         }
-                        crate::arena::with_global(|arena| {
-                            state.step(arena, other, placed.offset, &accumulated)
-                        })?;
+                        state.step(arena, other, placed.offset, &accumulated)?;
                     }
                 }
             }
@@ -624,7 +621,7 @@ pub fn assume_invariant(
     use crate::arena::{gintern_symbol, gsubstitute, gzext};
     let iter_id = iter;
     let iter_sym = arena.intern_symbol(evidence.iter);
-    let mut state = crate::arena::with_global(|arena| State::entry(arena, entry_memory));
+    let mut state = State::entry(arena, entry_memory);
     for fact in evidence.instantiate_nats(arena, iter_id) {
         state.nats[fact.reg as usize] = Some(fact.value);
     }
@@ -694,7 +691,7 @@ pub fn upper32_zero_holds(
     // shared arena - ids in, engine inside, nothing else.
     let truncated = arena.trunc(Sort::Bv32, actual);
     let low =
-        crate::arena::with_global(|ar| crate::arena_proof::collapse_trunc_zext(ar, truncated));
+        crate::arena_proof::collapse_trunc_zext(arena, truncated);
     let low = match arena.node(low) {
         Node::Trunc(sort, inner) if sort == arena.sort(inner) => inner,
         _ => low,
@@ -733,7 +730,7 @@ pub fn invariant_holds(
                 Decision::Unknown
             });
         };
-        let decision = ANatCmp::Eq(*actual, fact.value).decide_under_global(hypotheses)?;
+        let decision = ANatCmp::Eq(*actual, fact.value).decide_under(arena, hypotheses)?;
         if std::env::var("AMBER_DEBUG_PROOF").is_ok() {
             eprintln!("nat fact reg{}: decision => {decision:?}", fact.reg);
         }
@@ -834,7 +831,7 @@ pub fn invariant_holds(
     // must be re-proven here — otherwise the evidence could smuggle in
     // false facts and assume them into consistency.
     for bound in evidence.hypotheses(arena, iter) {
-        let decision = bound.decide_under_global(hypotheses)?;
+        let decision = bound.decide_under(arena, hypotheses)?;
         if std::env::var("AMBER_DEBUG_PROOF").is_ok() {
             eprintln!("bound {bound:?} => {decision:?} under {hypotheses:?}");
         }
@@ -852,7 +849,7 @@ pub fn invariant_holds(
     // non-negativity is proven, and that proof is exactly this obligation.
     let measure_here = arena.substitute(evidence.measure, iter_sym, Sort::Nat, iter);
     let nonneg = ANatCmp::Le(arena.nat_lit(0), measure_here);
-    let nonneg_decision = nonneg.decide_under_global(hypotheses)?;
+    let nonneg_decision = nonneg.decide_under(arena, hypotheses)?;
     if std::env::var("AMBER_DEBUG_PROOF").is_ok() {
         eprintln!("measure non-negativity {nonneg:?} => {nonneg_decision:?}");
     }
@@ -896,7 +893,7 @@ fn extension_chain_holds(
 ) -> Result<Decision, String> {
     use crate::arena::{gintern_symbol, gnat_lit, gnat_sub, gsimplify, gsubstitute};
     if matches!(
-        ANatCmp::Eq(len, arena.nat_lit(0)).decide_under_global(hypotheses),
+        ANatCmp::Eq(len, arena.nat_lit(0)).decide_under(arena, hypotheses),
         Ok(Decision::True)
     ) {
         return Ok(Decision::True);
@@ -907,7 +904,7 @@ fn extension_chain_holds(
     let last_index = arena.nat_sub(len, arena.nat_lit(1));
     let write_index = arena.nat_sub(write.address, dst);
     let index_matches = matches!(
-        ANatCmp::Eq(write_index, last_index).decide_under_global(hypotheses),
+        ANatCmp::Eq(write_index, last_index).decide_under(arena, hypotheses),
         Ok(Decision::True)
     );
     if !index_matches {
@@ -937,7 +934,7 @@ pub fn map_fact_holds(
     for prefix in &state.map_prefixes {
         let same = crate::arena_proof::terms_congruent_under_arena(arena, prefix.dst, dst, hypotheses)
             && matches!(
-                ANatCmp::Eq(prefix.len, len).decide_under_global(hypotheses),
+                ANatCmp::Eq(prefix.len, len).decide_under(arena, hypotheses),
                 Ok(Decision::True)
             )
             && prefix.var == var
@@ -953,7 +950,7 @@ pub fn map_fact_holds(
         let last_index = arena.nat_sub(len, one);
         let write_index = arena.nat_sub(write.address, dst);
         let index_matches = matches!(
-            ANatCmp::Eq(write_index, last_index).decide_under_global(hypotheses),
+            ANatCmp::Eq(write_index, last_index).decide_under(arena, hypotheses),
             Ok(Decision::True)
         );
         if index_matches {
@@ -965,7 +962,7 @@ pub fn map_fact_holds(
                 for prefix in &state.map_prefixes {
                     let same = crate::arena_proof::terms_congruent_under_arena(arena, prefix.dst, dst, hypotheses)
                         && matches!(
-                            ANatCmp::Eq(prefix.len, shorter).decide_under_global(hypotheses),
+                            ANatCmp::Eq(prefix.len, shorter).decide_under(arena, hypotheses),
                             Ok(Decision::True)
                         )
                         && prefix.var == var
@@ -987,7 +984,7 @@ pub fn map_fact_holds(
     // Rule 3: the empty map holds vacuously when len is provably zero -
     // the initialization shape, exactly as for copy prefixes.
     if matches!(
-        ANatCmp::Eq(len, arena.nat_lit(0)).decide_under_global(hypotheses),
+        ANatCmp::Eq(len, arena.nat_lit(0)).decide_under(arena, hypotheses),
         Ok(Decision::True)
     ) {
         return Ok(Decision::True);
@@ -1015,7 +1012,7 @@ pub fn memory_fact_holds(
         let same = crate::arena_proof::terms_congruent_under_arena(arena, prefix.dst, dst, hypotheses)
             && crate::arena_proof::terms_congruent_under_arena(arena, prefix.src, src, hypotheses)
             && matches!(
-                ANatCmp::Eq(prefix.len, len).decide_under_global(hypotheses),
+                ANatCmp::Eq(prefix.len, len).decide_under(arena, hypotheses),
                 Ok(Decision::True)
             );
         if same {
@@ -1029,7 +1026,7 @@ pub fn memory_fact_holds(
         let last_index = arena.nat_sub(len, one);
         let write_index = arena.nat_sub(write.address, dst);
         let index_matches = matches!(
-            ANatCmp::Eq(write_index, last_index).decide_under_global(hypotheses),
+            ANatCmp::Eq(write_index, last_index).decide_under(arena, hypotheses),
             Ok(Decision::True)
         );
         if index_matches {
@@ -1041,7 +1038,7 @@ pub fn memory_fact_holds(
                     let same = crate::arena_proof::terms_congruent_under_arena(arena, prefix.dst, dst, hypotheses)
                         && crate::arena_proof::terms_congruent_under_arena(arena, prefix.src, src, hypotheses)
                         && matches!(
-                            ANatCmp::Eq(prefix.len, shorter).decide_under_global(hypotheses),
+                            ANatCmp::Eq(prefix.len, shorter).decide_under(arena, hypotheses),
                             Ok(Decision::True)
                         );
                     if same {
@@ -1064,11 +1061,11 @@ pub fn memory_fact_holds(
                 continue;
             }
             let adjoined_dst = matches!(
-                ANatCmp::Eq(second.dst, first_end).decide_under_global(hypotheses),
+                ANatCmp::Eq(second.dst, first_end).decide_under(arena, hypotheses),
                 Ok(Decision::True)
             );
             let adjoined_src = matches!(
-                ANatCmp::Eq(second.src, first_src_end).decide_under_global(hypotheses),
+                ANatCmp::Eq(second.src, first_src_end).decide_under(arena, hypotheses),
                 Ok(Decision::True)
             );
             if !adjoined_dst || !adjoined_src {
@@ -1078,7 +1075,7 @@ pub fn memory_fact_holds(
             let same = crate::arena_proof::terms_congruent_under_arena(arena, first.dst, dst, hypotheses)
                 && crate::arena_proof::terms_congruent_under_arena(arena, first.src, src, hypotheses)
                 && matches!(
-                    ANatCmp::Eq(total, len).decide_under_global(hypotheses),
+                    ANatCmp::Eq(total, len).decide_under(arena, hypotheses),
                     Ok(Decision::True)
                 );
             if same {
@@ -1089,7 +1086,7 @@ pub fn memory_fact_holds(
     // Rule 3: the empty prefix holds vacuously when len is provably zero —
     // the initialization shape.
     if matches!(
-        ANatCmp::Eq(len, arena.nat_lit(0)).decide_under_global(hypotheses),
+        ANatCmp::Eq(len, arena.nat_lit(0)).decide_under(arena, hypotheses),
         Ok(Decision::True)
     ) {
         return Ok(Decision::True);
@@ -1119,15 +1116,13 @@ pub fn fold_congruent(
         // already refuses.  Undecided means no unfolding: inconclusive,
         // never wrong.
         let nonempty = matches!(
-            ANatCmp::Lt(low, high).decide_under_global(hypotheses),
+            ANatCmp::Lt(low, high).decide_under(arena, hypotheses),
             Ok(Decision::True)
         );
         if !nonempty {
             return false;
         }
-        let unfolded = crate::arena::with_global(|arena| {
-            crate::arena_proof::unfold_step_once_arena(arena, expected)
-        });
+        let unfolded = crate::arena_proof::unfold_step_once_arena(arena, expected);
         if let Some((_prefix, unfolded)) = unfolded {
             return crate::arena_proof::terms_congruent_under_arena(arena, actual, unfolded, hypotheses);
         }
@@ -1491,12 +1486,12 @@ mod tests {
             natcmp_eq(n.clone(), crate::arena::gnat_lit(0)),
             natcmp_lt(crate::arena::gnat_lit(0), n.clone()),
         ];
-        assert!(hypotheses_infeasible(&impossible));
+        assert!(hypotheses_infeasible(&crate::arena::garena(), &impossible));
         let possible = [
             natcmp_eq(n.clone(), crate::arena::gnat_lit(0)),
             natcmp_le(crate::arena::gnat_lit(0), n),
         ];
-        assert!(!hypotheses_infeasible(&possible));
+        assert!(!hypotheses_infeasible(&crate::arena::garena(), &possible));
     }
 
     #[test]
@@ -1529,7 +1524,7 @@ mod tests {
             ),
             natcmp_eq(chain, crate::arena::gnat_lit(0)),
         ];
-        assert!(hypotheses_infeasible(&hyps));
+        assert!(hypotheses_infeasible(&crate::arena::garena(), &hyps));
     }
 
     #[test]

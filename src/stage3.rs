@@ -270,7 +270,7 @@ pub fn audit(
     let base_hypotheses = entry
         .length_domain
         .as_ref()
-        .map(|d| crate::arena::with_global(|arena| d.hypotheses(arena)))
+        .map(|d| d.hypotheses(arena))
         .unwrap_or_default();
     let footprint = RegionSet {
         regions: entry.regions.clone(),
@@ -284,7 +284,7 @@ pub fn audit(
     };
     let loop_strict = strict_provenance(entry);
     let fresh_entry_state = |entry: &EntryAudit| {
-        let mut state = crate::arena::with_global(|arena| State::entry(arena, "mem0"));
+        let mut state = State::entry(arena, "mem0");
         state.calls = loop_contracts.clone();
         state.strict_provenance = loop_strict;
         state.separation = separation_extents(entry);
@@ -333,7 +333,7 @@ pub fn audit(
                         );
                     }
                 };
-                if hypotheses_infeasible(&arrival) {
+                if hypotheses_infeasible(arena, &arrival) {
                     continue;
                 }
                 let bridge_nats: Vec<NatFact> = entry
@@ -388,7 +388,7 @@ pub fn audit(
                         );
                     }
                 };
-                if hypotheses_infeasible(&arrival) {
+                if hypotheses_infeasible(arena, &arrival) {
                     continue;
                 }
                 let bridge_nats = evidence.instantiate_nats(arena, iter);
@@ -427,7 +427,7 @@ pub fn audit(
                         );
                     }
                 };
-                if hypotheses_infeasible(&arrival) {
+                if hypotheses_infeasible(arena, &arrival) {
                     continue;
                 }
                 let bridge_nats = source.instantiate_nats(arena, iter);
@@ -471,7 +471,7 @@ pub fn audit(
                         return fail(Verdict::Unsupported, format!("exit execution: {reason}"));
                     }
                 };
-                if !hypotheses_infeasible(&arrival) {
+                if !hypotheses_infeasible(arena, &arrival) {
                     all_accesses.extend(tail.accesses.clone());
                     all_arith.extend(tail.arith.clone());
                     let bridge_nats = evidence.instantiate_nats(arena, iter);
@@ -486,7 +486,7 @@ pub fn audit(
                         return fail(Verdict::Unsupported, format!("bypass execution: {reason}"));
                     }
                 };
-                if !hypotheses_infeasible(&arrival) {
+                if !hypotheses_infeasible(arena, &arrival) {
                     all_accesses.extend(state.accesses.clone());
                     all_arith.extend(state.arith.clone());
                     let bridge_nats: Vec<NatFact> = entry
@@ -525,7 +525,7 @@ pub fn audit(
             },
             must_be_initialized: !access.write && !access.proven_written,
         };
-        match footprint.check_access_under_global(&request, &access.hypotheses) {
+        match footprint.check_access_under(arena, &request, &access.hypotheses) {
             Ok(Decision::True) => {}
             Ok(Decision::False) => {
                 return fail(
@@ -625,10 +625,6 @@ fn check_exit_goals(
     use crate::arena::gsimplify;
     use crate::arena::{gload8, gnat_add, gnat_lit, gtrunc};
     use crate::arena_logic::ANatCmp;
-    use crate::arena_proof::{
-        collapse_trunc_zext_global, rewrite_with_equalities_global, terms_congruent_under_global,
-        terms_congruent_within_fixed_hypotheses_global,
-    };
     // Contract terms are arena-side end to end: the audit path is
     // arena-native throughout, no conversion boundary remains here.
     let output_base = entry.output_base;
@@ -638,9 +634,7 @@ fn check_exit_goals(
         // across bytes: the checksum joins repeat in every validity chain
         // and the per-invocation reset would rederive each one from
         // scratch.  Reset exactly once here, at the basis boundary.
-        crate::arena::with_global(|arena| {
-            crate::arena_proof::congruence_reset_hypothesis_caches(arena)
-        });
+        crate::arena_proof::congruence_reset_hypothesis_caches(arena);
         for (offset, expected_id) in expected_bytes {
             if std::env::var("AMBER_DEBUG_PROOF").is_ok() {
                 eprintln!("exit goal byte {offset} start");
@@ -656,9 +650,7 @@ fn check_exit_goals(
             // writes, copy prefixes, map prefixes and call shadows with
             // the same priority as execution, and Initial carries the
             // miss proof every write-scan performed by hand.
-            let resolution = match crate::arena::with_global(|arena| {
-                state.resolve_byte(arena, address, arrival)
-            }) {
+            let resolution = match state.resolve_byte(arena, address, arrival) {
                 Ok(resolution) => resolution,
                 Err(reason) => {
                     return Some(fail(Verdict::Unsupported, reason));
@@ -700,17 +692,17 @@ fn check_exit_goals(
             // in the loop counter, the postcondition in the length, and
             // only the exit equality joins them.  Sound - the equality
             // holds on this path.
-            let value = rewrite_with_equalities_global(raw_value, arrival);
-            let value = collapse_trunc_zext_global(value);
+            let value = crate::arena_proof::rewrite_with_equalities(arena, raw_value, arrival);
+            let value = crate::arena_proof::collapse_trunc_zext(arena, value);
             // Exit states are seeded from the loop invariant: carried
             // chains reference the loop-head entry_rN variables, whose
             // values the seed correspondences pin exactly - the same
             // bridge as invariant validation, sound for the same reason.
             let value = crate::proof::rewrite_head_leaf_bridges(arena, value, bridge_nats);
-            let expected = rewrite_with_equalities_global(expected, arrival);
-            let expected = collapse_trunc_zext_global(expected);
+            let expected = crate::arena_proof::rewrite_with_equalities(arena, expected, arrival);
+            let expected = crate::arena_proof::collapse_trunc_zext(arena, expected);
             let expected = crate::proof::rewrite_head_leaf_bridges(arena, expected, bridge_nats);
-            if !terms_congruent_within_fixed_hypotheses_global(value, expected, arrival) {
+            if !crate::arena_proof::terms_congruent_within_fixed_hypotheses_arena(arena, value, expected, arrival) {
                 return Some(fail(
                     Verdict::Unproved,
                     format!("output byte {offset}: stored value does not match the postcondition"),
@@ -862,16 +854,16 @@ pub fn byte_sum_evidence(
         (7u8, arena.var("dst", Sort::Nat)),
     ];
     let regions = vec![
-        Region::new_global(
-            "mem0",
+        Region::new(
+            arena,             "mem0",
             arena.var("src", Sort::Nat),
             arena.var("n", Sort::Nat),
             Permissions::READ,
             true,
         )
         .expect("region"),
-        Region::new_global(
-            "mem0",
+        Region::new(
+            arena,             "mem0",
             arena.var("dst", Sort::Nat),
             arena.nat_lit(4),
             Permissions::WRITE,
@@ -962,16 +954,16 @@ pub fn copy_evidence(
         (7u8, arena.var("dst", Sort::Nat)),
     ];
     let regions = vec![
-        Region::new_global(
-            "mem0",
+        Region::new(
+            arena,             "mem0",
             arena.var("src", Sort::Nat),
             arena.var("n", Sort::Nat),
             Permissions::READ,
             true,
         )
         .expect("region"),
-        Region::new_global(
-            "mem0",
+        Region::new(
+            arena,             "mem0",
             arena.var("dst", Sort::Nat),
             arena.var("n", Sort::Nat),
             Permissions::WRITE,
@@ -1159,11 +1151,11 @@ fn audit_compositional(
     let base_hypotheses = entry
         .length_domain
         .as_ref()
-        .map(|domain| crate::arena::with_global(|arena| domain.hypotheses(arena)))
+        .map(|domain| domain.hypotheses(arena))
         .unwrap_or_default();
     let mut postcondition_checked = false;
     for (kind, path) in &paths {
-        let mut state = crate::arena::with_global(|arena| State::entry(arena, "mem0"));
+        let mut state = State::entry(arena, "mem0");
         state.strict_provenance = strict;
         state.calls = contracts.clone();
         state.separation = separation_extents(entry);
@@ -1190,7 +1182,7 @@ fn audit_compositional(
                 },
                 must_be_initialized: !access.write && !access.proven_written,
             };
-            match footprint.check_access_under_global(&request, &access.hypotheses) {
+            match footprint.check_access_under(arena, &request, &access.hypotheses) {
                 Ok(Decision::True) => {}
                 Ok(Decision::False) => {
                     return fail(

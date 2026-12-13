@@ -218,7 +218,7 @@ fn run() -> Result<(), String> {
             .ok_or("custom mode: certificate output missing")?;
         let contract_output = args.next().ok_or("custom mode: contract output missing")?;
         let input_bytes = fs::read(&input_file).map_err(|e| e.to_string())?;
-        let input = certcbor::decode_evidence_input(&input_bytes)
+        let input = certcbor::decode_evidence_input(&amber_machine_poc::arena::garena(), &input_bytes)
             .map_err(|e| format!("input does not parse: {e}"))?;
         if !input.callees.is_empty() {
             // Compositional generation: the caller certificate binds the
@@ -275,14 +275,14 @@ fn run() -> Result<(), String> {
                     ));
                 }
                 let memory_prefixes = callee_audit.memory_postcondition.clone();
-                let contract = cert::produce_contract(name, &callee_audit, &memory_prefixes)?;
-                let certificate = cert::produce_certificate(name, &body, &contract, &callee_audit)?;
+                let contract = cert::produce_contract(&amber_machine_poc::arena::garena(), name, &callee_audit, &memory_prefixes)?;
+                let certificate = cert::produce_certificate(&amber_machine_poc::arena::garena(), name, &body, &contract, &callee_audit)?;
                 // The caller instantiates what the callee's contract
                 // establishes - derived, never annotated.
-                let parsed = certcbor::decode_contract(&contract)
+                let parsed = certcbor::decode_contract(&amber_machine_poc::arena::garena(), &contract)
                     .map_err(|e| format!("produced callee contract does not parse: {e}"))?;
                 callee_effects.push(
-                    cert::derive_callee_effect(&parsed)
+                    cert::derive_callee_effect(&amber_machine_poc::arena::garena(), &parsed)
                         .map_err(|e| format!("callee {name} effect: {e}"))?,
                 );
                 callee_spans.push(span);
@@ -319,8 +319,8 @@ fn run() -> Result<(), String> {
                 ));
             }
             let memory_prefixes = audit_input.memory_postcondition.clone();
-            let contract = cert::produce_contract(&entry, &audit_input, &memory_prefixes)?;
-            let certificate = cert::produce_certificate_with_composition(
+            let contract = cert::produce_contract(&amber_machine_poc::arena::garena(), &entry, &audit_input, &memory_prefixes)?;
+            let certificate = cert::produce_certificate_with_composition(&amber_machine_poc::arena::garena(), 
                 &entry,
                 &text,
                 &contract,
@@ -360,8 +360,8 @@ fn run() -> Result<(), String> {
             ));
         }
         let memory_prefixes = audit_input.memory_postcondition.clone();
-        let contract = cert::produce_contract(&entry, &audit_input, &memory_prefixes)?;
-        let certificate = cert::produce_certificate(&entry, &body, &contract, &audit_input)?;
+        let contract = cert::produce_contract(&amber_machine_poc::arena::garena(), &entry, &audit_input, &memory_prefixes)?;
+        let certificate = cert::produce_certificate(&amber_machine_poc::arena::garena(), &entry, &body, &contract, &audit_input)?;
         fs::write(&output, &certificate).map_err(|e| e.to_string())?;
         fs::write(&contract_output, &contract).map_err(|e| e.to_string())?;
         // Optional sixth argument: the exact entry body the certificate
@@ -400,8 +400,8 @@ fn run() -> Result<(), String> {
                 map_postcondition: Vec::new(),
                 register_postcondition: Vec::new(),
             };
-            let contract = cert::produce_contract(&entry, &audit_input, &[])?;
-            let certificate = cert::produce_certificate(&entry, &body, &contract, &audit_input)?;
+            let contract = cert::produce_contract(&amber_machine_poc::arena::garena(), &entry, &audit_input, &[])?;
+            let certificate = cert::produce_certificate(&amber_machine_poc::arena::garena(), &entry, &body, &contract, &audit_input)?;
             (certificate, contract)
         }
         "copy_disjoint" => {
@@ -429,8 +429,8 @@ fn run() -> Result<(), String> {
                 register_postcondition: Vec::new(),
             };
             let contract =
-                cert::produce_contract(&entry, &audit_input, &stage3::copy_memory_postcondition(&amber_machine_poc::arena::garena(), ))?;
-            let certificate = cert::produce_certificate(&entry, &body, &contract, &audit_input)?;
+                cert::produce_contract(&amber_machine_poc::arena::garena(), &entry, &audit_input, &stage3::copy_memory_postcondition(&amber_machine_poc::arena::garena(), ))?;
+            let certificate = cert::produce_certificate(&amber_machine_poc::arena::garena(), &entry, &body, &contract, &audit_input)?;
             (certificate, contract)
         }
         "copy2_chunked" => {
@@ -476,12 +476,12 @@ fn run() -> Result<(), String> {
                 map_postcondition: Vec::new(),
                 register_postcondition: Vec::new(),
             };
-            let callee_contract = cert::produce_contract(
+            let callee_contract = cert::produce_contract(&amber_machine_poc::arena::garena(), 
                 "copy_chunk",
                 &callee_input,
                 &stage3::copy_memory_postcondition(&amber_machine_poc::arena::garena(), ),
             )?;
-            let callee_certificate = cert::produce_certificate(
+            let callee_certificate = cert::produce_certificate(&amber_machine_poc::arena::garena(), 
                 "copy_chunk",
                 &callee_body,
                 &callee_contract,
@@ -549,8 +549,8 @@ fn run() -> Result<(), String> {
             if std::env::var("CERTGEN_DUMP_TEXT").is_ok() {
                 fs::write("target/certgen-text.bin", &text).map_err(|e| e.to_string())?;
             }
-            let contract = cert::produce_contract(&entry, &audit_input, &memory_postcondition)?;
-            let certificate = cert::produce_certificate_with_composition(
+            let contract = cert::produce_contract(&amber_machine_poc::arena::garena(), &entry, &audit_input, &memory_postcondition)?;
+            let certificate = cert::produce_certificate_with_composition(&amber_machine_poc::arena::garena(), 
                 &entry,
                 &text,
                 &contract,

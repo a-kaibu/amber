@@ -855,18 +855,20 @@ fn digest_bytes(value: &Value, what: &str) -> Result<[u8; 32], String> {
 
 // ---- loop evidence ----
 
-fn intern_memory_fact(assembly: &mut Assembler, fact: &MemoryFact) -> Value {
-    let dst = assembly.intern_global(fact.dst);
-    let src = assembly.intern_global(fact.src);
-    let len = assembly.intern_global(fact.len);
+fn intern_memory_fact(
+    arena: &crate::arena::Arena,assembly: &mut Assembler, fact: &MemoryFact) -> Value {
+    let dst = assembly.intern(arena, fact.dst);
+    let src = assembly.intern(arena, fact.src);
+    let len = assembly.intern(arena, fact.len);
     Value::Array(vec![Value::Uint(dst), Value::Uint(src), Value::Uint(len)])
 }
 
-fn intern_map_fact(assembly: &mut Assembler, fact: &MapFact) -> Value {
-    let dst = assembly.intern_global(fact.dst);
-    let len = assembly.intern_global(fact.len);
+fn intern_map_fact(
+    arena: &crate::arena::Arena,assembly: &mut Assembler, fact: &MapFact) -> Value {
+    let dst = assembly.intern(arena, fact.dst);
+    let len = assembly.intern(arena, fact.len);
     let var = assembly.intern_symbol(fact.var);
-    let expr = assembly.intern_global(fact.expr);
+    let expr = assembly.intern(arena, fact.expr);
     Value::Array(vec![
         Value::Uint(dst),
         Value::Uint(len),
@@ -875,13 +877,14 @@ fn intern_map_fact(assembly: &mut Assembler, fact: &MapFact) -> Value {
     ])
 }
 
-fn intern_evidence(assembly: &mut Assembler, evidence: &LoopEvidence) -> Value {
+fn intern_evidence(
+    arena: &crate::arena::Arena,assembly: &mut Assembler, evidence: &LoopEvidence) -> Value {
     let iter = assembly.intern_symbol(evidence.iter);
     let bounds: Vec<Value> = evidence
         .bounds
         .iter()
         .map(|cmp| {
-            let (op, a, b) = assembly.intern_cmp_global(cmp);
+            let (op, a, b) = assembly.intern_cmp(arena, cmp);
             cmp_value(op, a, b)
         })
         .collect();
@@ -889,7 +892,7 @@ fn intern_evidence(assembly: &mut Assembler, evidence: &LoopEvidence) -> Value {
         .nats
         .iter()
         .map(|fact| {
-            let node = assembly.intern_global(fact.value);
+            let node = assembly.intern(arena, fact.value);
             Value::Array(vec![Value::Uint(fact.reg as u64), Value::Uint(node)])
         })
         .collect();
@@ -897,22 +900,22 @@ fn intern_evidence(assembly: &mut Assembler, evidence: &LoopEvidence) -> Value {
         .bvs
         .iter()
         .map(|fact| {
-            let node = assembly.intern_global(fact.value);
+            let node = assembly.intern(arena, fact.value);
             Value::Array(vec![Value::Uint(fact.reg as u64), Value::Uint(node)])
         })
         .collect();
     let memory: Vec<Value> = evidence
         .memory
         .iter()
-        .map(|fact| intern_memory_fact(assembly, fact))
+        .map(|fact| intern_memory_fact(arena, assembly, fact))
         .collect();
     let maps: Vec<Value> = evidence
         .maps
         .iter()
-        .map(|fact| intern_map_fact(assembly, fact))
+        .map(|fact| intern_map_fact(arena, assembly, fact))
         .collect();
-    let measure = assembly.intern_global(evidence.measure);
-    let (lop, la, lb) = assembly.intern_cmp_global(&evidence.measure_lower);
+    let measure = assembly.intern(arena, evidence.measure);
+    let (lop, la, lb) = assembly.intern_cmp(arena, &evidence.measure_lower);
     Value::Map(vec![
         (Value::Uint(1), Value::Uint(evidence.head as u64)),
         (Value::Uint(2), Value::Uint(iter)),
@@ -1066,7 +1069,8 @@ fn parse_evidence_idx(value: &Value) -> Result<EvidenceIdx, String> {
     })
 }
 
-fn reconstruct_evidence(idx: &EvidenceIdx, tables: &Tables) -> Result<LoopEvidence, String> {
+fn reconstruct_evidence(
+    arena: &crate::arena::Arena,idx: &EvidenceIdx, tables: &Tables) -> Result<LoopEvidence, String> {
     let iter_sym = tables
         .symbols
         .get(idx.iter as usize)
@@ -1074,28 +1078,28 @@ fn reconstruct_evidence(idx: &EvidenceIdx, tables: &Tables) -> Result<LoopEviden
     let iter: &'static str = crate::cert::intern(iter_sym);
     let mut bounds = Vec::new();
     for (op, a, b) in &idx.bounds {
-        bounds.push(tables.reconstruct_cmp_global(*op, *a, *b)?);
+        bounds.push(tables.reconstruct_cmp(arena, *op, *a, *b)?);
     }
     let mut nats = Vec::new();
     for (reg, node) in &idx.nats {
         nats.push(NatFact {
             reg: *reg as u8,
-            value: tables.reconstruct_global(*node)?,
+            value: tables.reconstruct(arena, *node)?,
         });
     }
     let mut bvs = Vec::new();
     for (reg, node) in &idx.bvs {
         bvs.push(BvFact {
             reg: *reg as u8,
-            value: tables.reconstruct_global(*node)?,
+            value: tables.reconstruct(arena, *node)?,
         });
     }
     let mut memory = Vec::new();
     for (dst, src, len) in &idx.memory {
         memory.push(MemoryFact {
-            dst: tables.reconstruct_global(*dst)?,
-            src: tables.reconstruct_global(*src)?,
-            len: tables.reconstruct_global(*len)?,
+            dst: tables.reconstruct(arena, *dst)?,
+            src: tables.reconstruct(arena, *src)?,
+            len: tables.reconstruct(arena, *len)?,
         });
     }
     let mut maps = Vec::new();
@@ -1105,10 +1109,10 @@ fn reconstruct_evidence(idx: &EvidenceIdx, tables: &Tables) -> Result<LoopEviden
             .get(*var as usize)
             .ok_or("evidence map variable symbol missing")?;
         maps.push(MapFact {
-            dst: tables.reconstruct_global(*dst)?,
-            len: tables.reconstruct_global(*len)?,
+            dst: tables.reconstruct(arena, *dst)?,
+            len: tables.reconstruct(arena, *len)?,
             var: crate::cert::intern(var_sym),
-            expr: tables.reconstruct_global(*expr)?,
+            expr: tables.reconstruct(arena, *expr)?,
         });
     }
     Ok(LoopEvidence {
@@ -1119,8 +1123,8 @@ fn reconstruct_evidence(idx: &EvidenceIdx, tables: &Tables) -> Result<LoopEviden
         bvs,
         memory,
         maps,
-        measure: tables.reconstruct_global(idx.measure)?,
-        measure_lower: tables.reconstruct_cmp_global(
+        measure: tables.reconstruct(arena, idx.measure)?,
+        measure_lower: tables.reconstruct_cmp(arena, 
             idx.measure_lower.0,
             idx.measure_lower.1,
             idx.measure_lower.2,
@@ -1130,10 +1134,11 @@ fn reconstruct_evidence(idx: &EvidenceIdx, tables: &Tables) -> Result<LoopEviden
 
 // ---- shared structural helpers for regions and fact lists ----
 
-fn encode_region(assembly: &mut Assembler, region: &RegionDoc) -> Value {
+fn encode_region(
+    arena: &crate::arena::Arena,assembly: &mut Assembler, region: &RegionDoc) -> Value {
     let memory = assembly.intern_symbol(&region.memory);
-    let base = assembly.intern_global(region.base);
-    let length = assembly.intern_global(region.length);
+    let base = assembly.intern(arena, region.base);
+    let length = assembly.intern(arena, region.length);
     Value::Map(vec![
         (Value::Uint(1), Value::Uint(memory)),
         (Value::Uint(2), Value::Uint(base)),
@@ -1182,7 +1187,8 @@ fn parse_region_idx(value: &Value) -> Result<RegionIdx, String> {
     })
 }
 
-fn reconstruct_region(idx: &RegionIdx, tables: &Tables) -> Result<RegionDoc, String> {
+fn reconstruct_region(
+    arena: &crate::arena::Arena,idx: &RegionIdx, tables: &Tables) -> Result<RegionDoc, String> {
     let memory = tables
         .symbols
         .get(idx.memory as usize)
@@ -1190,8 +1196,8 @@ fn reconstruct_region(idx: &RegionIdx, tables: &Tables) -> Result<RegionDoc, Str
         .clone();
     Ok(RegionDoc {
         memory,
-        base: tables.reconstruct_global(idx.base)?,
-        length: tables.reconstruct_global(idx.length)?,
+        base: tables.reconstruct(arena, idx.base)?,
+        length: tables.reconstruct(arena, idx.length)?,
         readable: idx.readable,
         writable: idx.writable,
         initialized: idx.initialized,
@@ -1259,14 +1265,15 @@ fn parse_span(value: &Value, what: &str) -> Result<(usize, usize), String> {
     ))
 }
 
-pub fn encode_certificate(doc: &CertificateDoc) -> Result<Vec<u8>, String> {
+pub fn encode_certificate(
+    arena: &crate::arena::Arena,doc: &CertificateDoc) -> Result<Vec<u8>, String> {
     let mut assembly = Assembler::new();
     let entry = assembly.intern_symbol(&doc.entry);
-    let evidence = intern_evidence(&mut assembly, &doc.evidence);
+    let evidence = intern_evidence(arena, &mut assembly, &doc.evidence);
     let additional: Vec<Value> = doc
         .additional_evidence
         .iter()
-        .map(|evidence| intern_evidence(&mut assembly, evidence))
+        .map(|evidence| intern_evidence(arena, &mut assembly, evidence))
         .collect();
     let mut entries = vec![
         (Value::Uint(1), Value::Uint(CERTIFICATE_FORMAT_VERSION)),
@@ -1303,7 +1310,8 @@ pub fn encode_certificate(doc: &CertificateDoc) -> Result<Vec<u8>, String> {
     crate::cbor::encode(&Value::Map(entries))
 }
 
-pub fn decode_certificate(bytes: &[u8]) -> Result<CertificateDoc, String> {
+pub fn decode_certificate(
+    arena: &crate::arena::Arena,bytes: &[u8]) -> Result<CertificateDoc, String> {
     let value = crate::cbor::decode(bytes)
         .map_err(|e| format!("certificate is not canonical CBOR: {e}"))?;
     let version = uint_at(
@@ -1349,10 +1357,10 @@ pub fn decode_certificate(bytes: &[u8]) -> Result<CertificateDoc, String> {
         .get(entry_sym as usize)
         .ok_or("entry symbol missing")?
         .clone();
-    let evidence = reconstruct_evidence(&evidence_idx, &tables)?;
+    let evidence = reconstruct_evidence(arena, &evidence_idx, &tables)?;
     let mut additional_evidence = Vec::new();
     for idx in &additional_idx {
-        additional_evidence.push(reconstruct_evidence(idx, &tables)?);
+        additional_evidence.push(reconstruct_evidence(arena, idx, &tables)?);
     }
     let composition = match value.get(10) {
         Some(composition) => {
@@ -1426,12 +1434,13 @@ pub struct LengthDomainDoc {
     pub length: crate::arena::TermId,
 }
 
-fn encode_reg_term_list(assembly: &mut Assembler, items: &[(u8, crate::arena::TermId)]) -> Value {
+fn encode_reg_term_list(
+    arena: &crate::arena::Arena,assembly: &mut Assembler, items: &[(u8, crate::arena::TermId)]) -> Value {
     Value::Array(
         items
             .iter()
             .map(|(reg, term)| {
-                let node = assembly.intern_global(*term);
+                let node = assembly.intern(arena, *term);
                 Value::Array(vec![Value::Uint(*reg as u64), Value::Uint(node)])
             })
             .collect(),
@@ -1439,6 +1448,7 @@ fn encode_reg_term_list(assembly: &mut Assembler, items: &[(u8, crate::arena::Te
 }
 
 fn encode_offset_term_list(
+    arena: &crate::arena::Arena,
     assembly: &mut Assembler,
     items: &[(u64, crate::arena::TermId)],
 ) -> Value {
@@ -1446,25 +1456,27 @@ fn encode_offset_term_list(
         items
             .iter()
             .map(|(offset, term)| {
-                let node = assembly.intern_global(*term);
+                let node = assembly.intern(arena, *term);
                 Value::Array(vec![Value::Uint(*offset), Value::Uint(node)])
             })
             .collect(),
     )
 }
 
-fn intern_memory_fact_doc(assembly: &mut Assembler, fact: &MemoryFactDoc) -> Value {
-    let dst = assembly.intern_global(fact.dst);
-    let src = assembly.intern_global(fact.src);
-    let len = assembly.intern_global(fact.len);
+fn intern_memory_fact_doc(
+    arena: &crate::arena::Arena,assembly: &mut Assembler, fact: &MemoryFactDoc) -> Value {
+    let dst = assembly.intern(arena, fact.dst);
+    let src = assembly.intern(arena, fact.src);
+    let len = assembly.intern(arena, fact.len);
     Value::Array(vec![Value::Uint(dst), Value::Uint(src), Value::Uint(len)])
 }
 
-fn intern_map_fact_doc(assembly: &mut Assembler, fact: &MapFactDoc) -> Value {
-    let dst = assembly.intern_global(fact.dst);
-    let len = assembly.intern_global(fact.len);
+fn intern_map_fact_doc(
+    arena: &crate::arena::Arena,assembly: &mut Assembler, fact: &MapFactDoc) -> Value {
+    let dst = assembly.intern(arena, fact.dst);
+    let len = assembly.intern(arena, fact.len);
     let var = assembly.intern_symbol(&fact.var);
-    let expr = assembly.intern_global(fact.expr);
+    let expr = assembly.intern(arena, fact.expr);
     Value::Array(vec![
         Value::Uint(dst),
         Value::Uint(len),
@@ -1473,12 +1485,13 @@ fn intern_map_fact_doc(assembly: &mut Assembler, fact: &MapFactDoc) -> Value {
     ])
 }
 
-pub fn encode_contract(doc: &ContractDoc) -> Result<Vec<u8>, String> {
+pub fn encode_contract(
+    arena: &crate::arena::Arena,doc: &ContractDoc) -> Result<Vec<u8>, String> {
     let mut assembly = Assembler::new();
     let entry = assembly.intern_symbol(&doc.entry);
-    let abi = encode_reg_term_list(&mut assembly, &doc.abi);
+    let abi = encode_reg_term_list(arena, &mut assembly, &doc.abi);
     let length_domain = doc.length_domain.as_ref().map(|domain| {
-        let length = assembly.intern_global(domain.length);
+        let length = assembly.intern(arena, domain.length);
         Value::Map(vec![
             (Value::Uint(1), Value::Uint(domain.min_len)),
             (Value::Uint(2), Value::Uint(domain.max_len)),
@@ -1489,18 +1502,18 @@ pub fn encode_contract(doc: &ContractDoc) -> Result<Vec<u8>, String> {
     let regions = Value::Array(
         doc.regions
             .iter()
-            .map(|region| encode_region(&mut assembly, region))
+            .map(|region| encode_region(arena, &mut assembly, region))
             .collect(),
     );
-    let output_base = assembly.intern_global(doc.output_base);
+    let output_base = assembly.intern(arena, doc.output_base);
     let output_bytes = doc
         .output_bytes
         .as_ref()
-        .map(|bytes| encode_offset_term_list(&mut assembly, bytes));
+        .map(|bytes| encode_offset_term_list(arena, &mut assembly, bytes));
     let prefixes = Value::Array(
         doc.output_prefixes
             .iter()
-            .map(|fact| intern_memory_fact_doc(&mut assembly, fact))
+            .map(|fact| intern_memory_fact_doc(arena, &mut assembly, fact))
             .collect(),
     );
     let maps = if doc.output_maps.is_empty() {
@@ -1509,14 +1522,14 @@ pub fn encode_contract(doc: &ContractDoc) -> Result<Vec<u8>, String> {
         Some(Value::Array(
             doc.output_maps
                 .iter()
-                .map(|fact| intern_map_fact_doc(&mut assembly, fact))
+                .map(|fact| intern_map_fact_doc(arena, &mut assembly, fact))
                 .collect(),
         ))
     };
     let register_results = if doc.register_results.is_empty() {
         None
     } else {
-        Some(encode_reg_term_list(&mut assembly, &doc.register_results))
+        Some(encode_reg_term_list(arena, &mut assembly, &doc.register_results))
     };
     let mut entries = vec![
         (Value::Uint(1), Value::Uint(CONTRACT_FORMAT_VERSION)),
@@ -1560,7 +1573,8 @@ fn parse_reg_term_list_idx(value: &Value, what: &str) -> Result<Vec<(u64, u64)>,
     Ok(out)
 }
 
-pub fn decode_contract(bytes: &[u8]) -> Result<ContractDoc, String> {
+pub fn decode_contract(
+    arena: &crate::arena::Arena,bytes: &[u8]) -> Result<ContractDoc, String> {
     let value =
         crate::cbor::decode(bytes).map_err(|e| format!("contract is not canonical CBOR: {e}"))?;
     let version = uint_at(
@@ -1670,26 +1684,26 @@ pub fn decode_contract(bytes: &[u8]) -> Result<ContractDoc, String> {
         .clone();
     let mut abi = Vec::new();
     for (reg, node) in &abi_idx {
-        abi.push((*reg as u8, tables.reconstruct_global(*node)?));
+        abi.push((*reg as u8, tables.reconstruct(arena, *node)?));
     }
     let length_domain = match length_domain_idx {
         Some((min_len, max_len, len_step, length)) => Some(LengthDomainDoc {
             min_len,
             max_len,
             len_step,
-            length: tables.reconstruct_global(length)?,
+            length: tables.reconstruct(arena, length)?,
         }),
         None => None,
     };
     let mut regions = Vec::new();
     for idx in &regions_idx {
-        regions.push(reconstruct_region(idx, &tables)?);
+        regions.push(reconstruct_region(arena, idx, &tables)?);
     }
     let output_bytes = match output_bytes_idx {
         Some(bytes) => {
             let mut out = Vec::new();
             for (offset, node) in bytes {
-                out.push((offset, tables.reconstruct_global(node)?));
+                out.push((offset, tables.reconstruct(arena, node)?));
             }
             Some(out)
         }
@@ -1698,34 +1712,34 @@ pub fn decode_contract(bytes: &[u8]) -> Result<ContractDoc, String> {
     let mut output_prefixes = Vec::new();
     for (dst, src, len) in &prefixes_idx {
         output_prefixes.push(MemoryFactDoc {
-            dst: tables.reconstruct_global(*dst)?,
-            src: tables.reconstruct_global(*src)?,
-            len: tables.reconstruct_global(*len)?,
+            dst: tables.reconstruct(arena, *dst)?,
+            src: tables.reconstruct(arena, *src)?,
+            len: tables.reconstruct(arena, *len)?,
         });
     }
     let mut output_maps = Vec::new();
     for (dst, len, var, expr) in &maps_idx {
         output_maps.push(MapFactDoc {
-            dst: tables.reconstruct_global(*dst)?,
-            len: tables.reconstruct_global(*len)?,
+            dst: tables.reconstruct(arena, *dst)?,
+            len: tables.reconstruct(arena, *len)?,
             var: tables
                 .symbols
                 .get(*var as usize)
                 .ok_or("output map variable symbol missing")?
                 .clone(),
-            expr: tables.reconstruct_global(*expr)?,
+            expr: tables.reconstruct(arena, *expr)?,
         });
     }
     let mut register_results = Vec::new();
     for (reg, node) in &register_results_idx {
-        register_results.push((*reg as u8, tables.reconstruct_global(*node)?));
+        register_results.push((*reg as u8, tables.reconstruct(arena, *node)?));
     }
     Ok(ContractDoc {
         entry,
         abi,
         length_domain,
         regions,
-        output_base: tables.reconstruct_global(output_base)?,
+        output_base: tables.reconstruct(arena, output_base)?,
         output_bytes,
         output_prefixes,
         output_maps,
@@ -1751,13 +1765,14 @@ pub struct EvidenceInputDoc {
     pub callees: Vec<(String, LoopEvidence)>,
 }
 
-pub fn encode_evidence_input(doc: &EvidenceInputDoc) -> Result<Vec<u8>, String> {
+pub fn encode_evidence_input(
+    arena: &crate::arena::Arena,doc: &EvidenceInputDoc) -> Result<Vec<u8>, String> {
     let mut assembly = Assembler::new();
-    let evidence = intern_evidence(&mut assembly, &doc.evidence);
+    let evidence = intern_evidence(arena, &mut assembly, &doc.evidence);
     let additional: Vec<Value> = doc
         .additional_evidence
         .iter()
-        .map(|evidence| intern_evidence(&mut assembly, evidence))
+        .map(|evidence| intern_evidence(arena, &mut assembly, evidence))
         .collect();
     let mut entries = vec![
         (Value::Uint(1), Value::Uint(EVIDENCE_FORMAT_VERSION)),
@@ -1769,7 +1784,7 @@ pub fn encode_evidence_input(doc: &EvidenceInputDoc) -> Result<Vec<u8>, String> 
     if let Some(bindings) = &doc.bindings {
         entries.push((
             Value::Uint(6),
-            encode_reg_term_list(&mut assembly, bindings),
+            encode_reg_term_list(arena, &mut assembly, bindings),
         ));
     }
     if let Some(regions) = &doc.regions {
@@ -1778,7 +1793,7 @@ pub fn encode_evidence_input(doc: &EvidenceInputDoc) -> Result<Vec<u8>, String> 
             Value::Array(
                 regions
                     .iter()
-                    .map(|r| encode_region(&mut assembly, r))
+                    .map(|r| encode_region(arena, &mut assembly, r))
                     .collect(),
             ),
         ));
@@ -1786,11 +1801,11 @@ pub fn encode_evidence_input(doc: &EvidenceInputDoc) -> Result<Vec<u8>, String> 
     if let Some(bytes) = &doc.postcondition {
         entries.push((
             Value::Uint(8),
-            encode_offset_term_list(&mut assembly, bytes),
+            encode_offset_term_list(arena, &mut assembly, bytes),
         ));
     }
     if let Some(base) = &doc.output_base {
-        let node = assembly.intern_global(*base);
+        let node = assembly.intern(arena, *base);
         entries.push((Value::Uint(9), Value::Uint(node)));
     }
     if let Some(facts) = &doc.memory_postcondition {
@@ -1799,7 +1814,7 @@ pub fn encode_evidence_input(doc: &EvidenceInputDoc) -> Result<Vec<u8>, String> 
             Value::Array(
                 facts
                     .iter()
-                    .map(|f| intern_memory_fact_doc(&mut assembly, f))
+                    .map(|f| intern_memory_fact_doc(arena, &mut assembly, f))
                     .collect(),
             ),
         ));
@@ -1813,7 +1828,7 @@ pub fn encode_evidence_input(doc: &EvidenceInputDoc) -> Result<Vec<u8>, String> 
                     .map(|(name, evidence)| {
                         Value::Array(vec![
                             Value::text(name.clone()),
-                            intern_evidence(&mut assembly, evidence),
+                            intern_evidence(arena, &mut assembly, evidence),
                         ])
                     })
                     .collect(),
@@ -1833,7 +1848,8 @@ pub fn encode_evidence_input(doc: &EvidenceInputDoc) -> Result<Vec<u8>, String> 
     crate::cbor::encode(&Value::Map(entries))
 }
 
-pub fn decode_evidence_input(bytes: &[u8]) -> Result<EvidenceInputDoc, String> {
+pub fn decode_evidence_input(
+    arena: &crate::arena::Arena,bytes: &[u8]) -> Result<EvidenceInputDoc, String> {
     let value = crate::cbor::decode(bytes)
         .map_err(|e| format!("evidence input is not canonical CBOR: {e}"))?;
     let version = uint_at(
@@ -1950,16 +1966,16 @@ pub fn decode_evidence_input(bytes: &[u8]) -> Result<EvidenceInputDoc, String> {
         payload_symbols.extend(idx.symbols());
     }
     let tables = Tables::validate(symbols, nodes, &roots, &payload_symbols)?;
-    let evidence = reconstruct_evidence(&evidence_idx, &tables)?;
+    let evidence = reconstruct_evidence(arena, &evidence_idx, &tables)?;
     let mut additional_evidence = Vec::new();
     for idx in &additional_idx {
-        additional_evidence.push(reconstruct_evidence(idx, &tables)?);
+        additional_evidence.push(reconstruct_evidence(arena, idx, &tables)?);
     }
     let bindings = match bindings_idx {
         Some(idx) => {
             let mut out = Vec::new();
             for (reg, node) in idx {
-                out.push((reg as u8, tables.reconstruct_global(node)?));
+                out.push((reg as u8, tables.reconstruct(arena, node)?));
             }
             Some(out)
         }
@@ -1968,7 +1984,7 @@ pub fn decode_evidence_input(bytes: &[u8]) -> Result<EvidenceInputDoc, String> {
     let regions = if regions_present {
         let mut out = Vec::new();
         for idx in &regions_idx {
-            out.push(reconstruct_region(idx, &tables)?);
+            out.push(reconstruct_region(arena, idx, &tables)?);
         }
         Some(out)
     } else {
@@ -1978,14 +1994,14 @@ pub fn decode_evidence_input(bytes: &[u8]) -> Result<EvidenceInputDoc, String> {
         Some(idx) => {
             let mut out = Vec::new();
             for (offset, node) in idx {
-                out.push((offset, tables.reconstruct_global(node)?));
+                out.push((offset, tables.reconstruct(arena, node)?));
             }
             Some(out)
         }
         None => None,
     };
     let output_base = match output_base {
-        Some(node) => Some(tables.reconstruct_global(node)?),
+        Some(node) => Some(tables.reconstruct(arena, node)?),
         None => None,
     };
     let memory_postcondition = match memory_idx {
@@ -1993,9 +2009,9 @@ pub fn decode_evidence_input(bytes: &[u8]) -> Result<EvidenceInputDoc, String> {
             let mut out = Vec::new();
             for (dst, src, len) in facts {
                 out.push(MemoryFactDoc {
-                    dst: tables.reconstruct_global(dst)?,
-                    src: tables.reconstruct_global(src)?,
-                    len: tables.reconstruct_global(len)?,
+                    dst: tables.reconstruct(arena, dst)?,
+                    src: tables.reconstruct(arena, src)?,
+                    len: tables.reconstruct(arena, len)?,
                 });
             }
             Some(out)
@@ -2004,7 +2020,7 @@ pub fn decode_evidence_input(bytes: &[u8]) -> Result<EvidenceInputDoc, String> {
     };
     let mut callees = Vec::new();
     for (name, idx) in &callees_idx {
-        callees.push((name.clone(), reconstruct_evidence(idx, &tables)?));
+        callees.push((name.clone(), reconstruct_evidence(arena, idx, &tables)?));
     }
     Ok(EvidenceInputDoc {
         evidence,
@@ -2159,8 +2175,8 @@ mod tests {
             additional_evidence: vec![sample_evidence()],
             composition: None,
         };
-        let bytes = encode_certificate(&doc).expect("encode");
-        let decoded = decode_certificate(&bytes).expect("decode");
+        let bytes = encode_certificate(&crate::arena::garena(), &doc).expect("encode");
+        let decoded = decode_certificate(&crate::arena::garena(), &bytes).expect("decode");
         assert_eq!(decoded.entry, "demo");
         assert_eq!(decoded.artifact_sha256, [1u8; 32]);
         assert_eq!(decoded.evidence.head, 3);
@@ -2168,7 +2184,7 @@ mod tests {
         assert_eq!(decoded.additional_evidence.len(), 1);
         // Re-encoding the decode is byte-identical: the canonical form
         // is a fixed point of the roundtrip.
-        let reencoded = encode_certificate(&decoded).expect("re-encode");
+        let reencoded = encode_certificate(&crate::arena::garena(), &decoded).expect("re-encode");
         assert_eq!(bytes, reencoded, "canonical encoding must be a fixed point");
     }
 
@@ -2183,15 +2199,15 @@ mod tests {
             additional_evidence: Vec::new(),
             composition: None,
         };
-        let bytes = encode_certificate(&doc).expect("encode");
+        let bytes = encode_certificate(&crate::arena::garena(), &doc).expect("encode");
         // Truncation, bit flips in the head, appended garbage: all rejected.
-        assert!(decode_certificate(&bytes[..bytes.len() - 2]).is_err());
+        assert!(decode_certificate(&crate::arena::garena(), &bytes[..bytes.len() - 2]).is_err());
         let mut appended = bytes.clone();
         appended.push(0);
-        assert!(decode_certificate(&appended).is_err());
+        assert!(decode_certificate(&crate::arena::garena(), &appended).is_err());
         let mut flipped = bytes.clone();
         flipped[0] ^= 0xff;
-        assert!(decode_certificate(&flipped).is_err());
+        assert!(decode_certificate(&crate::arena::garena(), &flipped).is_err());
     }
 
     #[test]
@@ -2227,14 +2243,14 @@ mod tests {
             output_maps: Vec::new(),
             register_results: Vec::new(),
         };
-        let bytes = encode_contract(&doc).expect("encode");
-        let decoded = decode_contract(&bytes).expect("decode");
+        let bytes = encode_contract(&crate::arena::garena(), &doc).expect("encode");
+        let decoded = decode_contract(&crate::arena::garena(), &bytes).expect("decode");
         assert_eq!(decoded.entry, "demo");
         assert_eq!(decoded.abi.len(), 1);
         assert_eq!(decoded.regions.len(), 1);
         assert!(decoded.length_domain.is_some());
         assert_eq!(decoded.output_bytes.as_ref().expect("bytes").len(), 1);
-        let reencoded = encode_contract(&decoded).expect("re-encode");
+        let reencoded = encode_contract(&crate::arena::garena(), &decoded).expect("re-encode");
         assert_eq!(bytes, reencoded, "canonical encoding must be a fixed point");
     }
 

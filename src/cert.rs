@@ -83,17 +83,19 @@ fn hex_decode(hex: &str) -> Result<[u8; 32], String> {
 /// emits; it performs no checking itself.  The bytes are the canonical
 /// deterministic-CBOR document of `docs/cbor-format.md`.
 pub fn produce_certificate(
+    arena: &crate::arena::Arena,
     entry: &str,
     artifact: &[u8],
     contract: &[u8],
     audit_input: &EntryAudit,
 ) -> Result<Vec<u8>, String> {
-    produce_certificate_with_composition(entry, artifact, contract, audit_input, None)
+    produce_certificate_with_composition(arena, entry, artifact, contract, audit_input, None)
 }
 
 /// Produce a certificate, optionally with the composition bundle for
 /// entries whose bodies call others in the same text.
 pub fn produce_certificate_with_composition(
+    arena: &crate::arena::Arena,
     entry: &str,
     artifact: &[u8],
     contract: &[u8],
@@ -109,13 +111,14 @@ pub fn produce_certificate_with_composition(
         additional_evidence: audit_input.additional_evidence.clone(),
         composition,
     };
-    certcbor::encode_certificate(&doc)
+    certcbor::encode_certificate(arena, &doc)
 }
 
 /// Serialize an audit contract — generation side.  The contract is the
 /// authoritative goal statement; the checker will parse it back and
 /// construct every obligation from it.
 pub fn produce_contract(
+    arena: &crate::arena::Arena,
     entry: &str,
     audit_input: &EntryAudit,
     memory_prefixes: &[MemoryFact],
@@ -179,7 +182,7 @@ pub fn produce_contract(
             .map(|(reg, value)| (*reg, *value))
             .collect(),
     };
-    certcbor::encode_contract(&doc)
+    certcbor::encode_contract(arena, &doc)
 }
 
 // ---------------------------------------------------------------------------
@@ -198,7 +201,13 @@ pub fn audit_certificate(
     contract: &[u8],
     certificate_bytes: &[u8],
 ) -> AuditReport {
-    audit_certificate_at(artifact, contract, certificate_bytes, 0)
+    // The audit session owns its arena: every term the certificate, the
+    // contract and the proof search construct lives exactly as long as
+    // the verification it serves, and two audits - in either direction of
+    // parallelism or sequence - share nothing.  When the call returns
+    // the arena is dropped and the session's memory is reclaimed.
+    let arena = crate::arena::Arena::new();
+    audit_certificate_at(&arena, artifact, contract, certificate_bytes, 0)
 }
 
 /// Deepest callee chain the checker follows — the cap bounds the audit's
@@ -210,6 +219,7 @@ const MAX_CHAIN_DEPTH: usize = 8;
 /// audit reasons about — the validation that is about meaning rather
 /// than encoding, preserved exactly from the JSON epoch.
 fn contract_semantics(
+    arena: &crate::arena::Arena,
     goal: &ContractDoc,
 ) -> Result<
     (
@@ -229,7 +239,7 @@ fn contract_semantics(
             if domain.max_len < domain.min_len || domain.len_step == 0 {
                 return Err("contract length domain is empty".into());
             }
-            if crate::arena::gsort(domain.length) != Sort::Nat {
+            if arena.sort(domain.length) != Sort::Nat {
                 return Err("contract length domain length is not natural".into());
             }
             Some(LengthDomain {
@@ -247,7 +257,8 @@ fn contract_semantics(
     }
     let mut regions = Vec::new();
     for region in &goal.regions {
-        regions.push(Region::new_global(
+        regions.push(Region::new(
+            arena,
             intern(&region.memory),
             region.base,
             region.length,
@@ -298,6 +309,7 @@ fn contract_semantics(
 }
 
 fn audit_certificate_at(
+    arena: &crate::arena::Arena,
     artifact: &[u8],
     contract: &[u8],
     certificate_bytes: &[u8],
@@ -306,7 +318,7 @@ fn audit_certificate_at(
     if depth >= MAX_CHAIN_DEPTH {
         return invalid("certificate chain exceeds the depth bound");
     }
-    let certificate: CertificateDoc = match certcbor::decode_certificate(certificate_bytes) {
+    let certificate: CertificateDoc = match certcbor::decode_certificate(arena, certificate_bytes) {
         Ok(certificate) => certificate,
         Err(e) => return invalid(format!("certificate does not parse: {e}")),
     };
@@ -322,7 +334,7 @@ fn audit_certificate_at(
     // The verification goal comes from the CONTRACT — parsed and
     // converted here, never from the certificate.  A malformed contract
     // is not a failed proof: the audit simply cannot run.
-    let goal: ContractDoc = match certcbor::decode_contract(contract) {
+    let goal: ContractDoc = match certcbor::decode_contract(arena, contract) {
         Ok(goal) => goal,
         Err(e) => return invalid(format!("contract does not parse as an audit contract: {e}")),
     };
@@ -341,7 +353,7 @@ fn audit_certificate_at(
         map_postcondition,
         register_postcondition,
         output_base,
-    ) = match contract_semantics(&goal) {
+    ) = match contract_semantics(arena, &goal) {
         Ok(converted) => converted,
         Err(reason) => return invalid(format!("contract malformed: {reason}")),
     };
@@ -375,6 +387,7 @@ fn audit_certificate_at(
             }
             let callee_bytes = &artifact[start..end];
             let nested = audit_certificate_at(
+                arena,
                 callee_bytes,
                 &callee.contract,
                 &callee.certificate,
@@ -386,11 +399,11 @@ fn audit_certificate_at(
                     callee.entry, nested.detail
                 ));
             }
-            let callee_goal: ContractDoc = match certcbor::decode_contract(&callee.contract) {
+            let callee_goal: ContractDoc = match certcbor::decode_contract(arena, &callee.contract) {
                 Ok(goal) => goal,
                 Err(e) => return invalid(format!("callee contract does not parse: {e}")),
             };
-            let effect = match derive_callee_effect(&callee_goal) {
+            let effect = match derive_callee_effect(arena, &callee_goal) {
                 Ok(effect) => effect,
                 Err(reason) => {
                     return invalid(format!(
@@ -409,7 +422,7 @@ fn audit_certificate_at(
         Some((start, end)) => artifact[start..end].to_vec(),
         None => artifact.to_vec(),
     };
-    crate::stage3::audit(&crate::arena::garena(), &EntryAudit {
+    crate::stage3::audit(arena, &EntryAudit {
         bytes: body,
         evidence,
         additional_evidence,
@@ -434,7 +447,8 @@ fn audit_certificate_at(
 /// parameter the ABI binds to a register: anything richer is outside
 /// what the compositional checker can instantiate, hence unsupported
 /// rather than approximated.
-pub fn derive_callee_effect(goal: &ContractDoc) -> Result<crate::stage3::CalleeEffect, String> {
+pub fn derive_callee_effect(
+    arena: &crate::arena::Arena,goal: &ContractDoc) -> Result<crate::stage3::CalleeEffect, String> {
     let reg_of = |term: crate::arena::TermId| -> Result<u8, String> {
         // Hash-consing makes id equality exactly structural equality.
         goal.abi
@@ -443,7 +457,7 @@ pub fn derive_callee_effect(goal: &ContractDoc) -> Result<crate::stage3::CalleeE
             .ok_or_else(|| {
                 format!(
                     "term {} is not a bare ABI parameter",
-                    crate::arena_logic::gdisplay_render(term)
+                    crate::arena_logic::display_render(arena, term)
                 )
             })
     };
@@ -480,14 +494,14 @@ pub fn derive_callee_effect(goal: &ContractDoc) -> Result<crate::stage3::CalleeE
     // outside this compositional slice.
     let mut param_vars = Vec::new();
     for (bind_reg, bound) in &goal.abi {
-        match crate::arena::gnode(*bound) {
+        match arena.node(*bound) {
             crate::arena::Node::Var(symbol, crate::logic::Sort::Nat) => {
-                param_vars.push((*bind_reg, intern(&crate::arena::gsymbol_text(symbol))))
+                param_vars.push((*bind_reg, intern(&arena.symbol_text(symbol))))
             }
             _ => {
                 return Err(format!(
                     "ABI binding {} is not a bare variable - contract instantiation cannot map actuals",
-                    crate::arena_logic::gdisplay_render(*bound)
+                    crate::arena_logic::display_render(arena, *bound)
                 ));
             }
         }
@@ -601,8 +615,8 @@ mod tests {
             register_postcondition: Vec::new(),
         };
         let contract =
-            produce_contract("byte_sum", &audit_input, &[]).expect("contract serializes");
-        let certificate = produce_certificate("byte_sum", &artifact, &contract, &audit_input)
+            produce_contract(&crate::arena::garena(), "byte_sum", &audit_input, &[]).expect("contract serializes");
+        let certificate = produce_certificate(&crate::arena::garena(), "byte_sum", &artifact, &contract, &audit_input)
             .expect("certificate serializes");
         (artifact, contract, certificate)
     }
@@ -683,9 +697,9 @@ mod tests {
             register_postcondition: Vec::new(),
         };
         let contract =
-            produce_contract("copy_disjoint", &audit_input, &copy_memory_postcondition(&crate::arena::garena(), ))
+            produce_contract(&crate::arena::garena(), "copy_disjoint", &audit_input, &copy_memory_postcondition(&crate::arena::garena(), ))
                 .expect("callee contract");
-        let certificate = produce_certificate("copy_disjoint", &body, &contract, &audit_input)
+        let certificate = produce_certificate(&crate::arena::garena(), "copy_disjoint", &body, &contract, &audit_input)
             .expect("callee certificate");
         (contract, certificate)
     }
@@ -745,10 +759,10 @@ mod tests {
             map_postcondition: Vec::new(),
             register_postcondition: Vec::new(),
         };
-        let contract = produce_contract("copy2_chunked", &audit_input, &memory_postcondition)
+        let contract = produce_contract(&crate::arena::garena(), "copy2_chunked", &audit_input, &memory_postcondition)
             .expect("caller contract");
         let (callee_contract, callee_certificate) = copy_callee_bundle();
-        let certificate = produce_certificate_with_composition(
+        let certificate = produce_certificate_with_composition(&crate::arena::garena(), 
             "copy2_chunked",
             &text,
             &contract,
@@ -793,7 +807,7 @@ mod tests {
         text[callee_span.0] ^= 0xff;
         // regenerate the caller certificate over the mutated text, keeping
         // the original nested callee bundle
-        let parsed = certcbor::decode_certificate(&certificate).expect("parse");
+        let parsed = certcbor::decode_certificate(&crate::arena::garena(), &certificate).expect("parse");
         let rebound = CertificateDoc {
             artifact_sha256: hex_decode(&digest(&text)).expect("hex"),
             contract_sha256: parsed.contract_sha256,
@@ -803,7 +817,7 @@ mod tests {
             additional_evidence: parsed.additional_evidence.clone(),
             composition: parsed.composition.clone(),
         };
-        let rebound = certcbor::encode_certificate(&rebound).expect("encode");
+        let rebound = certcbor::encode_certificate(&crate::arena::garena(), &rebound).expect("encode");
         let report = audit_certificate(&text, &contract, &rebound);
         assert_eq!(
             report.verdict,
@@ -822,7 +836,7 @@ mod tests {
         // fact, and the caller's range-equality goals are unprovable.
         // Verified callees are substitutable only up to their contract.
         let (text, contract, certificate) = copy2_chain();
-        let mut parsed = certcbor::decode_certificate(&certificate).expect("parse");
+        let mut parsed = certcbor::decode_certificate(&crate::arena::garena(), &certificate).expect("parse");
         let composition = parsed.composition.as_mut().expect("composition");
         // rebuild the callee contract without the copy output prefix and
         // reissue a certificate binding it — an honest certificate for a
@@ -848,13 +862,13 @@ mod tests {
             register_postcondition: Vec::new(),
         };
         let weak_contract =
-            produce_contract("copy_disjoint", &weak_input, &[]).expect("weak contract");
+            produce_contract(&crate::arena::garena(), "copy_disjoint", &weak_input, &[]).expect("weak contract");
         let weak_certificate =
-            produce_certificate("copy_disjoint", &body, &weak_contract, &weak_input)
+            produce_certificate(&crate::arena::garena(), "copy_disjoint", &body, &weak_contract, &weak_input)
                 .expect("weak certificate");
         composition.callees[0].contract = weak_contract;
         composition.callees[0].certificate = weak_certificate;
-        let reissued = certcbor::encode_certificate(&parsed).expect("encode");
+        let reissued = certcbor::encode_certificate(&crate::arena::garena(), &parsed).expect("encode");
         let report = audit_certificate(&text, &contract, &reissued);
         assert_ne!(
             report.verdict,
@@ -883,7 +897,7 @@ mod tests {
         assert_eq!(body.len(), body_len);
         let mut nested = callee_certificate.clone();
         for _ in 0..16 {
-            let parsed = certcbor::decode_certificate(&callee_certificate).expect("parse");
+            let parsed = certcbor::decode_certificate(&crate::arena::garena(), &callee_certificate).expect("parse");
             let wrapped = CertificateDoc {
                 artifact_sha256: parsed.artifact_sha256,
                 contract_sha256: parsed.contract_sha256,
@@ -901,7 +915,7 @@ mod tests {
                     }],
                 }),
             };
-            nested = certcbor::encode_certificate(&wrapped).expect("encode");
+            nested = certcbor::encode_certificate(&crate::arena::garena(), &wrapped).expect("encode");
         }
         let report = audit_certificate(&body, &callee_contract, &nested);
         assert_eq!(
@@ -953,9 +967,9 @@ mod tests {
     fn stale_model_is_invalid_certificate() {
         let (artifact, contract, certificate) = byte_sum_certificate();
         // Forge a certificate whose model binding names a different model.
-        let mut parsed = certcbor::decode_certificate(&certificate).expect("parses");
+        let mut parsed = certcbor::decode_certificate(&crate::arena::garena(), &certificate).expect("parses");
         parsed.model_sha256 = hex_decode(&digest(b"a-different-model-version")).expect("hex");
-        let forged = certcbor::encode_certificate(&parsed).expect("encode");
+        let forged = certcbor::encode_certificate(&crate::arena::garena(), &parsed).expect("encode");
         let report = audit_certificate(&artifact, &contract, &forged);
         assert_eq!(report.verdict, Verdict::InvalidCertificate);
     }

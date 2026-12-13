@@ -207,7 +207,7 @@ fn run() -> Result<(), String> {
         memory_postcondition: None,
         callees: Vec::new(),
     };
-    let bytes = certcbor::encode_evidence_input(&input)?;
+    let bytes = certcbor::encode_evidence_input(&amber_machine_poc::arena::garena(), &input)?;
     std::fs::write(&args[2], bytes).map_err(|e| e.to_string())?;
     Ok(())
 }

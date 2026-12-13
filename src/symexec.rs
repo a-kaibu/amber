@@ -246,11 +246,9 @@ pub fn relocate_folds(
             // the step are positional under the binder, exactly the legacy
             // discipline - and the names are positional in the arena too,
             // so the symbol ids are reused as-is.
-            with_global(|ar| {
-                ar.fold_reuse(
-                    recurrence, memory, rlow, rhigh, rinit, step_var, acc_var, step,
-                )
-            })
+            arena.fold_reuse(
+                recurrence, memory, rlow, rhigh, rinit, step_var, acc_var, step,
+            )
         }
         Node::Zext(sort, inner) => {
             let rx = relocate_folds(arena, inner, prefixes, hypotheses)?;

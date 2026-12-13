@@ -63,7 +63,7 @@ fn prev(arena: &crate::arena::Arena) -> TermId {
 /// writes `src` rather than `src + 0` for a fold whose lower bound is zero.
 fn nat_add(arena: &crate::arena::Arena, left: TermId, right: TermId) -> TermId {
     use crate::arena::Node;
-    match (crate::arena::gnode(left), crate::arena::gnode(right)) {
+    match (arena.node(left), arena.node(right)) {
         (Node::NatLit(0), _) => right,
         (_, Node::NatLit(0)) => left,
         // Left-nested canonical form: machine address arithmetic is
