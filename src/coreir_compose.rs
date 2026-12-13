@@ -300,6 +300,23 @@ fn inline_one(
         copy_invariants.insert(bshift(*bk), remapped);
     }
 
+    // the callee copy's loop annotations: same shift, and the decreases /
+    // accumulator value references ride the entry-parameter substitution
+    // exactly like the invariant arithmetic does
+    let mut copy_loop_annotations: HashMap<BlockId, crate::coreir::LoopAnnotation> = HashMap::new();
+    for (bk, ann) in &callee.loop_annotations {
+        copy_loop_annotations.insert(
+            bshift(*bk),
+            crate::coreir::LoopAnnotation {
+                decreases: subst(shift(ann.decreases)),
+                accumulator: ann
+                    .accumulator
+                    .as_ref()
+                    .map(|(v, def)| (subst(shift(*v)), def.clone())),
+            },
+        );
+    }
+
     // split the caller block at the call
     let suffix_id = (block_base + callee.blocks.len() as BlockId) as BlockId;
     let original = &mut f.blocks[block_index];
@@ -329,6 +346,7 @@ fn inline_one(
     f.blocks.extend(copy);
     f.blocks.push(suffix);
     f.invariants.extend(copy_invariants);
+    f.loop_annotations.extend(copy_loop_annotations);
     Ok(())
 }
 
@@ -433,6 +451,7 @@ def sum = fold(i, 0, len, const32(0), add32(acc, zext32(input(i))))
 result u32 = sum"
                 .into(),
         ),
+        loop_annotations: HashMap::new(),
         blocks: vec![Block {
             params: vec![(ptr_in, Ty::I64), (len_in, Ty::I64)],
             insts: vec![Inst {
@@ -484,6 +503,7 @@ abi output-input-len
 output[0..len] = input"
                 .into(),
         ),
+        loop_annotations: HashMap::new(),
         blocks: vec![Block {
             params: vec![(dst_in, Ty::I64), (src_in, Ty::I64), (len_in, Ty::I64)],
             insts: vec![Inst {

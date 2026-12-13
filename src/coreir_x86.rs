@@ -92,6 +92,14 @@ pub enum Line {
 pub struct Lowered {
     pub lines: Vec<Line>,
     pub bytes: Vec<u8>,
+    /// The register homes the allocator chose: SSA value to machine
+    /// register encoding number, for every value with a register home.
+    /// Constants (rematerialized) and fused comparisons are absent - they
+    /// never occupy a register.  This is the placement correspondence the
+    /// evidence derivation consumes: the compiler is the evidence's
+    /// author, the audit never trusts it, and a wrong table simply
+    /// produces a certificate the audit refutes.
+    pub homes: std::collections::HashMap<crate::coreir::ValueId, u8>,
 }
 
 struct Emit {
@@ -665,11 +673,18 @@ fn edge_copies(
     target: BlockId,
     args: &[ValueId],
 ) -> Vec<(Reg, Src)> {
+    // identity copies are semantically void and emit nothing - filter
+    // them here, at the source, so the trampoline decision sees the same
+    // emptiness the emission would produce
     f.blocks[target as usize]
         .params
         .iter()
         .zip(args.iter())
         .map(|((pv, _), av)| (alloc.map[pv], src_of(f, alloc, *av)))
+        .filter(|(dst, src)| match src {
+            Src::R(r) => *r != *dst,
+            Src::K(_) => true,
+        })
         .collect()
 }
 
@@ -743,32 +758,56 @@ fn lower_term(
             // jump is not taken, exactly the fallthrough edge.
             let fcopies = edge_copies(f, alloc, *ft, fargs);
             let tcopies = edge_copies(f, alloc, *tt, targs);
+            // Trampolines exist to carry edge copies that cannot execute
+            // inline.  An empty trampoline is worse than useless: emitted
+            // at the end of the function it jumps BACK to its target, and
+            // a backward jump to a block that does not dominate it is
+            // exactly the irreducible-control-flow shape the inductive
+            // audit's CFG analysis rejects.  Copy-free edges jump
+            // directly - the reducible natural-loop shape the audit
+            // validates is preserved by construction.
             if *ft as usize == next {
                 // else edge falls through: jump to the then-trampoline
                 // when the condition holds, else copies inline.
-                let tramp = format!("tramp{b}t");
-                e.branch(format!("jz {tramp}"));
-                emit_parallel_copy(e, fcopies, true);
-                trampolines.push((tramp, *tt, tcopies));
+                if tcopies.is_empty() {
+                    e.branch(format!("jz block{tt}"));
+                    emit_parallel_copy(e, fcopies, true);
+                } else {
+                    let tramp = format!("tramp{b}t");
+                    e.branch(format!("jz {tramp}"));
+                    emit_parallel_copy(e, fcopies, true);
+                    trampolines.push((tramp, *tt, tcopies));
+                }
             } else if *tt as usize == next {
                 // then edge falls through: jump to the else-trampoline
                 // when the condition fails, then copies inline.  The
                 // jump edge's copies can never ride along - they belong
                 // to the other path - so the else edge gets its own
                 // trampoline exactly like the then edge does above.
-                let tramp = format!("tramp{b}f");
-                e.branch(format!("jnz {tramp}"));
-                emit_parallel_copy(e, tcopies, true);
-                trampolines.push((tramp, *ft, fcopies));
+                if fcopies.is_empty() {
+                    e.branch(format!("jnz block{ft}"));
+                    emit_parallel_copy(e, tcopies, true);
+                } else {
+                    let tramp = format!("tramp{b}f");
+                    e.branch(format!("jnz {tramp}"));
+                    emit_parallel_copy(e, tcopies, true);
+                    trampolines.push((tramp, *ft, fcopies));
+                }
             } else {
                 // neither edge adjacent: the else copies still execute
                 // inline (the conditional jump bypasses them when taken),
                 // followed by the explicit jump to the else target.
-                let tramp = format!("tramp{b}t");
-                e.branch(format!("jz {tramp}"));
-                emit_parallel_copy(e, fcopies, true);
-                e.branch(format!("jmp near block{ft}"));
-                trampolines.push((tramp, *tt, tcopies));
+                if tcopies.is_empty() {
+                    e.branch(format!("jz block{tt}"));
+                    emit_parallel_copy(e, fcopies, true);
+                    e.branch(format!("jmp near block{ft}"));
+                } else {
+                    let tramp = format!("tramp{b}t");
+                    e.branch(format!("jz {tramp}"));
+                    emit_parallel_copy(e, fcopies, true);
+                    e.branch(format!("jmp near block{ft}"));
+                    trampolines.push((tramp, *tt, tcopies));
+                }
             }
             Ok(())
         }
@@ -855,6 +894,7 @@ pub fn lower(f: &Function) -> Result<Lowered, String> {
     Ok(Lowered {
         lines: e.lines,
         bytes,
+        homes: alloc.map.iter().map(|(v, r)| (*v, r.0)).collect(),
     })
 }
 

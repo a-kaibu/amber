@@ -564,7 +564,8 @@ Landed since, closing the write end to end:
   three vertical slices - byte-sum, composition, and the write-side
   copy - each facing the audit alone.
 
-Landed since, closing composition and the contract connection:
+Landed since, closing composition, the contract connection, and the
+evidence connection:
 
 - write composition: a caller whose body is one call to the byte-copy
   callee.  The frame rule's substance turns out to be already implied
@@ -592,56 +593,58 @@ Landed since, closing composition and the contract connection:
   alone.  Erasure is pinned: annotated and unannotated functions lower
   to byte-identical machine code.
 
-Not yet landed:
+- the invariant/evidence connection, landed as the capstone of the
+  phase: compile-time ghost arithmetic as the input shape of
+  certificate generation for the inductive audit path - the scaling
+  story beyond bounded verification.  `coreir_evidence.rs` derives the
+  loop evidence for the single-loop input-len slice: the decreases
+  clause anchors the completed-iteration count, the affine invariant
+  equations at the loop head solve for every other loop-carried value
+  in terms of it and the entry parameters (coefficient-one elimination,
+  nothing wider - anything else is an honest generation error), the
+  backend's placement table at the loop head turns SSA values into
+  registers, and the accumulator correspondence instantiates the
+  contract's own fold at the partial range - the same recurrence,
+  translated through the same lowering the contract derivation uses,
+  never a paraphrase.  certgen's custom path validates the derived
+  evidence through the unmodified audit and emits the certificate; the
+  independent audit verifies it against the final bytes of the same
+  artifact the bounded discipline verified - one machine code, two
+  independent proof disciplines.  The harness leg pins the whole chain
+  plus its negatives: evidence one byte short is never certified, and
+  the mutated artifact never audits against the certificate.
 
-- the invariant/evidence connection: compile-time ghost arithmetic as
-  the input shape of certificate generation for the inductive audit
-  path - the scaling story beyond bounded verification.  The boundary
-  analysis, from reading the evidence the inductive path consumes
-  (`proof.rs` LoopEvidence, `stage3.rs` byte_sum):
+  Two discoveries shaped the landing, both about the difference
+  between the compiler's natural machine loop and the hand-written
+  corpus:
 
-  The evidence a loop certificate carries is, at the machine-code loop
-  head: the iteration variable with its bounds; natural register
-  correspondences (register 2 holds n - i, register 6 holds src + i -
-  exactly the countdown and cursor correspondences the Core IR ghost
-  invariants already express, but over machine registers rather than
-  SSA values); bitvector correspondences of the shape accumulator =
-  fold(src, src + i) - the partial recursive sequence, which is NOT
-  affine arithmetic; memory copy-prefix facts; and the termination
-  measure.  The audit side needs no change at all: certificates are
-  untrusted evidence validated generically, whoever produced them.
-  The work is entirely generation-side translation, in five pieces:
+  * The backend's trampoline-shaped control flow had to become
+    audit-decodable: empty trampolines created backward edges the
+    CFG reconstruction rejects as irreducible, and identity parallel
+    copies confused the block-boundary placement the evidence keys
+    on.  Both are generation-side fixes - trampolines with no copy
+    content are not emitted, identity copies are filtered at the
+    edge-copies source - and every acceptance slice re-verified after
+    them, including the byte-for-byte comparison of the backend's flat
+    output against the independent assembler.
+  * The evidence shape of a test-at-top loop is NOT the shape of the
+    rotated hand-written loops.  The head of a test-at-top loop is
+    reached once more than the body executes - on the final arrival
+    the countdown is zero and the loop exits - so the iteration
+    count's bounds are non-strict (0 <= i <= n, never i < n), and
+    the termination measure counts head visits rather than body
+    executions: (n + 1) - i, not n - i.  The audit's decrease
+    obligation quantifies over the whole invariant range, and under
+    the non-strict range n - i would sit at zero on both sides of a
+    phantom decrease at the boundary; counting the visits keeps the
+    measure positive at every real arrival and strictly decreasing
+    across the range, which is exactly what the audit checks.  The
+    measure is certificate-chosen and audit-validated like all
+    evidence - the generation-side choice needs no trust, and the
+    audit needed no change.
 
-  (a) the ghost annotation vocabulary must grow past affine facts:
-      the accumulator correspondence is a fold expression in the
-      contract's own specification vocabulary - the IR annotation
-      names which SSA value is the accumulator of which specification
-      fold, connecting the contract's `def sum = fold(...)` to the
-      loop-carried SSA value.  This is the only IR-facing change, and
-      it is ghost-erased like the rest.
-  (b) the backend must expose the SSA-to-register mapping at each
-      block boundary - it exists inside the allocator today but is
-      not part of the Lowered output.  The trampolines and parallel
-      copies mean a value's register varies by edge, so the mapping
-      must be the one at the loop head exactly.
-  (c) affine ghost facts translate to evidence correspondences:
-      SSA values become registers via (b), affine arithmetic becomes
-      natural arithmetic terms, the countdown becomes the measure.
-      The translation is mechanical - and unchecked, like all
-      generation: wrong evidence is simply a certificate the audit
-      refutes.
-  (d) the machine-code CFG head index differs from the IR block
-      index - the evidence keys on the decoded artifact's CFG.  The
-      backend's labels pin the correspondence; generation must map
-      through the decode, never assume it.
-  (e) integration through the certgen custom path, and the harness
-      leg: the Core-IR-compiled sum32 carrying a certificate whose
-      evidence no human wrote, audited at lengths the bounded path
-      cannot reach.
-
-  Sized honestly, this is the capstone increment of the phase -
-  larger than the other implementation items combined, because it is
-  where the compile-time discipline hands its knowledge to the
-  scaling audit path.  Everything before it was prerequisite: the
-  ghost vocabulary, the invariants, the contract connection, and the
-  machine-code correspondence all exist now.
+  What this does not yet do: the slice is one loop, input-len shape,
+  affine countdown/cursor invariants plus one accumulator fold.
+  Nested loops, the write-side memory facts, multi-loop functions and
+  the composition of certified callees are future increments of the
+  same translation, not new architecture.

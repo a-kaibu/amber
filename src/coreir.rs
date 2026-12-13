@@ -216,6 +216,28 @@ pub enum AffineExpr {
     Add(Box<AffineExpr>, Box<AffineExpr>),
 }
 
+/// Loop-head annotations beyond the affine invariant facts - ghost,
+/// erased, never trusted.  These are the Core IR form of the surface
+/// language's `decreases` clause and accumulator invariant: what the
+/// compile-time discipline checks for consistency, and what the
+/// evidence derivation translates into the machine-level
+/// correspondences the inductive audit validates independently.
+#[derive(Debug, Clone)]
+pub struct LoopAnnotation {
+    /// The countdown SSA value at the loop head: iteration progress is
+    /// measured by its decrease towards zero - the surface `decreases`
+    /// clause.  The completed-iteration count is defined through it, and
+    /// every other correspondence is solved in terms of that count.
+    pub decreases: ValueId,
+    /// The accumulator correspondence: this loop-head SSA value is the
+    /// partial fold of the named specification definition over the
+    /// completed iterations - the surface `invariant acc == spec(xs, 0,
+    /// i)` clause.  The definition must be a fold in the contract the
+    /// function carries; the evidence derivation instantiates it at the
+    /// partial range mechanically.
+    pub accumulator: Option<(ValueId, String)>,
+}
+
 /// A function: entry is block 0, and block 0's parameters are the
 /// function's parameters in ABI order.
 #[derive(Debug, Clone)]
@@ -239,6 +261,11 @@ pub struct Function {
     /// compile-time discipline, with the audit's parser as the single
     /// source of truth for the vocabulary itself.
     pub contract: Option<String>,
+    /// Loop-head annotations keyed by block - the decreases measure and
+    /// accumulator correspondence, ghost-erased exactly like the
+    /// invariant facts.  Empty means no loop evidence can be derived:
+    /// the artifact then faces bounded verification only.
+    pub loop_annotations: std::collections::HashMap<BlockId, LoopAnnotation>,
 }
 
 /// Type-check a function under the Core IR discipline.  Everything here is
@@ -785,6 +812,13 @@ def sum = fold(i, 0, len, const32(0), add32(acc, zext32(input(i))))
 result u32 = sum"
                 .into(),
         ),
+        loop_annotations: std::collections::HashMap::from([(
+            1u32,
+            LoopAnnotation {
+                decreases: 7u32,
+                accumulator: Some((5u32, "sum".into())),
+            },
+        )]),
         blocks: vec![
             // block 0 - entry: hoist constants, enter the loop check with
             // a zero accumulator.
@@ -942,6 +976,13 @@ abi output-input-len
 output[0..len] = input"
                 .into(),
         ),
+        loop_annotations: std::collections::HashMap::from([(
+            1u32,
+            LoopAnnotation {
+                decreases: 8u32,
+                accumulator: None,
+            },
+        )]),
         blocks: vec![
             Block {
                 params: vec![(dst_in, Ty::I64), (src_in, Ty::I64), (len_in, Ty::I64)],

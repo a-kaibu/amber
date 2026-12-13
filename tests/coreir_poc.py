@@ -20,6 +20,7 @@ Pins:
   * corruption of a single machine byte in the artifact is never
     verified - the audit fails closed on mutated generation output.
 """
+import copy
 import json
 import subprocess
 import sys
@@ -28,6 +29,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from p0 import ROOT, cli
 from harness_common import parse_args, layout_for
+import certdoc
 
 def gen_binary() -> Path:
     release = ROOT / "target" / "release"
@@ -36,6 +38,20 @@ def gen_binary() -> Path:
         if candidate.exists():
             return candidate
     raise AssertionError("coreirgen not built - cargo build --release --bin coreirgen")
+
+
+def certgen_binary(tool) -> Path:
+    exe = "amber-certgen.exe" if sys.platform == "win32" else "amber-certgen"
+    path = Path(tool).resolve().parent / exe
+    assert path.exists(), f"certgen binary missing at {path}"
+    return path
+
+
+def run_certgen(binary, *args):
+    return subprocess.run(
+        [str(binary), *args], capture_output=True, text=True,
+        encoding="utf-8", errors="replace", timeout=120,
+    )
 
 
 def main():
@@ -236,6 +252,120 @@ def main():
         f"write composition artifact not verified: {json.dumps(report)[:400]}"
     )
     print(f"write composition x86-64-linux: verified ({report['detail']['obligations']} obligations)")
+
+    # --- The inductive capstone: the compiler as the evidence's author.
+    # coreirgen derives the loop invariant, the termination measure and
+    # the register correspondences in machine vocabulary from the Core IR
+    # ghost annotations; certgen validates that evidence through the same
+    # audit the checker runs and emits a certificate; the independent
+    # audit then verifies the certificate against the final bytes of the
+    # SAME artifact the bounded discipline verified above.  The compiler
+    # wrote both the machine code and the evidence - the audit trusts
+    # neither.
+    evidence_input = out / "coreir-evidence.cbor"
+    result = subprocess.run(
+        [str(gen_binary()), "--evidence", str(evidence_input)],
+        capture_output=True, text=True, timeout=60,
+    )
+    assert result.returncode == 0, f"coreirgen --evidence failed: {result.stderr.strip()}"
+
+    # the derivation is deterministic: a second run is byte-identical -
+    # the certificate must be reproducible from the same compiler input.
+    evidence_again = out / "coreir-evidence-again.cbor"
+    result = subprocess.run(
+        [str(gen_binary()), "--evidence", str(evidence_again)],
+        capture_output=True, text=True, timeout=60,
+    )
+    assert result.returncode == 0, "second evidence derivation failed"
+    assert evidence_input.read_bytes() == evidence_again.read_bytes(), (
+        "evidence derivation is not deterministic"
+    )
+
+    gen = certgen_binary(args.tool)
+    ind_cert = out / "coreir-sum32-certificate.cbor"
+    ind_contract = out / "coreir-sum32-contract.cbor"
+    result = run_certgen(
+        gen, "custom", "sum32", str(source),
+        str(evidence_input), str(ind_cert), str(ind_contract),
+    )
+    assert result.returncode == 0, (
+        f"certgen refused the compiler-derived evidence: {result.stderr.strip()}"
+    )
+    contract = certdoc.decode_any(ind_contract.read_bytes())
+    assert contract["abi"] == [(6, ("var", "n", "Nat")), (7, ("var", "src", "Nat"))], (
+        f"input-len bindings must place length in rsi and input base in rdi: {contract['abi']}"
+    )
+    assert len(contract["regions"]) == 1, "integer-returning entries have no output region"
+    results = contract.get("register_results") or []
+    assert len(results) == 1 and results[0][0] == 0, (
+        f"the result must be a single rax register postcondition: {results}"
+    )
+
+    # the independent audit of the certificate against the exact bytes of
+    # the artifact verified by the bounded discipline above - one machine
+    # code, two independent proof disciplines.
+    ind_body = out / "coreir-sum32-body.bin"
+    ind_body.write_bytes(text)
+    audit = cli(args.tool, "audit-cert", ind_body, ind_contract, ind_cert)
+    assert audit["proof"] == "verified", (
+        f"compiler-derived certificate did not audit: {audit}"
+    )
+    print("inductive x86-64-linux: verified (compiler-derived evidence)")
+
+    # --- Negative: evidence whose invariant is one byte short must never
+    # be certified, whoever wrote it - the generation-time validation is
+    # the same audit, so a wrong compiler invariant fails exactly like a
+    # wrong hand-written one.
+    doc = certdoc.decode_any(evidence_input.read_bytes())
+    wrong = copy.deepcopy(doc)
+    wrong["evidence"] = copy.deepcopy(doc["evidence"])
+    fold = wrong["evidence"]["bvs"][0][1]
+    assert fold[0] == "fold", "derived invariant must be fold-shaped"
+    short_high = ("natsub", ("natadd", ("var", "src", "Nat"), ("var", "i", "Nat")), ("natlit", 1))
+    wrong["evidence"]["bvs"] = [(wrong["evidence"]["bvs"][0][0],
+        ("fold", fold[1], fold[2], fold[3], short_high, fold[5], fold[6], fold[7], fold[8]))]
+    wrong_file = out / "coreir-wrong-evidence.cbor"
+    wrong_file.write_bytes(certdoc.encode_evidence_input(wrong))
+    wrong_cert = out / "coreir-wrong-certificate.cbor"
+    result = run_certgen(
+        gen, "custom", "sum32", str(source),
+        str(wrong_file), str(wrong_cert), out / "coreir-wrong-contract.cbor",
+    )
+    assert result.returncode != 0, "one-byte-short compiler evidence was certified"
+    assert not wrong_cert.exists(), "certificate emitted for invalid derived evidence"
+
+    # --- Negative: the strict-shape measure n - i - correct for the
+    # rotated hand-written loops - must be REFUSED for this test-at-top
+    # machine loop: the head is reached once with the countdown at zero,
+    # where n - i sits at zero on both sides of the decrease obligation.
+    # This is the load-bearing semantics of the measure choice, not a
+    # syntactic detail.
+    strict = copy.deepcopy(doc)
+    strict["evidence"] = copy.deepcopy(doc["evidence"])
+    strict["evidence"]["measure"] = ("natsub", ("var", "n", "Nat"), ("var", "i", "Nat"))
+    strict_file = out / "coreir-strict-evidence.cbor"
+    strict_file.write_bytes(certdoc.encode_evidence_input(strict))
+    strict_cert = out / "coreir-strict-certificate.cbor"
+    result = run_certgen(
+        gen, "custom", "sum32", str(source),
+        str(strict_file), str(strict_cert), out / "coreir-strict-contract.cbor",
+    )
+    assert result.returncode != 0, (
+        "the rotated-loop measure was certified for a test-at-top loop"
+    )
+    assert not strict_cert.exists(), "certificate emitted for the wrong measure shape"
+
+    # --- Negative: the certificate is bound to the exact bytes - the
+    # mutated artifact of the bounded leg must never audit against the
+    # compiler-derived certificate either.
+    mut_layout = json.loads((out / "mutated.elf.layout.json").read_bytes())
+    mstart, mend = mut_layout["entries"]["sum32"]
+    mut_body = out / "coreir-mutated-body.bin"
+    mut_body.write_bytes((out / "mutated.elf").read_bytes()[mstart:mend])
+    audit = cli(args.tool, "audit-cert", mut_body, ind_contract, ind_cert)
+    assert audit["proof"] != "verified", (
+        f"mutated machine code audited against the derived certificate: {audit}"
+    )
 
     print("core-ir proof-of-concept acceptance: all checks passed")
 

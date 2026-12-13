@@ -760,6 +760,27 @@ pub fn definition_term(
     }
 }
 
+/// Translate a named spec definition that must be a fold into its audit
+/// term at the full declared range - the exact same translation the
+/// contract derivation performs, exposed so the compiler-generated loop
+/// evidence can instantiate the SAME recurrence at the partial range.
+/// Generation-side only: the audit never sees this, and a wrong
+/// correspondence simply refutes the certificate.
+pub fn definition_fold_term(
+    arena: &crate::arena::Arena,
+    spec: &Spec,
+    name: &str,
+) -> Result<TermId, String> {
+    let body = spec
+        .definition(name)
+        .ok_or_else(|| format!("unknown definition reference {name}"))?;
+    if !matches!(body, Expr::Fold { .. }) {
+        return Err(format!("definition {name} is not a fold"));
+    }
+    let mut memo = HashMap::new();
+    fold_term(arena, body, spec, Some(name), None, &[], 0, &mut memo)
+}
+
 pub fn derive(arena: &crate::arena::Arena, spec: &Spec) -> Result<DerivedContract, String> {
     let integer_result = spec.abi == Abi::InputLen;
     let bindings = match spec.abi {

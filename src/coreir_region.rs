@@ -589,6 +589,7 @@ mod tests {
             ],
             invariants: std::collections::HashMap::new(),
             contract: None,
+            loop_annotations: std::collections::HashMap::new(),
             blocks: vec![crate::coreir::Block {
                 params: vec![(dst, crate::coreir::Ty::I64)],
                 insts: vec![
