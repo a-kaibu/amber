@@ -122,8 +122,7 @@ pub struct EntryBindings {
 pub fn rewrite_head_leaf_bridges(
     arena: &crate::arena::Arena,term: TermId, nats: &[NatFact]) -> TermId {
     use crate::arena::{
-        Node, gbv_add, gbv_and, gbv_select, gbv_shr, gbv_sub, gbv_to_nat, gbv_ule, gbv_ult,
-        gbv_xor, gnat_add, gnat_div, gnat_scale, gnat_sub, gnat_to_bv, gnode, gtrunc, gzext,
+        Node,
     };
     match arena.node(term) {
         Node::Trunc(Sort::Bv32, inner) => {
@@ -212,8 +211,7 @@ pub fn rewrite_head_leaf_bridges(
 pub fn rewrite_readbacks(
     arena: &crate::arena::Arena,term: TermId, nats: &[Option<TermId>; 16], regs: &[TermId; 16]) -> TermId {
     use crate::arena::{
-        Node, gbv_add, gbv_and, gbv_select, gbv_shr, gbv_sub, gbv_to_nat, gbv_ule, gbv_ult,
-        gbv_xor, gnat_add, gnat_div, gnat_scale, gnat_sub, gnat_to_bv, gnode, gtrunc, gzext,
+        Node,
     };
     match arena.node(term) {
         Node::BvToNat(inner) => {
@@ -618,7 +616,6 @@ pub fn assume_invariant(
     evidence: &LoopEvidence,
     iter: TermId,
 ) -> State {
-    use crate::arena::{gintern_symbol, gsubstitute, gzext};
     let iter_id = iter;
     let iter_sym = arena.intern_symbol(evidence.iter);
     let mut state = State::entry(arena, entry_memory);
@@ -665,7 +662,7 @@ pub fn assume_invariant(
 /// comparison — the common case is nearly free.
 pub fn upper32_zero_holds(
     arena: &crate::arena::Arena,actual: TermId, hypotheses: &[ANatCmp]) -> bool {
-    use crate::arena::{Node, gnode, gtrunc, gzext};
+    use crate::arena::{Node};
     if arena.sort(actual) != Sort::Bv64 {
         // Width-32 terms have no upper half to worry about; anything else
         // is outside the architectural register shape.
@@ -891,7 +888,6 @@ fn extension_chain_holds(
     expr: TermId,
     hypotheses: &[ANatCmp],
 ) -> Result<Decision, String> {
-    use crate::arena::{gintern_symbol, gnat_lit, gnat_sub, gsimplify, gsubstitute};
     if matches!(
         ANatCmp::Eq(len, arena.nat_lit(0)).decide_under(arena, hypotheses),
         Ok(Decision::True)
@@ -929,7 +925,6 @@ pub fn map_fact_holds(
     expr: TermId,
     hypotheses: &[ANatCmp],
 ) -> Result<Decision, String> {
-    use crate::arena::{gintern_symbol, gnat_lit, gnat_sub, gsimplify, gsubstitute};
     // Rule 1: an identical summary is already in scope.
     for prefix in &state.map_prefixes {
         let same = crate::arena_proof::terms_congruent_under_arena(arena, prefix.dst, dst, hypotheses)
@@ -1006,7 +1001,6 @@ pub fn memory_fact_holds(
     len: TermId,
     hypotheses: &[ANatCmp],
 ) -> Result<Decision, String> {
-    use crate::arena::{gload8, gnat_add, gnat_lit, gnat_sub, gsimplify};
     // Rule 1: an identical summary is already in scope.
     for prefix in &state.prefixes {
         let same = crate::arena_proof::terms_congruent_under_arena(arena, prefix.dst, dst, hypotheses)
@@ -1105,7 +1099,7 @@ fn fact_is_vacuous_zero(_term: TermId) -> bool {
 /// linearly decidable are not congruent.
 pub fn fold_congruent(
     arena: &crate::arena::Arena,actual: TermId, expected: TermId, hypotheses: &[ANatCmp]) -> bool {
-    use crate::arena::{Node, gnode};
+    use crate::arena::{Node};
     if let Node::Fold { low, high, .. } = arena.node(expected) {
         // The one-step expansion fold(low..high) = step[high-1](fold(low..high-1))
         // is the recurrence identity ONLY for a non-empty range: at

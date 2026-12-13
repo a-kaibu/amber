@@ -13,7 +13,7 @@
 //! propagated when no-wrap is exact, and every propagation that needs a
 //! side condition emits it as an obligation rather than assuming it.
 
-use crate::arena::{TermId, with_global};
+use crate::arena::{TermId};
 use crate::arena_logic::{ANatCmp, normalize_nat_under_arena};
 use crate::logic::{Decision, Sort};
 use crate::x86::{CmovCondition, Insn};

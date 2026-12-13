@@ -622,8 +622,6 @@ fn check_exit_goals(
     arrival: &[crate::arena_logic::ANatCmp],
     bridge_nats: &[NatFact],
 ) -> Option<AuditReport> {
-    use crate::arena::gsimplify;
-    use crate::arena::{gload8, gnat_add, gnat_lit, gtrunc};
     use crate::arena_logic::ANatCmp;
     // Contract terms are arena-side end to end: the audit path is
     // arena-native throughout, no conversion boundary remains here.
