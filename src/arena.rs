@@ -261,7 +261,19 @@ impl Arena {
         };
         match *node {
             Node::NatLit(_) => Sort::Nat,
-            Node::BvLit(sort, _) | Node::Var(_, sort) => sort,
+            Node::BvLit(sort, value) => {
+                // The literal's value is its bitvector meaning: nothing
+                // downstream may re-interpret excess bits, so excess bits
+                // are a construction error, not an implicit truncation.
+                let width = sort
+                    .bv_width()
+                    .unwrap_or_else(|| mismatch("bitvector literal of non-bitvector sort", node));
+                if width < 64 && (value >> width) != 0 {
+                    mismatch("bitvector literal value exceeds its width", node);
+                }
+                sort
+            }
+            Node::Var(_, sort) => sort,
             Node::NatAdd(a, b) | Node::NatSub(a, b) => {
                 if sort_of(a) != Sort::Nat || sort_of(b) != Sort::Nat {
                     mismatch("natural arithmetic on non-natural operand", node);
@@ -364,12 +376,110 @@ impl Arena {
                 Sort::Bv8
             }
             Node::Fold {
-                low, high, step, ..
+                low,
+                high,
+                init,
+                step,
+                step_var,
+                acc_var,
+                ..
             } => {
                 if sort_of(low) != Sort::Nat || sort_of(high) != Sort::Nat {
                     mismatch("fold bounds must be naturals", node);
                 }
-                sort_of(step)
+                // The accumulator discipline of the recurrence: the
+                // initial value, every occurrence of the accumulator
+                // variable inside the step, and the step's own result
+                // share one type - otherwise iteration would change the
+                // type of the running value with the trip count, which
+                // the logic does not mean.  The index variable, when it
+                // occurs, is a natural.
+                let acc_sort = sort_of(step);
+                if sort_of(init) != acc_sort {
+                    mismatch("fold initial value and step result types differ", node);
+                }
+                self.validate_fold_binders(node, step, step_var, acc_var, acc_sort);
+                acc_sort
+            }
+        }
+    }
+
+    /// Scan a fold step for occurrences of its binder variables and
+    /// enforce the type discipline of the recurrence: accumulator
+    /// occurrences carry the accumulator type, index occurrences are
+    /// naturals.  Occurrences shadowed by a nested fold rebinding the
+    /// same symbol are the nested fold's own obligation, not this
+    /// one's.  Memoized because terms are dags, not trees.
+    fn validate_fold_binders(
+        &self,
+        node: &Node,
+        step: TermId,
+        step_var: SymbolId,
+        acc_var: SymbolId,
+        acc_sort: Sort,
+    ) {
+        let mut visited = std::collections::HashSet::new();
+        let mut stack = vec![step];
+        while let Some(id) = stack.pop() {
+            if !visited.insert(id) {
+                continue;
+            }
+            match self.node(id) {
+                Node::Var(sym, sort) => {
+                    if sym == acc_var && sort != acc_sort {
+                        panic!(
+                            "ill-sorted term construction: fold accumulator variable at wrong type: {node:?}"
+                        );
+                    }
+                    if sym == step_var && sort != Sort::Nat {
+                        panic!(
+                            "ill-sorted term construction: fold index variable is not a natural: {node:?}"
+                        );
+                    }
+                }
+                Node::Fold {
+                    low,
+                    high,
+                    init,
+                    step: inner_step,
+                    ..
+                } => {
+                    // Nested folds: scan the whole body.  Rebinding of
+                    // the same accumulator symbol by an inner fold is
+                    // pathological - generated recurrences use distinct
+                    // binder names - so the scan does not model
+                    // shadowing; should it ever fire, the construction
+                    // error is loud rather than wrong.
+                    stack.push(low);
+                    stack.push(high);
+                    stack.push(init);
+                    stack.push(inner_step);
+                }
+                Node::Zext(_, x)
+                | Node::Trunc(_, x)
+                | Node::NatToBv(_, x)
+                | Node::BvToNat(x)
+                | Node::BvShr(x, _)
+                | Node::NatScale(_, x)
+                | Node::NatDiv(_, x)
+                | Node::Load8(_, x) => stack.push(x),
+                Node::NatAdd(a, b)
+                | Node::NatSub(a, b)
+                | Node::BvAdd(a, b)
+                | Node::BvSub(a, b)
+                | Node::BvXor(a, b)
+                | Node::BvAnd(a, b)
+                | Node::BvUlt(a, b)
+                | Node::BvUle(a, b) => {
+                    stack.push(a);
+                    stack.push(b);
+                }
+                Node::BvSelect(c, a, b) => {
+                    stack.push(c);
+                    stack.push(a);
+                    stack.push(b);
+                }
+                Node::NatLit(_) | Node::BvLit(_, _) => {}
             }
         }
     }

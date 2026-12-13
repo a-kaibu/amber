@@ -447,7 +447,7 @@ mod tests {
         {
             let zero = arena.nat_lit(0);
             let n = arena.var("n", nat);
-            let init = arena.bv_lit(Sort::Bv32, 0);
+            let init = arena.nat_lit(0);
             let acc = arena.var("acc", nat);
             let j = arena.var("j", nat);
             let step = arena.nat_add(acc, j);
@@ -503,7 +503,7 @@ mod tests {
         "BvXor(BvLit(Bv32, 1), BvLit(Bv32, 2))",
         "BvAnd(BvLit(Bv32, 1), BvLit(Bv32, 2))",
         "BvSub(BvLit(Bv32, 3), BvLit(Bv32, 2))",
-        "Fold { recurrence: \"sum32\", memory: \"mem0\", low: NatLit(0), high: Var(\"n\", Nat), init: BvLit(Bv32, 0), step_var: \"j\", acc_var: \"acc\", step: NatAdd(Var(\"acc\", Nat), Var(\"j\", Nat)) }",
+        "Fold { recurrence: \"sum32\", memory: \"mem0\", low: NatLit(0), high: Var(\"n\", Nat), init: NatLit(0), step_var: \"j\", acc_var: \"acc\", step: NatAdd(Var(\"acc\", Nat), Var(\"j\", Nat)) }",
         "NatSub(Var(\"dst\", Nat), NatScale(4, NatDiv(4, Var(\"n\", Nat))))",
         "NatAdd(BvToNat(Load8(\"mem0\", NatAdd(Var(\"src\", Nat), Var(\"i\", Nat)))), NatLit(1))",
     ];
