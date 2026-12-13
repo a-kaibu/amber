@@ -350,49 +350,97 @@ pub fn check_memory(f: &Function) -> Result<(), String> {
     for (b, block) in f.blocks.iter().enumerate() {
         let hypotheses = facts_for(f, b);
         for inst in &block.insts {
-            if let Op::Load8(obj, addr) = &inst.op {
-                let decl = f.mem.iter().find(|d| d.obj == *obj).ok_or_else(|| {
-                    format!(
-                        "load from memory object {} with no declaration in function {}",
-                        obj.0, f.name
-                    )
-                })?;
-                if !decl.readable {
-                    return Err(format!(
-                        "load from non-readable memory object {} in block {b}",
-                        obj.0
-                    ));
+            let (obj, addr, write) = match &inst.op {
+                Op::Load8(obj, addr) => (obj, addr, false),
+                Op::Store8(obj, addr, _) => (obj, addr, true),
+                _ => continue,
+            };
+            let candidates: Vec<&MemDecl> = f.mem.iter().filter(|d| d.obj == *obj).collect();
+            if candidates.is_empty() {
+                return Err(format!(
+                    "memory access of object {} with no declaration in function {}",
+                    obj.0, f.name
+                ));
+            }
+            // several declarations may cover one object - disjoint
+            // extents of different roles, exactly the positive case the
+            // exclusivity rule admits.  The access is legal when some
+            // one declaration permits it wholly; the arithmetic decides
+            // which, never the declaration order.
+            let addr_form = forms
+                .get(addr)
+                .cloned()
+                .unwrap_or_else(|| Affine::atom(*addr));
+            let access_end = addr_form.add(&Affine::konst(1));
+            let mut justified = false;
+            for decl in &candidates {
+                if write {
+                    if !decl.writable {
+                        continue;
+                    }
+                } else {
+                    if !decl.readable || !decl.initialized {
+                        continue;
+                    }
                 }
-                if !decl.initialized {
-                    return Err(format!(
-                        "load from uninitialized memory object {} in block {b}",
-                        obj.0
-                    ));
-                }
-                let addr_form = forms
-                    .get(addr)
-                    .cloned()
-                    .unwrap_or_else(|| Affine::atom(*addr));
                 let base = region_form(&decl.base);
-                let length = region_form(&decl.length);
-                let end = base.add(&length);
-                // lower bound: base <= addr
-                if !prove_nonneg(&addr_form.sub(&base), &hypotheses) {
+                let end = base.add(&region_form(&decl.length));
+                let lower_ok = prove_nonneg(&addr_form.sub(&base), &hypotheses);
+                let upper_ok = prove_nonneg(&end.sub(&access_end), &hypotheses);
+                if lower_ok && upper_ok {
+                    justified = true;
+                    break;
+                }
+            }
+            if !justified {
+                return Err(format!(
+                    "memory address %{addr} in block {b} is not provably inside any                      declared extent of {} with the required permissions - the memory                      discipline rejects it statically",
+                    obj.0
+                ));
+            }
+        }
+    }
+    // Exclusivity, the initial-scope form of design Section 3: at most
+    // one writable declaration per memory object per function.  Writes
+    // to overlapping extents of one object would make every read's
+    // justification depend on ordering the fragment does not track;
+    // the discipline declines the question entirely rather than
+    // answering it half-way.  Read regions overlapping write regions of
+    // one object inside one function face the same ordering problem and
+    // are rejected the same way unless statically disjoint - the dynamic
+    // initialization discipline that would order them is future work,
+    // documented in the design rather than half-present here.
+    {
+        let mut writables: Vec<&MemDecl> = Vec::new();
+        for decl in &f.mem {
+            if decl.writable {
+                if writables.iter().any(|w| w.obj == decl.obj) {
                     return Err(format!(
-                        "load address %{addr} in block {b} is not provably at or above \
-                         the region base of {} - the memory discipline rejects it \
-                         statically",
-                        obj.0
+                        "memory object {} has more than one writable declaration -                          the initial-scope exclusivity discipline rejects it",
+                        decl.obj.0
                     ));
                 }
-                // upper bound: addr + 1 <= base + length
-                let access_end = addr_form.add(&Affine::konst(1));
-                if !prove_nonneg(&end.sub(&access_end), &hypotheses) {
+                writables.push(decl);
+            }
+        }
+        for w in &writables {
+            for other in &f.mem {
+                if std::ptr::eq(*w, other) || other.obj != w.obj {
+                    continue;
+                }
+                // overlapping same-object regions of different roles:
+                // provable disjointness is required in the fragment,
+                // with no hypotheses - the static footprint itself must
+                // separate them
+                let wb = region_form(&w.base);
+                let we = wb.add(&region_form(&w.length));
+                let ob = region_form(&other.base);
+                let oe = ob.add(&region_form(&other.length));
+                let apart = prove_nonneg(&ob.sub(&we), &[]) || prove_nonneg(&wb.sub(&oe), &[]);
+                if !apart {
                     return Err(format!(
-                        "load address %{addr} in block {b} is not provably inside the \
-                         region extent of {} - the memory discipline rejects it \
-                         statically",
-                        obj.0
+                        "memory object {} has a writable region overlapping another                          declaration - disjointness is not provable, and the                          discipline fails closed",
+                        w.obj.0
                     ));
                 }
             }
@@ -450,6 +498,144 @@ mod tests {
         let mut f = sum32_example();
         f.blocks[2].insts[0].op = Op::Load8(MemObj("memX"), 10);
         assert!(check_memory(&f).is_err());
+    }
+
+    /// The copy example passes the write side of the discipline: the
+    /// stores are justified by the cursor invariant and the branch
+    /// condition exactly as the loads are.
+    #[test]
+    fn copy8_example_passes_memory_discipline() {
+        let f = crate::coreir::copy8_example();
+        crate::coreir::type_check(&f).unwrap();
+        check_memory(&f).unwrap();
+    }
+
+    /// A store into the read-only input object is statically rejected:
+    /// permissions are checked, not assumed.
+    #[test]
+    fn store_to_input_rejected() {
+        let mut f = crate::coreir::copy8_example();
+        // redirect the store at the input object
+        f.blocks[2].insts[1].op = Op::Store8(MemObj("mem0"), 11, 13);
+        assert!(check_memory(&f).is_err());
+    }
+
+    /// A store past the end of the output extent is statically rejected:
+    /// write the store at the output base plus the length - construct it
+    /// by exploiting a missing invariant, which is exactly how such a
+    /// bug presents in practice.
+    #[test]
+    fn store_outside_extent_rejected() {
+        let mut f = crate::coreir::copy8_example();
+        // drop the dst cursor invariant: the store can no longer be
+        // bounded and the discipline fails closed
+        for facts in f.invariants.values_mut() {
+            facts.retain(|fact| match fact {
+                InvFact::Eq(x, _) => !matches!(x, AffineExpr::Add(a, _) if matches!(**a, AffineExpr::Value(6) | AffineExpr::Value(10))),
+                _ => true,
+            });
+        }
+        assert!(check_memory(&f).is_err());
+    }
+
+    /// Overlapping writable and readable declarations of one object are
+    /// statically rejected when disjointness is unprovable - the
+    /// exclusivity discipline fails closed.
+    #[test]
+    fn overlapping_write_read_rejected() {
+        let mut f = crate::coreir::copy8_example();
+        // make the input a region of the output object overlapping the
+        // writable extent - same base, so disjointness is impossible
+        f.mem[0].obj = MemObj("mem1");
+        assert!(check_memory(&f).is_err());
+    }
+
+    /// Statically disjoint same-object regions are accepted: a small
+    /// straight-line function with constant-size abutting extents -
+    /// write region [dst, dst+8), read region [dst+8, dst+16) - passes
+    /// the discipline whole: accesses justified, disjointness proven,
+    /// nothing assumed.
+    #[test]
+    fn disjoint_write_read_accepted() {
+        let dst = 0u32;
+        let eight = 1u32;
+        let rbase = 2u32;
+        let byte = 3u32;
+        let tok = 4u32;
+        let zero = 5u32;
+        let f = crate::coreir::Function {
+            name: "copyone".into(),
+            result_ty: crate::coreir::Ty::I32,
+            mem: vec![
+                crate::coreir::MemDecl {
+                    obj: MemObj("mem1"),
+                    base: RegionTerm::Param(dst),
+                    length: RegionTerm::Const(8),
+                    readable: false,
+                    writable: true,
+                    initialized: false,
+                },
+                crate::coreir::MemDecl {
+                    obj: MemObj("mem1"),
+                    base: RegionTerm::Add(
+                        Box::new(RegionTerm::Param(dst)),
+                        Box::new(RegionTerm::Const(8)),
+                    ),
+                    length: RegionTerm::Const(8),
+                    readable: true,
+                    writable: false,
+                    initialized: true,
+                },
+            ],
+            invariants: std::collections::HashMap::new(),
+            blocks: vec![crate::coreir::Block {
+                params: vec![(dst, crate::coreir::Ty::I64)],
+                insts: vec![
+                    Inst {
+                        result: eight,
+                        op: Op::Const(crate::coreir::Ty::I64, 8),
+                    },
+                    Inst {
+                        result: rbase,
+                        op: Op::Add(crate::coreir::Ty::I64, dst, eight),
+                    },
+                    Inst {
+                        result: byte,
+                        op: Op::Load8(MemObj("mem1"), rbase),
+                    },
+                    Inst {
+                        result: tok,
+                        op: Op::Store8(MemObj("mem1"), dst, byte),
+                    },
+                    Inst {
+                        result: zero,
+                        op: Op::Const(crate::coreir::Ty::I32, 0),
+                    },
+                ],
+                term: crate::coreir::Terminator::Ret(zero),
+            }],
+        };
+        crate::coreir::type_check(&f).unwrap();
+        check_memory(&f).unwrap();
+    }
+
+    /// The store token is not a value: using it is a type error.
+    #[test]
+    fn store_token_use_rejected() {
+        let mut f = crate::coreir::copy8_example();
+        // use the store token as the return value
+        f.blocks[3].term = crate::coreir::Terminator::Ret(14);
+        assert!(crate::coreir::type_check(&f).is_err());
+    }
+
+    /// Stores with wrongly-typed operands are type errors: the byte is
+    /// i8, the address i64, exactly.
+    #[test]
+    fn store_width_rejected() {
+        let mut f = crate::coreir::copy8_example();
+        // store the i32 zero instead of the loaded byte
+        f.blocks[2].insts[1].op = Op::Store8(MemObj("mem1"), 10, 3);
+        assert!(crate::coreir::type_check(&f).is_err());
     }
 
     /// The ghost annotations erase completely: two functions differing

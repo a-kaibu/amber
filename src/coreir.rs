@@ -83,6 +83,15 @@ pub enum Op {
     Trunc(Ty, ValueId),
     /// Byte load from a named memory object at an i64 address.
     Load8(MemObj, ValueId),
+    /// Byte store to a named memory object at an i64 address: the value
+    /// is the i8 second operand.  Stores are effects, not computations -
+    /// the instruction's result identifier exists only because the SSA
+    /// uniform requires one, and the type checker rejects every use of
+    /// it.  This is the proof-of-concept's contained representation of
+    /// a no-result instruction, documented rather than elegant; the
+    /// write-side memory discipline of `coreir_region` is what gives
+    /// the operation its legality content.
+    Store8(MemObj, ValueId, ValueId),
     /// Direct static call to a named function of the same program.  The
     /// call is the contract boundary of the composition discipline: its
     /// arguments instantiate the callee's contract, the memory
@@ -111,6 +120,7 @@ impl Op {
             Op::Ult(..) | Op::Eq(..) => Ty::I1,
             Op::Zext(ty, _) | Op::Trunc(ty, _) => ty,
             Op::Load8(..) => Ty::I8,
+            Op::Store8(..) => Ty::I1,
         }
     }
 
@@ -124,6 +134,7 @@ impl Op {
             | Op::Ult(_, a, b)
             | Op::Eq(_, a, b) => vec![*a, *b],
             Op::Shr(_, a, _) | Op::Zext(_, a) | Op::Trunc(_, a) | Op::Load8(_, a) => vec![*a],
+            Op::Store8(_, a, v) => vec![*a, *v],
             Op::Call(_, args) => args.clone(),
         }
     }
@@ -334,6 +345,41 @@ fn type_check_with(f: &Function, program: Option<&[Function]>) -> Result<(), Str
         Ok(ty)
     };
 
+    // The store token is not a value: nothing may use the result
+    // identifier of a store instruction - as an operation operand, a
+    // branch argument, or a return value.  The ban is what makes the
+    // token representation honest rather than a silent second memory
+    // model.
+    let store_tokens: std::collections::HashSet<ValueId> = f
+        .blocks
+        .iter()
+        .flat_map(|bl| bl.insts.iter())
+        .filter(|i| matches!(i.op, Op::Store8(..)))
+        .map(|i| i.result)
+        .collect();
+    if !store_tokens.is_empty() {
+        let mut uses: Vec<ValueId> = Vec::new();
+        for block in &f.blocks {
+            for inst in &block.insts {
+                uses.extend(inst.op.operands());
+            }
+            match &block.term {
+                Terminator::Br(_, args) => uses.extend(args.iter().copied()),
+                Terminator::Cbr(c, _, ta, _, fa) => {
+                    uses.push(*c);
+                    uses.extend(ta.iter().copied());
+                    uses.extend(fa.iter().copied());
+                }
+                Terminator::Ret(v) => uses.push(*v),
+            }
+        }
+        if let Some(bad) = uses.iter().find(|u| store_tokens.contains(u)) {
+            return Err(format!(
+                "the result %{bad} of a store is not a value and may not be used"
+            ));
+        }
+    }
+
     for (b, block) in f.blocks.iter().enumerate() {
         // In-block ordering: instruction uses must reference earlier
         // definitions within the same block.
@@ -402,6 +448,22 @@ fn type_check_with(f: &Function, program: Option<&[Function]>) -> Result<(), Str
                 }
                 _ => {}
             }
+            // Store operands: the address is i64, the byte is i8 - the
+            // two width pins the unary operand discipline cannot express.
+            if let Op::Store8(_, addr, value) = &inst.op {
+                if def[addr].0 != Ty::I64 {
+                    return Err(format!(
+                        "store address %{addr} has width {} but requires i64",
+                        def[addr].0.name()
+                    ));
+                }
+                if def[value].0 != Ty::I8 {
+                    return Err(format!(
+                        "stored value %{value} has width {} but requires i8",
+                        def[value].0.name()
+                    ));
+                }
+            }
             check_op_shape(&inst.op)?;
             local_defined.insert(inst.result);
         }
@@ -461,6 +523,9 @@ fn check_operand_width(op: &Op, operand: ValueId, ty: Ty) -> Result<(), String> 
         | Op::Ult(w, _, _)
         | Op::Eq(w, _, _) => Some(*w),
         Op::Load8(..) => Some(Ty::I64),
+        // store widths are pinned pairwise in the main check - the unary
+        // discipline cannot express them
+        Op::Store8(..) => None,
         _ => None,
     };
     if let Some(w) = want {
@@ -664,6 +729,152 @@ pub fn sum32_example() -> Function {
             Block {
                 params: vec![(acc_done, Ty::I32)],
                 insts: Vec::new(),
+                term: Terminator::Ret(acc_done),
+            },
+        ],
+    }
+}
+
+// ---------------------------------------------------------------------------
+// The copy8 example: the byte-copy loop - the write-side counterpart of
+// sum32.  Copies `len` bytes from the input object to the output object.
+// ABI shape: rdi = output base, rsi = input base, rdx = length; no
+// interesting result (the token zero is returned - results are machine
+// width in the initial scope, and the interesting content is memory).
+// ---------------------------------------------------------------------------
+
+pub fn copy8_example() -> Function {
+    // Blocks mirror sum32: entry hoists constants, the check is the loop
+    // header, the body loads/stores/advances, exit returns.
+    let dst_in = 0u32;
+    let src_in = 1u32;
+    let len_in = 2u32;
+    let zero32 = 3u32;
+    let zero64 = 4u32;
+    let one64 = 5u32;
+    let dst_p = 6u32;
+    let src_p = 7u32;
+    let len_p = 8u32;
+    let is_zero = 9u32;
+    let dst_b = 10u32;
+    let src_b = 11u32;
+    let len_b = 12u32;
+    let byte_v = 13u32;
+    let store_tok = 14u32;
+    let dst2 = 15u32;
+    let src2 = 16u32;
+    let len2 = 17u32;
+    let acc_done = 18u32;
+
+    let mut invariants = std::collections::HashMap::new();
+    // Both cursors advance exactly as the countdown decreases - the same
+    // cursor/countdown correspondence as sum32, once per cursor.
+    for (blk, (d, sr, l)) in [(1u32, (dst_p, src_p, len_p)), (2u32, (dst_b, src_b, len_b))] {
+        invariants.insert(
+            blk,
+            vec![
+                InvFact::Eq(
+                    AffineExpr::Add(
+                        Box::new(AffineExpr::Value(sr)),
+                        Box::new(AffineExpr::Value(l)),
+                    ),
+                    AffineExpr::Add(
+                        Box::new(AffineExpr::Value(src_in)),
+                        Box::new(AffineExpr::Value(len_in)),
+                    ),
+                ),
+                InvFact::Eq(
+                    AffineExpr::Add(
+                        Box::new(AffineExpr::Value(d)),
+                        Box::new(AffineExpr::Value(l)),
+                    ),
+                    AffineExpr::Add(
+                        Box::new(AffineExpr::Value(dst_in)),
+                        Box::new(AffineExpr::Value(len_in)),
+                    ),
+                ),
+                InvFact::Le(AffineExpr::Value(l), AffineExpr::Value(len_in)),
+            ],
+        );
+    }
+    Function {
+        name: "copy8".into(),
+        result_ty: Ty::I32,
+        mem: vec![
+            MemDecl {
+                obj: MemObj("mem0"),
+                base: RegionTerm::Param(src_in),
+                length: RegionTerm::Param(len_in),
+                readable: true,
+                writable: false,
+                initialized: true,
+            },
+            MemDecl {
+                obj: MemObj("mem1"),
+                base: RegionTerm::Param(dst_in),
+                length: RegionTerm::Param(len_in),
+                readable: false,
+                writable: true,
+                initialized: false,
+            },
+        ],
+        invariants,
+        blocks: vec![
+            Block {
+                params: vec![(dst_in, Ty::I64), (src_in, Ty::I64), (len_in, Ty::I64)],
+                insts: vec![
+                    Inst {
+                        result: zero32,
+                        op: Op::Const(Ty::I32, 0),
+                    },
+                    Inst {
+                        result: zero64,
+                        op: Op::Const(Ty::I64, 0),
+                    },
+                    Inst {
+                        result: one64,
+                        op: Op::Const(Ty::I64, 1),
+                    },
+                ],
+                term: Terminator::Br(1, vec![dst_in, src_in, len_in]),
+            },
+            Block {
+                params: vec![(dst_p, Ty::I64), (src_p, Ty::I64), (len_p, Ty::I64)],
+                insts: vec![Inst {
+                    result: is_zero,
+                    op: Op::Eq(Ty::I64, len_p, zero64),
+                }],
+                term: Terminator::Cbr(is_zero, 3, vec![zero32], 2, vec![dst_p, src_p, len_p]),
+            },
+            Block {
+                params: vec![(dst_b, Ty::I64), (src_b, Ty::I64), (len_b, Ty::I64)],
+                insts: vec![
+                    Inst {
+                        result: byte_v,
+                        op: Op::Load8(MemObj("mem0"), src_b),
+                    },
+                    Inst {
+                        result: store_tok,
+                        op: Op::Store8(MemObj("mem1"), dst_b, byte_v),
+                    },
+                    Inst {
+                        result: dst2,
+                        op: Op::Add(Ty::I64, dst_b, one64),
+                    },
+                    Inst {
+                        result: src2,
+                        op: Op::Add(Ty::I64, src_b, one64),
+                    },
+                    Inst {
+                        result: len2,
+                        op: Op::Sub(Ty::I64, len_b, one64),
+                    },
+                ],
+                term: Terminator::Br(1, vec![dst2, src2, len2]),
+            },
+            Block {
+                params: vec![(acc_done, Ty::I32)],
+                insts: vec![],
                 term: Terminator::Ret(acc_done),
             },
         ],

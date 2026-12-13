@@ -599,6 +599,12 @@ fn lower_inst(e: &mut Emit, f: &Function, alloc: &Allocation, inst: &Inst) -> Re
                 "call to {name} reached machine-code lowering - calls are compile-time                  composition and must be inlined away first (coreir_compose)"
             ));
         }
+        Op::Store8(..) => {
+            return Err(
+                "stores await the pinned-register backend path: the audit's decode                  vocabulary covers byte stores in the ABI-fixed output forms, and                  emitting anything else would produce machine code the audit cannot                  read - generation refuses rather than emitting unverifiable bytes"
+                    .into(),
+            );
+        }
     }
 }
 
