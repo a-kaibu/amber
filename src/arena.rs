@@ -1165,8 +1165,10 @@ expected: {}",
             step,
         );
         let seven = crate::arena::gnat_lit(7);
-        let expected_step =
-            crate::arena::gnat_add(gvar_nat("acc"), crate::arena::gbv_to_nat(crate::arena::gload8("mem", seven)));
+        let expected_step = crate::arena::gnat_add(
+            gvar_nat("acc"),
+            crate::arena::gbv_to_nat(crate::arena::gload8("mem", seven)),
+        );
         let expected =
             crate::arena::gfold("sum", "mem", seven, seven, seven, "j", "acc", expected_step);
         substitution_case(input, "x", nat, seven, expected);
@@ -1202,8 +1204,10 @@ expected: {}",
         // The pin: the substituted j occurrences in the step are FREE
         // (they denote the outer j), which alpha-equivalence distinguishes
         // from the capture-bug shape where they would be binder-owned.
-        let step =
-            crate::arena::gnat_add(gvar_nat("acc"), crate::arena::gbv_to_nat(crate::arena::gload8("mem", gvar_nat("x"))));
+        let step = crate::arena::gnat_add(
+            gvar_nat("acc"),
+            crate::arena::gbv_to_nat(crate::arena::gload8("mem", gvar_nat("x"))),
+        );
         let input = crate::arena::gfold(
             "sum",
             "mem",

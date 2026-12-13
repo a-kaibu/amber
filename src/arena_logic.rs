@@ -229,13 +229,17 @@ pub fn gdisplay_render(id: TermId) -> String {
     crate::arena::with_global(|arena| display_render(arena, id))
 }
 
-/// The arena image of `LinearForm`: identical arithmetic, identical
-/// string keying, identical overflow discipline.  Only the input
-/// representation differs.
+/// The arena image of `LinearForm`: identical arithmetic and overflow
+/// discipline, but atoms key by `TermId` rather than by rendered
+/// strings.  Hash-consing makes the id the exact structural identity of
+/// the residue: no rendering is ever computed, keys never collide
+/// across distinct structures, and recovering the term behind a key is
+/// the identity function - the parse-back machinery the string
+/// discipline required disappears entirely.
 #[derive(Debug, Clone)]
 pub struct ALinearForm {
     pub constant: i128,
-    pub coefficients: BTreeMap<String, i128>,
+    pub coefficients: BTreeMap<TermId, i128>,
 }
 
 impl ALinearForm {
@@ -246,19 +250,9 @@ impl ALinearForm {
         }
     }
 
-    /// Identity key for a nonlinear residue - exactly the legacy
-    /// discipline: plain variables key by Display, everything else by
-    /// the derived Debug rendering.
-    pub fn atom_key(arena: &Arena, id: TermId) -> String {
-        match arena.node(id) {
-            Node::Var(..) => display_render(arena, id),
-            _ => debug_render(arena, id),
-        }
-    }
-
-    fn atom(arena: &Arena, id: TermId) -> Self {
+    fn atom(_arena: &Arena, id: TermId) -> Self {
         let mut form = Self::zero();
-        form.coefficients.insert(Self::atom_key(arena, id), 1);
+        form.coefficients.insert(id, 1);
         form
     }
 
@@ -697,30 +691,10 @@ impl ANatCmp {
 
         // Equality elimination: a hypothesis a = b whose linear difference
         // has a lone atom with unit coefficient is an exact rewriting
-        // rule.  The string-keyed atom discipline is the legacy one,
-        // including the parse-back recovery of plain variables.
-        let mut atom_terms: Vec<(String, TermId)> = Vec::new();
-        {
-            let mut seed: Vec<TermId> = Vec::new();
-            let (lo, hi) = self.operands();
-            seed.push(lo);
-            seed.push(hi);
-            for hypothesis in hypotheses {
-                let (a, b) = hypothesis.operands();
-                seed.push(a);
-                seed.push(b);
-            }
-            for term in seed {
-                let mut divs = Vec::new();
-                collect_divs_arena(arena, term, &mut divs);
-                for div in divs {
-                    let key = debug_render(arena, div);
-                    if !atom_terms.iter().any(|(k, _)| *k == key) {
-                        atom_terms.push((key, div));
-                    }
-                }
-            }
-        }
+        // rule.  Atom keys are term ids, so the recovery machinery the
+        // string discipline needed - the division table, the parse-back
+        // of variable names out of renderings - is entirely gone: the
+        // key IS the term, and target classification inspects the node.
         let mut equalities: Vec<(AEqTarget, TermId)> = Vec::new();
         for hypothesis in hypotheses {
             let ANatCmp::Eq(a, b) = hypothesis else {
@@ -743,20 +717,18 @@ impl ANatCmp {
                 if coefficient.abs() != 1 {
                     continue;
                 }
-                let variable_name = atom.strip_suffix(":Nat").and_then(|name| {
-                    if atom.starts_with(|c: char| c.is_ascii_alphabetic())
-                        && !atom.contains(' ')
-                        && !atom.contains('(')
-                    {
-                        Some(name.to_string())
-                    } else {
-                        None
-                    }
-                });
-                let atom_term_target = atom_terms
-                    .iter()
-                    .find(|(key, _)| *key == atom)
-                    .map(|(_, term)| *term);
+                // Exactly the legacy target discipline: plain natural
+                // variables rewrite by name, division quotient atoms
+                // rewrite structurally; other nonlinear residues are
+                // coefficients but never solve targets.
+                let variable_name = match arena.node(atom) {
+                    Node::Var(sym, Sort::Nat) => Some(arena.symbol(*sym).to_string()),
+                    _ => None,
+                };
+                let atom_term_target = match arena.node(atom) {
+                    Node::NatDiv(..) => Some(atom),
+                    _ => None,
+                };
                 if variable_name.is_none() && atom_term_target.is_none() {
                     continue;
                 }
@@ -774,35 +746,13 @@ impl ANatCmp {
                     continue;
                 };
                 let mut rebuilt = arena.nat_lit(constant);
-                let mut terms: Vec<(&String, &i128)> = rest.coefficients.iter().collect();
+                let mut terms: Vec<(&TermId, &i128)> = rest.coefficients.iter().collect();
                 terms.sort();
-                let mut reversible = true;
                 for (atom_key, coeff) in terms {
-                    // Recover the atom term - exactly the legacy recovery:
-                    // plain variables parse back out of the key; division
-                    // quotients come from the atom table.
-                    let recovered: Option<TermId> =
-                        if let Some(varname) = atom_key.strip_suffix(":Nat") {
-                            if !varname.contains(' ')
-                                && !varname.contains('(')
-                                && varname
-                                    .chars()
-                                    .all(|c| c.is_ascii_alphanumeric() || c == '_')
-                            {
-                                Some(arena.var(varname, Sort::Nat))
-                            } else {
-                                None
-                            }
-                        } else {
-                            atom_terms
-                                .iter()
-                                .find(|(key, _)| key == atom_key)
-                                .map(|(_, term)| *term)
-                        };
-                    let Some(atom_term) = recovered else {
-                        reversible = false;
-                        break;
-                    };
+                    // The key IS the atom term - recovery is the identity
+                    // function, and every residue is reproducible, so the
+                    // rebuild is total rather than best-effort.
+                    let atom_term = *atom_key;
                     for _ in 0..coeff.abs() {
                         rebuilt = if *coeff > 0 {
                             arena.nat_add(rebuilt, atom_term)
@@ -811,7 +761,7 @@ impl ANatCmp {
                         };
                     }
                 }
-                if reversible {
+                {
                     let target = if let Some(name) = variable_name {
                         AEqTarget::Var(name)
                     } else {
@@ -1027,7 +977,7 @@ impl ANatCmp {
                     }
                     constraints.push(negated);
                     // Every natural-sorted atom is non-negative by typing.
-                    let mut atoms: Vec<String> = constraints
+                    let mut atoms: Vec<TermId> = constraints
                         .iter()
                         .flat_map(|form| form.coefficients.keys().cloned())
                         .collect();
@@ -1251,7 +1201,7 @@ fn collect_divs_arena(arena: &Arena, id: TermId, out: &mut Vec<TermId>) {
 /// unsatisfiable.
 fn fm_unsatisfiable_arena(constraints: &[ALinearForm]) -> bool {
     let mut current: Vec<ALinearForm> = constraints.to_vec();
-    let mut atoms: Vec<String> = current
+    let mut atoms: Vec<TermId> = current
         .iter()
         .flat_map(|form| form.coefficients.keys().cloned())
         .collect();
@@ -1472,34 +1422,11 @@ mod decide_tests {
 // equality decides True) is unchanged, as is the fold-binder scope hygiene.
 // ---------------------------------------------------------------------------
 
-/// Collect the natural-sorted opaque atoms of a linearizable interned
-/// term, keyed exactly as the linear forms key them.  Exact legacy
-/// fragment: NatDiv deliberately opaque, arithmetic decomposed.
-fn collect_linear_atoms_arena(arena: &Arena, id: TermId, atoms: &mut BTreeMap<String, TermId>) {
-    match arena.node(id) {
-        Node::NatAdd(a, b) | Node::NatSub(a, b) => {
-            collect_linear_atoms_arena(arena, *a, atoms);
-            collect_linear_atoms_arena(arena, *b, atoms);
-        }
-        Node::NatScale(_, inner) => collect_linear_atoms_arena(arena, *inner, atoms),
-        Node::NatLit(_) => {}
-        _ => {
-            if arena.sort(id) == Sort::Nat {
-                atoms.insert(ALinearForm::atom_key(arena, id), id);
-            }
-        }
-    }
-}
-
 /// Rebuild a canonical natural term from a linear form - exact legacy
 /// shape discipline: positive and negative contributions grouped into
 /// one subtraction, coefficients in key order.  None means a coefficient
 /// or constant is outside the exactly representable natural range.
-fn rebuild_linear_form_arena(
-    arena: &mut Arena,
-    form: &ALinearForm,
-    atoms: &BTreeMap<String, TermId>,
-) -> Option<TermId> {
+fn rebuild_linear_form_arena(arena: &mut Arena, form: &ALinearForm) -> Option<TermId> {
     let mut positive_terms = Vec::new();
     let mut negative_terms = Vec::new();
     let mut positive_constant = 0u64;
@@ -1510,7 +1437,8 @@ fn rebuild_linear_form_arena(
         negative_constant = u64::try_from(form.constant.checked_neg()?).ok()?;
     }
     for (atom_key, coefficient) in &form.coefficients {
-        let atom = *atoms.get(atom_key)?;
+        // The coefficient key IS the atom term - no recovery index.
+        let atom = *atom_key;
         if *coefficient > 0 {
             if *coefficient == 1 {
                 positive_terms.push(atom);
@@ -1580,9 +1508,7 @@ pub fn normalize_nat_under_arena(arena: &mut Arena, id: TermId, hypotheses: &[AN
     let Ok(form) = ALinearForm::of(arena, id) else {
         return id;
     };
-    let mut atoms = BTreeMap::new();
-    collect_linear_atoms_arena(arena, id, &mut atoms);
-    let Some(candidate) = rebuild_linear_form_arena(arena, &form, &atoms) else {
+    let Some(candidate) = rebuild_linear_form_arena(arena, &form) else {
         return id;
     };
     if candidate == id {

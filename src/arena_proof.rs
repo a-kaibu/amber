@@ -236,17 +236,13 @@ pub fn rewrite_with_equalities(arena: &mut Arena, id: TermId, hypotheses: &[ANat
             if coefficient.abs() != 1 {
                 continue;
             }
-            let Some(varname) = atom.strip_suffix(":Nat") else {
+            // Exactly the legacy solve discipline: only plain natural
+            // variables are solve targets, detected by node inspection
+            // now that atom keys are term ids.
+            let Node::Var(var_sym, Sort::Nat) = arena.node(atom) else {
                 continue;
             };
-            if varname.contains(' ')
-                || varname.contains('(')
-                || !varname
-                    .chars()
-                    .all(|c| c.is_ascii_alphanumeric() || c == '_')
-            {
-                continue;
-            }
+            let var_sym = *var_sym;
             let mut rest = difference.clone();
             rest.coefficients.remove(&atom);
             if !rest.scale(-coefficient) {
@@ -259,34 +255,28 @@ pub fn rewrite_with_equalities(arena: &mut Arena, id: TermId, hypotheses: &[ANat
                 continue;
             };
             let mut rebuilt = arena.nat_lit(constant);
-            let mut terms: Vec<(&String, &i128)> = rest.coefficients.iter().collect();
+            let mut terms: Vec<(&TermId, &i128)> = rest.coefficients.iter().collect();
             terms.sort();
             let mut reversible = true;
             for (atom_key, coeff) in terms {
-                let Some(name) = atom_key.strip_suffix(":Nat") else {
+                // Every coefficient must be a positive plain natural
+                // variable - the key is the term, so the check inspects
+                // the node rather than parsing a rendering.
+                if !matches!(arena.node(*atom_key), Node::Var(_, Sort::Nat)) {
                     reversible = false;
                     break;
-                };
-                if name.contains(' ')
-                    || name.contains('(')
-                    || !name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
-                {
-                    reversible = false;
-                    break;
-                }
-                let atom_term = arena.var(name, Sort::Nat);
-                for _ in 0..*coeff {
-                    rebuilt = arena.nat_add(rebuilt, atom_term);
                 }
                 if *coeff < 0 {
                     reversible = false;
                     break;
                 }
+                for _ in 0..*coeff {
+                    rebuilt = arena.nat_add(rebuilt, *atom_key);
+                }
             }
             if !reversible {
                 continue;
             }
-            let var_sym = arena.intern_symbol(varname);
             result = arena.substitute(result, var_sym, Sort::Nat, rebuilt);
             break;
         }
