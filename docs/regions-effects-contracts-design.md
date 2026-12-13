@@ -534,13 +534,37 @@ Landed and verified end to end:
   audit (260 obligations), the audit never seeing the composition
   machinery.
 
+Landed since, with one documented boundary:
+
+- the write side of the compile-time discipline: Store8 as an effect
+  (its SSA result is a token the type checker statically forbids using),
+  permission and extent checking for stores with the same affine
+  justification as loads, multiple declarations per object as disjoint
+  extents of different roles, and exclusivity in its initial-scope form
+  - one writable declaration per object per function, same-object
+  regions of different roles provably disjoint or rejected.  The copy8
+  byte-copy loop passes the whole discipline statically.
+
 Not yet landed, in rough priority order:
 
-- stores and the write side of the discipline: write effects, region
-  exclusivity, initialization establishment, and with them the frame
-  rule demonstration - memory outside a callee's write footprint
-  preserved, checked by the audit.  This is the critical-path item for
-  the phase's central claim.
+- the pinned-register backend path for stores, the exact boundary of
+  the write end-to-end.  The audit's decode vocabulary covers byte
+  stores in the ABI-fixed forms only (`mov byte [rdi], al` and
+  displacement variants) - widening that vocabulary is trusted-base
+  surgery with its own semantic validation cost, so the near-term path
+  is generation-side: lower stores through shims that place the address
+  in rdi and the byte in rax at the store point, with both registers
+  reserved from the allocation pool.  The precise work items, scoped:
+  (a) extend the entry ABI beyond two parameters - the output-input-len
+  shape needs rdi/rsi/rdx; (b) reserve rax and rdi when stores exist,
+  with entry parameters copied out before any store point; (c) emit the
+  shim sequence at stores; (d) the copy contract and harness leg.
+  Until it lands, a store reaching lowering is a compile-time error -
+  generation refuses to emit machine code the audit cannot read.
+- the frame rule demonstration: memory outside a callee's write
+  footprint preserved, checked by the audit - needs the write
+  end-to-end above, plus footprint disjointness across the composition
+  boundary in `check_calls`.
 - arithmetic postconditions: result contracts beyond the memory
   footprint, connecting the compile-time discipline to the register
   postcondition vocabulary the audit already validates.
