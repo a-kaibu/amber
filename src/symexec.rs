@@ -715,7 +715,7 @@ impl State {
                     hypotheses: hypotheses.to_vec(),
                     at,
                 });
-                let widened = gsimplify(zext64_32a(gzext(Sort::Bv32, byte.clone())));
+                let widened = gsimplify(gzext(Sort::Bv32, byte.clone()));
                 self.write32(*dst32, widened);
                 // A zero-extended byte is its own exact natural value.
                 self.nats[*dst32 as usize] = Some(gbv_to_nat(byte));

@@ -131,6 +131,13 @@ pub enum Node {
 #[derive(Debug, Default)]
 pub struct Arena {
     nodes: Vec<Node>,
+    /// The sort of every node, computed once at interning time from the
+    /// children's cached sorts.  Registration IS sort validation: a node
+    /// whose operands do not fit its operator is rejected before it ever
+    /// enters the table, so every id in the arena denotes a well-sorted
+    /// term - the invariant the wire decoder has always enforced, now
+    /// imposed on internal producers as well.
+    sorts: Vec<Sort>,
     cons: HashMap<Node, TermId>,
     symbols: Vec<Box<str>>,
     symcons: HashMap<Box<str>, SymbolId>,
@@ -175,10 +182,141 @@ impl Arena {
         if let Some(id) = self.cons.get(&node) {
             return *id;
         }
+        let sort = self.validate_node_sort(&node);
         let id = TermId::new(self.nodes.len() as u32);
         self.nodes.push(node.clone());
+        self.sorts.push(sort);
         self.cons.insert(node, id);
         id
+    }
+
+    /// Sort validation and computation in one pass, exactly the rules
+    /// the canonical wire decoder enforces - construction anywhere in
+    /// the system is held to the wire's discipline, so a document that
+    /// validates on the wire can never fail to reconstruct, and an
+    /// ill-sorted internal construction panics at the interning site
+    /// rather than corroding reasoning downstream.  Children are always
+    /// interned before their parents, so their cached sorts are already
+    /// present; hash-consing amortizes the check to once per distinct
+    /// node ever interned.
+    fn validate_node_sort(&self, node: &Node) -> Sort {
+        let sort_of = |child: TermId| -> Sort { self.sorts[child.index()] };
+        let mismatch = |what: &str, node: &Node| -> ! {
+            panic!("ill-sorted term construction: {what}: {node:?}")
+        };
+        match *node {
+            Node::NatLit(_) => Sort::Nat,
+            Node::BvLit(sort, _) | Node::Var(_, sort) => sort,
+            Node::NatAdd(a, b) | Node::NatSub(a, b) => {
+                if sort_of(a) != Sort::Nat || sort_of(b) != Sort::Nat {
+                    mismatch("natural arithmetic on non-natural operand", node);
+                }
+                Sort::Nat
+            }
+            Node::NatScale(_, x) => {
+                if sort_of(x) != Sort::Nat {
+                    mismatch("scaling a non-natural term", node);
+                }
+                Sort::Nat
+            }
+            Node::NatDiv(k, x) => {
+                if k == 0 {
+                    mismatch("division by a zero constant", node);
+                }
+                if sort_of(x) != Sort::Nat {
+                    mismatch("dividing a non-natural term", node);
+                }
+                Sort::Nat
+            }
+            Node::Zext(to, x) => {
+                // Type-correctness only: a bitvector input and a
+                // bitvector target.  The widening progression is the
+                // wire's canonicality constraint, enforced by the
+                // decoder - internal rewriting legitimately constructs
+                // non-widening extensions as collapse intermediates.
+                if sort_of(x).bv_width().is_none() {
+                    mismatch("zext of a non-bitvector", node);
+                }
+                if to.bv_width().is_none() {
+                    mismatch("zext to a non-bitvector", node);
+                }
+                to
+            }
+            Node::Trunc(to, x) => {
+                if sort_of(x).bv_width().is_none() {
+                    mismatch("trunc of a non-bitvector", node);
+                }
+                if to.bv_width().is_none() {
+                    mismatch("trunc to a non-bitvector", node);
+                }
+                to
+            }
+            Node::NatToBv(to, x) => {
+                if sort_of(x) != Sort::Nat {
+                    mismatch("nat-to-bv of a non-natural", node);
+                }
+                if to.bv_width().is_none() {
+                    mismatch("nat-to-bv into a non-bitvector", node);
+                }
+                to
+            }
+            Node::BvAdd(a, b) | Node::BvSub(a, b) | Node::BvXor(a, b) | Node::BvAnd(a, b) => {
+                if sort_of(a) != sort_of(b) {
+                    mismatch("bitvector arithmetic operand sort mismatch", node);
+                }
+                if sort_of(a).bv_width().is_none() {
+                    mismatch("bitvector arithmetic on naturals", node);
+                }
+                sort_of(a)
+            }
+            Node::BvUlt(a, b) | Node::BvUle(a, b) => {
+                if sort_of(a) != sort_of(b) {
+                    mismatch("unsigned comparison operand sort mismatch", node);
+                }
+                if sort_of(a).bv_width().is_none() {
+                    mismatch("unsigned comparison on naturals", node);
+                }
+                sort_of(a)
+            }
+            Node::BvSelect(c, a, b) => {
+                if sort_of(c).bv_width().is_none() {
+                    mismatch("select condition is not a bitvector", node);
+                }
+                if sort_of(a) != sort_of(b) || sort_of(a).bv_width().is_none() {
+                    mismatch("select branches must share one bitvector sort", node);
+                }
+                sort_of(a)
+            }
+            Node::BvToNat(x) => {
+                if sort_of(x).bv_width().is_none() {
+                    mismatch("bv-to-nat of a non-bitvector", node);
+                }
+                Sort::Nat
+            }
+            Node::BvShr(x, amount) => {
+                let width = sort_of(x)
+                    .bv_width()
+                    .unwrap_or_else(|| mismatch("shift of a non-bitvector", node));
+                if u64::from(amount) >= u64::from(width) {
+                    mismatch("shift amount meets or exceeds the width", node);
+                }
+                sort_of(x)
+            }
+            Node::Load8(_, x) => {
+                if sort_of(x) != Sort::Nat {
+                    mismatch("memory index is not a natural", node);
+                }
+                Sort::Bv8
+            }
+            Node::Fold {
+                low, high, step, ..
+            } => {
+                if sort_of(low) != Sort::Nat || sort_of(high) != Sort::Nat {
+                    mismatch("fold bounds must be naturals", node);
+                }
+                sort_of(step)
+            }
+        }
     }
 
     /// The node behind an id.
@@ -334,26 +472,7 @@ impl Arena {
     /// The sort of an interned node - same classification as
     /// `Term::sort`.
     pub fn sort(&self, id: TermId) -> Sort {
-        match self.node(id) {
-            Node::NatLit(_)
-            | Node::NatAdd(_, _)
-            | Node::NatSub(_, _)
-            | Node::NatScale(_, _)
-            | Node::NatDiv(_, _)
-            | Node::BvToNat(_) => Sort::Nat,
-            Node::BvLit(sort, _) | Node::Var(_, sort) => *sort,
-            Node::Zext(sort, _) | Node::Trunc(sort, _) | Node::NatToBv(sort, _) => *sort,
-            Node::BvAdd(a, _)
-            | Node::BvSub(a, _)
-            | Node::BvXor(a, _)
-            | Node::BvAnd(a, _)
-            | Node::BvUlt(a, _)
-            | Node::BvUle(a, _) => self.sort(*a),
-            Node::BvSelect(_, a, _) => self.sort(*a),
-            Node::BvShr(x, _) => self.sort(*x),
-            Node::Load8(_, _) => Sort::Bv8,
-            Node::Fold { step, .. } => self.sort(*step),
-        }
+        self.sorts[id.index()]
     }
 }
 
@@ -1031,8 +1150,10 @@ expected: {}",
         // Binders disjoint from the value: no renaming, substitution
         // reaches everywhere - x := 7 in the fold whose positions all
         // mention x.
-        let step =
-            crate::arena::gnat_add(gvar_nat("acc"), crate::arena::gload8("mem", gvar_nat("x")));
+        let step = crate::arena::gnat_add(
+            gvar_nat("acc"),
+            crate::arena::gbv_to_nat(crate::arena::gload8("mem", gvar_nat("x"))),
+        );
         let input = crate::arena::gfold(
             "sum",
             "mem",
@@ -1045,7 +1166,7 @@ expected: {}",
         );
         let seven = crate::arena::gnat_lit(7);
         let expected_step =
-            crate::arena::gnat_add(gvar_nat("acc"), crate::arena::gload8("mem", seven));
+            crate::arena::gnat_add(gvar_nat("acc"), crate::arena::gbv_to_nat(crate::arena::gload8("mem", seven)));
         let expected =
             crate::arena::gfold("sum", "mem", seven, seven, seven, "j", "acc", expected_step);
         substitution_case(input, "x", nat, seven, expected);
@@ -1082,7 +1203,7 @@ expected: {}",
         // (they denote the outer j), which alpha-equivalence distinguishes
         // from the capture-bug shape where they would be binder-owned.
         let step =
-            crate::arena::gnat_add(gvar_nat("acc"), crate::arena::gload8("mem", gvar_nat("x")));
+            crate::arena::gnat_add(gvar_nat("acc"), crate::arena::gbv_to_nat(crate::arena::gload8("mem", gvar_nat("x"))));
         let input = crate::arena::gfold(
             "sum",
             "mem",
@@ -1096,8 +1217,10 @@ expected: {}",
         let value = crate::arena::gnat_add(gvar_nat("j"), crate::arena::gnat_lit(1));
         // Expected, up to alpha: some fresh binder name, step acc + mem[j+1]
         // with j free.
-        let expected_step =
-            crate::arena::gnat_add(gvar_nat("acc"), crate::arena::gload8("mem", value));
+        let expected_step = crate::arena::gnat_add(
+            gvar_nat("acc"),
+            crate::arena::gbv_to_nat(crate::arena::gload8("mem", value)),
+        );
         let expected = crate::arena::gfold(
             "sum",
             "mem",

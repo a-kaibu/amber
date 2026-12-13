@@ -469,8 +469,9 @@ mod tests {
             let i = arena.var("i", nat);
             let idx = arena.nat_add(src, i);
             let load = arena.load8("mem0", idx);
+            let lifted = arena.bv_to_nat(load);
             let one = arena.nat_lit(1);
-            out.push(arena.nat_add(load, one));
+            out.push(arena.nat_add(lifted, one));
         }
         out
     }
@@ -506,7 +507,7 @@ mod tests {
         "BvSub(BvLit(Bv32, 3), BvLit(Bv32, 2))",
         "Fold { recurrence: \"sum32\", memory: \"mem0\", low: NatLit(0), high: Var(\"n\", Nat), init: BvLit(Bv32, 0), step_var: \"j\", acc_var: \"acc\", step: NatAdd(Var(\"acc\", Nat), Var(\"j\", Nat)) }",
         "NatSub(Var(\"dst\", Nat), NatScale(4, NatDiv(4, Var(\"n\", Nat))))",
-        "NatAdd(Load8(\"mem0\", NatAdd(Var(\"src\", Nat), Var(\"i\", Nat))), NatLit(1))",
+        "NatAdd(BvToNat(Load8(\"mem0\", NatAdd(Var(\"src\", Nat), Var(\"i\", Nat)))), NatLit(1))",
     ];
     const DISPLAY_GOLDENS: [&str; 26] = [
         "0",
@@ -534,7 +535,7 @@ mod tests {
         "(3:BV<32> -bv 2:BV<32>)",
         "sum32(mem0, 0, n:Nat)",
         "(dst:Nat - 4*n:Nat/4)",
-        "(mem0[(src:Nat + i:Nat)] + 1)",
+        "(bv2nat(mem0[(src:Nat + i:Nat)]) + 1)",
     ];
 
     #[test]

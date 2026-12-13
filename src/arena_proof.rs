@@ -1936,13 +1936,19 @@ mod tests {
             n(),
             crate::arena::gnat_add(i(), crate::arena::gnat_lit(1)),
         )];
-        let target = crate::arena::gnat_add(n(), crate::arena::gload8("mem0", n()));
+        let target = crate::arena::gnat_add(
+            n(),
+            crate::arena::gbv_to_nat(crate::arena::gload8("mem0", n())),
+        );
         let out = rewrite_with_equalities_global(target, &hyp);
         // n rewrites to i+1 under the hypothesis, at both positions; the
         // linear-form rebuild orders the literal first, exactly as the
         // differentially validated oracle always produced
         let iplus = crate::arena::gnat_add(crate::arena::gnat_lit(1), i());
-        let expected = crate::arena::gnat_add(iplus.clone(), crate::arena::gload8("mem0", iplus));
+        let expected = crate::arena::gnat_add(
+            iplus.clone(),
+            crate::arena::gbv_to_nat(crate::arena::gload8("mem0", iplus)),
+        );
         assert_eq!(out, expected, "rewrite output shape");
     }
 }
