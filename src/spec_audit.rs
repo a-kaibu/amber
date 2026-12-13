@@ -1093,7 +1093,10 @@ mod tests {
             &[],
         )
         .expect("self-produced tables validate");
-        let reconstructed = tables.reconstruct_global(root).expect("arena reconstructs");
+        let tr = tables
+            .reconstruct_all(&crate::arena::garena())
+            .expect("arena reconstructs");
+        let reconstructed = tr.at(root).expect("root present");
         assert_eq!(
             reconstructed, bytes[largest_pos].1,
             "the table roundtrip must recover the identical hash-consed id"

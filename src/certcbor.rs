@@ -346,10 +346,6 @@ pub struct Tables {
     pub symbols: Vec<String>,
     /// Typed operand arrays, op first.
     pub nodes: Vec<Vec<u64>>,
-    /// Lazily materialized wire-id to TermId correspondence.  The first
-    /// reconstruction builds every node exactly once; later root lookups
-    /// are O(1) instead of rebuilding the whole table per root.
-    built: std::cell::RefCell<Option<Vec<crate::arena::TermId>>>,
 }
 
 impl Tables {
@@ -474,37 +470,23 @@ impl Tables {
                 return Err(format!("symbol {garbage} is never used: not canonical"));
             }
         }
-        Ok(Tables {
-            symbols,
-            nodes,
-            built: std::cell::RefCell::new(None),
-        })
+        Ok(Tables { symbols, nodes })
     }
 
-    /// Reconstruct directly into the global construction arena - the
-    /// audit-side decode path.  The constructors are pure hash-consing
-    /// (never simplification), so the reconstruction is exact, and
-    /// maximal sharing in the table lands as shared ids.
-    pub fn reconstruct(
+    /// Materialize every validated node into the decode session's
+    /// arena, exactly once per decode.  The constructors are pure
+    /// hash-consing (never simplification), so the reconstruction is
+    /// exact, and maximal sharing in the table lands as shared ids.
+    ///
+    /// The returned table is owned by the caller - the decode session.
+    /// Its TermIds belong to `arena` and to no other arena, and because
+    /// the table never lives inside `Tables` there is no hidden state
+    /// that could carry one arena's ids into another arena's decode
+    /// (R10): the arena affinity of the translation is its ownership.
+    pub fn reconstruct_all(
         &self,
         arena: &crate::arena::Arena,
-        root: u64,
-    ) -> Result<crate::arena::TermId, String> {
-        if root as usize >= self.nodes.len() {
-            return Err(format!("term node {root} missing"));
-        }
-        // SESSION-SCOPING NOTE: the built table is a cache of TermIds in
-        // whichever arena first reconstructed these nodes.  Sound today
-        // because exactly one arena exists per thread; when verification
-        // sessions own independent arenas this cache must key by session
-        // (or move into the session) - tracked as part of the R1/R4
-        // conversion.
-        if let Some(table) = self.built.borrow().as_ref() {
-            return table
-                .get(root as usize)
-                .copied()
-                .ok_or_else(|| format!("term node {root} missing"));
-        }
+    ) -> Result<Reconstruction, String> {
         let mut built: Vec<Option<crate::arena::TermId>> = vec![None; self.nodes.len()];
         for index in 0..self.nodes.len() {
             let node = &self.nodes[index];
@@ -563,22 +545,31 @@ impl Tables {
             .into_iter()
             .map(|slot| slot.expect("every node built in topological order"))
             .collect();
-        let result = table[root as usize];
-        *self.built.borrow_mut() = Some(table);
-        Ok(result)
+        Ok(Reconstruction { ids: table })
+    }
+}
+
+/// The wire-id to TermId translation of one decode session.  Instances
+/// exist only as locals of a decode call, which is what confines the
+/// ids to the session arena they were built in.
+pub struct Reconstruction {
+    ids: Vec<crate::arena::TermId>,
+}
+
+impl Reconstruction {
+    /// The session TermId of a wire-id root.
+    pub fn at(&self, root: u64) -> Result<crate::arena::TermId, String> {
+        self.ids
+            .get(root as usize)
+            .copied()
+            .ok_or_else(|| format!("term node {root} missing"))
     }
 
     /// Decode a comparison triple directly into the arena form.
-    pub fn reconstruct_cmp(
-        &self,
-        arena: &crate::arena::Arena,
-        cmpop: u64,
-        a: u64,
-        b: u64,
-    ) -> Result<crate::arena_logic::ANatCmp, String> {
+    pub fn cmp(&self, cmpop: u64, a: u64, b: u64) -> Result<crate::arena_logic::ANatCmp, String> {
         use crate::arena_logic::ANatCmp;
-        let x = self.reconstruct(arena, a)?;
-        let y = self.reconstruct(arena, b)?;
+        let x = self.at(a)?;
+        let y = self.at(b)?;
         match cmpop {
             CMP_LE => Ok(ANatCmp::Le(x, y)),
             CMP_LT => Ok(ANatCmp::Lt(x, y)),
@@ -603,23 +594,6 @@ impl Assembler {
     /// Transitional thread-global variant of `intern_cmp`.
     pub fn intern_cmp_global(&mut self, cmp: &crate::arena_logic::ANatCmp) -> (u64, u64, u64) {
         crate::arena::with_global(|arena| self.intern_cmp(arena, cmp))
-    }
-}
-
-impl Tables {
-    /// Transitional thread-global variant of `reconstruct`.
-    pub fn reconstruct_global(&self, root: u64) -> Result<crate::arena::TermId, String> {
-        crate::arena::with_global(|arena| self.reconstruct(arena, root))
-    }
-
-    /// Transitional thread-global variant of `reconstruct_cmp`.
-    pub fn reconstruct_cmp_global(
-        &self,
-        cmpop: u64,
-        a: u64,
-        b: u64,
-    ) -> Result<crate::arena_logic::ANatCmp, String> {
-        crate::arena::with_global(|arena| self.reconstruct_cmp(arena, cmpop, a, b))
     }
 }
 
@@ -1070,7 +1044,10 @@ fn parse_evidence_idx(value: &Value) -> Result<EvidenceIdx, String> {
 }
 
 fn reconstruct_evidence(
-    arena: &crate::arena::Arena,idx: &EvidenceIdx, tables: &Tables) -> Result<LoopEvidence, String> {
+    tr: &Reconstruction,
+    idx: &EvidenceIdx,
+    tables: &Tables,
+) -> Result<LoopEvidence, String> {
     let iter_sym = tables
         .symbols
         .get(idx.iter as usize)
@@ -1078,28 +1055,28 @@ fn reconstruct_evidence(
     let iter: &'static str = crate::cert::intern(iter_sym);
     let mut bounds = Vec::new();
     for (op, a, b) in &idx.bounds {
-        bounds.push(tables.reconstruct_cmp(arena, *op, *a, *b)?);
+        bounds.push(tr.cmp(*op, *a, *b)?);
     }
     let mut nats = Vec::new();
     for (reg, node) in &idx.nats {
         nats.push(NatFact {
             reg: *reg as u8,
-            value: tables.reconstruct(arena, *node)?,
+            value: tr.at(*node)?,
         });
     }
     let mut bvs = Vec::new();
     for (reg, node) in &idx.bvs {
         bvs.push(BvFact {
             reg: *reg as u8,
-            value: tables.reconstruct(arena, *node)?,
+            value: tr.at(*node)?,
         });
     }
     let mut memory = Vec::new();
     for (dst, src, len) in &idx.memory {
         memory.push(MemoryFact {
-            dst: tables.reconstruct(arena, *dst)?,
-            src: tables.reconstruct(arena, *src)?,
-            len: tables.reconstruct(arena, *len)?,
+            dst: tr.at(*dst)?,
+            src: tr.at(*src)?,
+            len: tr.at(*len)?,
         });
     }
     let mut maps = Vec::new();
@@ -1109,10 +1086,10 @@ fn reconstruct_evidence(
             .get(*var as usize)
             .ok_or("evidence map variable symbol missing")?;
         maps.push(MapFact {
-            dst: tables.reconstruct(arena, *dst)?,
-            len: tables.reconstruct(arena, *len)?,
+            dst: tr.at(*dst)?,
+            len: tr.at(*len)?,
             var: crate::cert::intern(var_sym),
-            expr: tables.reconstruct(arena, *expr)?,
+            expr: tr.at(*expr)?,
         });
     }
     Ok(LoopEvidence {
@@ -1123,8 +1100,8 @@ fn reconstruct_evidence(
         bvs,
         memory,
         maps,
-        measure: tables.reconstruct(arena, idx.measure)?,
-        measure_lower: tables.reconstruct_cmp(arena, 
+        measure: tr.at(idx.measure)?,
+        measure_lower: tr.cmp(
             idx.measure_lower.0,
             idx.measure_lower.1,
             idx.measure_lower.2,
@@ -1188,7 +1165,10 @@ fn parse_region_idx(value: &Value) -> Result<RegionIdx, String> {
 }
 
 fn reconstruct_region(
-    arena: &crate::arena::Arena,idx: &RegionIdx, tables: &Tables) -> Result<RegionDoc, String> {
+    tr: &Reconstruction,
+    idx: &RegionIdx,
+    tables: &Tables,
+) -> Result<RegionDoc, String> {
     let memory = tables
         .symbols
         .get(idx.memory as usize)
@@ -1196,8 +1176,8 @@ fn reconstruct_region(
         .clone();
     Ok(RegionDoc {
         memory,
-        base: tables.reconstruct(arena, idx.base)?,
-        length: tables.reconstruct(arena, idx.length)?,
+        base: tr.at(idx.base)?,
+        length: tr.at(idx.length)?,
         readable: idx.readable,
         writable: idx.writable,
         initialized: idx.initialized,
@@ -1352,15 +1332,20 @@ pub fn decode_certificate(
         payload_symbols.extend(idx.symbols());
     }
     let tables = Tables::validate(symbols, nodes, &roots, &payload_symbols)?;
+    // R10: the session arena is fixed here, at the start of the decode,
+    // and the wire table is translated into it exactly once.  The
+    // translation table is a local of this decode call: its ownership
+    // is what confines the ids to this arena.
+    let tr = tables.reconstruct_all(arena)?;
     let entry = tables
         .symbols
         .get(entry_sym as usize)
         .ok_or("entry symbol missing")?
         .clone();
-    let evidence = reconstruct_evidence(arena, &evidence_idx, &tables)?;
+    let evidence = reconstruct_evidence(&tr, &evidence_idx, &tables)?;
     let mut additional_evidence = Vec::new();
     for idx in &additional_idx {
-        additional_evidence.push(reconstruct_evidence(arena, idx, &tables)?);
+        additional_evidence.push(reconstruct_evidence(&tr, idx, &tables)?);
     }
     let composition = match value.get(10) {
         Some(composition) => {
@@ -1677,6 +1662,7 @@ pub fn decode_contract(
         payload_symbols.push(*var);
     }
     let tables = Tables::validate(symbols, nodes, &roots, &payload_symbols)?;
+    let tr = tables.reconstruct_all(arena)?;
     let entry = tables
         .symbols
         .get(entry_sym as usize)
@@ -1684,26 +1670,26 @@ pub fn decode_contract(
         .clone();
     let mut abi = Vec::new();
     for (reg, node) in &abi_idx {
-        abi.push((*reg as u8, tables.reconstruct(arena, *node)?));
+        abi.push((*reg as u8, tr.at(*node)?));
     }
     let length_domain = match length_domain_idx {
         Some((min_len, max_len, len_step, length)) => Some(LengthDomainDoc {
             min_len,
             max_len,
             len_step,
-            length: tables.reconstruct(arena, length)?,
+            length: tr.at(length)?,
         }),
         None => None,
     };
     let mut regions = Vec::new();
     for idx in &regions_idx {
-        regions.push(reconstruct_region(arena, idx, &tables)?);
+        regions.push(reconstruct_region(&tr, idx, &tables)?);
     }
     let output_bytes = match output_bytes_idx {
         Some(bytes) => {
             let mut out = Vec::new();
             for (offset, node) in bytes {
-                out.push((offset, tables.reconstruct(arena, node)?));
+                out.push((offset, tr.at(node)?));
             }
             Some(out)
         }
@@ -1712,34 +1698,34 @@ pub fn decode_contract(
     let mut output_prefixes = Vec::new();
     for (dst, src, len) in &prefixes_idx {
         output_prefixes.push(MemoryFactDoc {
-            dst: tables.reconstruct(arena, *dst)?,
-            src: tables.reconstruct(arena, *src)?,
-            len: tables.reconstruct(arena, *len)?,
+            dst: tr.at(*dst)?,
+            src: tr.at(*src)?,
+            len: tr.at(*len)?,
         });
     }
     let mut output_maps = Vec::new();
     for (dst, len, var, expr) in &maps_idx {
         output_maps.push(MapFactDoc {
-            dst: tables.reconstruct(arena, *dst)?,
-            len: tables.reconstruct(arena, *len)?,
+            dst: tr.at(*dst)?,
+            len: tr.at(*len)?,
             var: tables
                 .symbols
                 .get(*var as usize)
                 .ok_or("output map variable symbol missing")?
                 .clone(),
-            expr: tables.reconstruct(arena, *expr)?,
+            expr: tr.at(*expr)?,
         });
     }
     let mut register_results = Vec::new();
     for (reg, node) in &register_results_idx {
-        register_results.push((*reg as u8, tables.reconstruct(arena, *node)?));
+        register_results.push((*reg as u8, tr.at(*node)?));
     }
     Ok(ContractDoc {
         entry,
         abi,
         length_domain,
         regions,
-        output_base: tables.reconstruct(arena, output_base)?,
+        output_base: tr.at(output_base)?,
         output_bytes,
         output_prefixes,
         output_maps,
@@ -1966,16 +1952,17 @@ pub fn decode_evidence_input(
         payload_symbols.extend(idx.symbols());
     }
     let tables = Tables::validate(symbols, nodes, &roots, &payload_symbols)?;
-    let evidence = reconstruct_evidence(arena, &evidence_idx, &tables)?;
+    let tr = tables.reconstruct_all(arena)?;
+    let evidence = reconstruct_evidence(&tr, &evidence_idx, &tables)?;
     let mut additional_evidence = Vec::new();
     for idx in &additional_idx {
-        additional_evidence.push(reconstruct_evidence(arena, idx, &tables)?);
+        additional_evidence.push(reconstruct_evidence(&tr, idx, &tables)?);
     }
     let bindings = match bindings_idx {
         Some(idx) => {
             let mut out = Vec::new();
             for (reg, node) in idx {
-                out.push((reg as u8, tables.reconstruct(arena, node)?));
+                out.push((reg as u8, tr.at(node)?));
             }
             Some(out)
         }
@@ -1984,7 +1971,7 @@ pub fn decode_evidence_input(
     let regions = if regions_present {
         let mut out = Vec::new();
         for idx in &regions_idx {
-            out.push(reconstruct_region(arena, idx, &tables)?);
+            out.push(reconstruct_region(&tr, idx, &tables)?);
         }
         Some(out)
     } else {
@@ -1994,14 +1981,14 @@ pub fn decode_evidence_input(
         Some(idx) => {
             let mut out = Vec::new();
             for (offset, node) in idx {
-                out.push((offset, tables.reconstruct(arena, node)?));
+                out.push((offset, tr.at(node)?));
             }
             Some(out)
         }
         None => None,
     };
     let output_base = match output_base {
-        Some(node) => Some(tables.reconstruct(arena, node)?),
+        Some(node) => Some(tr.at(node)?),
         None => None,
     };
     let memory_postcondition = match memory_idx {
@@ -2009,9 +1996,9 @@ pub fn decode_evidence_input(
             let mut out = Vec::new();
             for (dst, src, len) in facts {
                 out.push(MemoryFactDoc {
-                    dst: tables.reconstruct(arena, dst)?,
-                    src: tables.reconstruct(arena, src)?,
-                    len: tables.reconstruct(arena, len)?,
+                    dst: tr.at(dst)?,
+                    src: tr.at(src)?,
+                    len: tr.at(len)?,
                 });
             }
             Some(out)
@@ -2020,7 +2007,7 @@ pub fn decode_evidence_input(
     };
     let mut callees = Vec::new();
     for (name, idx) in &callees_idx {
-        callees.push((name.clone(), reconstruct_evidence(arena, idx, &tables)?));
+        callees.push((name.clone(), reconstruct_evidence(&tr, idx, &tables)?));
     }
     Ok(EvidenceInputDoc {
         evidence,
@@ -2096,7 +2083,10 @@ mod tests {
             &[],
         )
         .expect("self-produced tables must validate");
-        let rebuilt = tables.reconstruct_global(root).expect("reconstruct");
+        let tr = tables
+            .reconstruct_all(&crate::arena::garena())
+            .expect("reconstruct");
+        let rebuilt = tr.at(root).expect("root present");
         assert_eq!(
             rebuilt, imported,
             "the roundtrip must recover the identical hash-consed id"
@@ -2279,7 +2269,10 @@ mod tests {
                     &[],
                 )
                 .expect("validate");
-                let _ = tables.reconstruct_global(root).expect("reconstruct");
+                let tr = tables
+                    .reconstruct_all(&crate::arena::garena())
+                    .expect("reconstruct");
+                let _ = tr.at(root).expect("root present");
             })
             .expect("spawn")
             .join()
