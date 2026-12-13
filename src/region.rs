@@ -112,11 +112,7 @@ pub struct Access {
 /// the region must carry the required permissions.  Returns the
 /// three-valued decision — `Unknown` means the linear fragment could not
 /// settle the arithmetic, which is always sound to treat as unproved.
-pub fn access_within(
-    arena: &Arena,
-    region: &Region,
-    access: &Access,
-) -> Result<Decision, String> {
+pub fn access_within(arena: &Arena, region: &Region, access: &Access) -> Result<Decision, String> {
     access_within_under(arena, region, access, &[])
 }
 
@@ -169,11 +165,7 @@ pub fn disjoint(arena: &Arena, a: &Region, b: &Region) -> Result<Decision, Strin
 /// `[base, base+offset)` and `[base+offset, base+length)`.  The split is
 /// rejected unless `offset <= length` is decidable-true in the linear
 /// fragment — invalid permission splits are a hard error, per B1.
-pub fn split(
-    arena: &Arena,
-    region: &Region,
-    offset: TermId,
-) -> Result<(Region, Region), String> {
+pub fn split(arena: &Arena, region: &Region, offset: TermId) -> Result<(Region, Region), String> {
     split_under(arena, region, offset, &[])
 }
 
@@ -421,8 +413,7 @@ mod tests {
         let s64 = arena.nat_lit(64);
         let a = Region::new(&arena, "mem", z, s64, Permissions::READ, true).unwrap();
         let b = Region::new(&arena, "mem", s64, s64, Permissions::WRITE, false).unwrap();
-        let set =
-            RegionSet::new(&arena, vec![a, b]).expect("disjoint concrete regions form a set");
+        let set = RegionSet::new(&arena, vec![a, b]).expect("disjoint concrete regions form a set");
         let legal = Access {
             memory: "mem",
             base: arena.nat_lit(100),
@@ -430,10 +421,7 @@ mod tests {
             required: Permissions::WRITE,
             must_be_initialized: false,
         };
-        assert_eq!(
-            set.check_access(&arena, &legal).unwrap(),
-            Decision::True
-        );
+        assert_eq!(set.check_access(&arena, &legal).unwrap(), Decision::True);
         let illegal = Access {
             memory: "mem",
             base: arena.nat_lit(126),

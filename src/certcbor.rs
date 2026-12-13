@@ -244,7 +244,11 @@ impl Assembler {
                         Node::NatLit(v) => vec![OP_NATLIT, v],
                         Node::BvLit(sort, v) => vec![OP_BVLIT, sort_id(sort), v],
                         Node::Var(sym, sort) => {
-                            vec![OP_VAR, self.intern_symbol(&arena.symbol_text(sym)), sort_id(sort)]
+                            vec![
+                                OP_VAR,
+                                self.intern_symbol(&arena.symbol_text(sym)),
+                                sort_id(sort),
+                            ]
                         }
                         Node::NatScale(k, a) => vec![OP_NATSCALE, k, child(a)],
                         Node::NatDiv(k, a) => vec![OP_NATDIV, k, child(a)],

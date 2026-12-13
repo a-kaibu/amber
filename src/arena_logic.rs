@@ -201,7 +201,11 @@ pub fn display_render(arena: &Arena, id: TermId) -> String {
         Node::BvToNat(x) => format!("bv2nat({})", display_render(arena, x)),
         Node::BvShr(x, amount) => format!("({} >> {amount})", display_render(arena, x)),
         Node::Load8(memory, x) => {
-            format!("{}[{}]", arena.symbol_text(memory), display_render(arena, x))
+            format!(
+                "{}[{}]",
+                arena.symbol_text(memory),
+                display_render(arena, x)
+            )
         }
         Node::Fold {
             recurrence,
@@ -637,11 +641,7 @@ impl ANatCmp {
     /// Guarded decision, exactly the legacy `decide_under` minus the
     /// timing instrumentation (metrics stay with the legacy path while
     /// it serves production).
-    pub fn decide_under(
-        &self,
-        arena: &Arena,
-        hypotheses: &[ANatCmp],
-    ) -> Result<Decision, String> {
+    pub fn decide_under(&self, arena: &Arena, hypotheses: &[ANatCmp]) -> Result<Decision, String> {
         let (lo, hi) = self.operands();
         let mut subtractions = Vec::new();
         collect_nat_subtractions_arena(arena, lo, &mut subtractions);
@@ -1036,12 +1036,7 @@ fn substitute_nat_linear_arena(
 /// Structural subterm replacement - exact legacy discipline, including
 /// the opacity of load and fold interiors.  Structural equality is id
 /// equality in the arena, which is exactly the legacy `==` on terms.
-fn replace_term_arena(
-    arena: &Arena,
-    id: TermId,
-    target: TermId,
-    replacement: TermId,
-) -> TermId {
+fn replace_term_arena(arena: &Arena, id: TermId, target: TermId, replacement: TermId) -> TermId {
     if id == target {
         return replacement;
     }

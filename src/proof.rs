@@ -562,7 +562,9 @@ pub fn execute_path(
                                 started.elapsed(),
                             );
                         }
-                        crate::arena::with_global(|arena| state.step(arena, other, placed.offset, &accumulated))?;
+                        crate::arena::with_global(|arena| {
+                            state.step(arena, other, placed.offset, &accumulated)
+                        })?;
                     }
                 }
             }

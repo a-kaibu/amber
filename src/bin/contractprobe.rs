@@ -84,7 +84,11 @@ fn run() {
         eprintln!("entry {entry} is not registered");
         std::process::exit(1);
     });
-    let derived = amber_machine_poc::spec_audit::derive(&registered.spec).unwrap_or_else(|err| {
+    let derived = amber_machine_poc::spec_audit::derive(
+        &amber_machine_poc::arena::garena(),
+        &registered.spec,
+    )
+    .unwrap_or_else(|err| {
         eprintln!("derive failed: {err}");
         std::process::exit(1);
     });

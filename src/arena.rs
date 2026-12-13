@@ -570,13 +570,7 @@ impl Arena {
     ///
     /// Depth discipline matches the legacy recursion exactly - deep
     /// terms need the big-stack threading the binaries already use.
-    pub fn substitute(
-        &self,
-        root: TermId,
-        name: SymbolId,
-        sort: Sort,
-        value: TermId,
-    ) -> TermId {
+    pub fn substitute(&self, root: TermId, name: SymbolId, sort: Sort, value: TermId) -> TermId {
         let mut memo: HashMap<TermId, TermId> = HashMap::new();
         self.subst_rc(root, name, sort, value, &mut memo)
     }

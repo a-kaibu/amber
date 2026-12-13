@@ -43,25 +43,25 @@ pub struct DerivedContract {
 
 use crate::arena::TermId;
 
-fn n() -> TermId {
-    crate::arena::gvar("n", Sort::Nat)
+fn n(arena: &crate::arena::Arena) -> TermId {
+    arena.var("n", Sort::Nat)
 }
 
-fn src() -> TermId {
-    crate::arena::gvar("src", Sort::Nat)
+fn src(arena: &crate::arena::Arena) -> TermId {
+    arena.var("src", Sort::Nat)
 }
 
-fn dst() -> TermId {
-    crate::arena::gvar("dst", Sort::Nat)
+fn dst(arena: &crate::arena::Arena) -> TermId {
+    arena.var("dst", Sort::Nat)
 }
 
-fn prev() -> TermId {
-    crate::arena::gvar("prev", Sort::Nat)
+fn prev(arena: &crate::arena::Arena) -> TermId {
+    arena.var("prev", Sort::Nat)
 }
 
 /// Natural addition that drops zero literals: the canonical contract shape
 /// writes `src` rather than `src + 0` for a fold whose lower bound is zero.
-fn nat_add(left: TermId, right: TermId) -> TermId {
+fn nat_add(arena: &crate::arena::Arena, left: TermId, right: TermId) -> TermId {
     use crate::arena::Node;
     match (crate::arena::gnode(left), crate::arena::gnode(right)) {
         (Node::NatLit(0), _) => right,
@@ -71,21 +71,22 @@ fn nat_add(left: TermId, right: TermId) -> TermId {
         // translation reassociates x+(a+b) into (x+a)+b - linear-equal
         // either way, and the shared shape keeps structural congruence
         // exact where the proof engine compares fold interiors.
-        (_, Node::NatAdd(a, b)) => crate::arena::gnat_add(nat_add(left, a), b),
-        _ => crate::arena::gnat_add(left, right),
+        (_, Node::NatAdd(a, b)) => arena.nat_add(nat_add(arena, left, a), b),
+        _ => arena.nat_add(left, right),
     }
 }
 
 /// Region construction: the derivation machinery is arena-native, and the
 /// region surface consumes the same ids directly.
 fn gregion(
+    arena: &crate::arena::Arena,
     memory: &'static str,
     base: TermId,
     length: TermId,
     permissions: crate::region::Permissions,
     initialized: bool,
 ) -> Result<crate::region::Region, String> {
-    crate::region::Region::new_global(memory, base, length, permissions, initialized)
+    crate::region::Region::new(arena, memory, base, length, permissions, initialized)
 }
 
 /// Translate an affine index expression to a natural term.  Loop variables
@@ -99,6 +100,7 @@ fn gregion(
 /// unshifted natural variables - they iterate logical units, never byte
 /// addresses, so no src shift applies to them.
 fn index_term(
+    arena: &crate::arena::Arena,
     index: &Index,
     fold_variable: Option<&str>,
     outer_variables: &[String],
@@ -110,14 +112,14 @@ fn index_term(
                     "negative index {value} is outside the audit fragment"
                 ));
             }
-            crate::arena::gnat_lit(*value as u64)
+            arena.nat_lit(*value as u64)
         }
-        Index::Len => n(),
+        Index::Len => n(arena),
         Index::Loop(name) => {
             if Some(name.as_str()) == fold_variable {
-                crate::arena::gvar("j", Sort::Nat)
+                arena.var("j", Sort::Nat)
             } else if outer_variables.iter().any(|outer| outer == name) {
-                crate::arena::gvar(name, Sort::Nat)
+                arena.var(name, Sort::Nat)
             } else {
                 return Err(format!(
                     "loop variable {name} outside its fold step is outside the audit fragment"
@@ -125,12 +127,13 @@ fn index_term(
             }
         }
         Index::Add(left, right) => nat_add(
-            index_term(left, fold_variable, outer_variables)?,
-            index_term(right, fold_variable, outer_variables)?,
+            arena,
+            index_term(arena, left, fold_variable, outer_variables)?,
+            index_term(arena, right, fold_variable, outer_variables)?,
         ),
-        Index::Sub(left, right) => crate::arena::gnat_sub(
-            index_term(left, fold_variable, outer_variables)?,
-            index_term(right, fold_variable, outer_variables)?,
+        Index::Sub(left, right) => arena.nat_sub(
+            index_term(arena, left, fold_variable, outer_variables)?,
+            index_term(arena, right, fold_variable, outer_variables)?,
         ),
         Index::Mul(base, scale) => {
             if *scale <= 0 {
@@ -138,11 +141,11 @@ fn index_term(
                     "index scale {scale} is outside the affine audit fragment"
                 ));
             }
-            let inner = index_term(base, fold_variable, outer_variables)?;
+            let inner = index_term(arena, base, fold_variable, outer_variables)?;
             if *scale == 1 {
                 inner
             } else {
-                crate::arena::gnat_scale(*scale as u64, inner)
+                arena.nat_scale(*scale as u64, inner)
             }
         }
         Index::Div(base, scale) => {
@@ -151,12 +154,12 @@ fn index_term(
                     "index divisor {scale} is outside the positive-constant audit fragment"
                 ));
             }
-            let inner = index_term(base, fold_variable, outer_variables)?;
+            let inner = index_term(arena, base, fold_variable, outer_variables)?;
             // Floor division by a positive constant: rowsum's row count is
             // len/4.  The quotient stays an opaque linear atom in
             // normalization - sound, and exact for the multiples-of-scale
             // lengths strided shapes declare.
-            crate::arena::gnat_div(*scale as u64, inner)
+            arena.nat_div(*scale as u64, inner)
         }
     })
 }
@@ -166,18 +169,20 @@ fn index_term(
 /// exact-variable occurrence is `j` itself; every other shape is `src`
 /// plus the affine index.
 fn input_address(
+    arena: &crate::arena::Arena,
     index: &Index,
     fold_variable: Option<&str>,
     outer_variables: &[String],
 ) -> Result<TermId, String> {
     if let (Index::Loop(name), Some(variable)) = (index, fold_variable) {
         if name == variable {
-            return Ok(crate::arena::gvar("j", Sort::Nat));
+            return Ok(arena.var("j", Sort::Nat));
         }
     }
     Ok(nat_add(
-        src(),
-        index_term(index, fold_variable, outer_variables)?,
+        arena,
+        src(arena),
+        index_term(arena, index, fold_variable, outer_variables)?,
     ))
 }
 
@@ -211,6 +216,7 @@ fn init_width(init: &Expr) -> Result<u32, String> {
 /// `recurrence` is the name the enclosing fold carries — both are None at
 /// the top level of an output equation.
 fn expr_term(
+    arena: &crate::arena::Arena,
     expr: &Expr,
     spec: &Spec,
     fold_variable: Option<&str>,
@@ -221,27 +227,35 @@ fn expr_term(
     if depth > 128 {
         return Err("definition expansion exceeds the depth bound".into());
     }
-    let mut recur =
-        |inner: &Expr| expr_term(inner, spec, fold_variable, outer_variables, depth, memo);
+    let mut recur = |inner: &Expr| {
+        expr_term(
+            arena,
+            inner,
+            spec,
+            fold_variable,
+            outer_variables,
+            depth,
+            memo,
+        )
+    };
     Ok(match expr {
-        Expr::Const32(value) => crate::arena::gbv_lit(Sort::Bv32, *value as u64),
-        Expr::Const8(value) => crate::arena::gbv_lit(Sort::Bv8, *value as u64),
-        Expr::Len32 => crate::arena::gnat_to_bv(Sort::Bv32, n()),
-        Expr::Input(index) => crate::arena::gload8(
+        Expr::Const32(value) => arena.bv_lit(Sort::Bv32, *value as u64),
+        Expr::Const8(value) => arena.bv_lit(Sort::Bv8, *value as u64),
+        Expr::Len32 => arena.nat_to_bv(Sort::Bv32, n(arena)),
+        Expr::Input(index) => arena.load8(
             "mem0",
-            input_address(index, fold_variable, outer_variables)?,
+            input_address(arena, index, fold_variable, outer_variables)?,
         ),
-        Expr::Zext32(inner) => crate::arena::gzext(Sort::Bv32, recur(inner)?),
-        Expr::Trunc8(inner) => crate::arena::gtrunc(Sort::Bv8, recur(inner)?),
-        Expr::Shr32(inner, count) => crate::arena::gbv_shr(recur(inner)?, *count),
-        Expr::Add32(left, right) => crate::arena::gbv_add(recur(left)?, recur(right)?),
-        Expr::Sub32(left, right) => crate::arena::gbv_sub(recur(left)?, recur(right)?),
-        Expr::Xor32(left, right) => crate::arena::gbv_xor(recur(left)?, recur(right)?),
-        Expr::And32(inner, mask) => crate::arena::gbv_and(
-            recur(inner)?,
-            crate::arena::gbv_lit(Sort::Bv32, *mask as u64),
-        ),
-        Expr::Acc => crate::arena::gvar("acc", Sort::Bv32),
+        Expr::Zext32(inner) => arena.zext(Sort::Bv32, recur(inner)?),
+        Expr::Trunc8(inner) => arena.trunc(Sort::Bv8, recur(inner)?),
+        Expr::Shr32(inner, count) => arena.bv_shr(recur(inner)?, *count),
+        Expr::Add32(left, right) => arena.bv_add(recur(left)?, recur(right)?),
+        Expr::Sub32(left, right) => arena.bv_sub(recur(left)?, recur(right)?),
+        Expr::Xor32(left, right) => arena.bv_xor(recur(left)?, recur(right)?),
+        Expr::And32(inner, mask) => {
+            arena.bv_and(recur(inner)?, arena.bv_lit(Sort::Bv32, *mask as u64))
+        }
+        Expr::Acc => arena.var("acc", Sort::Bv32),
         Expr::Ref(name) => {
             let body = spec
                 .definition(name)
@@ -263,6 +277,7 @@ fn expr_term(
             // expand transparently.
             let expanded = if let Expr::Fold { .. } = body {
                 fold_term(
+                    arena,
                     body,
                     spec,
                     Some(name.as_str()),
@@ -272,7 +287,15 @@ fn expr_term(
                     memo,
                 )?
             } else {
-                expr_term(body, spec, fold_variable, outer_variables, depth + 1, memo)?
+                expr_term(
+                    arena,
+                    body,
+                    spec,
+                    fold_variable,
+                    outer_variables,
+                    depth + 1,
+                    memo,
+                )?
             };
             if cacheable {
                 memo.insert(name.clone(), expanded.clone());
@@ -308,8 +331,8 @@ fn expr_term(
                     );
                 }
             }
-            let address = index_term(index, fold_variable, outer_variables)?;
-            crate::arena::gload8("mem0", nat_add(prev(), address))
+            let address = index_term(arena, index, fold_variable, outer_variables)?;
+            arena.load8("mem0", nat_add(arena, prev(arena), address))
         }
         Expr::InitialOutput(_) => {
             return Err("initial-output reads are outside the first translation slice".into());
@@ -318,16 +341,16 @@ fn expr_term(
         Expr::Shr32One(inner) => {
             // The one-bit shift is exactly the constant shift at count 1:
             // same logical-right-shift semantics, same Term form.
-            crate::arena::gbv_shr(recur(inner)?, 1)
+            arena.bv_shr(recur(inner)?, 1)
         }
         Expr::Shl32(..) => return Err("left shifts are outside the first translation slice".into()),
         Expr::Absdiff32(..) => {
             return Err("absolute differences are outside the first translation slice".into());
         }
-        Expr::Ult32(left, right) => crate::arena::gbv_ult(recur(left)?, recur(right)?),
-        Expr::Ule32(left, right) => crate::arena::gbv_ule(recur(left)?, recur(right)?),
+        Expr::Ult32(left, right) => arena.bv_ult(recur(left)?, recur(right)?),
+        Expr::Ule32(left, right) => arena.bv_ule(recur(left)?, recur(right)?),
         Expr::Select32(condition, then, otherwise) => {
-            crate::arena::gbv_select(recur(condition)?, recur(then)?, recur(otherwise)?)
+            arena.bv_select(recur(condition)?, recur(then)?, recur(otherwise)?)
         }
         Expr::Signbit32(_) | Expr::Nonzero32(_) => {
             return Err(
@@ -388,13 +411,16 @@ fn expr_term(
             }
             let mut value = recur(init)?;
             for _ in 0..*count {
-                let round = expr_term(body, spec, fold_variable, outer_variables, depth + 1, memo)?;
-                value = crate::arena::gsubstitute(
-                    round,
-                    crate::arena::gintern_symbol("acc"),
-                    Sort::Bv32,
-                    value,
-                );
+                let round = expr_term(
+                    arena,
+                    body,
+                    spec,
+                    fold_variable,
+                    outer_variables,
+                    depth + 1,
+                    memo,
+                )?;
+                value = arena.substitute(round, arena.intern_symbol("acc"), Sort::Bv32, value);
             }
             value
         }
@@ -480,6 +506,7 @@ fn step_reads_memory_at(expr: &Expr, spec: &Spec, variable: &str, depth: usize) 
 /// step is translated exactly when the fold is non-memory - a
 /// memory-indexing fold rebinds the innermost memory scope instead.
 fn fold_term(
+    arena: &crate::arena::Arena,
     fold: &Expr,
     spec: &Spec,
     name: Option<&str>,
@@ -520,14 +547,14 @@ fn fold_term(
     // rows with no shift, matching the proven audit machinery.
     let shift = |term: TermId| {
         if memory_indexing {
-            nat_add(src(), term)
+            nat_add(arena, src(arena), term)
         } else {
             term
         }
     };
-    let low_term = shift(index_term(low, enclosing, outer_variables)?);
-    let high_term = shift(index_term(high, enclosing, outer_variables)?);
-    let init_term = expr_term(init, spec, enclosing, outer_variables, depth, memo)?;
+    let low_term = shift(index_term(arena, low, enclosing, outer_variables)?);
+    let high_term = shift(index_term(arena, high, enclosing, outer_variables)?);
+    let init_term = expr_term(arena, init, spec, enclosing, outer_variables, depth, memo)?;
     let (step_var, step_memory, step_outer) = if memory_indexing {
         // The memory-indexing fold rebinds the innermost scope: inside its
         // step the shifted address is `j`, and any enclosing memory fold
@@ -545,7 +572,7 @@ fn fold_term(
         outer.push(variable.clone());
         (variable.as_str(), enclosing, outer)
     };
-    let step_term = expr_term(step, spec, step_memory, &step_outer, depth, memo)?;
+    let step_term = expr_term(arena, step, spec, step_memory, &step_outer, depth, memo)?;
     Ok(crate::arena::gfold(
         &recurrence,
         "mem0",
@@ -717,57 +744,87 @@ fn write_prefix(spec: &Spec) -> Result<u64, String> {
 /// resulting term as untrusted evidence and independently checks every use.
 /// Sharing the existing translator is what keeps machine evidence and the
 /// derived contract structurally comparable instead of paraphrased.
-pub fn definition_term(spec: &Spec, name: &str) -> Result<TermId, String> {
+pub fn definition_term(
+    arena: &crate::arena::Arena,
+    spec: &Spec,
+    name: &str,
+) -> Result<TermId, String> {
     let body = spec
         .definition(name)
         .ok_or_else(|| format!("unknown definition reference {name}"))?;
     let mut memo = HashMap::new();
     if let Expr::Fold { .. } = body {
-        fold_term(body, spec, Some(name), None, &[], 0, &mut memo)
+        fold_term(arena, body, spec, Some(name), None, &[], 0, &mut memo)
     } else {
-        expr_term(body, spec, None, &[], 0, &mut memo)
+        expr_term(arena, body, spec, None, &[], 0, &mut memo)
     }
 }
 
-pub fn derive(spec: &Spec) -> Result<DerivedContract, String> {
+pub fn derive(arena: &crate::arena::Arena, spec: &Spec) -> Result<DerivedContract, String> {
     let integer_result = spec.abi == Abi::InputLen;
     let bindings = match spec.abi {
-        Abi::OutputInputLen => vec![(2u8, n()), (6u8, src()), (7u8, dst())],
+        Abi::OutputInputLen => vec![(2u8, n(arena)), (6u8, src(arena)), (7u8, dst(arena))],
         // input-len: rdi carries the input base, rsi the length.
-        Abi::InputLen => vec![(6u8, n()), (7u8, src())],
+        Abi::InputLen => vec![(6u8, n(arena)), (7u8, src(arena))],
         // output-input-previous-len: rdi output, rsi input, rdx previous,
         // rcx len - the register order machine.rs argument passing uses.
         Abi::OutputInputPreviousLen => {
-            vec![(1u8, n()), (2u8, prev()), (6u8, src()), (7u8, dst())]
+            vec![
+                (1u8, n(arena)),
+                (2u8, prev(arena)),
+                (6u8, src(arena)),
+                (7u8, dst(arena)),
+            ]
         }
     };
     let input_length = if spec.input_slack == 0 {
-        n()
+        n(arena)
     } else {
-        nat_add(n(), crate::arena::gnat_lit(spec.input_slack as u64))
+        nat_add(arena, n(arena), arena.nat_lit(spec.input_slack as u64))
     };
     let prefix = write_prefix(spec)?;
     let map = map_shape(spec)?;
     let copy = copy_shape(spec)?;
     let output_length = if copy || map.is_some() {
-        n()
+        n(arena)
     } else {
-        crate::arena::gnat_lit(prefix)
+        arena.nat_lit(prefix)
     };
     let mut regions = vec![
-        gregion("mem0", src(), input_length, Permissions::READ, true)
-            .map_err(|e| format!("input region: {e}"))?,
+        gregion(
+            arena,
+            "mem0",
+            src(arena),
+            input_length,
+            Permissions::READ,
+            true,
+        )
+        .map_err(|e| format!("input region: {e}"))?,
     ];
     if spec.abi == Abi::OutputInputPreviousLen {
         regions.push(
-            gregion("mem0", prev(), n(), Permissions::READ, true)
-                .map_err(|e| format!("previous region: {e}"))?,
+            gregion(
+                arena,
+                "mem0",
+                prev(arena),
+                n(arena),
+                Permissions::READ,
+                true,
+            )
+            .map_err(|e| format!("previous region: {e}"))?,
         );
     }
     if !integer_result {
         regions.push(
-            gregion("mem0", dst(), output_length, Permissions::WRITE, false)
-                .map_err(|e| format!("output region: {e}"))?,
+            gregion(
+                arena,
+                "mem0",
+                dst(arena),
+                output_length,
+                Permissions::WRITE,
+                false,
+            )
+            .map_err(|e| format!("output region: {e}"))?,
         );
     }
     // Scratch arena: a read-write region of the declared size immediately
@@ -775,10 +832,11 @@ pub fn derive(spec: &Spec) -> Result<DerivedContract, String> {
     // results there; the strict-provenance composition checks are
     // linear-decidable exactly because the layout is structural.
     if let Some(scratch_index) = spec.scratch() {
-        let scratch_len = index_term(scratch_index, None, &[])?;
-        let scratch_base = nat_add(src(), n());
+        let scratch_len = index_term(arena, scratch_index, None, &[])?;
+        let scratch_base = nat_add(arena, src(arena), n(arena));
         regions.push(
             gregion(
+                arena,
                 "mem0",
                 scratch_base,
                 scratch_len,
@@ -800,7 +858,7 @@ pub fn derive(spec: &Spec) -> Result<DerivedContract, String> {
             .expect("input-len specs carry a result declaration");
         vec![(
             0u8,
-            expr_term(expr, spec, None, &[], 0, &mut definition_memo)?,
+            expr_term(arena, expr, spec, None, &[], 0, &mut definition_memo)?,
         )]
     } else {
         Vec::new()
@@ -816,7 +874,7 @@ pub fn derive(spec: &Spec) -> Result<DerivedContract, String> {
             min_len: spec.min_len as u64,
             max_len: spec.max_len as u64,
             len_step: spec.len_step as u64,
-            length: n(),
+            length: n(arena),
         })
     } else {
         None
@@ -832,6 +890,7 @@ pub fn derive(spec: &Spec) -> Result<DerivedContract, String> {
         // to prev+k - never the shifted memory-indexing j.
         let leaked: &'static str = Box::leak(variable.clone().into_boxed_str());
         let term = expr_term(
+            arena,
             map_expr,
             spec,
             None,
@@ -840,8 +899,8 @@ pub fn derive(spec: &Spec) -> Result<DerivedContract, String> {
             &mut definition_memo,
         )?;
         let fact = crate::proof::MapFact {
-            dst: dst(),
-            len: n(),
+            dst: dst(arena),
+            len: n(arena),
             var: leaked,
             expr: term,
         };
@@ -850,7 +909,7 @@ pub fn derive(spec: &Spec) -> Result<DerivedContract, String> {
             bindings,
             regions,
             postcondition: None,
-            output_base: dst(),
+            output_base: dst(arena),
             memory_postcondition: Vec::new(),
             map_postcondition: vec![fact],
             register_postcondition,
@@ -859,9 +918,9 @@ pub fn derive(spec: &Spec) -> Result<DerivedContract, String> {
         (
             None,
             vec![MemoryFact {
-                dst: dst(),
-                src: src(),
-                len: n(),
+                dst: dst(arena),
+                src: src(arena),
+                len: n(arena),
             }],
         )
     } else {
@@ -871,7 +930,7 @@ pub fn derive(spec: &Spec) -> Result<DerivedContract, String> {
                 OutputRule::Expr(Index::Const(at), expr) if *at >= 0 => {
                     bytes.push((
                         *at as u64,
-                        expr_term(expr, spec, None, &[], 0, &mut definition_memo)?,
+                        expr_term(arena, expr, spec, None, &[], 0, &mut definition_memo)?,
                     ));
                 }
                 OutputRule::Expr(..) => {
@@ -908,7 +967,7 @@ pub fn derive(spec: &Spec) -> Result<DerivedContract, String> {
                         return Err("malformed zero fill range".into());
                     }
                     for at in *low..*high {
-                        bytes.push((at as u64, crate::arena::gbv_lit(Sort::Bv8, 0)));
+                        bytes.push((at as u64, arena.bv_lit(Sort::Bv8, 0)));
                     }
                 }
                 OutputRule::Preserve(low, high) => {
@@ -928,9 +987,9 @@ pub fn derive(spec: &Spec) -> Result<DerivedContract, String> {
                         if (at as u64) < prefix {
                             bytes.push((
                                 at as u64,
-                                crate::arena::gload8(
+                                arena.load8(
                                     "mem0",
-                                    nat_add(dst(), crate::arena::gnat_lit(at as u64)),
+                                    nat_add(arena, dst(arena), arena.nat_lit(at as u64)),
                                 ),
                             ));
                         }
@@ -948,9 +1007,9 @@ pub fn derive(spec: &Spec) -> Result<DerivedContract, String> {
         map_postcondition: Vec::new(),
         postcondition,
         output_base: if integer_result {
-            crate::arena::gnat_lit(0)
+            arena.nat_lit(0)
         } else {
-            dst()
+            dst(arena)
         },
         memory_postcondition,
         register_postcondition,
@@ -996,7 +1055,8 @@ mod tests {
         let source = std::fs::read_to_string(path).expect("rows2 source reads");
         crate::source::parse(&source).expect("rows2 source parses");
         let registered = crate::registry::entry("filter2_rows2_stream").expect("rows2 entry");
-        let derived = derive(&registered.spec).expect("rows2 spec derives");
+        let derived =
+            derive(&crate::arena::garena(), &registered.spec).expect("rows2 spec derives");
         let bytes = derived
             .postcondition
             .as_ref()
@@ -1058,7 +1118,7 @@ mod tests {
              output[3] = trunc8(shr32(sum, 24))\n\
              output[4..64] = preserve\n",
         );
-        let derived = derive(&spec).expect("byte-sum spec derives");
+        let derived = derive(&crate::arena::garena(), &spec).expect("byte-sum spec derives");
         let (_, bindings, regions, postcondition, output_base) = crate::stage3::byte_sum_evidence();
         assert_eq!(derived.bindings, bindings);
         assert_eq!(derived.regions, regions);
@@ -1079,7 +1139,7 @@ mod tests {
              abi output-input-previous-len
              output[0..len] = map(k, trunc8(add32(zext32(input(k)), zext32(previous(k)))))",
         );
-        let derived = derive(&spec).expect("up-filter spec derives");
+        let derived = derive(&crate::arena::garena(), &spec).expect("up-filter spec derives");
         assert_eq!(derived.map_postcondition.len(), 1);
         let fact = &derived.map_postcondition[0];
         assert_eq!(fact.dst, crate::arena::gvar("dst", Sort::Nat));
@@ -1131,7 +1191,7 @@ mod tests {
              def crc = fold(j, 0, k + 1, const32(0), repeat32(2, xor32(acc, zext32(input(j))), xor32(shr32one(acc), and32(sub32(const32(0), and32(acc, 1)), 3988292384))))
              output[0..len] = map(k, trunc8(crc))",
         );
-        let derived = derive(&spec).expect("crc-shaped spec derives");
+        let derived = derive(&crate::arena::garena(), &spec).expect("crc-shaped spec derives");
         assert_eq!(derived.map_postcondition.len(), 1);
         let fact = &derived.map_postcondition[0];
         // The exact twice-unrolled step: bitstep(bitstep(xor(outer-acc,
@@ -1202,7 +1262,7 @@ mod tests {
              output[0] = trunc8(xor32(crc, const32(4294967295)))
              output[1..64] = zero",
         );
-        let derived = derive(&spec).expect("crc spec derives");
+        let derived = derive(&crate::arena::garena(), &spec).expect("crc spec derives");
         let positions = derived
             .postcondition
             .as_ref()
@@ -1241,7 +1301,7 @@ mod tests {
              def lane = fold(j, 0, k + 1, const32(0), add32(zext32(input(j)), shr32one(and32(acc, 255))))
              output[0..len] = map(k, trunc8(lane))",
         );
-        let derived = derive(&spec).expect("avg-filter spec derives");
+        let derived = derive(&crate::arena::garena(), &spec).expect("avg-filter spec derives");
         assert_eq!(derived.map_postcondition.len(), 1);
         let fact = &derived.map_postcondition[0];
         assert_eq!(fact.var, "k");
@@ -1293,7 +1353,7 @@ abi output-input-len
             ));
         }
         let spec = spec_of(&text);
-        let derived = derive(&spec).expect("enumeration spec derives");
+        let derived = derive(&crate::arena::garena(), &spec).expect("enumeration spec derives");
         assert!(
             derived.memory_postcondition.is_empty(),
             "no copy-prefix fact may be invented for an enumeration"
@@ -1312,7 +1372,11 @@ abi output-input-len
                 panic!("byte {at} must read input memory");
             };
             assert_eq!(crate::arena::gsymbol_text(memory), "mem0");
-            let expected_index = nat_add(src(), crate::arena::gnat_lit(*at));
+            let expected_index = nat_add(
+                &crate::arena::garena(),
+                src(&crate::arena::garena()),
+                crate::arena::gnat_lit(*at),
+            );
             assert_eq!(
                 index, expected_index,
                 "byte {at} reads the matching input position"
@@ -1330,7 +1394,7 @@ abi output-input-len
              output[0] = trunc8(input(0))\n\
              output[len] = trunc8(const32(0))\n",
         );
-        let error = derive(&spec)
+        let error = derive(&crate::arena::garena(), &spec)
             .err()
             .expect("length-dependent prefix rejected");
         assert!(error.contains("write prefix"), "{error}");
@@ -1348,7 +1412,7 @@ abi output-input-len
              result u32 = sum
 ",
         );
-        let derived = derive(&spec).expect("input-len spec derives");
+        let derived = derive(&crate::arena::garena(), &spec).expect("input-len spec derives");
         assert_eq!(
             derived.bindings,
             vec![
@@ -1385,7 +1449,7 @@ abi output-input-len
     #[test]
     fn copy_range_derives_memory_prefix_facts() {
         let spec = spec_of("length 0..=64\nabi output-input-len\noutput[0..len] = input\n");
-        let derived = derive(&spec).expect("copy-range spec derives");
+        let derived = derive(&crate::arena::garena(), &spec).expect("copy-range spec derives");
         assert_eq!(derived.postcondition, None);
         assert_eq!(
             derived.memory_postcondition,
@@ -1400,7 +1464,9 @@ abi output-input-len
     #[test]
     fn offset_copy_range_is_a_precise_error() {
         let spec = spec_of("length 0..=64\nabi output-input-len\noutput[4..len] = input\n");
-        let error = derive(&spec).err().expect("offset copy rejected");
+        let error = derive(&crate::arena::garena(), &spec)
+            .err()
+            .expect("offset copy rejected");
         assert!(error.contains("output[0..len]"), "{error}");
     }
 
@@ -1422,7 +1488,7 @@ def rowsum = fold(k, 0, len/4, const32(0), add32(acc, sum))
 result u32 = rowsum
 ",
         );
-        let derived = derive(&spec).expect("rowsum spec derives");
+        let derived = derive(&crate::arena::garena(), &spec).expect("rowsum spec derives");
         assert_eq!(derived.register_postcondition.len(), 1);
         let (_, term) = &derived.register_postcondition[0];
         // Structural shape assertions navigate the nodes directly - id
@@ -1494,7 +1560,7 @@ output[0] = trunc8(add32(zext32(input(0)), zext32(previous(0))))
 output[1..64] = preserve
 ",
         );
-        let derived = derive(&spec).expect("previous-len spec derives");
+        let derived = derive(&crate::arena::garena(), &spec).expect("previous-len spec derives");
         // bindings: rcx=n, rdx=prev, rsi=src, rdi=dst
         assert_eq!(derived.bindings.len(), 4);
         assert!(
@@ -1551,7 +1617,9 @@ output[1..64] = preserve
              def bad = fold(i, 0, len, const32(0), add32(acc, iter32))\n\
              output[0] = trunc8(bad)\n",
         );
-        let error = derive(&spec).err().expect("iter32 rejected");
+        let error = derive(&crate::arena::garena(), &spec)
+            .err()
+            .expect("iter32 rejected");
         assert!(error.contains("iteration-variable"), "{error}");
     }
 
@@ -1566,7 +1634,8 @@ output[1..64] = preserve
              def lane = fold(m, 0, k / 4 + 1, const32(0), add32(acc, zext32(input(k - m * 4))))
              output[0..len] = map(k, trunc8(lane))";
         let spec = crate::spec::parse_spec(spec_text).expect("parse");
-        let derived = crate::spec_audit::derive(&spec).expect("strided lane derives");
+        let derived = crate::spec_audit::derive(&crate::arena::garena(), &spec)
+            .expect("strided lane derives");
         let fact = derived.map_postcondition.first().expect("a map fact");
         let crate::arena::Node::Trunc(_, lane) = crate::arena::gnode(fact.expr) else {
             panic!("strided lane content must be the truncated lane fold");
@@ -1618,7 +1687,8 @@ output[1..64] = preserve
              def a = fold(i, 0, len, const32(0), add32(acc, zext32(input(i + 7))))
              result u32 = a";
         let spec = crate::spec::parse_spec(spec_text).expect("parse");
-        let derived = crate::spec_audit::derive(&spec).expect("affine fold derives");
+        let derived =
+            crate::spec_audit::derive(&crate::arena::garena(), &spec).expect("affine fold derives");
         let (_, term) = derived
             .register_postcondition
             .first()
@@ -1667,7 +1737,8 @@ output[1..64] = preserve
              def lane = fold(m, 0, k / 4 + 1, const32(0), add32(acc, zext32(input(k - (k / 4) * 4 + m * 4))))
              output[0..len] = map(k, trunc8(lane))";
         let spec = crate::spec::parse_spec(spec_text).expect("edge-forward parses");
-        let derived = crate::spec_audit::derive(&spec).expect("edge-forward derives");
+        let derived = crate::spec_audit::derive(&crate::arena::garena(), &spec)
+            .expect("edge-forward derives");
         let fact = derived.map_postcondition.first().expect("a map fact");
         let crate::arena::Node::Trunc(_, lane) = crate::arena::gnode(fact.expr) else {
             panic!("lane content must be truncated");
@@ -1706,7 +1777,7 @@ output[1..64] = preserve
              output[0] = trunc8(select32(ule32(zext32(input(0)), const32(7)), const32(1), const32(0)))",
         )
         .expect("spec parses");
-        let derived = derive(&spec).expect("unsigned select derives");
+        let derived = derive(&crate::arena::garena(), &spec).expect("unsigned select derives");
         let bytes = derived.postcondition.expect("byte postcondition");
         let debug = crate::arena_logic::gdebug_render(bytes[0].1);
         assert!(debug.contains("BvSelect"), "{debug}");
@@ -1722,7 +1793,7 @@ output[1..64] = preserve
              output[0..len] = map(k, trunc8(lane))",
         )
         .expect("spec parses");
-        let derived = derive(&spec).expect("strided lane derives");
+        let derived = derive(&crate::arena::garena(), &spec).expect("strided lane derives");
         let domain = derived
             .length_domain
             .expect("peeled lane domain is contract data");

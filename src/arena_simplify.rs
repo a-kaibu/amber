@@ -93,9 +93,7 @@ fn order_key(arena: &Arena, id: TermId) -> (u8, u64) {
         let base = h.finish();
         match node {
             Node::NatLit(v) | Node::BvLit(_, v) => combine(base, v),
-            Node::BvShr(inner, k) => {
-                combine(combine(base, walk(arena, inner, memo)), u64::from(k))
-            }
+            Node::BvShr(inner, k) => combine(combine(base, walk(arena, inner, memo)), u64::from(k)),
             Node::NatScale(k, inner) | Node::NatDiv(k, inner) => {
                 combine(combine(base, k), walk(arena, inner, memo))
             }
@@ -140,7 +138,10 @@ fn order_key(arena: &Arena, id: TermId) -> (u8, u64) {
         }
     }
     let mut memo = std::collections::HashMap::new();
-    (constructor_rank(&arena.node(id)), walk(arena, id, &mut memo))
+    (
+        constructor_rank(&arena.node(id)),
+        walk(arena, id, &mut memo),
+    )
 }
 
 /// Canonicalize the operand order of the commutative bitvector

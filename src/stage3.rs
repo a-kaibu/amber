@@ -654,7 +654,9 @@ fn check_exit_goals(
             // writes, copy prefixes, map prefixes and call shadows with
             // the same priority as execution, and Initial carries the
             // miss proof every write-scan performed by hand.
-            let resolution = match crate::arena::with_global(|arena| state.resolve_byte(arena, address, arrival)) {
+            let resolution = match crate::arena::with_global(|arena| {
+                state.resolve_byte(arena, address, arrival)
+            }) {
                 Ok(resolution) => resolution,
                 Err(reason) => {
                     return Some(fail(Verdict::Unsupported, reason));
@@ -3556,7 +3558,7 @@ mod tests {
             len_step: 1,
             length: crate::arena::gvar("k", Sort::Nat),
         };
-        let hypotheses = domain.hypotheses(&crate::arena::garena(), );
+        let hypotheses = domain.hypotheses(&crate::arena::garena());
         let k = || crate::arena::gvar("k", Sort::Nat);
         let shifted = crate::arena::gsimplify(crate::arena::gnat_add(
             crate::arena::gnat_div(4, crate::arena::gnat_sub(k(), crate::arena::gnat_lit(4))),

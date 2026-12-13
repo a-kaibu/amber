@@ -1448,12 +1448,7 @@ fn prepare_unfolded(arena: &Arena, id: TermId, hypotheses: &[ANatCmp]) -> TermId
 //   7. deep natural normalization and a final congruence core
 // ---------------------------------------------------------------------------
 
-fn terms_congruent_under_body(
-    arena: &Arena,
-    a: TermId,
-    b: TermId,
-    hypotheses: &[ANatCmp],
-) -> bool {
+fn terms_congruent_under_body(arena: &Arena, a: TermId, b: TermId, hypotheses: &[ANatCmp]) -> bool {
     if a == b {
         return true;
     }

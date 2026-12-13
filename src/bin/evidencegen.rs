@@ -107,13 +107,41 @@ fn run() -> Result<(), String> {
         .ok_or("filter2_rows2_stream entry missing")?;
     let spec = &registered.spec;
 
-    let evenseed = amber_machine_poc::spec_audit::definition_term(spec, "evenseed")?;
-    let w32 = amber_machine_poc::spec_audit::definition_term(spec, "w32")?;
-    let w53 = amber_machine_poc::spec_audit::definition_term(spec, "w53")?;
-    let icrc = amber_machine_poc::spec_audit::definition_term(spec, "icrc_fin")?;
-    let dcrc = amber_machine_poc::spec_audit::definition_term(spec, "dcrc_fin")?;
-    let afin = amber_machine_poc::spec_audit::definition_term(spec, "a_fin")?;
-    let bfin = amber_machine_poc::spec_audit::definition_term(spec, "b_fin")?;
+    let evenseed = amber_machine_poc::spec_audit::definition_term(
+        &amber_machine_poc::arena::garena(),
+        spec,
+        "evenseed",
+    )?;
+    let w32 = amber_machine_poc::spec_audit::definition_term(
+        &amber_machine_poc::arena::garena(),
+        spec,
+        "w32",
+    )?;
+    let w53 = amber_machine_poc::spec_audit::definition_term(
+        &amber_machine_poc::arena::garena(),
+        spec,
+        "w53",
+    )?;
+    let icrc = amber_machine_poc::spec_audit::definition_term(
+        &amber_machine_poc::arena::garena(),
+        spec,
+        "icrc_fin",
+    )?;
+    let dcrc = amber_machine_poc::spec_audit::definition_term(
+        &amber_machine_poc::arena::garena(),
+        spec,
+        "dcrc_fin",
+    )?;
+    let afin = amber_machine_poc::spec_audit::definition_term(
+        &amber_machine_poc::arena::garena(),
+        spec,
+        "a_fin",
+    )?;
+    let bfin = amber_machine_poc::spec_audit::definition_term(
+        &amber_machine_poc::arena::garena(),
+        spec,
+        "b_fin",
+    )?;
 
     let scanline = sub(n(), 56);
     let stream = sub(n(), 45);

@@ -78,7 +78,12 @@ mod tests {
     fn add32_result_matches_isa_semantics() {
         let mut state = State::entry(&crate::arena::garena(), "mem0");
         state
-            .step(&crate::arena::garena(), &Insn::Add32 { dst: 0, src: 1 }, 0, &[])
+            .step(
+                &crate::arena::garena(),
+                &Insn::Add32 { dst: 0, src: 1 },
+                0,
+                &[],
+            )
             .expect("step");
         let post = state.regs[0].clone();
 
@@ -120,7 +125,12 @@ mod tests {
     fn add64_result_matches_isa_semantics() {
         let mut state = State::entry(&crate::arena::garena(), "mem0");
         state
-            .step(&crate::arena::garena(), &Insn::Add64 { dst: 0, src: 1 }, 0, &[])
+            .step(
+                &crate::arena::garena(),
+                &Insn::Add64 { dst: 0, src: 1 },
+                0,
+                &[],
+            )
             .expect("step");
         let post = state.regs[0].clone();
         let mut bv = Bvx::new();
@@ -135,7 +145,9 @@ mod tests {
     #[test]
     fn inc64_result_matches_isa_semantics() {
         let mut state = State::entry(&crate::arena::garena(), "mem0");
-        state.step(&crate::arena::garena(), &Insn::Inc64 { reg: 0 }, 0, &[]).expect("step");
+        state
+            .step(&crate::arena::garena(), &Insn::Inc64 { reg: 0 }, 0, &[])
+            .expect("step");
         let post = state.regs[0].clone();
         let mut bv = Bvx::new();
         let sym = term_to_bv_global(&mut bv, post).expect("translatable");
@@ -149,7 +161,9 @@ mod tests {
     #[test]
     fn dec64_result_matches_isa_semantics() {
         let mut state = State::entry(&crate::arena::garena(), "mem0");
-        state.step(&crate::arena::garena(), &Insn::Dec64 { reg: 0 }, 0, &[]).expect("step");
+        state
+            .step(&crate::arena::garena(), &Insn::Dec64 { reg: 0 }, 0, &[])
+            .expect("step");
         let post = state.regs[0].clone();
         let mut bv = Bvx::new();
         let sym = term_to_bv_global(&mut bv, post).expect("translatable");
@@ -165,7 +179,12 @@ mod tests {
         for imm in [1u8, 7, 31] {
             let mut state = State::entry(&crate::arena::garena(), "mem0");
             state
-                .step(&crate::arena::garena(), &Insn::Shr32 { reg: 0, imm }, 0, &[])
+                .step(
+                    &crate::arena::garena(),
+                    &Insn::Shr32 { reg: 0, imm },
+                    0,
+                    &[],
+                )
                 .expect("step");
             let post = state.regs[0].clone();
             let mut bv = Bvx::new();
@@ -187,7 +206,8 @@ mod tests {
     fn store8_value_matches_isa_semantics() {
         let mut state = State::entry(&crate::arena::garena(), "mem0");
         state
-            .step(&crate::arena::garena(), 
+            .step(
+                &crate::arena::garena(),
                 &Insn::Store8 {
                     base: 1,
                     disp: 0,
@@ -214,7 +234,12 @@ mod tests {
         for imm in [0i32, 1, -1, -8, i32::MAX, i32::MIN] {
             let mut state = State::entry(&crate::arena::garena(), "mem0");
             state
-                .step(&crate::arena::garena(), &Insn::Mov64Imm32 { reg: 0, imm }, 0, &[])
+                .step(
+                    &crate::arena::garena(),
+                    &Insn::Mov64Imm32 { reg: 0, imm },
+                    0,
+                    &[],
+                )
                 .expect("step");
             let post = state.regs[0].clone();
             let mut bv = Bvx::new();
@@ -233,7 +258,8 @@ mod tests {
     fn movzxload8_result_matches_isa_semantics() {
         let mut state = State::entry(&crate::arena::garena(), "mem0");
         state
-            .step(&crate::arena::garena(), 
+            .step(
+                &crate::arena::garena(),
                 &Insn::MovzxLoad8 {
                     dst32: 0,
                     base: 1,
@@ -257,7 +283,12 @@ mod tests {
     fn mov64_result_matches_isa_semantics() {
         let mut state = State::entry(&crate::arena::garena(), "mem0");
         state
-            .step(&crate::arena::garena(), &Insn::Mov64 { dst: 0, src: 1 }, 0, &[])
+            .step(
+                &crate::arena::garena(),
+                &Insn::Mov64 { dst: 0, src: 1 },
+                0,
+                &[],
+            )
             .expect("step");
         let post = state.regs[0].clone();
         let mut bv = Bvx::new();
@@ -274,7 +305,12 @@ mod tests {
     fn test64_zf_matches_isa_semantics() {
         let mut state = State::entry(&crate::arena::garena(), "mem0");
         state
-            .step(&crate::arena::garena(), &Insn::Test64 { a: 0, b: 1 }, 0, &[])
+            .step(
+                &crate::arena::garena(),
+                &Insn::Test64 { a: 0, b: 1 },
+                0,
+                &[],
+            )
             .expect("step");
         let source = state.zf.clone().expect("zf tracked").bv;
 
@@ -297,7 +333,12 @@ mod tests {
     fn xor32_result_matches_isa_semantics() {
         let mut state = State::entry(&crate::arena::garena(), "mem0");
         state
-            .step(&crate::arena::garena(), &Insn::Xor32 { dst: 0, src: 1 }, 0, &[])
+            .step(
+                &crate::arena::garena(),
+                &Insn::Xor32 { dst: 0, src: 1 },
+                0,
+                &[],
+            )
             .expect("step");
         let post = state.regs[0].clone();
 

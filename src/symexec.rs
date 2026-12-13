@@ -146,7 +146,11 @@ pub fn memory_ranges_of(arena: &crate::arena::Arena, term: TermId) -> Vec<(TermI
     ranges
 }
 
-fn collect_memory_ranges(arena: &crate::arena::Arena, term: TermId, ranges: &mut Vec<(TermId, TermId)>) {
+fn collect_memory_ranges(
+    arena: &crate::arena::Arena,
+    term: TermId,
+    ranges: &mut Vec<(TermId, TermId)>,
+) {
     collect_memory_ranges_under(arena, term, ranges, None);
 }
 
@@ -251,79 +255,77 @@ pub fn relocate_folds(
         Node::Zext(sort, inner) => {
             let rx = relocate_folds(arena, inner, prefixes, hypotheses)?;
             arena.zext(sort, rx)
-        },
+        }
         Node::Trunc(sort, inner) => {
             let rx = relocate_folds(arena, inner, prefixes, hypotheses)?;
             arena.trunc(sort, rx)
-        },
+        }
         Node::NatToBv(sort, inner) => {
-            {
             let rx = relocate_folds(arena, inner, prefixes, hypotheses)?;
             arena.nat_to_bv(sort, rx)
-        }
         }
         Node::BvToNat(inner) => {
             let rx = relocate_folds(arena, inner, prefixes, hypotheses)?;
             arena.bv_to_nat(rx)
-        },
+        }
         Node::BvShr(inner, k) => {
             let rx = relocate_folds(arena, inner, prefixes, hypotheses)?;
             arena.bv_shr(rx, k)
-        },
+        }
         Node::NatAdd(a, b) => {
             let ra = relocate_folds(arena, a, prefixes, hypotheses)?;
             let rb = relocate_folds(arena, b, prefixes, hypotheses)?;
             arena.nat_add(ra, rb)
-        },
+        }
         Node::NatSub(a, b) => {
             let ra = relocate_folds(arena, a, prefixes, hypotheses)?;
             let rb = relocate_folds(arena, b, prefixes, hypotheses)?;
             arena.nat_sub(ra, rb)
-        },
+        }
         Node::NatScale(k, inner) => {
             let rx = relocate_folds(arena, inner, prefixes, hypotheses)?;
             arena.nat_scale(k, rx)
-        },
+        }
         Node::NatDiv(k, inner) => {
             let rx = relocate_folds(arena, inner, prefixes, hypotheses)?;
             arena.nat_div(k, rx)
-        },
+        }
         Node::BvAdd(a, b) => {
             let ra = relocate_folds(arena, a, prefixes, hypotheses)?;
             let rb = relocate_folds(arena, b, prefixes, hypotheses)?;
             arena.bv_add(ra, rb)
-        },
+        }
         Node::BvSub(a, b) => {
             let ra = relocate_folds(arena, a, prefixes, hypotheses)?;
             let rb = relocate_folds(arena, b, prefixes, hypotheses)?;
             arena.bv_sub(ra, rb)
-        },
+        }
         Node::BvXor(a, b) => {
             let ra = relocate_folds(arena, a, prefixes, hypotheses)?;
             let rb = relocate_folds(arena, b, prefixes, hypotheses)?;
             arena.bv_xor(ra, rb)
-        },
+        }
         Node::BvAnd(a, b) => {
             let ra = relocate_folds(arena, a, prefixes, hypotheses)?;
             let rb = relocate_folds(arena, b, prefixes, hypotheses)?;
             arena.bv_and(ra, rb)
-        },
+        }
         Node::BvUlt(a, b) => {
             let ra = relocate_folds(arena, a, prefixes, hypotheses)?;
             let rb = relocate_folds(arena, b, prefixes, hypotheses)?;
             arena.bv_ult(ra, rb)
-        },
+        }
         Node::BvUle(a, b) => {
             let ra = relocate_folds(arena, a, prefixes, hypotheses)?;
             let rb = relocate_folds(arena, b, prefixes, hypotheses)?;
             arena.bv_ule(ra, rb)
-        },
+        }
         Node::BvSelect(c, t, e) => {
             let rc = relocate_folds(arena, c, prefixes, hypotheses)?;
             let rt = relocate_folds(arena, t, prefixes, hypotheses)?;
             let re = relocate_folds(arena, e, prefixes, hypotheses)?;
             arena.bv_select(rc, rt, re)
-        },
+        }
         // Leaves and byte loads carry no fold underneath them.
         Node::NatLit(_) | Node::BvLit(_, _) | Node::Var(_, _) | Node::Load8(_, _) => term,
     })
@@ -591,10 +593,13 @@ impl State {
     ) -> Result<(), String> {
         match insn {
             Insn::Xor32 { dst, src } => {
-                let value = crate::arena_simplify::simplify_arena(arena, arena.bv_xor(
-                    low32a(arena, self.regs[*dst as usize]),
-                    low32a(arena, self.regs[*src as usize]),
-                ));
+                let value = crate::arena_simplify::simplify_arena(
+                    arena,
+                    arena.bv_xor(
+                        low32a(arena, self.regs[*dst as usize]),
+                        low32a(arena, self.regs[*src as usize]),
+                    ),
+                );
                 self.write32(arena, *dst, value.clone());
                 self.sf = Some(value.clone());
                 self.cf_clear = Some(arena.bv_lit(Sort::Bv32, 1));
@@ -612,7 +617,10 @@ impl State {
                 }
             }
             Insn::Test64 { a, b } => {
-                let value = crate::arena_simplify::simplify_arena(arena, arena.bv_and(self.regs[*a as usize], self.regs[*b as usize]));
+                let value = crate::arena_simplify::simplify_arena(
+                    arena,
+                    arena.bv_and(self.regs[*a as usize], self.regs[*b as usize]),
+                );
                 let nat = if a == b {
                     self.nats[*a as usize].clone()
                 } else {
@@ -630,12 +638,18 @@ impl State {
                 // per link — a fanout-two dag whose tree expansion doubles
                 // every link.
                 let value = if a == b {
-                    crate::arena_simplify::simplify_arena(arena, low32a(arena, self.regs[*a as usize]))
-                } else {
-                    crate::arena_simplify::simplify_arena(arena, arena.bv_and(
+                    crate::arena_simplify::simplify_arena(
+                        arena,
                         low32a(arena, self.regs[*a as usize]),
-                        low32a(arena, self.regs[*b as usize]),
-                    ))
+                    )
+                } else {
+                    crate::arena_simplify::simplify_arena(
+                        arena,
+                        arena.bv_and(
+                            low32a(arena, self.regs[*a as usize]),
+                            low32a(arena, self.regs[*b as usize]),
+                        ),
+                    )
                 };
                 self.sf = Some(value.clone());
                 self.cf_clear = Some(arena.bv_lit(Sort::Bv32, 1));
@@ -647,7 +661,10 @@ impl State {
             Insn::Cmp32 { left, right } => {
                 let leftv = low32a(arena, self.regs[*left as usize]);
                 let rightv = low32a(arena, self.regs[*right as usize]);
-                let value = crate::arena_simplify::simplify_arena(arena, arena.bv_sub(leftv.clone(), rightv.clone()));
+                let value = crate::arena_simplify::simplify_arena(
+                    arena,
+                    arena.bv_sub(leftv.clone(), rightv.clone()),
+                );
                 self.cf_clear = Some(arena.bv_ule(rightv, leftv));
                 self.sf = Some(value.clone());
                 self.zf = Some(ZfSource {
@@ -658,7 +675,10 @@ impl State {
             Insn::Sub32 { dst, src } => {
                 let left = low32a(arena, self.regs[*dst as usize]);
                 let right = low32a(arena, self.regs[*src as usize]);
-                let value = crate::arena_simplify::simplify_arena(arena, arena.bv_sub(left.clone(), right.clone()));
+                let value = crate::arena_simplify::simplify_arena(
+                    arena,
+                    arena.bv_sub(left.clone(), right.clone()),
+                );
                 self.cf_clear = Some(arena.bv_ule(right, left));
                 self.sf = Some(value.clone());
                 let nat = match (
@@ -718,7 +738,8 @@ impl State {
                             .sf
                             .clone()
                             .ok_or("cmovs reads an unwritten sign flag")?;
-                        let width = arena.sort(source)
+                        let width = arena
+                            .sort(source)
                             .bv_width()
                             .ok_or("sign-flag source is not a bitvector")?;
                         arena.bv_shr(source, width - 1)
@@ -737,9 +758,12 @@ impl State {
                 self.write32(arena, *dst, selected);
             }
             Insn::MovzxLoad8 { dst32, base, disp } => {
-                let base_address = self.nats[*base as usize]
-                    .clone()
-                    .unwrap_or_else(|| crate::arena_simplify::simplify_arena(arena, arena.bv_to_nat(self.regs[*base as usize])));
+                let base_address = self.nats[*base as usize].clone().unwrap_or_else(|| {
+                    crate::arena_simplify::simplify_arena(
+                        arena,
+                        arena.bv_to_nat(self.regs[*base as usize]),
+                    )
+                });
                 let address = if *disp == 0 {
                     base_address
                 } else if *disp > 0 {
@@ -747,7 +771,8 @@ impl State {
                 } else {
                     arena.nat_sub(base_address, arena.nat_lit((-*disp) as u64))
                 };
-                let (byte, proven_written) = self.read_byte_provenance(arena, address, hypotheses)?;
+                let (byte, proven_written) =
+                    self.read_byte_provenance(arena, address, hypotheses)?;
                 self.accesses.push(AccessObligation {
                     memory: self.memory,
                     address: address.clone(),
@@ -757,7 +782,10 @@ impl State {
                     hypotheses: hypotheses.to_vec(),
                     at,
                 });
-                let widened = crate::arena_simplify::simplify_arena(arena, arena.zext(Sort::Bv32, byte.clone()));
+                let widened = crate::arena_simplify::simplify_arena(
+                    arena,
+                    arena.zext(Sort::Bv32, byte.clone()),
+                );
                 self.write32(arena, *dst32, widened);
                 // A zero-extended byte is its own exact natural value.
                 self.nats[*dst32 as usize] = Some(arena.bv_to_nat(byte));
@@ -766,10 +794,13 @@ impl State {
             Insn::Add32 { dst, src } => {
                 let prior_dst = self.nats[*dst as usize].clone();
                 let prior_src = self.nats[*src as usize].clone();
-                let value = crate::arena_simplify::simplify_arena(arena, arena.bv_add(
-                    low32a(arena, self.regs[*dst as usize]),
-                    low32a(arena, self.regs[*src as usize]),
-                ));
+                let value = crate::arena_simplify::simplify_arena(
+                    arena,
+                    arena.bv_add(
+                        low32a(arena, self.regs[*dst as usize]),
+                        low32a(arena, self.regs[*src as usize]),
+                    ),
+                );
                 self.write32(arena, *dst, value.clone());
                 let nat = match (prior_dst, prior_src) {
                     (Some(left_nat), Some(right_nat)) => {
@@ -796,11 +827,14 @@ impl State {
             Insn::Inc64 { reg } | Insn::Dec64 { reg } => {
                 let increment = matches!(insn, Insn::Inc64 { .. });
                 let one = bv64_lit_a(arena, 1);
-                let value = crate::arena_simplify::simplify_arena(arena, if increment {
-                    arena.bv_add(self.regs[*reg as usize], one)
-                } else {
-                    arena.bv_sub(self.regs[*reg as usize], one)
-                });
+                let value = crate::arena_simplify::simplify_arena(
+                    arena,
+                    if increment {
+                        arena.bv_add(self.regs[*reg as usize], one)
+                    } else {
+                        arena.bv_sub(self.regs[*reg as usize], one)
+                    },
+                );
                 self.write64(arena, *reg, value.clone());
                 // Natural interpretation: exact when the prior value had
                 // one AND the no-wrap obligation recorded alongside is
@@ -814,7 +848,10 @@ impl State {
                     // decrement: m must be nonzero so m-1 stays a natural
                     // the register can hold.
                     let condition = if increment {
-                        ANatCmp::Le(arena.nat_add(nat.clone(), arena.nat_lit(1)), arena.nat_lit(u64::MAX))
+                        ANatCmp::Le(
+                            arena.nat_add(nat.clone(), arena.nat_lit(1)),
+                            arena.nat_lit(u64::MAX),
+                        )
                     } else {
                         ANatCmp::Le(arena.nat_lit(1), nat.clone())
                     };
@@ -836,10 +873,13 @@ impl State {
                 });
             }
             Insn::And32Imm { reg, imm } => {
-                let value = crate::arena_simplify::simplify_arena(arena, arena.bv_and(
-                    low32a(arena, self.regs[*reg as usize]),
-                    arena.bv_lit(Sort::Bv32, u64::from(*imm)),
-                ));
+                let value = crate::arena_simplify::simplify_arena(
+                    arena,
+                    arena.bv_and(
+                        low32a(arena, self.regs[*reg as usize]),
+                        arena.bv_lit(Sort::Bv32, u64::from(*imm)),
+                    ),
+                );
                 self.write32(arena, *reg, value.clone());
                 self.nats[*reg as usize] = None;
                 self.sf = Some(value.clone());
@@ -858,14 +898,15 @@ impl State {
                 // source value already fits the low word; record that range
                 // fact as an obligation instead of assuming it.
                 if let Some(nat) = prior_src {
-                    self.nats[*dst as usize] = if ANatCmp::Le(nat.clone(), arena.nat_lit(0xffff_ffff))
-                        .decide_under(arena, hypotheses)?
-                        == Decision::True
-                    {
-                        Some(nat)
-                    } else {
-                        None
-                    };
+                    self.nats[*dst as usize] =
+                        if ANatCmp::Le(nat.clone(), arena.nat_lit(0xffff_ffff))
+                            .decide_under(arena, hypotheses)?
+                            == Decision::True
+                        {
+                            Some(nat)
+                        } else {
+                            None
+                        };
                 } else {
                     self.nats[*dst as usize] = None;
                 }
@@ -879,10 +920,13 @@ impl State {
                 // mov writes no flags.
             }
             Insn::Neg32 { reg } => {
-                let value = crate::arena_simplify::simplify_arena(arena, arena.bv_sub(
-                    arena.bv_lit(Sort::Bv32, 0),
-                    low32a(arena, self.regs[*reg as usize]),
-                ));
+                let value = crate::arena_simplify::simplify_arena(
+                    arena,
+                    arena.bv_sub(
+                        arena.bv_lit(Sort::Bv32, 0),
+                        low32a(arena, self.regs[*reg as usize]),
+                    ),
+                );
                 self.write32(arena, *reg, value.clone());
                 self.nats[*reg as usize] = None;
                 self.sf = Some(value.clone());
@@ -893,17 +937,23 @@ impl State {
                 });
             }
             Insn::Not32 { reg } => {
-                let value = crate::arena_simplify::simplify_arena(arena, arena.bv_xor(
-                    low32a(arena, self.regs[*reg as usize]),
-                    arena.bv_lit(Sort::Bv32, 0xffff_ffff),
-                ));
+                let value = crate::arena_simplify::simplify_arena(
+                    arena,
+                    arena.bv_xor(
+                        low32a(arena, self.regs[*reg as usize]),
+                        arena.bv_lit(Sort::Bv32, 0xffff_ffff),
+                    ),
+                );
                 self.write32(arena, *reg, value);
                 self.nats[*reg as usize] = None;
                 // not writes no flags.
             }
             Insn::Shr32 { reg, imm } => {
                 let prior = self.nats[*reg as usize].clone();
-                let value = crate::arena_simplify::simplify_arena(arena, arena.bv_shr(low32a(arena, self.regs[*reg as usize]), u32::from(*imm)));
+                let value = crate::arena_simplify::simplify_arena(
+                    arena,
+                    arena.bv_shr(low32a(arena, self.regs[*reg as usize]), u32::from(*imm)),
+                );
                 self.write32(arena, *reg, value.clone());
                 let nat = if let Some(nat) = prior {
                     if ANatCmp::Le(nat.clone(), arena.nat_lit(0xffff_ffff))
@@ -926,7 +976,10 @@ impl State {
                 });
             }
             Insn::Shr64 { reg, imm } => {
-                let value = crate::arena_simplify::simplify_arena(arena, arena.bv_shr(self.regs[*reg as usize], u32::from(*imm)));
+                let value = crate::arena_simplify::simplify_arena(
+                    arena,
+                    arena.bv_shr(self.regs[*reg as usize], u32::from(*imm)),
+                );
                 self.write64(arena, *reg, value.clone());
                 // The full-width shift carries an UNCONDITIONAL natural
                 // correspondence: the tracked nat is the exact value of the
@@ -945,9 +998,12 @@ impl State {
                 });
             }
             Insn::Store8 { base, disp, src8 } => {
-                let base_nat = self.nats[*base as usize]
-                    .clone()
-                    .unwrap_or_else(|| crate::arena_simplify::simplify_arena(arena, arena.bv_to_nat(self.regs[*base as usize])));
+                let base_nat = self.nats[*base as usize].clone().unwrap_or_else(|| {
+                    crate::arena_simplify::simplify_arena(
+                        arena,
+                        arena.bv_to_nat(self.regs[*base as usize]),
+                    )
+                });
                 let address = if *disp == 0 {
                     base_nat
                 } else if *disp > 0 {
@@ -965,7 +1021,8 @@ impl State {
                     at,
                 });
                 let value = arena.trunc(Sort::Bv8, self.regs[*src8 as usize]);
-                invalidate_prefixes_overlapping(arena, 
+                invalidate_prefixes_overlapping(
+                    arena,
                     &mut self.prefixes,
                     address,
                     arena.nat_lit(1),
@@ -999,7 +1056,10 @@ impl State {
             Insn::Add64 { dst, src } => {
                 let prior = self.nats[*dst as usize].clone();
                 let addend = self.nats[*src as usize].clone();
-                let value = crate::arena_simplify::simplify_arena(arena, arena.bv_add(self.regs[*dst as usize], self.regs[*src as usize]));
+                let value = crate::arena_simplify::simplify_arena(
+                    arena,
+                    arena.bv_add(self.regs[*dst as usize], self.regs[*src as usize]),
+                );
                 self.write64(arena, *dst, value.clone());
                 // Exact natural correspondence when both operands have
                 // one — conditional on the recorded no-wrap obligation,
@@ -1030,7 +1090,10 @@ impl State {
                 let subtrahend = self.nats[*src as usize].clone();
                 let left = self.regs[*dst as usize];
                 let right = self.regs[*src as usize];
-                let value = crate::arena_simplify::simplify_arena(arena, arena.bv_sub(left.clone(), right.clone()));
+                let value = crate::arena_simplify::simplify_arena(
+                    arena,
+                    arena.bv_sub(left.clone(), right.clone()),
+                );
                 self.write64(arena, *dst, value.clone());
                 // At full width the exact natural reading needs only the
                 // no-underflow obligation; unlike a 32-bit write there is no
@@ -1062,9 +1125,12 @@ impl State {
                 // Actuals are the caller's register contents BEFORE the
                 // havoc — compute every instantiated term first.
                 let nat_of = |reg: u8| -> TermId {
-                    self.nats[reg as usize]
-                        .clone()
-                        .unwrap_or_else(|| crate::arena_simplify::simplify_arena(arena, arena.bv_to_nat(self.regs[reg as usize])))
+                    self.nats[reg as usize].clone().unwrap_or_else(|| {
+                        crate::arena_simplify::simplify_arena(
+                            arena,
+                            arena.bv_to_nat(self.regs[reg as usize]),
+                        )
+                    })
                 };
                 // 1. Memory obligations the callee's own audit discharged
                 //    parametrically: the caller must show its actuals stay
@@ -1131,7 +1197,13 @@ impl State {
                 //    neither in the write log nor in a prefix are
                 //    unsupported rather than unsound.
                 for (base, len) in &extents {
-                    invalidate_prefixes_overlapping(arena, &mut self.prefixes, *base, *len, hypotheses);
+                    invalidate_prefixes_overlapping(
+                        arena,
+                        &mut self.prefixes,
+                        *base,
+                        *len,
+                        hypotheses,
+                    );
                 }
                 self.shadows.extend(extents);
                 // 4. Copy postcondition: the prefix fact with the caller's
@@ -1162,8 +1234,10 @@ impl State {
                     let src = nat_of(src_reg);
                     let len = nat_of(len_reg);
                     if self.strict_provenance {
-                        let dst_end = crate::arena_simplify::simplify_arena(arena, arena.nat_add(dst, len));
-                        let src_end = crate::arena_simplify::simplify_arena(arena, arena.nat_add(src, len));
+                        let dst_end =
+                            crate::arena_simplify::simplify_arena(arena, arena.nat_add(dst, len));
+                        let src_end =
+                            crate::arena_simplify::simplify_arena(arena, arena.nat_add(src, len));
                         let dst_below =
                             ANatCmp::Le(dst_end, src).decide_under(arena, hypotheses)?;
                         let src_below =
@@ -1194,9 +1268,13 @@ impl State {
                         // The source must be provably pristine: disjoint
                         // from every byte store, every opaque call shadow
                         // and every prefix-described write since entry.
-                        let src_end = crate::arena_simplify::simplify_arena(arena, arena.nat_add(src, len));
+                        let src_end =
+                            crate::arena_simplify::simplify_arena(arena, arena.nat_add(src, len));
                         let overlaps = |base: TermId, extent: TermId| -> Result<bool, String> {
-                            let end = crate::arena_simplify::simplify_arena(arena, arena.nat_add(base, extent));
+                            let end = crate::arena_simplify::simplify_arena(
+                                arena,
+                                arena.nat_add(base, extent),
+                            );
                             let below =
                                 ANatCmp::Le(src_end, base).decide_under(arena, hypotheses)?;
                             let above = ANatCmp::Le(end, src).decide_under(arena, hypotheses)?;
@@ -1284,40 +1362,49 @@ impl State {
                 let result_reg = if let Some((reg, template)) = &contract.result {
                     let mut substituted = *template;
                     for (reg, name) in &contract.param_vars {
-                        substituted =
-                            arena.substitute(substituted, arena.intern_symbol(name), Sort::Nat, nat_of(*reg));
+                        substituted = arena.substitute(
+                            substituted,
+                            arena.intern_symbol(name),
+                            Sort::Nat,
+                            nat_of(*reg),
+                        );
                     }
                     // Ranges matching a prefix exactly relocate; the rest
                     // must be provably pristine.
-                    let pristine_required: Vec<(TermId, TermId)> = memory_ranges_of(arena, substituted)
-                        .into_iter()
-                        .map(|(low, high)| {
-                            let mut covered = false;
-                            for prefix in &self.prefixes {
-                                let same_low = ANatCmp::Eq(low.clone(), prefix.dst.clone())
-                                    .decide_under(arena, hypotheses)?;
-                                let prefix_high = arena.nat_add(prefix.dst.clone(), prefix.len.clone());
-                                let same_high = ANatCmp::Eq(high.clone(), prefix_high)
-                                    .decide_under(arena, hypotheses)?;
-                                if same_low == Decision::True && same_high == Decision::True {
-                                    covered = true;
-                                    break;
+                    let pristine_required: Vec<(TermId, TermId)> =
+                        memory_ranges_of(arena, substituted)
+                            .into_iter()
+                            .map(|(low, high)| {
+                                let mut covered = false;
+                                for prefix in &self.prefixes {
+                                    let same_low = ANatCmp::Eq(low.clone(), prefix.dst.clone())
+                                        .decide_under(arena, hypotheses)?;
+                                    let prefix_high =
+                                        arena.nat_add(prefix.dst.clone(), prefix.len.clone());
+                                    let same_high = ANatCmp::Eq(high.clone(), prefix_high)
+                                        .decide_under(arena, hypotheses)?;
+                                    if same_low == Decision::True && same_high == Decision::True {
+                                        covered = true;
+                                        break;
+                                    }
                                 }
-                            }
-                            Ok::<(bool, (TermId, TermId)), String>((covered, (low, high)))
-                        })
-                        .filter_map(|outcome| match outcome {
-                            Ok((true, _)) => None,
-                            Ok((false, range)) => Some(Ok(range)),
-                            Err(e) => Some(Err(e)),
-                        })
-                        .collect::<Result<Vec<_>, _>>()?;
+                                Ok::<(bool, (TermId, TermId)), String>((covered, (low, high)))
+                            })
+                            .filter_map(|outcome| match outcome {
+                                Ok((true, _)) => None,
+                                Ok((false, range)) => Some(Ok(range)),
+                                Err(e) => Some(Err(e)),
+                            })
+                            .collect::<Result<Vec<_>, _>>()?;
                     for (low, high) in &pristine_required {
                         let threatens = |base: TermId,
-                                             extent: TermId,
-                                             what: &str|
+                                         extent: TermId,
+                                         what: &str|
                          -> Result<(), String> {
-                            let end = crate::arena_simplify::simplify_arena(arena, arena.nat_add(base, extent));
+                            let end = crate::arena_simplify::simplify_arena(
+                                arena,
+                                arena.nat_add(base, extent),
+                            );
                             let below = ANatCmp::Le(*high, base).decide_under(arena, hypotheses)?;
                             let above = ANatCmp::Le(end, *low).decide_under(arena, hypotheses)?;
                             if below != Decision::True && above != Decision::True {
@@ -1471,7 +1558,8 @@ impl State {
             // arithmetic alone cannot decide disjointness of src+i
             // against dst..dst+len when the regions differ, so without
             // this skip every cross-region read would be unresolvable.
-            let prefix_region = self.range_extent_index(arena, prefix.dst, prefix.len, hypotheses)?;
+            let prefix_region =
+                self.range_extent_index(arena, prefix.dst, prefix.len, hypotheses)?;
             if let (Some(read), Some(pfx)) = (read_region, prefix_region) {
                 if read != pfx {
                     continue;
@@ -1496,7 +1584,8 @@ impl State {
         // the copy prefixes.
         for prefix in &self.map_prefixes {
             // Same allocation-separation skip as the copy prefixes.
-            let prefix_region = self.range_extent_index(arena, prefix.dst, prefix.len, hypotheses)?;
+            let prefix_region =
+                self.range_extent_index(arena, prefix.dst, prefix.len, hypotheses)?;
             if let (Some(read), Some(pfx)) = (read_region, prefix_region) {
                 if read != pfx {
                     continue;
@@ -1667,8 +1756,8 @@ pub fn bvs_agree(arena: &crate::arena::Arena, a: TermId, b: TermId) -> Decision 
 mod tests {
     use crate::arena::{
         gbv_add, gbv_and, gbv_lit, gbv_select, gbv_shr, gbv_sub, gbv_to_nat, gbv_ule, gbv_ult,
-        gbv_xor, gload8, gnat_add, gnat_div, gnat_lit, gnat_sub,
-        gnat_to_bv, gsimplify, gtrunc, gvar, gzext,
+        gbv_xor, gload8, gnat_add, gnat_div, gnat_lit, gnat_sub, gnat_to_bv, gsimplify, gtrunc,
+        gvar, gzext,
     };
     /// A region the callee both reads and writes is two distinct
     /// preconditions at the call site: the read requires initialized,
@@ -1692,7 +1781,12 @@ mod tests {
             },
         );
         state
-            .step(&crate::arena::garena(), &crate::x86::Insn::Call { target: 0 }, 0, &[])
+            .step(
+                &crate::arena::garena(),
+                &crate::x86::Insn::Call { target: 0 },
+                0,
+                &[],
+            )
             .expect("call steps");
         let reads = state.accesses.iter().filter(|a| !a.write).count();
         let writes = state.accesses.iter().filter(|a| a.write).count();
@@ -1773,7 +1867,9 @@ mod tests {
             ) {
                 continue;
             }
-            state.step(&crate::arena::garena(), &p.insn, p.offset, &[]).expect("step");
+            state
+                .step(&crate::arena::garena(), &p.insn, p.offset, &[])
+                .expect("step");
         }
         state
     }
@@ -1815,7 +1911,9 @@ mod tests {
         state.write32(&crate::arena::garena(), 0, gvar("x", Sort::Bv32));
         let _ = x;
         let placed = decode_all(&[0xf7, 0xd8]).expect("decode neg eax");
-        state.step(&crate::arena::garena(), &placed[0].insn, 0, &[]).expect("step");
+        state
+            .step(&crate::arena::garena(), &placed[0].insn, 0, &[])
+            .expect("step");
         let expected = gzext(
             Sort::Bv64,
             gbv_sub(gbv_lit(Sort::Bv32, 0), gvar("x", Sort::Bv32)),
@@ -1836,7 +1934,9 @@ mod tests {
         let mut state = State::entry(&crate::arena::garena(), "mem0");
         state.nats[1] = Some(gvar("n", Sort::Nat));
         let placed = decode_all(&[0x48, 0xff, 0xc1]).expect("decode inc rcx");
-        state.step(&crate::arena::garena(), &placed[0].insn, 0, &[]).expect("step");
+        state
+            .step(&crate::arena::garena(), &placed[0].insn, 0, &[])
+            .expect("step");
         assert_eq!(state.arith.len(), 1, "one no-wrap obligation per increment");
         let obligation = &state.arith[0];
         assert_eq!(
@@ -1864,7 +1964,9 @@ mod tests {
         let mut state = State::entry(&crate::arena::garena(), "mem0");
         state.nats[1] = Some(gvar("n", Sort::Nat));
         let placed = decode_all(&[0x48, 0xff, 0xc9]).expect("decode dec rcx");
-        state.step(&crate::arena::garena(), &placed[0].insn, 0, &[]).expect("step");
+        state
+            .step(&crate::arena::garena(), &placed[0].insn, 0, &[])
+            .expect("step");
         assert_eq!(state.arith.len(), 1);
         assert_eq!(
             state.arith[0]
@@ -1897,7 +1999,10 @@ mod tests {
         let state = run(&[0x31, 0xc0]);
         assert_eq!(state.regs[0], gbv_lit(Sort::Bv64, 0));
         assert_eq!(state.nats[0], Some(gnat_lit(0)));
-        assert_eq!(state.decide_zf(&crate::arena::garena(), &[]).unwrap(), Decision::True);
+        assert_eq!(
+            state.decide_zf(&crate::arena::garena(), &[]).unwrap(),
+            Decision::True
+        );
     }
 
     #[test]
@@ -1913,11 +2018,20 @@ mod tests {
         // mov rsi, 5 (c7 imm32) ; inc rsi ; dec rsi — nat corr is exact.
         let mut state = State::entry(&crate::arena::garena(), "mem0");
         state
-            .step(&crate::arena::garena(), &Insn::Mov64Imm32 { reg: 6, imm: 5 }, 0, &[])
+            .step(
+                &crate::arena::garena(),
+                &Insn::Mov64Imm32 { reg: 6, imm: 5 },
+                0,
+                &[],
+            )
             .unwrap();
-        state.step(&crate::arena::garena(), &Insn::Inc64 { reg: 6 }, 7, &[]).unwrap();
+        state
+            .step(&crate::arena::garena(), &Insn::Inc64 { reg: 6 }, 7, &[])
+            .unwrap();
         assert_eq!(state.nats[6], Some(gnat_add(gnat_lit(5), gnat_lit(1))));
-        state.step(&crate::arena::garena(), &Insn::Dec64 { reg: 6 }, 10, &[]).unwrap();
+        state
+            .step(&crate::arena::garena(), &Insn::Dec64 { reg: 6 }, 10, &[])
+            .unwrap();
         // dec of (5+1): the natural reading is exact arithmetic.
         let nat = state.nats[6].clone().unwrap();
         assert_eq!(
@@ -1933,15 +2047,40 @@ mod tests {
     fn test_same_register_zero_decision() {
         // xor eax,eax (ZF=1) then test rdx,rdx with rdx unknown: unknown.
         let mut state = State::entry(&crate::arena::garena(), "mem0");
-        state.step(&crate::arena::garena(), &Insn::Test64 { a: 2, b: 2 }, 0, &[]).unwrap();
-        assert_eq!(state.decide_zf(&crate::arena::garena(), &[]).unwrap(), Decision::Unknown);
+        state
+            .step(
+                &crate::arena::garena(),
+                &Insn::Test64 { a: 2, b: 2 },
+                0,
+                &[],
+            )
+            .unwrap();
+        assert_eq!(
+            state.decide_zf(&crate::arena::garena(), &[]).unwrap(),
+            Decision::Unknown
+        );
         // With rdx set to zero first, the test decides true exactly.
         let mut state = State::entry(&crate::arena::garena(), "mem0");
         state
-            .step(&crate::arena::garena(), &Insn::Mov64Imm32 { reg: 2, imm: 0 }, 0, &[])
+            .step(
+                &crate::arena::garena(),
+                &Insn::Mov64Imm32 { reg: 2, imm: 0 },
+                0,
+                &[],
+            )
             .unwrap();
-        state.step(&crate::arena::garena(), &Insn::Test64 { a: 2, b: 2 }, 7, &[]).unwrap();
-        assert_eq!(state.decide_zf(&crate::arena::garena(), &[]).unwrap(), Decision::True);
+        state
+            .step(
+                &crate::arena::garena(),
+                &Insn::Test64 { a: 2, b: 2 },
+                7,
+                &[],
+            )
+            .unwrap();
+        assert_eq!(
+            state.decide_zf(&crate::arena::garena(), &[]).unwrap(),
+            Decision::True
+        );
     }
 
     #[test]
@@ -1949,7 +2088,8 @@ mod tests {
         // mov byte [rdi], al then movzx r8d, byte [rdi]: forwards al exactly.
         let mut state = State::entry(&crate::arena::garena(), "mem0");
         state
-            .step(&crate::arena::garena(), 
+            .step(
+                &crate::arena::garena(),
                 &Insn::Store8 {
                     base: 7,
                     disp: 0,
@@ -1960,7 +2100,8 @@ mod tests {
             )
             .unwrap();
         state
-            .step(&crate::arena::garena(), 
+            .step(
+                &crate::arena::garena(),
                 &Insn::MovzxLoad8 {
                     dst32: 8,
                     base: 7,
@@ -2075,7 +2216,9 @@ mod tests {
         // Address dst+5 inside [dst, dst+n) under the hypothesis n > 5.
         let address = gnat_add(dst.clone(), gnat_lit(5));
         let hyps = [ANatCmp::Lt(gnat_lit(5), gvar("n", crate::logic::Sort::Nat))];
-        let forwarded = state.read_byte(&crate::arena::garena(), address, &hyps).expect("forwards");
+        let forwarded = state
+            .read_byte(&crate::arena::garena(), address, &hyps)
+            .expect("forwards");
         // Position is (dst+5)-dst = 5 after hypothesis-directed
         // cancellation - the content at position 5 is mem0[src+5].
         let expected = gload8("mem0", gnat_add(src.clone(), gnat_lit(5)));
@@ -2101,10 +2244,16 @@ mod tests {
         // is undecidable; but two literal-different bases must not alias.
         let mut state = State::entry(&crate::arena::garena(), "mem0");
         state
-            .step(&crate::arena::garena(), &Insn::Mov64Imm32 { reg: 7, imm: 100 }, 0, &[])
+            .step(
+                &crate::arena::garena(),
+                &Insn::Mov64Imm32 { reg: 7, imm: 100 },
+                0,
+                &[],
+            )
             .unwrap();
         state
-            .step(&crate::arena::garena(), 
+            .step(
+                &crate::arena::garena(),
                 &Insn::Store8 {
                     base: 7,
                     disp: 0,
@@ -2116,10 +2265,16 @@ mod tests {
             .unwrap();
         // Load through a different register with a distinct literal value.
         state
-            .step(&crate::arena::garena(), &Insn::Mov64Imm32 { reg: 6, imm: 200 }, 9, &[])
+            .step(
+                &crate::arena::garena(),
+                &Insn::Mov64Imm32 { reg: 6, imm: 200 },
+                9,
+                &[],
+            )
             .unwrap();
         state
-            .step(&crate::arena::garena(), 
+            .step(
+                &crate::arena::garena(),
                 &Insn::MovzxLoad8 {
                     dst32: 8,
                     base: 6,
@@ -2179,7 +2334,8 @@ wide: {wide:?}"
              output[0..len] = map(k, trunc8(lane))",
         )
         .expect("strided spec parses");
-        let derived = crate::spec_audit::derive(&spec).expect("strided spec derives");
+        let derived = crate::spec_audit::derive(&crate::arena::garena(), &spec)
+            .expect("strided spec derives");
         let fact = derived.map_postcondition.first().expect("map fact");
         let i = gvar("i", crate::logic::Sort::Nat);
         let dst = gvar("dst", crate::logic::Sort::Nat);
@@ -2237,7 +2393,9 @@ expected: {expected:?}"
         .iter()
         .enumerate()
         {
-            state.step(&crate::arena::garena(), insn, at, &[]).expect("branchless parity step");
+            state
+                .step(&crate::arena::garena(), insn, at, &[])
+                .expect("branchless parity step");
         }
         let parity = gbv_and(
             gtrunc(Sort::Bv32, gvar("entry_r8", Sort::Bv64)),
@@ -2337,10 +2495,16 @@ expected: {expected:?}"
         // only the low 32 bits of the old value survive (SDM CMOVcc:
         // `ELSE DEST[63:32] := 0` for a 32-bit operand).
         state
-            .step(&crate::arena::garena(), &Insn::Cmp32 { left: 1, right: 0 }, 0, &[])
+            .step(
+                &crate::arena::garena(),
+                &Insn::Cmp32 { left: 1, right: 0 },
+                0,
+                &[],
+            )
             .unwrap();
         state
-            .step(&crate::arena::garena(), 
+            .step(
+                &crate::arena::garena(),
                 &Insn::Cmov32 {
                     condition: CmovCondition::AboveEqual,
                     dst: 0,
@@ -2355,10 +2519,16 @@ expected: {expected:?}"
         // Reverse the comparison: no borrow.  The true move sees only the
         // low 32 bits of the source and zero-extends them.
         state
-            .step(&crate::arena::garena(), &Insn::Cmp32 { left: 0, right: 1 }, 4, &[])
+            .step(
+                &crate::arena::garena(),
+                &Insn::Cmp32 { left: 0, right: 1 },
+                4,
+                &[],
+            )
             .unwrap();
         state
-            .step(&crate::arena::garena(), 
+            .step(
+                &crate::arena::garena(),
                 &Insn::Cmov32 {
                     condition: CmovCondition::AboveEqual,
                     dst: 0,
@@ -2376,9 +2546,17 @@ expected: {expected:?}"
         let mut state = State::entry(&crate::arena::garena(), "mem0");
         state.regs[0] = gbv_lit(Sort::Bv64, 0);
         state.regs[1] = gbv_lit(Sort::Bv64, 5);
-        state.step(&crate::arena::garena(), &Insn::Test32 { a: 1, b: 1 }, 0, &[]).unwrap();
         state
-            .step(&crate::arena::garena(), 
+            .step(
+                &crate::arena::garena(),
+                &Insn::Test32 { a: 1, b: 1 },
+                0,
+                &[],
+            )
+            .unwrap();
+        state
+            .step(
+                &crate::arena::garena(),
                 &Insn::Cmov32 {
                     condition: CmovCondition::Nonzero,
                     dst: 0,
@@ -2394,10 +2572,16 @@ expected: {expected:?}"
         state.regs[1] = gbv_lit(Sort::Bv64, 3);
         state.regs[2] = gbv_lit(Sort::Bv64, 7);
         state
-            .step(&crate::arena::garena(), &Insn::Cmp32 { left: 1, right: 2 }, 4, &[])
+            .step(
+                &crate::arena::garena(),
+                &Insn::Cmp32 { left: 1, right: 2 },
+                4,
+                &[],
+            )
             .unwrap();
         state
-            .step(&crate::arena::garena(), 
+            .step(
+                &crate::arena::garena(),
                 &Insn::Cmov32 {
                     condition: CmovCondition::Sign,
                     dst: 0,
@@ -2414,7 +2598,8 @@ expected: {expected:?}"
     fn unknown_carry_fails_closed_and_malformed_select_is_rejected() {
         let mut state = State::entry(&crate::arena::garena(), "mem0");
         let err = state
-            .step(&crate::arena::garena(), 
+            .step(
+                &crate::arena::garena(),
                 &Insn::Cmov32 {
                     condition: CmovCondition::AboveEqual,
                     dst: 0,
@@ -2439,7 +2624,14 @@ expected: {expected:?}"
         state.nats[1] = Some(gnat_lit(3));
         state.regs[9] = gbv_lit(Sort::Bv64, 49);
         state.regs[1] = gbv_lit(Sort::Bv64, 3);
-        state.step(&crate::arena::garena(), &Insn::Sub64 { dst: 9, src: 1 }, 0, &[]).unwrap();
+        state
+            .step(
+                &crate::arena::garena(),
+                &Insn::Sub64 { dst: 9, src: 1 },
+                0,
+                &[],
+            )
+            .unwrap();
         assert_eq!(state.regs[9], gbv_lit(Sort::Bv64, 46));
         assert_eq!(state.nats[9], Some(gnat_sub(gnat_lit(49), gnat_lit(3))));
 
@@ -2461,20 +2653,41 @@ expected: {expected:?}"
         let mut state = State::entry(&crate::arena::garena(), "mem0");
         state.nats[1] = Some(gvar("x", Sort::Nat));
         state.regs[1] = gvar("xbv", Sort::Bv64);
-        state.step(&crate::arena::garena(), &Insn::Sub32 { dst: 1, src: 2 }, 0, &[]).unwrap();
+        state
+            .step(
+                &crate::arena::garena(),
+                &Insn::Sub32 { dst: 1, src: 2 },
+                0,
+                &[],
+            )
+            .unwrap();
         assert!(
             state.nats[1].is_none(),
             "unknown right operand cannot produce a nat"
         );
         state.nats[1] = Some(gvar("x", Sort::Nat));
         state.nats[2] = Some(gnat_lit(4));
-        state.step(&crate::arena::garena(), &Insn::Sub32 { dst: 1, src: 2 }, 2, &[]).unwrap();
+        state
+            .step(
+                &crate::arena::garena(),
+                &Insn::Sub32 { dst: 1, src: 2 },
+                2,
+                &[],
+            )
+            .unwrap();
         assert!(
             state.nats[1].is_none(),
             "an undecided width guard drops the nat without blocking data arithmetic"
         );
         state.nats[1] = Some(gnat_lit(9));
-        state.step(&crate::arena::garena(), &Insn::Sub32 { dst: 1, src: 2 }, 4, &[]).unwrap();
+        state
+            .step(
+                &crate::arena::garena(),
+                &Insn::Sub32 { dst: 1, src: 2 },
+                4,
+                &[],
+            )
+            .unwrap();
         assert_eq!(
             state.nats[1],
             Some(gnat_sub(gnat_lit(9), gnat_lit(4))),
@@ -2484,7 +2697,12 @@ expected: {expected:?}"
         let mut shifted = State::entry(&crate::arena::garena(), "mem0");
         shifted.nats[1] = Some(gnat_lit(9));
         shifted
-            .step(&crate::arena::garena(), &Insn::Shr32 { reg: 1, imm: 1 }, 0, &[])
+            .step(
+                &crate::arena::garena(),
+                &Insn::Shr32 { reg: 1, imm: 1 },
+                0,
+                &[],
+            )
             .unwrap();
         assert_eq!(shifted.nats[1], Some(gnat_div(2, gnat_lit(9))));
     }
@@ -2508,7 +2726,8 @@ expected: {expected:?}"
     fn load_access_records_write_before_read_provenance() {
         let mut state = State::entry(&crate::arena::garena(), "mem0");
         state
-            .step(&crate::arena::garena(), 
+            .step(
+                &crate::arena::garena(),
                 &Insn::Store8 {
                     base: 7,
                     disp: 0,
@@ -2519,7 +2738,8 @@ expected: {expected:?}"
             )
             .unwrap();
         state
-            .step(&crate::arena::garena(), 
+            .step(
+                &crate::arena::garena(),
                 &Insn::MovzxLoad8 {
                     dst32: 8,
                     base: 7,
@@ -2537,7 +2757,8 @@ expected: {expected:?}"
 
         let mut fresh = State::entry(&crate::arena::garena(), "mem0");
         fresh
-            .step(&crate::arena::garena(), 
+            .step(
+                &crate::arena::garena(),
                 &Insn::MovzxLoad8 {
                     dst32: 8,
                     base: 7,
