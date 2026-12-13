@@ -524,7 +524,7 @@ pub fn audit(entry: &EntryAudit) -> AuditReport {
             },
             must_be_initialized: !access.write && !access.proven_written,
         };
-        match footprint.check_access_under(&request, &access.hypotheses) {
+        match footprint.check_access_under_global(&request, &access.hypotheses) {
             Ok(Decision::True) => {}
             Ok(Decision::False) => {
                 return fail(
@@ -857,7 +857,7 @@ pub fn byte_sum_evidence() -> (
         (7u8, crate::arena::gvar("dst", Sort::Nat)),
     ];
     let regions = vec![
-        Region::new(
+        Region::new_global(
             "mem0",
             crate::arena::gvar("src", Sort::Nat),
             crate::arena::gvar("n", Sort::Nat),
@@ -865,7 +865,7 @@ pub fn byte_sum_evidence() -> (
             true,
         )
         .expect("region"),
-        Region::new(
+        Region::new_global(
             "mem0",
             crate::arena::gvar("dst", Sort::Nat),
             crate::arena::gnat_lit(4),
@@ -955,7 +955,7 @@ pub fn copy_evidence() -> (LoopEvidence, Vec<(u8, TermId)>, Vec<Region>) {
         (7u8, crate::arena::gvar("dst", Sort::Nat)),
     ];
     let regions = vec![
-        Region::new(
+        Region::new_global(
             "mem0",
             crate::arena::gvar("src", Sort::Nat),
             crate::arena::gvar("n", Sort::Nat),
@@ -963,7 +963,7 @@ pub fn copy_evidence() -> (LoopEvidence, Vec<(u8, TermId)>, Vec<Region>) {
             true,
         )
         .expect("region"),
-        Region::new(
+        Region::new_global(
             "mem0",
             crate::arena::gvar("dst", Sort::Nat),
             crate::arena::gvar("n", Sort::Nat),
@@ -1182,7 +1182,7 @@ fn audit_compositional(
                 },
                 must_be_initialized: !access.write && !access.proven_written,
             };
-            match footprint.check_access_under(&request, &access.hypotheses) {
+            match footprint.check_access_under_global(&request, &access.hypotheses) {
                 Ok(Decision::True) => {}
                 Ok(Decision::False) => {
                     return fail(
@@ -1682,7 +1682,7 @@ mod tests {
         // compositions must be unsupported rather than verified; arena
         // layouts are the shape that verifies, as the copy-chain tests pin.
         let (_text, _caller_span, _callee_span, mut entry) = copy2_audit();
-        entry.regions[0] = Region::new(
+        entry.regions[0] = Region::new_global(
             "mem0",
             crate::arena::gvar("src", Sort::Nat),
             crate::arena::gnat_add(
@@ -1769,9 +1769,9 @@ mod tests {
         let src = crate::arena::gvar("src", Sort::Nat);
         let two_n = crate::arena::gnat_add(n.clone(), n.clone());
         let regions = vec![
-            Region::new("mem0", src.clone(), two_n.clone(), Permissions::READ, true)
+            Region::new_global("mem0", src.clone(), two_n.clone(), Permissions::READ, true)
                 .expect("input region"),
-            Region::new("mem0", dst.clone(), two_n, Permissions::WRITE, false)
+            Region::new_global("mem0", dst.clone(), two_n, Permissions::WRITE, false)
                 .expect("output region"),
         ];
         let (_, _, _, template) = copy2_audit();
@@ -2027,9 +2027,12 @@ mod tests {
             (7u8, dst.clone()),
         ];
         let regions = vec![
-            Region::new("mem0", src.clone(), n.clone(), Permissions::READ, true).expect("input"),
-            Region::new("mem0", prev.clone(), n.clone(), Permissions::READ, true).expect("prev"),
-            Region::new("mem0", dst.clone(), n.clone(), Permissions::WRITE, false).expect("output"),
+            Region::new_global("mem0", src.clone(), n.clone(), Permissions::READ, true)
+                .expect("input"),
+            Region::new_global("mem0", prev.clone(), n.clone(), Permissions::READ, true)
+                .expect("prev"),
+            Region::new_global("mem0", dst.clone(), n.clone(), Permissions::WRITE, false)
+                .expect("output"),
         ];
         (evidence, bindings, regions)
     }
@@ -2286,7 +2289,7 @@ mod tests {
         // output region to three.  The fourth store is then outside the
         // footprint — a one-byte memory overrun the audit must catch.
         let (evidence, bindings, mut regions, postcondition, dst) = byte_sum_evidence();
-        regions[1] = Region::new(
+        regions[1] = Region::new_global(
             "mem0",
             crate::arena::gvar("dst", Sort::Nat),
             crate::arena::gnat_lit(3),
@@ -2441,9 +2444,9 @@ mod tests {
         let src = crate::arena::gvar("src", Sort::Nat);
         let two_n = crate::arena::gnat_add(n.clone(), n.clone());
         let regions = vec![
-            Region::new("mem0", src.clone(), two_n.clone(), Permissions::READ, true)
+            Region::new_global("mem0", src.clone(), two_n.clone(), Permissions::READ, true)
                 .expect("input region"),
-            Region::new("mem0", dst.clone(), two_n, Permissions::WRITE, false)
+            Region::new_global("mem0", dst.clone(), two_n, Permissions::WRITE, false)
                 .expect("output region"),
         ];
         let audit = EntryAudit {
@@ -2558,7 +2561,7 @@ mod tests {
             length_domain: None,
             bindings: vec![(6, n.clone()), (7, src.clone())],
             regions: vec![
-                Region::new("mem0", src.clone(), n.clone(), Permissions::READ, true)
+                Region::new_global("mem0", src.clone(), n.clone(), Permissions::READ, true)
                     .expect("input region"),
             ],
             postcondition: None,
@@ -2684,13 +2687,14 @@ mod tests {
             length_domain: None,
             bindings: vec![(7, arena.clone()), (6, n.clone())],
             regions: vec![
-                Region::new("mem0", input.clone(), n.clone(), Permissions::READ, true)
+                Region::new_global("mem0", input.clone(), n.clone(), Permissions::READ, true)
                     .expect("input region"),
                 // Arena memory is initialized memory: the machine model's
                 // reads are total over mem0, and the scratch region models
                 // a zeroed arena allocation rather than uninit memory.
-                Region::new("mem0", scratch.clone(), n.clone(), rw, true).expect("scratch region"),
-                Region::new("mem0", output.clone(), n.clone(), Permissions::WRITE, false)
+                Region::new_global("mem0", scratch.clone(), n.clone(), rw, true)
+                    .expect("scratch region"),
+                Region::new_global("mem0", output.clone(), n.clone(), Permissions::WRITE, false)
                     .expect("output region"),
             ],
             postcondition: None,
@@ -2836,9 +2840,10 @@ mod tests {
             length_domain: None,
             bindings: vec![(7, arena.clone()), (6, n.clone())],
             regions: vec![
-                Region::new("mem0", input.clone(), n.clone(), Permissions::READ, true)
+                Region::new_global("mem0", input.clone(), n.clone(), Permissions::READ, true)
                     .expect("input region"),
-                Region::new("mem0", scratch.clone(), n.clone(), rw, true).expect("scratch region"),
+                Region::new_global("mem0", scratch.clone(), n.clone(), rw, true)
+                    .expect("scratch region"),
             ],
             postcondition: None,
             output_base: crate::arena::gnat_lit(0),
@@ -3117,7 +3122,7 @@ mod tests {
             length_domain: None,
             bindings: vec![(7, src.clone()), (6, n.clone())],
             regions: vec![
-                Region::new(
+                Region::new_global(
                     "mem0",
                     src.clone(),
                     crate::arena::gnat_scale(4, n.clone()),
@@ -3326,7 +3331,7 @@ mod tests {
         // analogue of the one-byte-overrun test.
         let (_text, _caller_span, _callee_span, mut input) = copy2_audit();
         let n = crate::arena::gvar("n", Sort::Nat);
-        input.regions[1] = Region::new(
+        input.regions[1] = Region::new_global(
             "mem0",
             crate::arena::gvar("dst", Sort::Nat),
             n,

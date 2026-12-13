@@ -2212,7 +2212,7 @@ mod tests {
 
         // --- Memory safety: load at src+i reads input, store at dst+i
         // writes output, both inside their regions under the invariant.
-        let input = Region::new(
+        let input = Region::new_global(
             "mem0",
             imp(src.clone()),
             imp(n.clone()),
@@ -2220,7 +2220,7 @@ mod tests {
             true,
         )
         .unwrap();
-        let output = Region::new(
+        let output = Region::new_global(
             "mem0",
             imp(dst.clone()),
             imp(n.clone()),
@@ -2250,7 +2250,7 @@ mod tests {
             };
             assert_eq!(
                 footprint
-                    .check_access_under(&request, &access.hypotheses)
+                    .check_access_under_global(&request, &access.hypotheses)
                     .unwrap(),
                 Decision::True,
                 "access at {} must be legal",
@@ -2299,7 +2299,7 @@ mod tests {
         // Disjointness is the caller precondition (FFI boundary) — the
         // contract declares it, so the set is constructed with the
         // declared regions directly.
-        let input_region = Region::new(
+        let input_region = Region::new_global(
             "mem0",
             imp(src.clone()),
             imp(n.clone()),
@@ -2307,7 +2307,7 @@ mod tests {
             true,
         )
         .unwrap();
-        let output_region = Region::new(
+        let output_region = Region::new_global(
             "mem0",
             imp(dst.clone()),
             crate::arena::gnat_lit(4),
@@ -2373,7 +2373,7 @@ mod tests {
                 must_be_initialized: !access.write,
             };
             let decision = footprint
-                .check_access_under(&request, &access.hypotheses)
+                .check_access_under_global(&request, &access.hypotheses)
                 .expect("access decision");
             assert_eq!(
                 decision,

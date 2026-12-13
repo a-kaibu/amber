@@ -85,7 +85,7 @@ fn gregion(
     permissions: crate::region::Permissions,
     initialized: bool,
 ) -> Result<crate::region::Region, String> {
-    crate::region::Region::new(memory, base, length, permissions, initialized)
+    crate::region::Region::new_global(memory, base, length, permissions, initialized)
 }
 
 /// Translate an affine index expression to a natural term.  Loop variables

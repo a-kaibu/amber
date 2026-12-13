@@ -247,7 +247,7 @@ fn contract_semantics(
     }
     let mut regions = Vec::new();
     for region in &goal.regions {
-        regions.push(Region::new(
+        regions.push(Region::new_global(
             intern(&region.memory),
             region.base,
             region.length,
@@ -699,7 +699,7 @@ mod tests {
         let src = crate::arena::gvar("src", Sort::Nat);
         let two_n = crate::arena::gnat_add(n.clone(), n.clone());
         let regions = vec![
-            crate::region::Region::new(
+            crate::region::Region::new_global(
                 "mem0",
                 src.clone(),
                 two_n.clone(),
@@ -707,7 +707,7 @@ mod tests {
                 true,
             )
             .expect("input region"),
-            crate::region::Region::new(
+            crate::region::Region::new_global(
                 "mem0",
                 dst.clone(),
                 two_n.clone(),
