@@ -22,13 +22,68 @@ use std::collections::HashMap;
 /// Stable identity of a term node inside one arena.  `Copy`, `Eq` by
 /// integer equality - which IS structural equality, because construction
 /// is hash-consed: structurally identical nodes are the same id.
-pub type TermId = u32;
+///
+/// A newtype rather than an alias: term ids and symbol ids are distinct
+/// universes, and the compiler rejects mixing them.  The representation
+/// stays a single u32 - the wrapper is zero-cost.
+#[repr(transparent)]
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct TermId(u32);
+
+impl TermId {
+    /// Allocate-time constructor - only the arena's interning path and
+    /// the wire decoder turn integers into ids.
+    pub(crate) fn new(raw: u32) -> Self {
+        Self(raw)
+    }
+
+    /// The dense node-table index behind this id - only the arena's
+    /// node storage and the wire tables index by it.
+    pub(crate) fn index(self) -> usize {
+        self.0 as usize
+    }
+
+    /// The raw integer - for wire encoding and diagnostics only.
+    pub fn raw(self) -> u32 {
+        self.0
+    }
+}
+
+impl std::fmt::Debug for TermId {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "#{}", self.0)
+    }
+}
+
+impl std::fmt::Display for TermId {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "#{}", self.0)
+    }
+}
 
 /// Stable identity of an interned symbol (variable, recurrence, memory
 /// object names).  Replaces the leaked `&'static str` discipline: the
 /// arena owns the string storage and long-running processes stop
 /// leaking.
-pub type SymbolId = u32;
+#[repr(transparent)]
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct SymbolId(u32);
+
+impl SymbolId {
+    pub(crate) fn new(raw: u32) -> Self {
+        Self(raw)
+    }
+
+    pub(crate) fn index(self) -> usize {
+        self.0 as usize
+    }
+}
+
+impl std::fmt::Debug for SymbolId {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "sym{}", self.0)
+    }
+}
 
 /// One arena node: the exact variant inventory of `Term`, with child
 /// positions as ids and every name an interned symbol.  Operands are
@@ -101,7 +156,7 @@ impl Arena {
         if let Some(id) = self.symcons.get(name) {
             return *id;
         }
-        let id = self.symbols.len() as SymbolId;
+        let id = SymbolId::new(self.symbols.len() as u32);
         let owned: Box<str> = name.into();
         self.symbols.push(owned.clone());
         self.symcons.insert(owned, id);
@@ -110,7 +165,7 @@ impl Arena {
 
     /// The text behind a symbol id.
     pub fn symbol(&self, id: SymbolId) -> &str {
-        &self.symbols[id as usize]
+        &self.symbols[id.index()]
     }
 
     /// Hash-consing constructor: structurally identical nodes are the
@@ -120,7 +175,7 @@ impl Arena {
         if let Some(id) = self.cons.get(&node) {
             return *id;
         }
-        let id = self.nodes.len() as TermId;
+        let id = TermId::new(self.nodes.len() as u32);
         self.nodes.push(node.clone());
         self.cons.insert(node, id);
         id
@@ -128,7 +183,7 @@ impl Arena {
 
     /// The node behind an id.
     pub fn node(&self, id: TermId) -> &Node {
-        &self.nodes[id as usize]
+        &self.nodes[id.index()]
     }
 
     /// Number of interned nodes - maximal sharing means this counts
