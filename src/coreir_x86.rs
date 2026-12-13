@@ -1,0 +1,905 @@
+//! x86-64 backend for the Core IR proof of concept: lowering into the
+//! exact encoding vocabulary the independent audit decodes.
+//!
+//! Generation-side only - the audit re-derives everything from the final
+//! bytes; correctness here is convenience, never trust.  The instruction
+//! selection is deliberately simple and honest about its limitations:
+//!
+//! - comparisons are never materialized as `i1` machine state: a `cbr`
+//!   whose condition is an equality defined as the final instruction of
+//!   the branching block fuses the comparison into flags plus a
+//!   conditional jump - the only consumption shape the vocabulary
+//!   supports;
+//! - constants are rematerialized at use sites (`mov r32, imm32`, which
+//!   zero-extends into the 64-bit register exactly as the machine does);
+//!   `add/sub` of one fuse to `inc/dec` - exact value semantics;
+//! - parallel copies at branches are real `mov`s with correct cycle
+//!   resolution through a scratch register.  On conditional branches the
+//!   union of both edges' copies is emitted between the flag-setting
+//!   comparison and the jump: sound because `mov` never touches flags,
+//!   and because executing the not-taken edge's copies can only clobber
+//!   values dead on the taken edge.  Both edges demanding different
+//!   sources for one destination register needs critical-edge splitting,
+//!   which this proof of concept rejects honestly;
+//! - every `i8`/`i32` value is represented zero-extended in its register
+//!   - the only byte producer is the zero-extending load, and every
+//!   32-bit write zero-extends on x86-64 - so `zext` is a width-32 move;
+//!   `trunc`, `ult`, and materialized comparisons are outside the initial
+//!   backend and rejected rather than approximated.
+
+use crate::coreir::*;
+use std::collections::{HashMap, HashSet};
+use std::fmt::Write as _;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct Reg(pub u8);
+
+pub const RAX: Reg = Reg(0);
+pub const RCX: Reg = Reg(1);
+pub const RDX: Reg = Reg(2);
+pub const RSI: Reg = Reg(6);
+pub const RDI: Reg = Reg(7);
+pub const R8: Reg = Reg(8);
+pub const R9: Reg = Reg(9);
+pub const R10: Reg = Reg(10);
+pub const R11: Reg = Reg(11);
+
+impl Reg {
+    fn high(self) -> bool {
+        self.0 >= 8
+    }
+    fn low3(self) -> u8 {
+        self.0 & 7
+    }
+}
+
+fn reg_name(r: Reg, w: bool) -> String {
+    let names64 = [
+        "rax", "rcx", "rdx", "rbx", "rsp", "rbp", "rsi", "rdi", "r8", "r9", "r10", "r11",
+    ];
+    let names32 = [
+        "eax", "ecx", "edx", "ebx", "esp", "ebp", "esi", "edi", "r8d", "r9d", "r10d", "r11d",
+    ];
+    if w {
+        names64[r.0 as usize].into()
+    } else {
+        names32[r.0 as usize].into()
+    }
+}
+
+fn rex(w: bool, r: bool, x: bool, b: bool) -> u8 {
+    0x40 | ((w as u8) << 3) | ((r as u8) << 2) | ((x as u8) << 1) | (b as u8)
+}
+
+/// One output line of the lowering.  Position-independent instructions
+/// carry their exact byte encoding - the `.amber` annotation mechanism
+/// revalidates the text against these bytes at build time, so the two
+/// cannot silently diverge.  Branches are symbolic: their displacement
+/// encoding is layout-dependent, exactly why the implementation format
+/// leaves them unannotated for the assembler to resolve.
+#[derive(Debug, Clone)]
+pub enum Line {
+    Label(String),
+    Inst { text: String, bytes: Vec<u8> },
+    Branch { text: String },
+}
+
+/// One lowered function: the annotated line stream plus the flat machine
+/// bytes with branch displacements resolved by this backend's own fixup
+/// pass.  The flat bytes are the proof-of-concept demonstration that the
+/// backend performs genuine machine-code generation; the line stream is
+/// what flows into the artifact-first pipeline.
+pub struct Lowered {
+    pub lines: Vec<Line>,
+    pub bytes: Vec<u8>,
+}
+
+struct Emit {
+    lines: Vec<Line>,
+}
+
+impl Emit {
+    fn new() -> Self {
+        Emit { lines: Vec::new() }
+    }
+    fn ins(&mut self, bytes: &[u8], asm: String) {
+        self.lines.push(Line::Inst {
+            text: asm,
+            bytes: bytes.to_vec(),
+        });
+    }
+    fn branch(&mut self, asm: String) {
+        self.lines.push(Line::Branch { text: asm });
+    }
+    fn label(&mut self, name: String) {
+        self.lines.push(Line::Label(name));
+    }
+}
+
+fn mov_rr(e: &mut Emit, dst: Reg, src: Reg, w: bool) {
+    if dst == src {
+        return;
+    }
+    let need_rex = w || dst.high() || src.high();
+    let mut bytes = Vec::new();
+    if need_rex {
+        bytes.push(rex(w, src.high(), false, dst.high()));
+    }
+    bytes.push(0x89);
+    bytes.push(0xC0 | (src.low3() << 3) | dst.low3());
+    e.ins(
+        &bytes,
+        format!("mov {}, {}", reg_name(dst, w), reg_name(src, w)),
+    );
+}
+
+fn mov_imm32(e: &mut Emit, dst: Reg, imm: u32) {
+    let mut bytes = Vec::new();
+    if dst.high() {
+        bytes.push(rex(false, false, false, true));
+    }
+    bytes.push(0xB8 + dst.low3());
+    bytes.extend_from_slice(&imm.to_le_bytes());
+    e.ins(&bytes, format!("mov {}, {}", reg_name(dst, false), imm));
+}
+
+fn binop_rr(e: &mut Emit, opcode: u8, mnemonic: &str, dst: Reg, src: Reg, w: bool) {
+    let need_rex = w || dst.high() || src.high();
+    let mut bytes = Vec::new();
+    if need_rex {
+        bytes.push(rex(w, src.high(), false, dst.high()));
+    }
+    bytes.push(opcode);
+    bytes.push(0xC0 | (src.low3() << 3) | dst.low3());
+    e.ins(
+        &bytes,
+        format!("{} {}, {}", mnemonic, reg_name(dst, w), reg_name(src, w)),
+    );
+}
+
+fn movzx_load(e: &mut Emit, dst: Reg, base: Reg) {
+    assert!(
+        base.0 != 4 && base.0 != 5 && base.0 != 12 && base.0 != 13,
+        "mod=00 addressing through rsp/rbp/r12/r13 needs forms outside the initial backend"
+    );
+    let modrm = (dst.low3() << 3) | base.low3();
+    let mut bytes = vec![0x0f, 0xb6, modrm];
+    if dst.high() || base.high() {
+        bytes.insert(0, rex(false, dst.high(), false, base.high()));
+    }
+    e.ins(
+        &bytes,
+        format!(
+            "movzx {}, byte [{}]",
+            reg_name(dst, false),
+            reg_name(base, true)
+        ),
+    );
+}
+
+fn test_rr(e: &mut Emit, a: Reg, b: Reg) {
+    let mut bytes = vec![rex(true, b.high(), false, a.high())];
+    bytes.push(0x85);
+    bytes.push(0xC0 | (b.low3() << 3) | a.low3());
+    e.ins(
+        &bytes,
+        format!("test {}, {}", reg_name(a, true), reg_name(b, true)),
+    );
+}
+
+fn cmp_rr(e: &mut Emit, a: Reg, b: Reg) {
+    let mut bytes = vec![rex(true, b.high(), false, a.high())];
+    bytes.push(0x39);
+    bytes.push(0xC0 | (b.low3() << 3) | a.low3());
+    e.ins(
+        &bytes,
+        format!("cmp {}, {}", reg_name(a, true), reg_name(b, true)),
+    );
+}
+
+fn incdec(e: &mut Emit, inc: bool, r: Reg) {
+    let mut bytes = vec![rex(true, false, false, r.high())];
+    bytes.push(0xff);
+    bytes.push((if inc { 0xC0 } else { 0xC8 }) | r.low3());
+    e.ins(
+        &bytes,
+        format!("{} {}", if inc { "inc" } else { "dec" }, reg_name(r, true)),
+    );
+}
+
+// ---------------------------------------------------------------------------
+// liveness
+// ---------------------------------------------------------------------------
+
+struct Liveness {
+    live_out: Vec<HashSet<ValueId>>,
+}
+
+fn successors(term: &Terminator) -> Vec<BlockId> {
+    match term {
+        Terminator::Br(t, _) => vec![*t],
+        Terminator::Cbr(_, tt, _, ft, _) => vec![*tt, *ft],
+        Terminator::Ret(_) => Vec::new(),
+    }
+}
+
+fn term_uses(term: &Terminator) -> Vec<ValueId> {
+    match term {
+        Terminator::Br(_, args) => args.clone(),
+        Terminator::Cbr(cond, _, ta, _, fa) => {
+            let mut v = vec![*cond];
+            v.extend(ta.iter().copied());
+            v.extend(fa.iter().copied());
+            v
+        }
+        Terminator::Ret(v) => vec![*v],
+    }
+}
+
+fn liveness(f: &Function) -> Liveness {
+    let n = f.blocks.len();
+    let mut uses: Vec<HashSet<ValueId>> = vec![HashSet::new(); n];
+    let mut defs: Vec<HashSet<ValueId>> = vec![HashSet::new(); n];
+    for (b, block) in f.blocks.iter().enumerate() {
+        let mut defined: HashSet<ValueId> = HashSet::new();
+        for (v, _) in &block.params {
+            defined.insert(*v);
+            defs[b].insert(*v);
+        }
+        for inst in &block.insts {
+            for operand in inst.op.operands() {
+                if !defined.contains(&operand) {
+                    uses[b].insert(operand);
+                }
+            }
+            defined.insert(inst.result);
+            defs[b].insert(inst.result);
+        }
+        for v in term_uses(&block.term) {
+            if !defined.contains(&v) {
+                uses[b].insert(v);
+            }
+        }
+    }
+    let mut live_in: Vec<HashSet<ValueId>> = vec![HashSet::new(); n];
+    let mut live_out: Vec<HashSet<ValueId>> = vec![HashSet::new(); n];
+    loop {
+        let mut changed = false;
+        for b in (0..n).rev() {
+            // Branch arguments are uses AT the terminator, not beyond it:
+            // the target block's parameter is a fresh value there, so the
+            // argument itself dies at the edge.  Only values a successor
+            // uses upward-exposed (live-in) survive the edge as themselves.
+            let mut new_out: HashSet<ValueId> = HashSet::new();
+            for s in successors(&f.blocks[b].term) {
+                for v in &live_in[s as usize] {
+                    new_out.insert(*v);
+                }
+            }
+            let mut new_in = uses[b].clone();
+            for v in new_out.difference(&defs[b]) {
+                new_in.insert(*v);
+            }
+            if new_in != live_in[b] || new_out != live_out[b] {
+                live_in[b] = new_in;
+                live_out[b] = new_out;
+                changed = true;
+            }
+        }
+        if !changed {
+            break;
+        }
+    }
+    Liveness { live_out }
+}
+
+// ---------------------------------------------------------------------------
+// register allocation - linear scan, honest rejection on pressure
+// ---------------------------------------------------------------------------
+
+/// The allocation pool: volatile registers in encoding-friendly order.
+/// rsp is untouchable, rbx/rbp stay outside the initial vocabulary, r11
+/// is the scratch for copies and constant rematerialization.  rax is in
+/// the pool but comes last - the result must land there at return.
+const POOL: &[Reg] = &[RCX, RDX, R8, R9, R10, RAX];
+const SCRATCH: Reg = R11;
+
+struct Allocation {
+    map: HashMap<ValueId, Reg>,
+}
+
+fn allocate(f: &Function) -> Result<Allocation, String> {
+    let lv = liveness(f);
+    let mut map: HashMap<ValueId, Reg> = HashMap::new();
+    let mut free: Vec<Reg> = POOL.to_vec();
+    // ABI pinning (input-len): rdi = base pointer, rsi = length.
+    let abi = [RDI, RSI];
+    for (i, (v, _)) in f.blocks[0].params.iter().enumerate() {
+        let reg = abi.get(i).copied().ok_or_else(|| {
+            "entry ABI supports at most two parameters in this proof of concept".to_string()
+        })?;
+        map.insert(*v, reg);
+        free.retain(|r| *r != reg);
+    }
+    for (b, block) in f.blocks.iter().enumerate() {
+        if b != 0 {
+            for (v, _) in &block.params {
+                let reg = free.pop().ok_or_else(|| {
+                    format!("register pressure exceeds the proof-of-concept pool at block {b}")
+                })?;
+                map.insert(*v, reg);
+            }
+        }
+        // last in-block use position per value; terminator uses sit at
+        // position insts.len().
+        let mut last_use: HashMap<ValueId, usize> = HashMap::new();
+        for (i, inst) in block.insts.iter().enumerate() {
+            for operand in inst.op.operands() {
+                last_use.insert(operand, i);
+            }
+        }
+        for v in term_uses(&block.term) {
+            last_use.insert(v, block.insts.len());
+        }
+        let live_out = &lv.live_out[b];
+        let release_if_dead =
+            |v: ValueId, pos: usize, free: &mut Vec<Reg>, map: &HashMap<ValueId, Reg>| {
+                let last = last_use.get(&v).copied().unwrap_or(0);
+                if last <= pos && !live_out.contains(&v) {
+                    if let Some(reg) = map.get(&v) {
+                        if POOL.contains(reg) && !free.contains(reg) {
+                            free.push(*reg);
+                        }
+                    }
+                }
+            };
+        for (i, inst) in block.insts.iter().enumerate() {
+            // release dead operands first: the result may reuse a register
+            // whose previous tenant dies at exactly this instruction -
+            // the machine reads operands before writing the result.
+            for operand in inst.op.operands() {
+                release_if_dead(operand, i, &mut free, &map);
+            }
+            // constants rematerialize at use sites and comparisons fuse
+            // into their branch: neither occupies a register.
+            if !matches!(inst.op, Op::Const(..) | Op::Eq(..)) && !map.contains_key(&inst.result) {
+                let reg = free.pop().ok_or_else(|| {
+                    format!("register pressure exceeds the proof-of-concept pool in block {b}")
+                })?;
+                map.insert(inst.result, reg);
+            }
+        }
+        for v in term_uses(&block.term) {
+            release_if_dead(v, block.insts.len(), &mut free, &map);
+        }
+    }
+    Ok(Allocation { map })
+}
+
+// ---------------------------------------------------------------------------
+// lowering
+// ---------------------------------------------------------------------------
+
+#[derive(Clone, Copy, PartialEq)]
+enum Src {
+    R(Reg),
+    K(u64),
+}
+
+fn const_of(f: &Function, v: ValueId) -> Option<u64> {
+    for block in &f.blocks {
+        for inst in &block.insts {
+            if inst.result == v {
+                return match inst.op {
+                    Op::Const(_, value) => Some(value),
+                    _ => None,
+                };
+            }
+        }
+    }
+    None
+}
+
+fn def_of(f: &Function, v: ValueId) -> Option<(usize, &Op)> {
+    for (b, block) in f.blocks.iter().enumerate() {
+        for inst in &block.insts {
+            if inst.result == v {
+                return Some((b, &inst.op));
+            }
+        }
+    }
+    None
+}
+
+fn src_of(f: &Function, alloc: &Allocation, v: ValueId) -> Src {
+    if let Some(value) = const_of(f, v) {
+        return Src::K(value);
+    }
+    Src::R(alloc.map[&v])
+}
+
+/// Emit a parallel copy with correct cycle resolution through the scratch
+/// register.  Self-copies drop away; constants materialize first since
+/// they can never participate in a cycle.
+fn emit_parallel_copy(e: &mut Emit, mut copies: Vec<(Reg, Src)>, w: bool) {
+    copies.retain(|(dst, src)| match src {
+        Src::R(r) => *r != *dst,
+        Src::K(_) => true,
+    });
+    while !copies.is_empty() {
+        if let Some(pos) = copies.iter().position(|(_, s)| matches!(s, Src::K(_))) {
+            let (dst, src) = copies.remove(pos);
+            if let Src::K(value) = src {
+                mov_imm32(e, dst, value as u32);
+            }
+            continue;
+        }
+        if let Some(pos) = copies.iter().position(|(dst, _)| {
+            !copies
+                .iter()
+                .any(|(_, s)| matches!(s, Src::R(r) if r == dst))
+        }) {
+            let (dst, src) = copies.remove(pos);
+            if let Src::R(r) = src {
+                mov_rr(e, dst, r, w);
+            }
+            continue;
+        }
+        let (_, src) = copies[0];
+        if let Src::R(r) = src {
+            mov_rr(e, SCRATCH, r, w);
+            for c in copies.iter_mut() {
+                if matches!(c.1, Src::R(x) if x == r) {
+                    c.1 = Src::R(SCRATCH);
+                }
+            }
+        }
+    }
+}
+
+/// Materialize a value into the scratch register if it is a constant,
+/// or return its home register.
+fn operand_reg(e: &mut Emit, f: &Function, alloc: &Allocation, v: ValueId) -> Reg {
+    match src_of(f, alloc, v) {
+        Src::R(r) => r,
+        Src::K(value) => {
+            mov_imm32(e, SCRATCH, value as u32);
+            SCRATCH
+        }
+    }
+}
+
+fn lower_binop(
+    e: &mut Emit,
+    f: &Function,
+    alloc: &Allocation,
+    inst: &Inst,
+    opcode: u8,
+    mnemonic: &str,
+    commutative: bool,
+    w: bool,
+    a: ValueId,
+    b: ValueId,
+) -> Result<(), String> {
+    let result = alloc.map[&inst.result];
+    let sa = src_of(f, alloc, a);
+    let sb = src_of(f, alloc, b);
+    if matches!(sa, Src::K(_)) && matches!(sb, Src::K(_)) {
+        return Err("binary operation on two constants is constant folding, a later pass".into());
+    }
+    // inc/dec fusion: exact value semantics for width-64 +/- 1.
+    if w {
+        if let Src::K(1) = sb {
+            if opcode == 0x01 || opcode == 0x29 {
+                if let Src::R(ra) = sa {
+                    mov_rr(e, result, ra, true);
+                } else if let Src::K(value) = sa {
+                    mov_imm32(e, result, value as u32);
+                }
+                incdec(e, opcode == 0x01, result);
+                return Ok(());
+            }
+        }
+    }
+    // Two-operand destruction care: the result register must receive the
+    // first operand before the destructive update, and when the result
+    // aliases the second operand's home the first operand would be
+    // clobbered before being read.  Commutative operations swap roles;
+    // subtraction routes through the scratch register.
+    match (sa, sb) {
+        (Src::R(ra), Src::R(rb)) => {
+            if result == ra {
+                binop_rr(e, opcode, mnemonic, result, rb, w);
+            } else if result == rb && commutative {
+                binop_rr(e, opcode, mnemonic, result, ra, w);
+            } else if result == rb {
+                mov_rr(e, SCRATCH, ra, w);
+                binop_rr(e, opcode, mnemonic, SCRATCH, rb, w);
+                mov_rr(e, result, SCRATCH, w);
+            } else {
+                mov_rr(e, result, ra, w);
+                binop_rr(e, opcode, mnemonic, result, rb, w);
+            }
+        }
+        (Src::R(ra), Src::K(value)) => {
+            mov_rr(e, result, ra, w);
+            mov_imm32(e, SCRATCH, value as u32);
+            binop_rr(e, opcode, mnemonic, result, SCRATCH, w);
+        }
+        (Src::K(value), Src::R(rb)) => {
+            if commutative {
+                mov_rr(e, result, rb, w);
+                mov_imm32(e, SCRATCH, value as u32);
+                binop_rr(e, opcode, mnemonic, result, SCRATCH, w);
+            } else {
+                mov_imm32(e, result, value as u32);
+                binop_rr(e, opcode, mnemonic, result, rb, w);
+            }
+        }
+        (Src::K(_), Src::K(_)) => unreachable!(),
+    }
+    Ok(())
+}
+
+fn lower_inst(e: &mut Emit, f: &Function, alloc: &Allocation, inst: &Inst) -> Result<(), String> {
+    match &inst.op {
+        Op::Const(..) => Ok(()),
+        Op::Eq(..) => Ok(()), // fused at the consuming conditional branch
+        Op::Add(ty, a, b) => {
+            lower_binop(e, f, alloc, inst, 0x01, "add", true, *ty == Ty::I64, *a, *b)
+        }
+        Op::Sub(ty, a, b) => lower_binop(
+            e,
+            f,
+            alloc,
+            inst,
+            0x29,
+            "sub",
+            false,
+            *ty == Ty::I64,
+            *a,
+            *b,
+        ),
+        Op::Xor(ty, a, b) => {
+            lower_binop(e, f, alloc, inst, 0x31, "xor", true, *ty == Ty::I64, *a, *b)
+        }
+        Op::And(ty, a, b) => {
+            lower_binop(e, f, alloc, inst, 0x21, "and", true, *ty == Ty::I64, *a, *b)
+        }
+        Op::Zext(target, v) => {
+            // The representation invariant - every narrow value lives
+            // zero-extended in its register - makes extension a width-32
+            // move: exact, and zero-extending again into 64 bits for free.
+            if target.width() < 32 {
+                return Err("zext below width 32 is outside the initial backend".into());
+            }
+            let result = alloc.map[&inst.result];
+            match src_of(f, alloc, *v) {
+                Src::R(r) => mov_rr(e, result, r, false),
+                Src::K(value) => mov_imm32(e, result, value as u32),
+            }
+            Ok(())
+        }
+        Op::Trunc(..) => Err(
+            "trunc is outside the initial backend: masking forms are not yet in the vocabulary"
+                .into(),
+        ),
+        Op::Ult(..) => {
+            Err("ult is outside the initial backend: only equality fuses into branches".into())
+        }
+        Op::Shr(..) => Err("shr is outside the initial backend of this proof of concept".into()),
+        Op::Load8(_, addr) => {
+            let result = alloc.map[&inst.result];
+            let base = operand_reg(e, f, alloc, *addr);
+            movzx_load(e, result, base);
+            Ok(())
+        }
+    }
+}
+
+/// The copies a branch edge needs: target block parameter registers on
+/// the left, argument sources on the right.
+fn edge_copies(
+    f: &Function,
+    alloc: &Allocation,
+    target: BlockId,
+    args: &[ValueId],
+) -> Vec<(Reg, Src)> {
+    f.blocks[target as usize]
+        .params
+        .iter()
+        .zip(args.iter())
+        .map(|((pv, _), av)| (alloc.map[pv], src_of(f, alloc, *av)))
+        .collect()
+}
+
+fn lower_term(
+    e: &mut Emit,
+    f: &Function,
+    alloc: &Allocation,
+    block: &Block,
+    b: usize,
+    trampolines: &mut Vec<(String, BlockId, Vec<(Reg, Src)>)>,
+) -> Result<(), String> {
+    let next = b + 1;
+    match &block.term {
+        Terminator::Br(target, args) => {
+            let copies = edge_copies(f, alloc, *target, args);
+            emit_parallel_copy(e, copies, true);
+            if *target as usize != next {
+                e.branch(format!("jmp near block{target}"));
+            }
+            Ok(())
+        }
+        Terminator::Cbr(cond, tt, targs, ft, fargs) => {
+            // The comparison fusion: the condition must be an equality
+            // defined as the final instruction of this block, so its
+            // operands still occupy their registers here.
+            let (db, op) = def_of(f, *cond)
+                .ok_or_else(|| format!("branch condition %{cond} is never defined"))?;
+            if db != b {
+                return Err(
+                    "comparison fusion requires the equality in the branching block".into(),
+                );
+            }
+            let (x, y) = match op {
+                Op::Eq(_, x, y) => (*x, *y),
+                _ => return Err("the initial backend fuses only equality conditions".into()),
+            };
+            if block.insts.last().map(|i| i.result) != Some(*cond) {
+                return Err(
+                    "comparison fusion requires the equality as the block's final instruction"
+                        .into(),
+                );
+            }
+            // zero-test idiom when one side is a zero constant
+            let zx = const_of(f, x) == Some(0);
+            let zy = const_of(f, y) == Some(0);
+            if zy {
+                let rx = operand_reg(e, f, alloc, x);
+                test_rr(e, rx, rx);
+            } else if zx {
+                let ry = operand_reg(e, f, alloc, y);
+                test_rr(e, ry, ry);
+            } else {
+                let rx = operand_reg(e, f, alloc, x);
+                let ry = operand_reg(e, f, alloc, y);
+                cmp_rr(e, rx, ry);
+            }
+            // The comparison emits at width 64 regardless of the equality's
+            // own width: the representation invariant - every narrow value
+            // lives zero-extended in its register - makes the wider test
+            // answer exactly the same zero-equality question.
+            // Edge splitting through trampolines: each edge's copies
+            // execute only on that edge, so the two edges can never
+            // conflict over a destination register - the critical-edge
+            // problem is solved structurally rather than constrained
+            // against in the allocator.  The fallthrough edge's copies
+            // sit inline after the conditional jump; the taken edge's
+            // copies live in a trampoline emitted after the function
+            // body, ending in a jump to the real target.  movs never
+            // touch flags, so the inline copies cannot disturb the
+            // already-latched condition - and they execute only when the
+            // jump is not taken, exactly the fallthrough edge.
+            let fcopies = edge_copies(f, alloc, *ft, fargs);
+            let tcopies = edge_copies(f, alloc, *tt, targs);
+            if *ft as usize == next {
+                // else edge falls through: jump to the then-trampoline
+                // when the condition holds, else copies inline.
+                let tramp = format!("tramp{b}t");
+                e.branch(format!("jz {tramp}"));
+                emit_parallel_copy(e, fcopies, true);
+                trampolines.push((tramp, *tt, tcopies));
+            } else if *tt as usize == next {
+                // then edge falls through: jump to the else-trampoline
+                // when the condition fails, then copies inline.  The
+                // jump edge's copies can never ride along - they belong
+                // to the other path - so the else edge gets its own
+                // trampoline exactly like the then edge does above.
+                let tramp = format!("tramp{b}f");
+                e.branch(format!("jnz {tramp}"));
+                emit_parallel_copy(e, tcopies, true);
+                trampolines.push((tramp, *ft, fcopies));
+            } else {
+                // neither edge adjacent: the else copies still execute
+                // inline (the conditional jump bypasses them when taken),
+                // followed by the explicit jump to the else target.
+                let tramp = format!("tramp{b}t");
+                e.branch(format!("jz {tramp}"));
+                emit_parallel_copy(e, fcopies, true);
+                e.branch(format!("jmp near block{ft}"));
+                trampolines.push((tramp, *tt, tcopies));
+            }
+            Ok(())
+        }
+        Terminator::Ret(v) => {
+            match src_of(f, alloc, *v) {
+                Src::R(r) => mov_rr(e, RAX, r, false),
+                Src::K(value) => mov_imm32(e, RAX, value as u32),
+            }
+            e.ins(&[0xc3], "ret".into());
+            Ok(())
+        }
+    }
+}
+
+/// Lower a type-checked function to x86-64 machine code inside the audit
+/// vocabulary.  Every unsupported shape is an honest error, never a
+/// guess.
+pub fn lower(f: &Function) -> Result<Lowered, String> {
+    type_check(f).map_err(|e| format!("lowering requires a type-correct function: {e}"))?;
+    let alloc = allocate(f)?;
+    let mut e = Emit::new();
+    let mut trampolines: Vec<(String, BlockId, Vec<(Reg, Src)>)> = Vec::new();
+    for (b, block) in f.blocks.iter().enumerate() {
+        e.label(format!("block{b}"));
+        for inst in &block.insts {
+            lower_inst(&mut e, f, &alloc, inst)?;
+        }
+        lower_term(&mut e, f, &alloc, block, b, &mut trampolines)?;
+    }
+    for (name, target, copies) in trampolines {
+        e.label(name);
+        emit_parallel_copy(&mut e, copies, true);
+        e.branch(format!("jmp near block{target}"));
+    }
+    // The backend's own branch resolution: lay the lines out flat, then
+    // patch rel8 displacements.  Position-independent instructions carry
+    // exact bytes; branches encode as opcode + rel8, the resolution the
+    // assembler performs again when the annotated text flows through the
+    // artifact pipeline - the two derivations agreeing is itself checked
+    // by the end-to-end acceptance test.
+    let mut bytes = Vec::new();
+    let mut label_pos: HashMap<String, usize> = HashMap::new();
+    let mut fixups: Vec<(usize, usize, String)> = Vec::new(); // (position, width, target label)
+    for line in &e.lines {
+        match line {
+            Line::Label(name) => {
+                label_pos.insert(name.clone(), bytes.len());
+            }
+            Line::Inst { bytes: enc, .. } => bytes.extend_from_slice(enc),
+            Line::Branch { text } => {
+                let (opcode, width, target) = parse_branch(text)?;
+                bytes.extend_from_slice(&opcode);
+                fixups.push((bytes.len(), width, target));
+                bytes.extend(std::iter::repeat(0).take(width));
+            }
+        }
+    }
+    for (pos, width, target) in fixups {
+        let tpos = *label_pos
+            .get(&target)
+            .ok_or_else(|| format!("undefined label {target}"))?;
+        let end = pos + width;
+        let disp = tpos as isize - end as isize;
+        if width == 1 {
+            if !(-128..=127).contains(&disp) {
+                return Err(format!(
+                    "branch displacement {disp} exceeds rel8 range - layout outside this proof of concept"
+                ));
+            }
+            bytes[pos] = disp as i8 as u8;
+        } else {
+            bytes[pos..pos + 4].copy_from_slice(&(disp as i32).to_le_bytes());
+        }
+    }
+    Ok(Lowered {
+        lines: e.lines,
+        bytes,
+    })
+}
+
+/// Branch encodings: short forms carry opcode + rel8, the near form
+/// opcode + rel32 - exactly the shapes the audit decoder resolves.
+fn parse_branch(text: &str) -> Result<(Vec<u8>, usize, String), String> {
+    if let Some(rest) = text.strip_prefix("jmp near ") {
+        return Ok((vec![0xe9u8], 4, rest.trim().to_string()));
+    }
+    for (mnemonic, op) in [("jz ", 0x74u8), ("jnz ", 0x75u8)] {
+        if let Some(rest) = text.strip_prefix(mnemonic) {
+            return Ok((vec![op], 1, rest.trim().to_string()));
+        }
+    }
+    Err(format!("unrecognized branch line: {text}"))
+}
+
+/// Render the lowered function as an `.amber` implementation body: labels
+/// and branch mnemonics bare, position-independent instructions carrying
+/// their exact encodings as annotations - the format whose build-time
+/// check revalidates text against bytes independently of this backend.
+pub fn render_implementation(lowered: &Lowered) -> String {
+    let mut out = String::new();
+    for line in &lowered.lines {
+        match line {
+            Line::Label(name) => {
+                let _ = writeln!(out, "{name}:");
+            }
+            Line::Inst { text, bytes } => {
+                let hex: String = bytes.iter().map(|b| format!("{b:02x}")).collect();
+                let _ = writeln!(out, "  {text} @ {hex}");
+            }
+            Line::Branch { text } => {
+                let _ = writeln!(out, "  {text}");
+            }
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sum32_example_type_checks() {
+        type_check(&crate::coreir::sum32_example()).unwrap();
+    }
+
+    /// The inverted layout - then edge fallthrough - exercises the
+    /// else-trampoline arm: permuting block order must still lower, and
+    /// both edges must keep their copies on their own paths.
+    #[test]
+    fn inverted_layout_lowers_with_else_trampoline() {
+        let mut f = crate::coreir::sum32_example();
+        // order [entry, check, exit, body]: the exit block becomes the
+        // fallthrough of the check's conditional branch.
+        let body = f.blocks.remove(2);
+        f.blocks.push(body);
+        // renumber: old 2 (body) is now 3, old 3 (exit) is now 2 - the
+        // branch targets are block indices, so rewrite them.
+        for block in &mut f.blocks {
+            let remap = |t: &mut BlockId| {
+                *t = match *t {
+                    2 => 3,
+                    3 => 2,
+                    x => x,
+                };
+            };
+            match &mut block.term {
+                Terminator::Br(t, _) => remap(t),
+                Terminator::Cbr(_, tt, _, ft, _) => {
+                    remap(tt);
+                    remap(ft);
+                }
+                Terminator::Ret(_) => {}
+            }
+        }
+        type_check(&f).unwrap();
+        let lowered = lower(&f).unwrap();
+        let text: Vec<&str> = lowered
+            .lines
+            .iter()
+            .map(|l| match l {
+                Line::Label(n) => n.as_str(),
+                Line::Inst { text, .. } => text.as_str(),
+                Line::Branch { text } => text.as_str(),
+            })
+            .collect();
+        // the else edge (loop body) must be reached through its own
+        // trampoline carrying the body-parameter copies.
+        assert!(
+            text.iter().any(|t| t.starts_with("jnz tramp")),
+            "inverted layout must jump to the else-trampoline: {text:?}"
+        );
+        assert!(
+            text.iter().any(|t| *t == "tramp1f"),
+            "the else-trampoline must be emitted: {text:?}"
+        );
+    }
+
+    #[test]
+    fn sum32_example_lowers() {
+        let lowered = lower(&crate::coreir::sum32_example()).unwrap();
+        for line in &lowered.lines {
+            match line {
+                Line::Label(name) => println!("{name}:"),
+                Line::Inst { text, bytes } => {
+                    let hex: String = bytes.iter().map(|b| format!("{b:02x}")).collect();
+                    println!("  {text} @ {hex}");
+                }
+                Line::Branch { text } => println!("  {text}"),
+            }
+        }
+        println!("flat bytes: {:02x?}", lowered.bytes);
+    }
+}

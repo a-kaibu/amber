@@ -70,6 +70,7 @@ LEGS = {
         harness("copy2-acceptance-linux", "copy2_acceptance.py"),
         harness("certgen-custom-linux", "certgen_custom.py"),
         harness("sum32-bounded-linux", "sum32_bounded.py"),
+        harness("coreir-poc-linux", "coreir_poc.py"),
         harness("crc32-certgen-linux", "crc32_certgen.py"),
         harness("rowsum-certgen-linux", "rowsum_certgen.py"),
         harness("up-filter-certgen-linux", "up_filter_certgen.py"),

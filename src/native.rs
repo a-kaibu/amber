@@ -888,7 +888,7 @@ fn target(next: usize, displacement: i64) -> Answer<usize> {
 /// Normalize an instruction text to its declared form: immediate positions
 /// collapse to their wildcard shapes so registration, encoding and decoding
 /// all compare the same canonical form identity.
-pub(crate) fn normalize_native_form(text: &str) -> String {
+pub fn normalize_native_form(text: &str) -> String {
     if text.starts_with("shr eax, ") && text != "shr eax, 1" {
         "shr eax, imm8".to_string()
     } else if text.starts_with("mov byte [rdi+") && text.ends_with("], al") {

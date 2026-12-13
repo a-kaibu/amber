@@ -46,6 +46,7 @@ jobs:
             target/release/amber-prover
             target/release/amber-certgen
             target/release/evidencegen
+            target/release/coreirgen
           retention-days: 1
 
   test:
@@ -162,7 +163,7 @@ jobs:
           name: amber-binaries
           path: target/release
       - name: Restore executable permissions
-        run: chmod +x target/release/amber-machine target/release/amber-prover target/release/amber-certgen target/release/evidencegen
+        run: chmod +x target/release/amber-machine target/release/amber-prover target/release/amber-certgen target/release/evidencegen target/release/coreirgen
       - name: Run the ${{ matrix.leg }} acceptance harnesses concurrently
         run: python3 tests/ci_leg.py ${{ matrix.leg }}
       - uses: actions/upload-artifact@v4

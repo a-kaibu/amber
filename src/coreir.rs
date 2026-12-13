@@ -1,0 +1,664 @@
+//! Core IR proof of concept: the vertical slice of `docs/core-ir-design.md`.
+//!
+//! This module implements the smallest honest end of the Core IR design:
+//! signless fixed-width machine types, SSA with block parameters, total
+//! wrapping arithmetic, memory operations naming their memory object, and
+//! a type checker that enforces the discipline statically.  The x86-64
+//! backend lowers to the exact encoding vocabulary the independent audit
+//! verifies, so a compiled function can flow through the unmodified
+//! artifact-first pipeline - the architectural point of Section 0 of the
+//! design document: the compiler is generation-side tooling, acceptance is
+//! decided by the audit.
+//!
+//! Scope of the proof of concept (the design document's initial scope):
+//! integer arithmetic only, direct control flow, natural loops, caller
+//! memory read through named objects.  Everything here is generation-side
+//! by construction; nothing in the audit trusts this code.
+
+/// Machine integer widths - signless bitvectors, exactly the design's
+/// Section 2 discipline: signedness is an operation interpretation, never
+/// a property of the bits.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Ty {
+    I1,
+    I8,
+    I32,
+    I64,
+}
+
+impl Ty {
+    pub fn width(self) -> u32 {
+        match self {
+            Ty::I1 => 1,
+            Ty::I8 => 8,
+            Ty::I32 => 32,
+            Ty::I64 => 64,
+        }
+    }
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Ty::I1 => "i1",
+            Ty::I8 => "i8",
+            Ty::I32 => "i32",
+            Ty::I64 => "i64",
+        }
+    }
+}
+
+pub type ValueId = u32;
+pub type BlockId = u32;
+
+/// Memory object identity - a compile-time symbolic name, exactly the
+/// design's Section 4 discipline.  The initial scope has a single
+/// caller-provided input object; the type is an explicit name so the
+/// discipline scales without representation change.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct MemObj(pub &'static str);
+
+/// Operations of the initial vocabulary - total wrapping arithmetic, no
+/// poison anywhere (design Section 3).  Widths are carried explicitly on
+/// the operations whose meaning depends on them; the type checker pins
+/// every operand to the operation width.
+#[derive(Debug, Clone)]
+pub enum Op {
+    /// Constant materialization, width-checked range.
+    Const(Ty, u64),
+    /// Wrapping arithmetic, both operands exactly the operation width.
+    Add(Ty, ValueId, ValueId),
+    Sub(Ty, ValueId, ValueId),
+    Xor(Ty, ValueId, ValueId),
+    And(Ty, ValueId, ValueId),
+    /// Logical right shift by a constant amount.  Shift semantics are the
+    /// target's; the backend masks exactly as the machine does.
+    Shr(Ty, ValueId, u32),
+    /// Unsigned less-than comparison, yielding i1 - signedness is real
+    /// exactly here, at comparisons.
+    Ult(Ty, ValueId, ValueId),
+    /// Equality comparison, yielding i1.
+    Eq(Ty, ValueId, ValueId),
+    /// Zero-extension to a wider width - explicit, never implicit.
+    Zext(Ty, ValueId),
+    /// Truncation to a narrower width - explicit, never implicit.
+    Trunc(Ty, ValueId),
+    /// Byte load from a named memory object at an i64 address.
+    Load8(MemObj, ValueId),
+}
+
+impl Op {
+    /// The result type of the operation given the types of its operands,
+    /// purely structurally - width errors are the type checker's business,
+    /// not represented here.
+    pub(crate) fn result_ty(&self) -> Ty {
+        match *self {
+            Op::Const(ty, _) => ty,
+            Op::Add(ty, _, _)
+            | Op::Sub(ty, _, _)
+            | Op::Xor(ty, _, _)
+            | Op::And(ty, _, _)
+            | Op::Shr(ty, _, _) => ty,
+            Op::Ult(..) | Op::Eq(..) => Ty::I1,
+            Op::Zext(ty, _) | Op::Trunc(ty, _) => ty,
+            Op::Load8(..) => Ty::I8,
+        }
+    }
+
+    pub(crate) fn operands(&self) -> Vec<ValueId> {
+        match *self {
+            Op::Const(..) => Vec::new(),
+            Op::Add(_, a, b)
+            | Op::Sub(_, a, b)
+            | Op::Xor(_, a, b)
+            | Op::And(_, a, b)
+            | Op::Ult(_, a, b)
+            | Op::Eq(_, a, b) => vec![a, b],
+            Op::Shr(_, a, _) | Op::Zext(_, a) | Op::Trunc(_, a) | Op::Load8(_, a) => vec![a],
+        }
+    }
+}
+
+/// Block terminators: branches carry the target block's arguments in
+/// order - the block-parameter dataflow discipline of design Section 1.
+#[derive(Debug, Clone)]
+pub enum Terminator {
+    /// Unconditional branch with block arguments.
+    Br(BlockId, Vec<ValueId>),
+    /// Conditional branch on an i1 value - both edges carry arguments.
+    Cbr(ValueId, BlockId, Vec<ValueId>, BlockId, Vec<ValueId>),
+    /// Return one value (the function result) - the initial scope has
+    /// exactly one return value of machine width.
+    Ret(ValueId),
+}
+
+#[derive(Debug, Clone)]
+pub struct Inst {
+    pub result: ValueId,
+    pub op: Op,
+}
+
+#[derive(Debug, Clone)]
+pub struct Block {
+    pub params: Vec<(ValueId, Ty)>,
+    pub insts: Vec<Inst>,
+    pub term: Terminator,
+}
+
+/// A function: entry is block 0, and block 0's parameters are the
+/// function's parameters in ABI order.
+#[derive(Debug, Clone)]
+pub struct Function {
+    pub name: String,
+    pub blocks: Vec<Block>,
+    pub result_ty: Ty,
+}
+
+/// Type-check a function under the Core IR discipline.  Everything here is
+/// a static rejection - the design's "no ill-formed program reaches the
+/// backend" contract:
+///
+/// - every operation's operands fit the operation width exactly;
+/// - extension widens, truncation narrows, both explicit;
+/// - comparisons yield i1 and `cbr` consumes exactly i1;
+/// - SSA values are defined exactly once and dominate every use - where
+///   block parameters count as definitions at their block head, and branch
+///   arguments count as uses at the terminator;
+/// - branch argument lists match the target block's parameters in count
+///   and width;
+/// - the returned value matches the function result width;
+/// - memory loads address through i64 values.
+pub fn type_check(f: &Function) -> Result<(), String> {
+    if f.blocks.is_empty() {
+        return Err("function has no blocks".into());
+    }
+    // SSA definitions: value -> (block, index-in-block-or-param)
+    let mut def: std::collections::HashMap<ValueId, (Ty, BlockId)> =
+        std::collections::HashMap::new();
+    for (b, block) in f.blocks.iter().enumerate() {
+        for (v, ty) in &block.params {
+            if def.insert(*v, (*ty, b as BlockId)).is_some() {
+                return Err(format!("value %{v} defined more than once"));
+            }
+        }
+        for inst in &block.insts {
+            if def
+                .insert(inst.result, (inst.op.result_ty(), b as BlockId))
+                .is_some()
+            {
+                return Err(format!("value %{} defined more than once", inst.result));
+            }
+        }
+    }
+    // Dominance: iterative dataflow over the CFG.  Entry (block 0) is the
+    // root; a value defined in block B may be used in block D only if B
+    // dominates D - with the refinement that within one block, uses in
+    // instructions must come after the defining instruction (enforced by
+    // ordering below).
+    let preds = predecessors(f);
+    let mut dom: Vec<std::collections::HashSet<usize>> = (0..f.blocks.len())
+        .map(|i| {
+            if i == 0 {
+                std::collections::HashSet::from([0])
+            } else {
+                (0..f.blocks.len()).collect()
+            }
+        })
+        .collect();
+    loop {
+        let mut changed = false;
+        for b in 1..f.blocks.len() {
+            if preds[b].is_empty() {
+                continue;
+            }
+            let mut new: std::collections::HashSet<usize> = dom[preds[b][0]].clone();
+            for &p in &preds[b][1..] {
+                new = new.intersection(&dom[p]).copied().collect();
+            }
+            new.insert(b);
+            if new != dom[b] {
+                dom[b] = std::mem::take(&mut new);
+                changed = true;
+            }
+        }
+        if !changed {
+            break;
+        }
+    }
+
+    let use_ok = |v: ValueId,
+                  at_block: usize,
+                  doms: &[std::collections::HashSet<usize>]|
+     -> Result<Ty, String> {
+        let (ty, def_block) = def
+            .get(&v)
+            .copied()
+            .ok_or_else(|| format!("value %{v} is never defined"))?;
+        if def_block != at_block as BlockId && !doms[at_block].contains(&(def_block as usize)) {
+            return Err(format!(
+                "value %{v} defined in block {def_block} does not dominate its use in block {at_block}"
+            ));
+        }
+        Ok(ty)
+    };
+
+    for (b, block) in f.blocks.iter().enumerate() {
+        // In-block ordering: instruction uses must reference earlier
+        // definitions within the same block.
+        let mut local_defined: std::collections::HashSet<ValueId> =
+            block.params.iter().map(|(v, _)| *v).collect();
+        for inst in &block.insts {
+            for operand in inst.op.operands() {
+                let ty = use_ok(operand, b, &dom)?;
+                if def.get(&operand).map(|d| d.1) == Some(b as BlockId)
+                    && !local_defined.contains(&operand)
+                {
+                    return Err(format!(
+                        "value %{operand} used before its definition in block {b}"
+                    ));
+                }
+                check_operand_width(&inst.op, operand, ty)?;
+            }
+            // Width relations that need the operand type: extension widens,
+            // truncation narrows - both explicit, never implicit.
+            match &inst.op {
+                Op::Zext(target, v) => {
+                    let source = def[v].0;
+                    if target.width() <= source.width() {
+                        return Err(format!(
+                            "zext to {} does not widen {} source",
+                            target.name(),
+                            source.name()
+                        ));
+                    }
+                }
+                Op::Trunc(target, v) => {
+                    let source = def[v].0;
+                    if target.width() >= source.width() {
+                        return Err(format!(
+                            "trunc to {} does not narrow {} source",
+                            target.name(),
+                            source.name()
+                        ));
+                    }
+                }
+                _ => {}
+            }
+            check_op_shape(&inst.op)?;
+            local_defined.insert(inst.result);
+        }
+        // Terminator discipline.
+        match &block.term {
+            Terminator::Br(target, args) => {
+                check_branch_args(f, *target, args, b, &dom, &use_ok)?;
+            }
+            Terminator::Cbr(cond, tt, targs, ft, fargs) => {
+                let cty = use_ok(*cond, b, &dom)?;
+                if cty != Ty::I1 {
+                    return Err(format!(
+                        "conditional branch condition must be i1, found {}",
+                        cty.name()
+                    ));
+                }
+                check_branch_args(f, *tt, targs, b, &dom, &use_ok)?;
+                check_branch_args(f, *ft, fargs, b, &dom, &use_ok)?;
+            }
+            Terminator::Ret(v) => {
+                let ty = use_ok(*v, b, &dom)?;
+                if ty != f.result_ty {
+                    return Err(format!(
+                        "return value width {} does not match function result {}",
+                        ty.name(),
+                        f.result_ty.name()
+                    ));
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+fn predecessors(f: &Function) -> Vec<Vec<usize>> {
+    let mut preds = vec![Vec::new(); f.blocks.len()];
+    for (b, block) in f.blocks.iter().enumerate() {
+        let targets: Vec<BlockId> = match &block.term {
+            Terminator::Br(t, _) => vec![*t],
+            Terminator::Cbr(_, tt, _, ft, _) => vec![*tt, *ft],
+            Terminator::Ret(_) => Vec::new(),
+        };
+        for t in targets {
+            preds[t as usize].push(b);
+        }
+    }
+    preds
+}
+
+fn check_operand_width(op: &Op, operand: ValueId, ty: Ty) -> Result<(), String> {
+    let want = match op {
+        Op::Add(w, _, _)
+        | Op::Sub(w, _, _)
+        | Op::Xor(w, _, _)
+        | Op::And(w, _, _)
+        | Op::Shr(w, _, _)
+        | Op::Ult(w, _, _)
+        | Op::Eq(w, _, _) => Some(*w),
+        Op::Load8(..) => Some(Ty::I64),
+        _ => None,
+    };
+    if let Some(w) = want {
+        if ty != w {
+            return Err(format!(
+                "operand %{operand} has width {} but the operation requires {}",
+                ty.name(),
+                w.name()
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn check_op_shape(op: &Op) -> Result<(), String> {
+    match op {
+        Op::Const(ty, value) => {
+            if ty.width() < 64 && *value >= (1u64 << ty.width()) {
+                return Err(format!("constant {value:#x} does not fit in {}", ty.name()));
+            }
+        }
+        _ => {}
+    }
+    Ok(())
+}
+
+fn check_branch_args(
+    f: &Function,
+    target: BlockId,
+    args: &[ValueId],
+    at_block: usize,
+    dom: &[std::collections::HashSet<usize>],
+    use_ok: &dyn Fn(ValueId, usize, &[std::collections::HashSet<usize>]) -> Result<Ty, String>,
+) -> Result<(), String> {
+    let params = &f
+        .blocks
+        .get(target as usize)
+        .ok_or_else(|| format!("branch target block {target} does not exist"))?
+        .params;
+    if params.len() != args.len() {
+        return Err(format!(
+            "branch to block {target} passes {} arguments but the block takes {} parameters",
+            args.len(),
+            params.len()
+        ));
+    }
+    for ((pv, pty), av) in params.iter().zip(args.iter()) {
+        let aty = use_ok(*av, at_block, dom)?;
+        if aty != *pty {
+            return Err(format!(
+                "branch argument %{av} has width {} but block parameter %{pv} requires {}",
+                aty.name(),
+                pty.name()
+            ));
+        }
+    }
+    Ok(())
+}
+
+// ---------------------------------------------------------------------------
+// The sum32 example: the byte-sum loop as Core IR, exercising exactly the
+// block-parameter/loop-carried-state correspondence the design centers on.
+// ABI (the existing custom-entry input-len discipline): rdi = input base,
+// rsi = length; result in eax as the wrapping u32 sum of the input bytes.
+// ---------------------------------------------------------------------------
+
+pub fn sum32_example() -> Function {
+    // Sequential value numbering in construction order.  Blocks:
+    //   0 entry(%0 ptr:i64, %1 len:i64) - hoist constants, enter the loop
+    //   1 check(%5 acc:i32, %6 ptr:i64, %7 len:i64) - the natural-loop
+    //     header whose parameters ARE the loop-carried state
+    //   2 body(%9, %10, %11) - load/zext/add/increment/decrement
+    //   3 exit(%15 acc:i32) - return
+    //
+    // Note the zero-trip structure: the check runs before the first
+    // iteration, so len == 0 returns the zero accumulator without ever
+    // loading - exactly the contract's empty-range semantics.
+    let ptr_in = 0u32;
+    let len_in = 1u32;
+    let zero32 = 2u32;
+    let zero64 = 3u32;
+    let one64 = 4u32;
+    let acc_p = 5u32;
+    let ptr_p = 6u32;
+    let len_p = 7u32;
+    let is_zero = 8u32;
+    let acc_b = 9u32;
+    let ptr_b = 10u32;
+    let len_b = 11u32;
+    let byte_v = 12u32;
+    let byte32 = 13u32;
+    let acc2 = 14u32;
+    let ptr2 = 15u32;
+    let len2 = 16u32;
+    let acc_done = 17u32;
+
+    Function {
+        name: "sum32".into(),
+        result_ty: Ty::I32,
+        blocks: vec![
+            // block 0 - entry: hoist constants, enter the loop check with
+            // a zero accumulator.
+            Block {
+                params: vec![(ptr_in, Ty::I64), (len_in, Ty::I64)],
+                insts: vec![
+                    Inst {
+                        result: zero32,
+                        op: Op::Const(Ty::I32, 0),
+                    },
+                    Inst {
+                        result: zero64,
+                        op: Op::Const(Ty::I64, 0),
+                    },
+                    Inst {
+                        result: one64,
+                        op: Op::Const(Ty::I64, 1),
+                    },
+                ],
+                term: Terminator::Br(1, vec![zero32, ptr_in, len_in]),
+            },
+            // block 1 - the loop check.
+            Block {
+                params: vec![(acc_p, Ty::I32), (ptr_p, Ty::I64), (len_p, Ty::I64)],
+                insts: vec![Inst {
+                    result: is_zero,
+                    op: Op::Eq(Ty::I64, len_p, zero64),
+                }],
+                term: Terminator::Cbr(is_zero, 3, vec![acc_p], 2, vec![acc_p, ptr_p, len_p]),
+            },
+            // block 2 - the loop body.
+            Block {
+                params: vec![(acc_b, Ty::I32), (ptr_b, Ty::I64), (len_b, Ty::I64)],
+                insts: vec![
+                    Inst {
+                        result: byte_v,
+                        op: Op::Load8(MemObj("mem0"), ptr_b),
+                    },
+                    Inst {
+                        result: byte32,
+                        op: Op::Zext(Ty::I32, byte_v),
+                    },
+                    Inst {
+                        result: acc2,
+                        op: Op::Add(Ty::I32, acc_b, byte32),
+                    },
+                    Inst {
+                        result: ptr2,
+                        op: Op::Add(Ty::I64, ptr_b, one64),
+                    },
+                    Inst {
+                        result: len2,
+                        op: Op::Sub(Ty::I64, len_b, one64),
+                    },
+                ],
+                term: Terminator::Br(1, vec![acc2, ptr2, len2]),
+            },
+            // block 3 - exit.
+            Block {
+                params: vec![(acc_done, Ty::I32)],
+                insts: Vec::new(),
+                term: Terminator::Ret(acc_done),
+            },
+        ],
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The example is well-formed under its own discipline - the positive
+    /// control every negative test is a mutation of.
+    #[test]
+    fn sum32_example_is_well_formed() {
+        type_check(&sum32_example()).unwrap();
+    }
+
+    /// operand width mismatch: an i64 add over an i32 value rejects.
+    #[test]
+    fn width_mismatch_rejects() {
+        let mut f = sum32_example();
+        // body add32 -> add64 against the i32 accumulator
+        for inst in &mut f.blocks[2].insts {
+            if let Op::Add(ty, _, _) = &mut inst.op {
+                if *ty == Ty::I32 {
+                    *ty = Ty::I64;
+                }
+            }
+        }
+        let err = type_check(&f).unwrap_err();
+        assert!(err.contains("width"), "unexpected error: {err}");
+    }
+
+    /// zext must widen: a zext to the same width rejects.
+    #[test]
+    fn non_widening_zext_rejects() {
+        let mut f = sum32_example();
+        for inst in &mut f.blocks[2].insts {
+            if matches!(inst.op, Op::Zext(..)) {
+                inst.op = Op::Zext(Ty::I8, 12);
+            }
+        }
+        let err = type_check(&f).unwrap_err();
+        assert!(err.contains("does not widen"), "unexpected error: {err}");
+    }
+
+    /// trunc must narrow: a trunc to a wider width rejects.
+    #[test]
+    fn non_narrowing_trunc_rejects() {
+        let mut f = sum32_example();
+        f.blocks[2].insts[1].op = Op::Trunc(Ty::I64, 12);
+        let err = type_check(&f).unwrap_err();
+        assert!(err.contains("does not narrow"), "unexpected error: {err}");
+    }
+
+    /// constants must fit their width.
+    #[test]
+    fn out_of_range_constant_rejects() {
+        let mut f = sum32_example();
+        f.blocks[0].insts[0].op = Op::Const(Ty::I32, 0x1_0000_0000);
+        let err = type_check(&f).unwrap_err();
+        assert!(err.contains("does not fit"), "unexpected error: {err}");
+    }
+
+    /// SSA uniqueness: a value defined twice rejects.
+    #[test]
+    fn double_definition_rejects() {
+        let mut f = sum32_example();
+        f.blocks[2].insts[0].result = 13; // byte_v collides with byte32
+        let err = type_check(&f).unwrap_err();
+        assert!(err.contains("more than once"), "unexpected error: {err}");
+    }
+
+    /// use-before-definition within a block rejects.
+    #[test]
+    fn use_before_definition_rejects() {
+        let mut f = sum32_example();
+        // swap the body's first two instructions: zext now precedes the load
+        f.blocks[2].insts.swap(0, 1);
+        let err = type_check(&f).unwrap_err();
+        assert!(
+            err.contains("used before its definition"),
+            "unexpected error: {err}"
+        );
+    }
+
+    /// undefined value use rejects.
+    #[test]
+    fn undefined_value_rejects() {
+        let mut f = sum32_example();
+        f.blocks[2].insts[1].op = Op::Zext(Ty::I32, 99);
+        let err = type_check(&f).unwrap_err();
+        assert!(err.contains("never defined"), "unexpected error: {err}");
+    }
+
+    /// branch argument count mismatch rejects.
+    #[test]
+    fn branch_arity_rejects() {
+        let mut f = sum32_example();
+        if let Terminator::Br(_, args) = &mut f.blocks[0].term {
+            args.pop();
+        }
+        let err = type_check(&f).unwrap_err();
+        assert!(err.contains("arguments"), "unexpected error: {err}");
+    }
+
+    /// branch argument width mismatch rejects.
+    #[test]
+    fn branch_width_rejects() {
+        let mut f = sum32_example();
+        // pass len (i64) where the accumulator (i32) belongs
+        if let Terminator::Br(_, args) = &mut f.blocks[0].term {
+            args[0] = 1;
+        }
+        let err = type_check(&f).unwrap_err();
+        assert!(err.contains("width"), "unexpected error: {err}");
+    }
+
+    /// cbr on a non-i1 condition rejects.
+    #[test]
+    fn cbr_non_i1_rejects() {
+        let mut f = sum32_example();
+        if let Terminator::Cbr(cond, ..) = &mut f.blocks[1].term {
+            *cond = 7; // len_p is i64, not i1
+        }
+        let err = type_check(&f).unwrap_err();
+        assert!(err.contains("i1"), "unexpected error: {err}");
+    }
+
+    /// return width mismatch rejects.
+    #[test]
+    fn return_width_rejects() {
+        let mut f = sum32_example();
+        f.result_ty = Ty::I64;
+        let err = type_check(&f).unwrap_err();
+        assert!(err.contains("result"), "unexpected error: {err}");
+    }
+
+    /// dominance: a use in the entry block of a loop-body value rejects -
+    /// the body does not dominate the entry.
+    #[test]
+    fn dominance_violation_rejects() {
+        let mut f = sum32_example();
+        // entry passes the body's acc2 (defined in block 2) into the loop
+        if let Terminator::Br(_, args) = &mut f.blocks[0].term {
+            args[0] = 14;
+        }
+        let err = type_check(&f).unwrap_err();
+        assert!(err.contains("dominate"), "unexpected error: {err}");
+    }
+
+    /// memory loads must address through i64 values.
+    #[test]
+    fn load_address_width_rejects() {
+        let mut f = sum32_example();
+        // load through the i32 accumulator instead of the i64 pointer
+        f.blocks[2].insts[0].op = Op::Load8(MemObj("mem0"), 9);
+        let err = type_check(&f).unwrap_err();
+        assert!(err.contains("width"), "unexpected error: {err}");
+    }
+}

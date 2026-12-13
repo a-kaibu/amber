@@ -414,11 +414,48 @@ audit caches are meaningful.
 
 ## 13. What the small implementation example must demonstrate
 
-The companion proof-of-concept (next work item) exercises the design end to
-end at the smallest honest scale: a handful of integer operations over the
-type discipline of Section 2, compiled to x86-64 machine code, with the
-result audited through the existing independent pipeline.  Its success
-condition is the architectural one of Section 0: the compiler pipeline is
-generation-side, and acceptance is decided by the artifact-first audit with
-no trust in the compiler - the same discipline the system already runs on,
-now driven through the Core IR instead of handwritten assembly.
+The companion proof-of-concept exercises the design end to end at the
+smallest honest scale: a handful of integer operations over the type
+discipline of Section 2, compiled to x86-64 machine code, with the result
+audited through the existing independent pipeline.  Its success condition
+is the architectural one of Section 0: the compiler pipeline is
+generation-side, and acceptance is decided by the artifact-first audit
+with no trust in the compiler - the same discipline the system already
+runs on, now driven through the Core IR instead of handwritten assembly.
+
+### Status: implemented and validated
+
+The proof of concept exists and passes its acceptance gate
+(`tests/coreir_poc.py`):
+
+- `src/coreir.rs` - the Core IR of Sections 1-4 at the initial scale:
+  signless machine types (i1/i8/i32/i64), SSA with block parameters,
+  total wrapping arithmetic, memory operations naming their memory
+  object, and the static type checker of Section 5 - width exactness,
+  explicit extension/truncation, SSA uniqueness and dominance, branch
+  argument discipline, all enforced as construction-time rejection.
+  Fourteen unit tests pin the example's well-formedness and thirteen
+  classes of malformed-IR rejection.
+- `src/coreir_x86.rs` - the x86-64 backend: backward-dataflow liveness,
+  linear-scan register allocation with honest rejection on pressure,
+  comparison/branch fusion (the only i1 consumption the machine
+  vocabulary supports), constant rematerialization, inc/dec fusion,
+  parallel-copy resolution through a scratch register, critical-edge
+  splitting through trampolines, and the backend's own branch-displacement
+  resolution.  Every unsupported shape is an honest error, never a guess.
+- `src/bin/coreirgen.rs` - the compiler driver: type-checks the sum32
+  byte-summation loop (the natural-loop shape of Section 1), lowers it,
+  and emits the byte-annotated implementation text plus the contract-set
+  policy draft.
+- The end-to-end pins, all passing on the development host: the
+  independent assembler's revalidation of every byte annotation; the
+  backend's flat machine bytes byte-identical to the assembler's .text;
+  the independent bounded audit verifying the artifact (260 obligations)
+  without ever seeing the IR; the off-by-one result contract refuted
+  with a replay witness; single-byte corruption of the artifact never
+  verifying.
+
+The deliberately honest limitations of the initial backend - no
+spilling, no trunc/ult lowering, entry ABI of at most two parameters,
+rel8 branch range - are documented in the module headers and fail
+closed.

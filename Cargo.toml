@@ -55,3 +55,7 @@ path = "src/bin/bodyextract.rs"
 [[bin]]
 name = "goalprobe"
 path = "src/bin/goalprobe.rs"
+
+[[bin]]
+name = "coreirgen"
+path = "src/bin/coreirgen.rs"
