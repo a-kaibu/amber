@@ -592,7 +592,56 @@ Landed since, closing composition and the contract connection:
   alone.  Erasure is pinned: annotated and unannotated functions lower
   to byte-identical machine code.
 
-Not yet landed, in rough priority order:
+Not yet landed:
+
 - the invariant/evidence connection: compile-time ghost arithmetic as
   the input shape of certificate generation for the inductive audit
-  path - the scaling story beyond bounded verification.
+  path - the scaling story beyond bounded verification.  The boundary
+  analysis, from reading the evidence the inductive path consumes
+  (`proof.rs` LoopEvidence, `stage3.rs` byte_sum):
+
+  The evidence a loop certificate carries is, at the machine-code loop
+  head: the iteration variable with its bounds; natural register
+  correspondences (register 2 holds n - i, register 6 holds src + i -
+  exactly the countdown and cursor correspondences the Core IR ghost
+  invariants already express, but over machine registers rather than
+  SSA values); bitvector correspondences of the shape accumulator =
+  fold(src, src + i) - the partial recursive sequence, which is NOT
+  affine arithmetic; memory copy-prefix facts; and the termination
+  measure.  The audit side needs no change at all: certificates are
+  untrusted evidence validated generically, whoever produced them.
+  The work is entirely generation-side translation, in five pieces:
+
+  (a) the ghost annotation vocabulary must grow past affine facts:
+      the accumulator correspondence is a fold expression in the
+      contract's own specification vocabulary - the IR annotation
+      names which SSA value is the accumulator of which specification
+      fold, connecting the contract's `def sum = fold(...)` to the
+      loop-carried SSA value.  This is the only IR-facing change, and
+      it is ghost-erased like the rest.
+  (b) the backend must expose the SSA-to-register mapping at each
+      block boundary - it exists inside the allocator today but is
+      not part of the Lowered output.  The trampolines and parallel
+      copies mean a value's register varies by edge, so the mapping
+      must be the one at the loop head exactly.
+  (c) affine ghost facts translate to evidence correspondences:
+      SSA values become registers via (b), affine arithmetic becomes
+      natural arithmetic terms, the countdown becomes the measure.
+      The translation is mechanical - and unchecked, like all
+      generation: wrong evidence is simply a certificate the audit
+      refutes.
+  (d) the machine-code CFG head index differs from the IR block
+      index - the evidence keys on the decoded artifact's CFG.  The
+      backend's labels pin the correspondence; generation must map
+      through the decode, never assume it.
+  (e) integration through the certgen custom path, and the harness
+      leg: the Core-IR-compiled sum32 carrying a certificate whose
+      evidence no human wrote, audited at lengths the bounded path
+      cannot reach.
+
+  Sized honestly, this is the capstone increment of the phase -
+  larger than the other implementation items combined, because it is
+  where the compile-time discipline hands its knowledge to the
+  scaling audit path.  Everything before it was prerequisite: the
+  ghost vocabulary, the invariants, the contract connection, and the
+  machine-code correspondence all exist now.
