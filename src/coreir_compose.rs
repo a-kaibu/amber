@@ -403,39 +403,39 @@ pub fn inline_program(entry: &Function, program: &[Function]) -> Result<Function
     )
 }
 
+/// The identity composition: a caller whose entire body is one call
+/// to the byte-sum callee.  Thin on purpose - the point is the
+/// machinery, not the program.
+pub fn wrapper_example() -> Function {
+    let ptr_in = 0u32;
+    let len_in = 1u32;
+    let result = 2u32;
+    Function {
+        name: "wrapper".into(),
+        result_ty: Ty::I32,
+        mem: vec![MemDecl {
+            obj: MemObj("mem0"),
+            base: RegionTerm::Param(ptr_in),
+            length: RegionTerm::Param(len_in),
+            readable: true,
+            writable: false,
+            initialized: true,
+        }],
+        invariants: HashMap::new(),
+        blocks: vec![Block {
+            params: vec![(ptr_in, Ty::I64), (len_in, Ty::I64)],
+            insts: vec![Inst {
+                result,
+                op: Op::Call("sum32", vec![ptr_in, len_in]),
+            }],
+            term: Terminator::Ret(result),
+        }],
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    /// The identity composition: a caller whose entire body is one call
-    /// to the byte-sum callee.  Thin on purpose - the point is the
-    /// machinery, not the program.
-    pub fn wrapper_example() -> Function {
-        let ptr_in = 0u32;
-        let len_in = 1u32;
-        let result = 2u32;
-        Function {
-            name: "wrapper".into(),
-            result_ty: Ty::I32,
-            mem: vec![MemDecl {
-                obj: MemObj("mem0"),
-                base: RegionTerm::Param(ptr_in),
-                length: RegionTerm::Param(len_in),
-                readable: true,
-                writable: false,
-                initialized: true,
-            }],
-            invariants: HashMap::new(),
-            blocks: vec![Block {
-                params: vec![(ptr_in, Ty::I64), (len_in, Ty::I64)],
-                insts: vec![Inst {
-                    result,
-                    op: Op::Call("sum32", vec![ptr_in, len_in]),
-                }],
-                term: Terminator::Ret(result),
-            }],
-        }
-    }
 
     /// Contract discharge: the exact handoff passes.
     #[test]

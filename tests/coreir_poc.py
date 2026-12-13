@@ -135,6 +135,34 @@ def main():
         f"a corrupted artifact must never verify, got {verdict['proof']}"
     )
 
+    # --- The composition artifact: the wrapper calls the byte-sum
+    # callee through the Phase 2 contract discipline - memory-contract
+    # discharge at the call site, compilation by inlining - and the
+    # resulting one-piece machine code faces exactly the same
+    # artifact-first audit.  The audit never sees the composition
+    # machinery: it decodes bytes and decides alone.
+    compose_source = out / "coreir-compose.amber"
+    result = subprocess.run(
+        [str(gen_binary()), "--compose", str(compose_source)],
+        capture_output=True, text=True, timeout=60,
+    )
+    assert result.returncode == 0, f"coreirgen --compose failed: {result.stderr.strip()}"
+    compose_lock = Path(str(compose_source) + ".contract-set.json")
+    assert compose_lock.exists(), "compose mode must emit the contract-set draft"
+
+    compose_artifact = out / "compose.elf"
+    report = cli(args.tool, "build", str(compose_source), "x86-64-linux", str(compose_artifact), timeout=60)
+    assert report["proof"] == "unknown", f"compose build failed: {report}"
+
+    report = cli(
+        args.tool, "verify", str(compose_artifact), str(layout_for(out, compose_artifact)),
+        str(compose_lock), args.prover, str(out / "compose-proof.json"), timeout=300,
+    )
+    assert report["proof"] == "verified", (
+        f"composition artifact not verified: {json.dumps(report)[:400]}"
+    )
+    print(f"composition x86-64-linux: verified ({report['detail']['obligations']} obligations)")
+
     print("core-ir proof-of-concept acceptance: all checks passed")
 
 
