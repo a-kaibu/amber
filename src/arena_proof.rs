@@ -1111,7 +1111,6 @@ thread_local! {
     static CONG_FUEL_EXHAUSTIONS: std::cell::Cell<u64> = std::cell::Cell::new(0);
 }
 
-
 fn congruence_fuel_exhausted() -> bool {
     CONG_FUEL.with(|fuel| {
         let left = fuel.get();
@@ -1857,6 +1856,82 @@ mod tests {
         let r2 = terms_congruent_within_fixed_hypotheses_global(a2, b2, &hyp);
         assert!(r1, "first join must be positive");
         assert!(r2, "cached-basis join must be positive");
+    }
+
+    #[test]
+    fn positive_verdict_never_leaks_across_bases() {
+        // The soundness direction of the basis-keyed caches: a positive
+        // verdict derived under a hypothesis basis must never be
+        // observed under a different basis - the failure mode the
+        // legacy reset discipline existed to prevent, now pinned
+        // against the structural keying.  n - 1 and i join under the
+        // basis n = i + 1 and under no other.
+        let n = || var("n", Sort::Nat);
+        let i = || var("i", Sort::Nat);
+        let hyp = [ANatCmp::Eq(
+            n(),
+            crate::arena::gnat_add(i(), crate::arena::gnat_lit(1)),
+        )];
+        let a = crate::arena::gnat_sub(n(), crate::arena::gnat_lit(1));
+        let b = i();
+        assert!(
+            terms_congruent_under_global(a, b, &hyp),
+            "under the basis the join is a theorem"
+        );
+        // the same pair under the empty basis: the cache is warm with
+        // the positive verdict, and a leaking cache would return it -
+        // the correct verdict is negative, because nat subtraction
+        // saturates and n is unconstrained
+        assert!(
+            !terms_congruent_under_global(a, b, &[]),
+            "the positive verdict must never leak into the empty basis"
+        );
+        // and under a different non-empty basis that does not entail it
+        let other = [ANatCmp::Eq(
+            n(),
+            crate::arena::gnat_add(i(), crate::arena::gnat_lit(2)),
+        )];
+        assert!(
+            !terms_congruent_under_global(a, b, &other),
+            "the positive verdict must never leak into another basis"
+        );
+    }
+
+    #[test]
+    fn rewrite_cache_never_leaks_across_bases() {
+        // same property for the rewrite cache: empty-fold elimination
+        // derived under one basis must not be observed under another.
+        // The fold over [src, hi) rewrites to its init exactly when
+        // src = hi is decidable - under the basis it is, without it the
+        // fold stays.  The load-bearing order: warm the empty-basis
+        // cache first, then fire the basis-keyed rewrite, then query
+        // the empty basis again - a leaking cache surfaces at the last
+        // step.
+        let hi = var("hi", Sort::Nat);
+        let src = var("src", Sort::Nat);
+        let init = crate::arena::gbv_lit(Sort::Bv32, 0);
+        let step = crate::arena::gbv_add(
+            var("acc", Sort::Bv32),
+            crate::arena::gzext(
+                Sort::Bv32,
+                crate::arena::gload8("mem0", crate::arena::gnat_add(src, var("j", Sort::Nat))),
+            ),
+        );
+        let fold = crate::arena::gfold("sum32", "mem0", src, hi, init, "j", "acc", step);
+        let hyp = [ANatCmp::Eq(src, hi)];
+        // under the empty basis the fold is not known-empty: no rewrite
+        let plain = crate::arena::with_global(|arena| rewrite_empty_folds(arena, fold, &[]));
+        assert_eq!(plain, fold, "without the basis the fold stays");
+        // under the basis src = hi the range is empty: the rewrite fires
+        let under = crate::arena::with_global(|arena| rewrite_empty_folds(arena, fold, &hyp));
+        assert_eq!(under, init, "under the basis the empty fold is its init");
+        // the empty basis again, cache warm from both directions: the
+        // basis-keyed rewrite must never leak into it
+        let plain_after = crate::arena::with_global(|arena| rewrite_empty_folds(arena, fold, &[]));
+        assert_eq!(
+            plain_after, fold,
+            "the basis-keyed rewrite must never leak into the empty basis"
+        );
     }
 
     #[test]
