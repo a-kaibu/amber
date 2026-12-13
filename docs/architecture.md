@@ -35,17 +35,61 @@ audit path may depend on `prover` internals.
 ## Term representation
 
 All symbolic terms - arithmetic and bitvector expressions, comparisons,
-memory folds - exist only as hash-consed nodes in a single thread-local
-construction arena (`src/arena.rs`).  Hash-consing makes structural
-equality exact `TermId` equality, substitution and simplification
-produce canonical nodes, and congruence closure keys on ids directly.
-Engines receive `&mut Arena` inside one scoped outer borrow of the
-global arena; `TermId` values must never cross arenas.  The canonical
-certificate wire format (CBOR, `docs/cbor-format.md`) is the sole
-serialization the system admits: audit decodes wire bytes into the
-arena and validates structurally, with no legacy tree representation
-anywhere in the pipeline.  The migration history and the invariants it
-preserved are recorded in `docs/arena-migration.md`.
+memory folds - exist only as hash-consed nodes in an arena
+(`src/arena.rs`).  Hash-consing makes structural equality exact `TermId`
+equality, substitution and simplification produce canonical nodes, and
+congruence closure keys on ids directly.  The canonical certificate wire
+format (CBOR, `docs/cbor-format.md`) is the sole serialization the system
+admits, with no legacy tree representation anywhere in the pipeline.  The
+migration history is recorded in `docs/arena-migration.md`; the ownership
+discipline below is what the migration converged to.
+
+**Session ownership.**  Arenas are owned by verification sessions, not by
+threads.  `cert::audit_certificate` - the closed audit boundary -
+constructs a fresh `Arena` per audit and returns only verdict and detail
+text: no `TermId` ever escapes the session that created it, so cross-arena
+confusion is structurally impossible on the audit path.  Evidence builders
+and every engine take the arena by parameter (`&Arena`); construction is
+interior-mutable (one `RefCell` per table, no borrow ever held across a
+nested call), which keeps natural nested construction expression-shaped.
+The thread-global arena (`garena()`) survives only as a compatibility
+surface for one-shot generation tooling and test fixtures, where one arena
+per thread is the correct lifetime because the process exits before any
+second logical session begins.
+
+**Registration is validation.**  Interning a node computes and checks its
+sort bottom-up: ill-sorted constructions (including out-of-range bitvector
+literals and type-inconsistent fold steps) are rejected at construction,
+before they ever enter the table, so every id in the arena denotes a
+well-sorted term.  Symbol names intern per arena; capture-avoiding
+substitution draws fresh binder serials from an arena-local counter and
+collision-checks candidates against the free variables of the rewritten
+terms, since input-controlled names may already carry the renaming suffix.
+
+**Cache ownership.**  Proof-search memos are arena-owned and keyed by the
+interned hypothesis-basis id (`(basis, lhs, rhs)` for congruence verdicts,
+`(basis, term)` for rewrites), so every cached entry is sound for the
+arena's whole lifetime with no caller reset discipline.  The remaining
+thread-locals are search budgets and per-query scratch, never logical
+state.
+
+**Canonical wire format.**  Decoding reconstructs the validated wire-node
+table exactly once into the session arena (the reconstruction is
+session-owned; there is no cross-decode cache).  Encoding is canonical:
+the assembler numbers nodes by first-encounter order over the logical
+dag, so the certificate bytes are a function of logical content alone -
+internal arena id assignment cannot leak into the wire, and independent
+productions of the same evidence are byte-identical (this is tested by
+perturbing construction order and comparing outputs).
+
+**String interning.**  Structural audit types (regions, memory facts,
+entry roles) carry `&'static str` names because they cross produce/audit
+boundaries with no owner to borrow from; process-lifetime interning pools
+(`cert::intern`, `common::intern`) keep that representation cheap.  The
+pools grow with distinct consumed input, bounded proportionally by input
+bytes, and never shrink - acceptable for one-shot CLI processes, and a
+documented remediation item (migration to owned or arena-interned names)
+before any long-running verification service.
 
 ## Research ingestion rules
 
