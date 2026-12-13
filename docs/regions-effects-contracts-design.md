@@ -1,0 +1,512 @@
+# Regions, effects, and function contracts: the memory and composition discipline of Amber
+
+This document fixes the design space of Phase 2 of the language roadmap -
+regions, effects, and function contracts - with the options considered for
+each decision, the reasons for the choice made, and the constraints the
+choice imposes on later phases.  It continues `core-ir-design.md`, whose
+Section 4 already fixed the irreducible kernel: memory operations name
+their memory object, and addresses inside an object are ordinary machine
+integers.  Everything here is about what attaches to that kernel - the
+compile-time resource discipline the 2026-12-14 review calls for under
+Phase 2: general functions, memory safety, non-overlap, preconditions and
+postconditions, ghost code.
+
+The five design principles of the review bind every decision, and two of
+them dominate this phase:
+
+- **Verification information erases completely.**  Regions, permissions,
+  effects, contracts, measures, ghost state - none of it has machine
+  representation.  This document is, in large part, the design of *why
+  that erasure is sound*.
+- **Machine code is the final guarantee target.**  Nothing in this
+  document is a trust extension.  The compile-time discipline is
+  generation-side static checking; the artifact-first audit re-validates
+  the machine code against the contract.  The point of the discipline is
+  not to be believed - it is to make programs that verify, and to make
+  the evidence the audit consumes cheap to produce.
+
+## 0. What is being designed, and what is not
+
+Three different things are easy to confuse under the word "memory safety",
+and the design depends on keeping them separate:
+
+1. **The artifact guarantee.**  The machine code actually distributed
+   reads and writes only what its contract permits.  This is established
+   by the audit on the final bytes - already running in the existing
+   pipeline - and this document changes nothing about it.
+2. **The language-level static discipline.**  A compile-time rejection
+   of programs whose memory use cannot be justified - before machine
+   code is ever generated.  This is new design, and it is most of this
+   document.  It is generation-side: its purpose is evidence productivity
+   and programmer feedback, not assurance.  A bug in it cannot produce an
+   incorrect *guarantee*, because the audit does not trust it - but a bug
+   in it can waste a verification budget or mislead a programmer, so it
+   is designed to be small, deterministic and total.
+3. **The contract language.**  The shared vocabulary in which a function
+   states what it needs and what it establishes.  This is the trust
+   interface: the compiler reasons about it, the evidence generator
+   produces against it, the audit validates machine code against it.
+   Its semantics must be exact above everything else, because it is the
+   one artifact all three consumers share.
+
+What is deliberately not designed here: allocation (the initial scope has
+caller-provided memory only; dynamic memory is Phase 6), concurrency
+(single-threaded initial scope), and type polymorphism (Section 7 fixes
+what "general functions" means instead).
+
+## 1. Memory objects and regions: the two-level model
+
+### Options
+
+- **(a) One flat memory, all legality per-address.**  Every access
+  justified individually against a global memory state.
+- **(b) Typed pointers carrying their region.**  The C++/Rust shape:
+  provenance in the pointer value.
+- **(c) Two levels: memory objects as allocation identities, regions as
+  extents with permissions inside them.**  Objects are compile-time
+  identities; regions are compile-time resource facts over objects.
+
+### Decision: (c), exactly the existing verification vocabulary
+
+The audit already reasons over `mem0`-style memory objects with region
+extents `[base, base+length)`, permissions and initialization flags, and
+it decides legality with solver-less linear arithmetic over natural
+sorts.  The language adopts that vocabulary unchanged, for the same
+reason the Core IR adopted signless bitvectors: the discipline the
+compiler checks and the discipline the audit checks must be the same
+discipline, or a translation of meaning sits between them.
+
+The two levels carry different content and must not be merged:
+
+- **A memory object** is an allocation identity - in the initial scope,
+  the caller-provided input object, output object, or scratch object.
+  Object identity is the cheapest aliasing fact in existence: distinct
+  objects never overlap, by construction.  This is a property of the
+  *object*, decidable in zero arithmetic.
+- **A region** is an extent `[base, base+length)` inside one object,
+  with read/write permissions and initialization state.  Base and length
+  are mathematical naturals - the verification-only types of Core IR
+  Section 2 - so region arithmetic is exact mathematical reasoning, never
+  machine arithmetic with wraparound.  Regions inside one object can
+  overlap; disjointness there is real arithmetic content.
+
+Why not typed pointers: the facts that matter - which object, which
+extent, which permissions - are relational facts over regions, not
+intrinsic properties of one address value.  A pointer type carrying them
+would be a bolted-on annotation of exactly this shape, one conceptual
+level heavier for the same content.  Why not flat memory: object identity
+is free aliasing information that flatness throws away and forces the
+optimizer to re-infer.
+
+Constraint imposed: region metadata must flow through compilation as
+first-class compile-time structure.  Any transformation that merges,
+splits, or re-anchors regions is a verification-visible event, exactly
+as Core IR Section 4 already constrained.
+
+## 2. Regions are resources: the split/frame/handoff discipline
+
+The central design question of Phase 2: *where do regions live in the
+program structure?*
+
+### Options
+
+- **(a) Ambient memory correctness.**  Every memory operation checked
+  against a global fact database at its program point (separation-logic-
+  style prover assistance, or Boogie-style inline annotations).
+- **(b) Regions as linear resources threaded through the program.**
+  Operations consume and produce region facts; splitting is explicit;
+  a function's regions at entry are its precondition, at exit its
+  postcondition frame.
+- **(c) Regions as contract-boundary objects only.**  Inside a function,
+  unchecked raw memory; regions exist solely at call boundaries.
+
+### Decision: (b), with the linearity enforced statically and erased entirely
+
+A region fact is a compile-time resource: it exists at a program point
+because some operation produced it, and it ceases to exist because some
+operation consumed it.  The discipline:
+
+- **Entry**: the function's parameters arrive with the regions its
+  contract declares - the caller established them, and the callee may
+  rely on them exactly as stated.  This is the precondition's memory
+  component.
+- **Split**: `split(region, offset)` produces two adjacent regions, the
+  existing proof-producing operation.  Legality (`offset <= length`) is
+  decided in the linear fragment at compile time; failure is rejection.
+- **Frame**: memory operations consume the region fact covering their
+  extent - checked by `access_within` in the linear fragment.  The
+  consuming operation does not destroy the region: reading borrows it,
+  writing through a writable region preserves it.  Linearity matters at
+  one point only: a region handed to a call is unavailable to the caller
+  for the call's duration in exactly the permissions the callee
+  contract declares.
+- **Exit**: the regions the contract promises the caller - including
+  initialization states the function established - must be derivable
+  from what the function holds.  This is the postcondition's memory
+  component.
+
+Why not ambient (a): a global fact database makes every program point's
+justification implicit and every pass responsible for maintaining
+invisible state.  The resource threading makes dependencies explicit in
+the IR's dataflow - which is principle 3 (the language statically
+represents what optimization needs) applied to memory.  Why not
+boundary-only (c): it forfeits the static discipline inside the function,
+which is exactly where loops split buffers and where the programmer needs
+the machine-checked feedback.
+
+The erased-machine consequence: since regions are compile-time resources
+with no machine representation, region operations compile to *nothing*.
+Not to cheap code - to no code.  A split is bookkeeping; a frame check is
+a check; a handoff is the call itself.  This is principle 2 in its
+purest form, and it is sound precisely because the machine operations
+that remain - the actual loads and stores - are re-validated against the
+contract by the audit on the final bytes.
+
+Constraint imposed: the IR needs a compile-time value domain for region
+facts, parallel to and separate from the machine value domain.  Section 5
+(ghost code) fixes that domain's discipline.
+
+## 3. Non-overlap: disjointness as checked structure
+
+Non-overlap is the load-bearing fact of memory reasoning: write
+independence, frame rules, and substitution composition all reduce to it.
+
+### Decision: disjointness is proven at construction, never assumed
+
+The existing audit already embodies the discipline this design adopts
+language-wide: a `RegionSet` is a proof object - construction checks
+every pair for decidable disjointness in the linear fragment, and pairs
+that do not decide are rejected.  Adopting it as the language rule:
+
+1. **A function's memory footprint is a disjoint region set.**  The
+   contract's regions are pairwise disjoint by construction or the
+   contract does not exist.  The caller-instantiation of disjointness
+   follows because disjointness is preserved under the substitution the
+   call performs (arithmetic facts substitute pointwise).
+2. **Writable regions are exclusive.**  Write permission over an extent
+   exists in exactly one place at a time - the linearity of Section 2
+   enforced at region granularity.  Shared mutable memory is not a
+   restricted case of this model; it is outside the model, a Phase 6
+   concern with its own semantics.
+3. **Distinct memory objects are disjoint for free.**  Object identity
+   carries the fact; no arithmetic is ever needed across objects.
+4. **Inside one object, disjointness is arithmetic.**  The linear
+   fragment decides `end(a) <= base(b)` or the reverse with the
+   hypotheses in scope.  `Unknown` is sound failure: the program is
+   rejected, never passed on a guess.  Section 6 fixes what happens when
+   a real fact exceeds the fragment.
+
+Why this matters beyond cleanliness: the frame rule at calls - "everything
+the callee does not write is unchanged" - is sound only under disjointness
+of the callee's write footprint from the preserved memory.  The existing
+composition audit already enforces exactly this; making it a language
+rule means the check happens once, statically, instead of being
+rediscovered per analysis.
+
+## 4. Function contracts: the one trust interface
+
+### Options
+
+- **(a) Types as contracts.**  Rich return/parameter types carry the
+  facts (refinement types in the type system).
+- **(b) Separate contract language.**  Contracts are logical statements
+  over the function's parameters, memory and results, distinct from the
+  type grammar.
+- **(c) Assertion-free interfaces.**  Only effects/permissions at the
+  boundary; arithmetic facts stay internal.
+
+### Decision: (b), structured as the audit already consumes it
+
+A contract is:
+
+```
+contract name(params) =
+  requires  <arithmetic precondition over nat/int parameters>
+  regions   <the disjoint footprint: extents, permissions, initialization>
+  reads     <objects/regions the function may read>
+  writes    <objects/regions the function may write>
+  ensures   <postcondition: register results and memory facts>
+  decreases <termination measure, when the function contains loops>
+```
+
+in the exact semantic vocabulary the audit already uses: register
+bindings, region extents as natural terms, memory postconditions as copy
+prefixes or pointwise map facts, register postconditions as width-tagged
+bitvector terms.  The surface syntax is a later concern; the semantic
+content is fixed here, and it is fixed to what the checker validates.
+
+Reasons:
+
+1. **The audit already consumes exactly this shape** - derived contracts
+   with bindings, regions, memory and register postconditions.  One
+   contract language serving compiler, evidence generator and audit is
+   the only arrangement without a trusted translation.  Refinement types
+   (a) would put the same content in a grammar the audit does not read,
+   adding a translation exactly where none can be trusted.
+2. **Contracts are parametric.**  Bases and lengths are symbolic
+   naturals; the contract quantifies over every layout satisfying the
+   precondition.  This is what makes a function *general* (Section 7):
+   one verification covers all call sites, because the audit establishes
+   the postcondition parametrically and the caller instantiates it.
+3. **The precondition is part of the contract, and dropping it is a
+   soundness bug.**  The existing machinery already treats length-domain
+   preconditions this way: a callee verified under a precondition is a
+   conditional proof, and the caller must establish the condition.
+   Generalized: `requires` is discharged at every call site, in the
+   linear fragment or by evidence, never assumed.
+
+The postcondition vocabulary, fixed:
+
+- **register results**: at exit, the width-tagged value of a named
+  register equals a bitvector term over the parameters (the existing
+  `register_postcondition` shape);
+- **memory facts**: copy prefixes (`dst[0,len) == src[0,len)`),
+  pointwise map facts (`dst[i] = f(src[i])`), preservation facts
+  (`output[k] unchanged beyond the write prefix`) - the exact shapes the
+  spec language already derives and the audit validates;
+- **region states returned**: extents with their initialization state at
+  exit, so the caller's own frame reasoning continues.
+
+What a contract may not contain: anything about the callee's internal
+control flow, anything about machine code layout, anything
+implementation-shaped.  The contract is the boundary at which
+implementation freedom (principle 1) is total.
+
+Constraint imposed: every contract fact must be representable in the
+verification term language (bitvectors, naturals, memory folds) - the
+audit cannot check what it cannot state.
+
+## 5. Ghost code: verification-only computation with a one-way bridge
+
+The review names ghost code as a Phase 2 deliverable.  The design
+question is what ghost computation *is* in a language whose principle 2
+demands complete erasure.
+
+### Options
+
+- **(a) Annotation-only ghost.**  Ghost content is expressions inside
+  contracts and loop invariants, never executable.
+- **(b) Full ghost computation.**  Ghost variables, ghost operations,
+  ghost control flow - a second computational layer (Dafny/Frama-C
+  style).
+- **(c) Mathematical-value computation.**  Ghost code is ordinary
+  deterministic computation restricted to the mathematical types
+  (`nat`/`int` and structures of them), with a strict one-way bridge to
+  machine values.
+
+### Decision: (c), defined by the type separation
+
+Core IR Section 2 already fixed the split: machine types (`iN`) have
+machine representation; mathematical types (`nat`/`int`) never do.
+Ghost code is computation over the mathematical types, and its entire
+discipline is one rule:
+
+> **The bridge is one-way.**  Machine values lift into mathematical
+> values freely (a load's address arithmetic may be reasoned about as
+> naturals).  Mathematical values never lower into machine values.
+
+Consequences, each load-bearing:
+
+1. **Erasure is a theorem, not a pass.**  Since mathematical types have
+   no machine representation and the bridge is one-way, no machine
+   operation can depend on a ghost value.  Erasing all ghost computation
+   cannot change the machine program - there is nothing left to check.
+   This is the strongest reading of principle 2 and the design adopts it
+   literally.
+2. **Ghost code is where loop invariants live.**  The invariant of a
+   natural loop is a mathematical statement over the loop-carried state
+   lifted into naturals; the measure is a mathematical expression
+   strictly decreasing.  Both are ghost computations evaluated at
+   compile time by the evidence machinery, never at runtime.
+3. **Ghost code is deterministic and total.**  It is ordinary arithmetic
+   on mathematical integers - no machine memory, no IO, no wrapping.
+   Compile-time evaluation of it is exact.
+4. **Witnesses are ghost.**  When evidence generation needs a Skolem
+   witness or a splitting point, it is computed in ghost arithmetic and
+   discharged into the evidence.  The machine program never learns it.
+
+Why not annotation-only (a): invariants already ARE executable reasoning
+in the existing pipeline - evidence generation evaluates folds and
+measures; restricting ghost to expressions inside annotations would
+cripple exactly the productivity the design wants.  Why not full (b):
+ghost machine-memory access or ghost side effects would reintroduce a
+runtime dependency the one-way bridge exists to forbid.
+
+Constraint imposed: the type checker must track the machine/mathematical
+separation as a hard boundary - the bridge functions are explicit IR
+operations, and a lowering of a mathematical value into a machine
+operation is a type error, not an optimization problem.
+
+## 6. The checking model: small arithmetic in the checker, everything else by evidence
+
+The compile-time discipline must decide arithmetic facts: region
+inclusion, split legality, disjointness, precondition discharge.  How?
+
+### Options
+
+- **(a) A general SMT solver in the compile-time checker.**
+- **(b) Solver-less linear arithmetic only, in both compiler and audit.**
+- **(c) Small arithmetic in the checker; anything larger is evidence
+  checked by the audit's certificate machinery.**
+
+### Decision: (c), with (b) as the checker's own power
+
+The existing audit already runs exactly this discipline: solver-less
+linear arithmetic inside the trusted base, LRAT certificates checked by a
+small independent checker for boolean/bitvector facts beyond it.  The
+compile-time checker adopts the same shape, for one dominant reason: the
+checker - in either position - is small, deterministic and total or it is
+a liability.  Concretely:
+
+- Region inclusion, disjointness, split legality, and linear precondition
+  discharge are decided in the linear-natural fragment: total, fast,
+  deterministic.  `Unknown` is rejection, never assumption.
+- Facts beyond the fragment - nonlinear arithmetic, bitvector equivalences
+  the optimizer relies on - are not decided by the compile-time checker
+  at all.  They are proven by generation-side machinery and carried as
+  checkable evidence, exactly as the audit already handles them.  The
+  compile-time checker validates evidence; it does not search.
+- The audit on the final artifact re-validates everything against the
+  contract regardless.  Compile-time checking exists to fail fast and to
+  produce evidence, not to be trusted.
+
+This is principle 4 applied inside the compiler itself: generation and
+checking are separate at every layer, not just at the artifact boundary.
+
+## 7. General functions: parametric verification, not polymorphism
+
+The review's Phase 2 asks for 汎用関数 - general functions.  In a
+language whose types are machine widths, the generalization that matters
+is not type polymorphism:
+
+### Decision: functions are verified once, parametrically, over symbolic layout
+
+- **Layout parametricity**: bases and lengths are symbolic naturals in
+  the contract; the function's verification quantifies over all layouts
+  satisfying the precondition.  One verification, every call site - the
+  existing pipeline already proves exactly this way.
+- **Width monomorphism**: an `i32` function is an `i32` function.  The
+  width-generic programming of surface convenience is a surface-language
+  desugaring question - monomorphization by construction - not a Core IR
+  feature.  The IR never has type variables because machine code has no
+  type variables, and machine code is the guarantee target.
+- **Contract-parametric composition**: at a call, the callee's verified
+  postcondition substitutes the actuals - the existing `CalleeEffect`
+  discipline generalized to the full contract: precondition discharged at
+  the call site, effects instantiated, frame rule applied under
+  disjointness.  Recursion is outside the initial scope because the
+  termination argument for it is open design (core-ir Section 12); the
+  call graph is acyclic.
+
+What this deliberately is not: Rust-style ownership types or lifetime
+polymorphism.  The linearity of Section 2 is a compile-time resource
+discipline checked in the linear fragment - it does not need a lifetime
+calculus because regions do not nest inside one another's type
+expressions; they are arithmetic facts over extents, checked where they
+are used.
+
+## 8. Effects: derived, instantiated, framed
+
+Core IR Section 8 already fixed: effects at call boundaries are derived
+from callee contracts, never annotated unchecked.  Phase 2 fixes the
+content:
+
+1. **Effect vocabulary**: which memory objects/regions a function reads,
+  which it writes, at region granularity.  Register effects are not
+  effects in this sense - register postconditions are explicit facts of
+  the ensures clause, because the caller needs their exact content, not
+  just their footprint.
+2. **Effect derivation**: inside a function, every memory operation is
+  justified against the resource threading of Section 2, so the
+  function's total effect is the union of what its operations consumed -
+  computed by the checker, not written by the programmer.  At calls, the
+  callee's contract effects substitute the actuals.
+3. **The frame rule**: everything outside the write footprint is
+  unchanged - sound under Section 3's disjointness, and stated as part of
+  the contract's meaning so the caller reasons with it directly.  The
+  existing audit already enforces this shape; the language rule makes it
+  uniform.
+4. **Effect precision**: effects are region-exact, not object-coarse.
+  Coarsening to whole objects is permitted as a checked weakening (a
+  write effect over a small region may be reported as the object only
+  when nothing in the caller's frame depends on the difference) - the
+  direction is fixed because imprecise effects destroy frame reasoning,
+  the most valuable reasoning there is.
+
+## 9. Erasure, again
+
+Everything in this document erases.  The complete inventory of what does
+not exist in released execution: region extents, permissions,
+initialization states, disjointness facts, contract pre- and
+postconditions, effects, measures, ghost values, ghost computation.  What
+remains: machine-width arithmetic, memory operations on integer
+addresses, control flow - the exact machine program.
+
+The erasure argument is structural, as in Core IR Section 9: none of the
+erased things have machine representation, so lowering erases by
+construction.  And the assurance argument is unchanged: the audit
+revalidates the machine program against the contract on the final bytes,
+so the erasure of the discipline cannot weaken the guarantee - the
+discipline was never part of the guarantee.  It was what made the
+guarantee cheap to reach.
+
+## 10. Rejected options, with reasons
+
+| rejected | why |
+|---|---|
+| typed pointers / provenance types | region facts are relational over extents, not per-value; object identity carries the content at zero arithmetic cost (Section 1) |
+| ambient memory correctness | implicit justification state at every program point; violates the explicit-representation principle and pass-local reasoning (Section 2) |
+| contract-free interfaces with effect annotations | unchecked annotations are lies in waiting; effects derive or they do not exist (Section 8) |
+| refinement types as the contract carrier | puts contract content in a grammar the audit does not consume, adding a trusted translation exactly at the trust interface (Section 4) |
+| ghost access to machine memory | reintroduces runtime dependency the one-way bridge exists to forbid; erasure stops being a theorem (Section 5) |
+| SMT solver in the compile-time checker | the checker is small, deterministic, total or it is a liability; large facts travel as evidence instead (Section 6) |
+| lifetime polymorphism / ownership types | the resource discipline is arithmetic over extents checked at use; no type-level lifetime calculus is needed for it (Section 7) |
+| shared mutable memory in the initial scope | excluded by the exclusivity rule; it is a Phase 6 semantic design, not a restricted case (Section 3) |
+
+## 11. Open questions the design deliberately leaves open
+
+1. **The surface syntax of contracts.**  Semantic content is fixed by
+   Section 4; concrete syntax is a surface-language design, ergonomic as
+   well as formal.
+2. **Initialization precision.**  Per-region boolean initialization is
+   exact for the current deliverables but coarse for partial-initialization
+   patterns; refining to per-range initialization is a semantics extension
+   with its own cost model, deferred until a workload needs it.
+3. **Scratch/intermediate object lifecycles.**  The initial scope's
+   caller-provided objects cover the current compositions; temporary
+   object creation inside functions is a small extension of the object
+   model deferred with allocation proper.
+4. **Measure synthesis.**  Termination measures are currently evidence
+   input; the degree to which generation infers them is productivity
+   machinery, not semantics, and evolves with the evidence generator.
+5. **How much of the compile-time discipline is shared with the audit
+   as code.**  The disciplines are the same shape deliberately; whether
+   they are literally the same implementation is an engineering decision
+   about the trusted base's size, not a semantic one - and the default is
+   that the audit re-derives rather than imports, because independence is
+   the point.
+
+## 12. What the implementation example must demonstrate
+
+The companion proof-of-concept for this phase extends the Core IR slice
+in one dimension: a caller function and a callee function, where the
+callee has a non-trivial memory contract.  Success conditions:
+
+- the compile-time discipline rejects a region-illegal program (a read
+  outside the input extent, a write outside the output extent, an
+  overlapping write handoff) statically, before machine code exists;
+- the composed artifact - caller and callee lowered together - passes
+  the independent audit against the composed contract;
+- the callee's contract is instantiated at the call site with the frame
+  rule applied: memory outside the callee's write footprint is preserved,
+  checked by the audit rather than assumed;
+- ghost computation carries the loop invariant in evidence generation
+  and leaves no trace in the emitted machine code - byte-comparable
+  against a ghost-free hand-writing of the same machine program where
+  the instruction selection coincides.
+
+The natural carrier is the existing sumxor/copysum composition shape -
+two integer-returning callees composed in one caller - because the
+composition audit for it already runs.  The Phase 2 slice drives it
+through the language-level discipline instead of hand-written assembly
+and hand-supplied evidence.
