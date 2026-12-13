@@ -32,6 +32,21 @@ likes — nothing it produces is trusted.  `checker` depends on `isa` and
 set, and evidence that must validate without any solver.  Nothing in the
 audit path may depend on `prover` internals.
 
+## Term representation
+
+All symbolic terms - arithmetic and bitvector expressions, comparisons,
+memory folds - exist only as hash-consed nodes in a single thread-local
+construction arena (`src/arena.rs`).  Hash-consing makes structural
+equality exact `TermId` equality, substitution and simplification
+produce canonical nodes, and congruence closure keys on ids directly.
+Engines receive `&mut Arena` inside one scoped outer borrow of the
+global arena; `TermId` values must never cross arenas.  The canonical
+certificate wire format (CBOR, `docs/cbor-format.md`) is the sole
+serialization the system admits: audit decodes wire bytes into the
+arena and validates structurally, with no legacy tree representation
+anywhere in the pipeline.  The migration history and the invariants it
+preserved are recorded in `docs/arena-migration.md`.
+
 ## Research ingestion rules
 
 1. **sail-x86** (MIT, Rui Ueyama) is the authoritative x86-64 instruction
