@@ -594,6 +594,11 @@ fn lower_inst(e: &mut Emit, f: &Function, alloc: &Allocation, inst: &Inst) -> Re
             movzx_load(e, result, base);
             Ok(())
         }
+        Op::Call(name, ..) => {
+            return Err(format!(
+                "call to {name} reached machine-code lowering - calls are compile-time                  composition and must be inlined away first (coreir_compose)"
+            ));
+        }
     }
 }
 

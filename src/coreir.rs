@@ -83,6 +83,14 @@ pub enum Op {
     Trunc(Ty, ValueId),
     /// Byte load from a named memory object at an i64 address.
     Load8(MemObj, ValueId),
+    /// Direct static call to a named function of the same program.  The
+    /// call is the contract boundary of the composition discipline: its
+    /// arguments instantiate the callee's contract, the memory
+    /// precondition discharges at the call site, and compilation inlines
+    /// the callee - implementation freedom exactly as the design fixes,
+    /// since the contract, not the call mechanism, is what checking
+    /// relies on.  The call graph is acyclic in the initial scope.
+    Call(&'static str, Vec<ValueId>),
 }
 
 impl Op {
@@ -91,6 +99,9 @@ impl Op {
     /// not represented here.
     pub(crate) fn result_ty(&self) -> Ty {
         match *self {
+            Op::Call(..) => panic!(
+                "a call's result type is the callee's - resolved with the                  program in scope, never structurally"
+            ),
             Op::Const(ty, _) => ty,
             Op::Add(ty, _, _)
             | Op::Sub(ty, _, _)
@@ -104,15 +115,16 @@ impl Op {
     }
 
     pub(crate) fn operands(&self) -> Vec<ValueId> {
-        match *self {
+        match self {
             Op::Const(..) => Vec::new(),
             Op::Add(_, a, b)
             | Op::Sub(_, a, b)
             | Op::Xor(_, a, b)
             | Op::And(_, a, b)
             | Op::Ult(_, a, b)
-            | Op::Eq(_, a, b) => vec![a, b],
-            Op::Shr(_, a, _) | Op::Zext(_, a) | Op::Trunc(_, a) | Op::Load8(_, a) => vec![a],
+            | Op::Eq(_, a, b) => vec![*a, *b],
+            Op::Shr(_, a, _) | Op::Zext(_, a) | Op::Trunc(_, a) | Op::Load8(_, a) => vec![*a],
+            Op::Call(_, args) => args.clone(),
         }
     }
 }
@@ -223,6 +235,26 @@ pub struct Function {
 /// - the returned value matches the function result width;
 /// - memory loads address through i64 values.
 pub fn type_check(f: &Function) -> Result<(), String> {
+    type_check_with(f, None)
+}
+
+/// Type-check every function of a program, with each function's calls
+/// resolved against the program - the composition-aware entry point.
+/// Duplicate function names are rejected before any checking: resolution
+/// must be unambiguous.
+pub fn type_check_program(program: &[Function]) -> Result<(), String> {
+    for (i, f) in program.iter().enumerate() {
+        if program[..i].iter().any(|g| g.name == f.name) {
+            return Err(format!("duplicate function name {}", f.name));
+        }
+    }
+    for f in program {
+        type_check_with(f, Some(program))?;
+    }
+    Ok(())
+}
+
+fn type_check_with(f: &Function, program: Option<&[Function]>) -> Result<(), String> {
     if f.blocks.is_empty() {
         return Err("function has no blocks".into());
     }
@@ -236,10 +268,16 @@ pub fn type_check(f: &Function) -> Result<(), String> {
             }
         }
         for inst in &block.insts {
-            if def
-                .insert(inst.result, (inst.op.result_ty(), b as BlockId))
-                .is_some()
-            {
+            let result_ty = match &inst.op {
+                Op::Call(name, _) => {
+                    program
+                        .and_then(|p| p.iter().find(|g| g.name == *name))
+                        .ok_or_else(|| format!("call to unknown function {name}"))?
+                        .result_ty
+                }
+                op => op.result_ty(),
+            };
+            if def.insert(inst.result, (result_ty, b as BlockId)).is_some() {
                 return Err(format!("value %{} defined more than once", inst.result));
             }
         }
@@ -334,6 +372,32 @@ pub fn type_check(f: &Function) -> Result<(), String> {
                             target.name(),
                             source.name()
                         ));
+                    }
+                }
+                Op::Call(name, args) => {
+                    // the callee's signature is its entry block's
+                    // parameters - arity and width exact, the same
+                    // discipline as branch arguments
+                    let callee = program
+                        .and_then(|p| p.iter().find(|g| g.name == *name))
+                        .expect("call resolution already validated");
+                    let params = &callee.blocks[0].params;
+                    if args.len() != params.len() {
+                        return Err(format!(
+                            "call to {name} passes {} arguments but the callee takes {}",
+                            args.len(),
+                            params.len()
+                        ));
+                    }
+                    for (av, (pv, pty)) in args.iter().zip(params.iter()) {
+                        let aty = def[av].0;
+                        if aty != *pty {
+                            return Err(format!(
+                                "call argument %{av} has width {} but parameter %{pv} of {name} requires {}",
+                                aty.name(),
+                                pty.name()
+                            ));
+                        }
                     }
                 }
                 _ => {}

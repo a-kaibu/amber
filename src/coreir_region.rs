@@ -34,25 +34,25 @@ use std::collections::{BTreeMap, HashMap};
 /// parameters, loads, non-affine operations - each known non-negative by
 /// the natural-length discipline of the memory contracts they serve.
 #[derive(Debug, Clone, PartialEq, Eq)]
-struct Affine {
+pub(crate) struct Affine {
     constant: i128,
     coeffs: BTreeMap<ValueId, i128>,
 }
 
 impl Affine {
-    fn atom(v: ValueId) -> Self {
+    pub(crate) fn atom(v: ValueId) -> Self {
         Affine {
             constant: 0,
             coeffs: BTreeMap::from([(v, 1)]),
         }
     }
-    fn konst(k: i128) -> Self {
+    pub(crate) fn konst(k: i128) -> Self {
         Affine {
             constant: k,
             coeffs: BTreeMap::new(),
         }
     }
-    fn add(&self, other: &Affine) -> Affine {
+    pub(crate) fn add(&self, other: &Affine) -> Affine {
         let mut coeffs = self.coeffs.clone();
         for (atom, coeff) in &other.coeffs {
             let entry = coeffs.entry(*atom).or_insert(0);
@@ -72,13 +72,13 @@ impl Affine {
             coeffs: self.coeffs.iter().map(|(a, c)| (*a, -c)).collect(),
         }
     }
-    fn sub(&self, other: &Affine) -> Affine {
+    pub(crate) fn sub(&self, other: &Affine) -> Affine {
         self.add(&other.neg())
     }
 }
 
 /// A linear inequality `form >= 0` in the Fourier-Motzkin system.
-type Inequality = Affine;
+pub(crate) type Inequality = Affine;
 
 /// Fourier-Motzkin feasibility over the rationals: eliminate every atom
 /// and decide whether the remaining constant-only system is consistent.
@@ -190,7 +190,7 @@ fn fm_infeasible(system: &[Inequality]) -> bool {
 /// the infeasibility of the negation: over mathematical integers `d < 0`
 /// is `d <= -1`, so add `-d - 1 >= 0` - the rational relaxation keeps
 /// the sound direction exactly.
-fn prove_nonneg(d: &Affine, hypotheses: &[Inequality]) -> bool {
+pub(crate) fn prove_nonneg(d: &Affine, hypotheses: &[Inequality]) -> bool {
     let mut system: Vec<Inequality> = hypotheses.to_vec();
     // atoms are naturals: non-negative by sort
     let mut atoms: Vec<ValueId> = Vec::new();
@@ -213,7 +213,7 @@ fn prove_nonneg(d: &Affine, hypotheses: &[Inequality]) -> bool {
 /// value.  Values outside the affine fragment (loads, non-linear
 /// operations) are opaque atoms - sound, since atoms are only ever
 /// assumed non-negative.
-fn analyze(f: &Function) -> HashMap<ValueId, Affine> {
+pub(crate) fn analyze(f: &Function) -> HashMap<ValueId, Affine> {
     let mut forms: HashMap<ValueId, Affine> = HashMap::new();
     for block in &f.blocks {
         for (v, ty) in &block.params {
@@ -242,7 +242,7 @@ fn analyze(f: &Function) -> HashMap<ValueId, Affine> {
 
 /// Translate a region term (compile-time affine over entry parameters)
 /// into the affine form - entry parameters are already atoms.
-fn region_form(term: &RegionTerm) -> Affine {
+pub(crate) fn region_form(term: &RegionTerm) -> Affine {
     match term {
         RegionTerm::Param(v) => Affine::atom(*v),
         RegionTerm::Const(k) => Affine::konst(*k as i128),
@@ -265,7 +265,7 @@ fn inv_form(expr: &AffineExpr) -> Affine {
 /// the edge where the comparison fails, the compared operand is nonzero -
 /// at least one in naturals - and the fact transfers to the target block
 /// through the argument the operand rides in on.
-fn facts_for(f: &Function, b: usize) -> Vec<Inequality> {
+pub(crate) fn facts_for(f: &Function, b: usize) -> Vec<Inequality> {
     let mut hypotheses: Vec<Inequality> = Vec::new();
     // invariant hypotheses anchored at this block - ghost arithmetic
     if let Some(invs) = f.invariants.get(&(b as BlockId)) {
