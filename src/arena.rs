@@ -124,6 +124,17 @@ pub enum Node {
     },
 }
 
+/// An arena comparison: the image of `NatCmp` with interned operands.
+/// Defined here rather than in arena_logic so the hypothesis-basis
+/// interning table inside the arena can name the type without a
+/// layering inversion; the decision machinery stays in arena_logic.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum ANatCmp {
+    Le(TermId, TermId),
+    Lt(TermId, TermId),
+    Eq(TermId, TermId),
+}
+
 /// The arena: an append-only node table plus its hash-consing index, and
 /// the symbol table with its own interning index.  Nodes are immutable
 /// once pushed; nothing is ever removed, so an id's referent cannot
@@ -151,20 +162,44 @@ pub struct Arena {
     cons: std::cell::RefCell<HashMap<Node, TermId>>,
     symbols: std::cell::RefCell<Vec<Box<str>>>,
     symcons: std::cell::RefCell<HashMap<Box<str>, SymbolId>>,
-    /// Hypothesis-scoped congruence verdict cache.  Owned by the arena
-    /// because bare ids are only meaningful within one arena: a
-    /// thread-local cache keyed by ids would collide across arena
-    /// instances - unsound positive hits on unrelated terms.  Reset
-    /// discipline is unchanged: cleared exactly where the legacy
-    /// thread-local was cleared.
-    pub(crate) cong_cache: std::cell::RefCell<HashMap<(TermId, TermId), bool>>,
-    /// The rewrite_empty_folds memo, same ownership argument.
-    pub(crate) rewrite_cache: std::cell::RefCell<HashMap<TermId, TermId>>,
+    /// Hypothesis-basis interning table.  Congruence and rewrite
+    /// results depend on the hypothesis basis they were derived under;
+    /// keying the verdict caches by the interned basis id makes every
+    /// entry sound for the arena's whole lifetime regardless of caller
+    /// reset discipline - the R4 ownership contract.
+    pub(crate) basis_table: std::cell::RefCell<HashMap<Vec<ANatCmp>, u32>>,
+    pub(crate) bases: std::cell::RefCell<Vec<Vec<ANatCmp>>>,
+    /// Congruence verdict cache, keyed by (basis, lhs, rhs).  Owned by
+    /// the arena because bare ids are only meaningful within one arena:
+    /// a thread-local cache keyed by ids would collide across arena
+    /// instances - unsound positive hits on unrelated terms.
+    pub(crate) cong_cache: std::cell::RefCell<HashMap<(u32, TermId, TermId), bool>>,
+    /// The rewrite_empty_folds memo, same ownership argument, keyed by
+    /// (basis, term).
+    pub(crate) rewrite_cache: std::cell::RefCell<HashMap<(u32, TermId), TermId>>,
 }
 
 impl Arena {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Intern a hypothesis basis: the same hypothesis sequence always
+    /// yields the same basis id within this arena.  Congruence and
+    /// rewrite caches key on this id, which makes cache validity a
+    /// structural property rather than a caller-enforced reset
+    /// discipline.
+    pub(crate) fn intern_basis(&self, hypotheses: &[ANatCmp]) -> u32 {
+        if let Some(id) = self.basis_table.borrow().get(hypotheses) {
+            return *id;
+        }
+        let mut bases = self.bases.borrow_mut();
+        let id = bases.len() as u32;
+        let owned: Vec<ANatCmp> = hypotheses.to_vec();
+        bases.push(owned.clone());
+        drop(bases);
+        self.basis_table.borrow_mut().insert(owned, id);
+        id
     }
 
     /// Intern a symbol name: the same text is always the same id within

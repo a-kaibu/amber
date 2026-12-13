@@ -630,11 +630,9 @@ fn check_exit_goals(
     let output_base = entry.output_base;
     if let Some(expected_bytes) = &entry.postcondition {
         // Every byte comparison of this exit state shares the one arrival
-        // hypothesis basis, so the congruence cache is sound to retain
-        // across bytes: the checksum joins repeat in every validity chain
-        // and the per-invocation reset would rederive each one from
-        // scratch.  Reset exactly once here, at the basis boundary.
-        crate::arena_proof::congruence_reset_hypothesis_caches(arena);
+        // hypothesis basis.  The congruence cache keys on the interned
+        // basis id, so these comparisons hit the warm entries of the
+        // shared basis automatically - no reset discipline anywhere.
         for (offset, expected_id) in expected_bytes {
             if std::env::var("AMBER_DEBUG_PROOF").is_ok() {
                 eprintln!("exit goal byte {offset} start");

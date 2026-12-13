@@ -65,11 +65,13 @@ pub fn unfold_step_once_arena(arena: &Arena, fold: TermId) -> Option<(TermId, Te
 // ---------------------------------------------------------------------------
 
 pub fn rewrite_empty_folds(arena: &Arena, id: TermId, hypotheses: &[ANatCmp]) -> TermId {
-    if let Some(hit) = arena.rewrite_cache.borrow().get(&id).copied() {
+    let basis = arena.intern_basis(hypotheses);
+    let key = (basis, id);
+    if let Some(hit) = arena.rewrite_cache.borrow().get(&key).copied() {
         return hit;
     }
     let result = rewrite_empty_folds_uncached(arena, id, hypotheses);
-    arena.rewrite_cache.borrow_mut().insert(id, result);
+    arena.rewrite_cache.borrow_mut().insert(key, result);
     result
 }
 
@@ -1109,16 +1111,6 @@ thread_local! {
     static CONG_FUEL_EXHAUSTIONS: std::cell::Cell<u64> = std::cell::Cell::new(0);
 }
 
-/// Reset the hypothesis-scoped congruence caches - exact legacy boundary.
-pub fn congruence_reset_hypothesis_caches(arena: &Arena) {
-    let budget = std::env::var("AMBER_CONG_FUEL")
-        .ok()
-        .and_then(|v| v.parse::<u64>().ok())
-        .unwrap_or(2_000_000);
-    CONG_FUEL.with(|fuel| fuel.set(budget));
-    arena.cong_cache.borrow_mut().clear();
-    arena.rewrite_cache.borrow_mut().clear();
-}
 
 fn congruence_fuel_exhausted() -> bool {
     CONG_FUEL.with(|fuel| {
@@ -1143,7 +1135,7 @@ fn terms_congruent_core(arena: &Arena, a: TermId, b: TermId, hypotheses: &[ANatC
     if a == b {
         return true;
     }
-    let key = (a, b);
+    let key = (arena.intern_basis(hypotheses), a, b);
     if let Some(hit) = arena.cong_cache.borrow().get(&key).copied() {
         return hit;
     }
@@ -1472,8 +1464,11 @@ fn terms_congruent_under_body(arena: &Arena, a: TermId, b: TermId, hypotheses: &
     terms_congruent_core(arena, a_normalized, b_normalized, hypotheses)
 }
 
-/// The full boundary: refresh the fuel budget, reset the hypothesis-scoped
-/// caches, run the body - exact legacy discipline.
+/// The full boundary: refresh the fuel budget and run the body.  No
+/// cache reset exists anywhere any more: verdict and rewrite cache
+/// entries key on the interned hypothesis basis, so an entry derived
+/// under one basis can never be observed under another - cache
+/// soundness is structural, not a caller discipline (R4).
 pub fn terms_congruent_under_arena(
     arena: &Arena,
     a: TermId,
@@ -1485,7 +1480,6 @@ pub fn terms_congruent_under_arena(
         .and_then(|v| v.parse::<u64>().ok())
         .unwrap_or(2_000_000);
     CONG_FUEL.with(|fuel| fuel.set(budget));
-    congruence_reset_hypothesis_caches(arena);
     terms_congruent_under_body(arena, a, b, hypotheses)
 }
 
@@ -1494,9 +1488,10 @@ pub fn terms_congruent_arena(arena: &Arena, a: TermId, b: TermId) -> bool {
     terms_congruent_under_arena(arena, a, b, &[])
 }
 
-/// Congruence under a fixed hypothesis basis without resetting the shared
-/// caches - exact legacy discipline: fuel refreshes per obligation, the
-/// derived-verdict cache stays warm across the comparisons of one basis.
+/// Congruence under a hypothesis basis.  Historically this entry skipped
+/// the cache reset that the main entry performed, trusting the caller to
+/// keep the basis fixed; with basis-keyed caches both entries are the
+/// same operation and the distinction survives only in the name.
 pub fn terms_congruent_within_fixed_hypotheses_arena(
     arena: &Arena,
     a: TermId,

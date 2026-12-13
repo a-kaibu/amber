@@ -623,13 +623,7 @@ mod tests {
 // rewriting, same sign analysis, same Fourier-Motzkin refutation.
 // ---------------------------------------------------------------------------
 
-/// An arena comparison: the image of `NatCmp` with interned operands.
-#[derive(Debug, Clone)]
-pub enum ANatCmp {
-    Le(TermId, TermId),
-    Lt(TermId, TermId),
-    Eq(TermId, TermId),
-}
+pub use crate::arena::ANatCmp;
 
 impl ANatCmp {
     fn operands(&self) -> (TermId, TermId) {
