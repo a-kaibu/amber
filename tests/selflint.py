@@ -130,10 +130,17 @@ check(
 )
 
 # --- Issue 6: structural atom identity ----------------------------------
+# The linear-arithmetic coefficient map keys on TermId.  Hash-consing
+# makes the id itself the full typed structure of the atom - the string
+# renderings the legacy discipline needed (and the parse-back machinery
+# they dragged along) are gone.  The lint now pins the invariant in the
+# type: a regression to string keys cannot even spell the field type.
 check(
     "atom-keys-structural",
-    "atom_key" in arena_logic and "Node::Var(..) => display_render" in arena_logic and "_ => debug_render" in arena_logic,
-    "atom keys must encode full typed structure, not display strings",
+    "coefficients: BTreeMap<TermId, i128>" in arena_logic
+    and "BTreeMap<String, i128>" not in arena_logic
+    and "debug_render(arena, id)" not in fn_body(arena_logic, "fn atom", 400),
+    "atom keys must be TermIds - hash-consed identity is the full typed structure",
 )
 
 # --- Logic base ---------------------------------------------------------
