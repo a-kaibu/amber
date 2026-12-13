@@ -236,6 +236,15 @@ pub struct LoopAnnotation {
     /// function carries; the evidence derivation instantiates it at the
     /// partial range mechanically.
     pub accumulator: Option<(ValueId, String)>,
+    /// Memory copy correspondences at the loop head, each a (write,
+    /// read) pair of memory objects: the write object's prefix of length
+    /// i - the completed-iteration count - already holds the read
+    /// object's prefix.  This is the surface `invariant dst[0..i] ==
+    /// src[0..i]` clause of a byte-copy loop.  The derivation resolves
+    /// the region bases through the ABI substitution and emits the
+    /// audit's memory fact mechanically; nothing here is trusted, a
+    /// wrong correspondence simply refutes the certificate.
+    pub copies: Vec<(MemObj, MemObj)>,
 }
 
 /// A function: entry is block 0, and block 0's parameters are the
@@ -817,6 +826,7 @@ result u32 = sum"
             LoopAnnotation {
                 decreases: 7u32,
                 accumulator: Some((5u32, "sum".into())),
+                copies: vec![],
             },
         )]),
         blocks: vec![
@@ -981,6 +991,7 @@ output[0..len] = input"
             LoopAnnotation {
                 decreases: 8u32,
                 accumulator: None,
+                copies: vec![(MemObj("mem1"), MemObj("mem0"))],
             },
         )]),
         blocks: vec![

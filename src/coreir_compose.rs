@@ -313,6 +313,7 @@ fn inline_one(
                     .accumulator
                     .as_ref()
                     .map(|(v, def)| (subst(shift(*v)), def.clone())),
+                copies: ann.copies.clone(),
             },
         );
     }

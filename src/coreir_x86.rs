@@ -695,11 +695,23 @@ fn lower_term(
     block: &Block,
     b: usize,
     trampolines: &mut Vec<(String, BlockId, Vec<(Reg, Src)>)>,
+    sunk: &HashMap<BlockId, Vec<(Reg, Src)>>,
 ) -> Result<(), String> {
     let next = b + 1;
+    // copies towards a single-predecessor target never ride the edge -
+    // they execute at the target's head instead - so the edge discipline
+    // here treats them as copy-free exactly when the sink table carries
+    // them
+    let edge = |target: BlockId, args: &[ValueId]| -> Vec<(Reg, Src)> {
+        if sunk.contains_key(&target) {
+            Vec::new()
+        } else {
+            edge_copies(f, alloc, target, args)
+        }
+    };
     match &block.term {
         Terminator::Br(target, args) => {
-            let copies = edge_copies(f, alloc, *target, args);
+            let copies = edge(*target, args);
             emit_parallel_copy(e, copies, true);
             if *target as usize != next {
                 e.branch(format!("jmp near block{target}"));
@@ -756,8 +768,8 @@ fn lower_term(
             // touch flags, so the inline copies cannot disturb the
             // already-latched condition - and they execute only when the
             // jump is not taken, exactly the fallthrough edge.
-            let fcopies = edge_copies(f, alloc, *ft, fargs);
-            let tcopies = edge_copies(f, alloc, *tt, targs);
+            let fcopies = edge(*ft, fargs);
+            let tcopies = edge(*tt, targs);
             // Trampolines exist to carry edge copies that cannot execute
             // inline.  An empty trampoline is worse than useless: emitted
             // at the end of the function it jumps BACK to its target, and
@@ -833,6 +845,41 @@ pub fn lower(f: &Function) -> Result<Lowered, String> {
         .map_err(|e| format!("lowering requires a consistent contract annotation: {e}"))?;
     let alloc = allocate(f)?;
     let mut e = Emit::new();
+    // Edge copies into a block with exactly one incoming edge execute at
+    // the block's head rather than on the edge: the edge transfer and
+    // the block head are adjacent in the control flow, so the parallel
+    // copy semantics is identical - and sinking them means the edges
+    // they came from carry no copies at all, so no trampoline is ever
+    // needed for a single-predecessor target.  This is what keeps the
+    // natural loop's exit reducible in the audit's eyes: the exit edge
+    // of a loop head typically carries the result copies and its target
+    // is reached from nowhere else, so the copies sink and the
+    // conditional jump goes straight to the exit block - no backward
+    // non-dominance edge is ever emitted.  Multi-predecessor targets
+    // keep the edge discipline exactly: their copies cannot sink,
+    // because different edges bind the parameters differently.
+    let mut inbound: HashMap<BlockId, Vec<&[ValueId]>> = HashMap::new();
+    for block in &f.blocks {
+        match &block.term {
+            Terminator::Br(target, args) => {
+                inbound.entry(*target).or_default().push(args);
+            }
+            Terminator::Cbr(_, tt, targs, ft, fargs) => {
+                inbound.entry(*tt).or_default().push(targs);
+                inbound.entry(*ft).or_default().push(fargs);
+            }
+            Terminator::Ret(_) => {}
+        }
+    }
+    let mut sunk: HashMap<BlockId, Vec<(Reg, Src)>> = HashMap::new();
+    for (target, edges) in &inbound {
+        if edges.len() == 1 {
+            let copies = edge_copies(f, &alloc, *target, edges[0]);
+            if !copies.is_empty() {
+                sunk.insert(*target, copies);
+            }
+        }
+    }
     let mut trampolines: Vec<(String, BlockId, Vec<(Reg, Src)>)> = Vec::new();
     for (b, block) in f.blocks.iter().enumerate() {
         e.label(format!("block{b}"));
@@ -841,10 +888,13 @@ pub fn lower(f: &Function) -> Result<Lowered, String> {
                 mov_rr(&mut e, *dst, *src, true);
             }
         }
+        if let Some(copies) = sunk.get(&(b as BlockId)) {
+            emit_parallel_copy(&mut e, copies.clone(), true);
+        }
         for inst in &block.insts {
             lower_inst(&mut e, f, &alloc, inst)?;
         }
-        lower_term(&mut e, f, &alloc, block, b, &mut trampolines)?;
+        lower_term(&mut e, f, &alloc, block, b, &mut trampolines, &sunk)?;
     }
     for (name, target, copies) in trampolines {
         e.label(name);
@@ -991,15 +1041,102 @@ mod tests {
                 Line::Branch { text } => text.as_str(),
             })
             .collect();
-        // the else edge (loop body) must be reached through its own
-        // trampoline carrying the body-parameter copies.
+        // the else edge (loop body) is the body's only incoming edge, so
+        // the copy-sinking discipline carries its copies at the body
+        // block's head and the conditional jump goes DIRECT - no
+        // trampoline, no backward non-dominance edge.  This is exactly
+        // the reducible shape the inductive audit's CFG analysis
+        // validates.
         assert!(
-            text.iter().any(|t| t.starts_with("jnz tramp")),
-            "inverted layout must jump to the else-trampoline: {text:?}"
+            text.iter().any(|t| *t == "jnz block3"),
+            "inverted layout must jump directly to the single-predecessor body: {text:?}"
         );
         assert!(
-            text.iter().any(|t| *t == "tramp1f"),
-            "the else-trampoline must be emitted: {text:?}"
+            !text.iter().any(|t| t.starts_with("tramp")),
+            "no trampoline is emitted for single-predecessor targets: {text:?}"
+        );
+        // the sunk copies execute at the body block's head, before any
+        // of the body's own instructions
+        let at = text.iter().position(|t| *t == "block3").expect("body label");
+        assert_eq!(
+            &text[at + 1..at + 4],
+            ["mov r11, rax", "mov rax, r9", "mov r9, r11"],
+            "the edge copies sink to the body head: {text:?}"
+        );
+    }
+
+    /// Trampolines still carry what sinking cannot: edge copies into a
+    /// MULTI-predecessor target, where different edges bind the block
+    /// parameters differently and no block-head placement can implement
+    /// the transfer.  The diamond here branches into a merge block both
+    /// directly (the conditional's taken edge, carrying copies) and
+    /// through the else arm - the merge has two incoming edges, the
+    /// copies cannot sink, and the taken edge trampolines.
+    #[test]
+    fn multi_predecessor_edge_still_trampolines() {
+        // entry (block0) branches on len == 0:
+        //   nonzero:  fall through to block1, which jumps the merge with 1
+        //   zero:     the jz TAKEN edge jumps the merge directly with 0
+        // block2 is the merge with two predecessors (the conditional edge
+        // and block1's unconditional edge); it is not adjacent to block0
+        // in emission order, so the taken edge cannot fall through and -
+        // the target being multi-predecessor - its copies cannot sink.
+        let len_in = 0u32;
+        let zero64 = 1u32;
+        let is_zero = 2u32;
+        let one64 = 3u32;
+        let vm = 4u32;
+        let f = crate::coreir::Function {
+            name: "diamond".into(),
+            result_ty: crate::coreir::Ty::I64,
+            mem: vec![],
+            invariants: std::collections::HashMap::new(),
+            contract: None,
+            loop_annotations: std::collections::HashMap::new(),
+            blocks: vec![
+                crate::coreir::Block {
+                    params: vec![(len_in, crate::coreir::Ty::I64)],
+                    insts: vec![
+                        crate::coreir::Inst {
+                            result: zero64,
+                            op: crate::coreir::Op::Const(crate::coreir::Ty::I64, 0),
+                        },
+                        crate::coreir::Inst {
+                            result: is_zero,
+                            op: crate::coreir::Op::Eq(crate::coreir::Ty::I64, len_in, zero64),
+                        },
+                    ],
+                    term: crate::coreir::Terminator::Cbr(is_zero, 2, vec![zero64], 1, vec![]),
+                },
+                crate::coreir::Block {
+                    params: vec![],
+                    insts: vec![crate::coreir::Inst {
+                        result: one64,
+                        op: crate::coreir::Op::Const(crate::coreir::Ty::I64, 1),
+                    }],
+                    term: crate::coreir::Terminator::Br(2, vec![one64]),
+                },
+                crate::coreir::Block {
+                    params: vec![(vm, crate::coreir::Ty::I64)],
+                    insts: vec![],
+                    term: crate::coreir::Terminator::Ret(vm),
+                },
+            ],
+        };
+        crate::coreir::type_check(&f).unwrap();
+        let lowered = lower(&f).unwrap();
+        let text: Vec<&str> = lowered
+            .lines
+            .iter()
+            .map(|l| match l {
+                Line::Label(n) => n.as_str(),
+                Line::Inst { text, .. } => text.as_str(),
+                Line::Branch { text } => text.as_str(),
+            })
+            .collect();
+        assert!(
+            text.iter().any(|t| t.starts_with("tramp")),
+            "the multi-predecessor merge edge must trampoline: {text:?}"
         );
     }
 

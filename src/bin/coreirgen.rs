@@ -35,6 +35,7 @@
 //!    or: coreirgen --compose-copy OUTPUT.amber   (the write composition)
 //!    or: coreirgen --bytes OUTPUT.bin       (the backend's flat machine code)
 //!    or: coreirgen --evidence OUTPUT.cbor   (the derived loop evidence)
+//!    or: coreirgen --copy-evidence OUTPUT.cbor   (the copy loop evidence)
 
 use amber_machine_poc::coreir::{copy8_example, sum32_example, type_check, type_check_program};
 use amber_machine_poc::coreir_compose::{
@@ -125,20 +126,24 @@ fn main() -> Result<(), String> {
         .map_err(|e| format!("internal: the example itself must type check: {e}"))?;
     let lowered = lower(&function)?;
     match args.as_slice() {
-        [_, flag, output] if flag == "--evidence" => {
+        [_, flag, output] if flag == "--evidence" || flag == "--copy-evidence" => {
             // the capstone shape: the compiler as the evidence's author.
             // The ghost annotations and the backend placement table
             // derive the loop evidence in machine vocabulary - the
             // artifact-first audit validates it exactly like the
             // hand-written inputs, never seeing this derivation
-            let sum = sum32_example();
-            type_check(&sum)
-                .map_err(|e| format!("internal: the sum example must type check: {e}"))?;
-            let lowered_sum = lower(&sum)?;
+            let example = if flag == "--evidence" {
+                sum32_example()
+            } else {
+                copy8_example()
+            };
+            type_check(&example)
+                .map_err(|e| format!("internal: the example itself must type check: {e}"))?;
+            let lowered_example = lower(&example)?;
             let cbor = amber_machine_poc::coreir_evidence::derive_evidence_input(
                 &amber_machine_poc::arena::garena(),
-                &sum,
-                &lowered_sum,
+                &example,
+                &lowered_example,
             )?;
             std::fs::write(output, &cbor).map_err(|e| e.to_string())?;
             println!("wrote {} evidence-input bytes to {output}", cbor.len());
@@ -231,7 +236,7 @@ fn main() -> Result<(), String> {
         }
         _ => {
             return Err(
-                "usage: coreirgen OUTPUT.amber | coreirgen --compose OUTPUT.amber | coreirgen --copy OUTPUT.amber | coreirgen --compose-copy OUTPUT.amber | coreirgen --bytes OUTPUT.bin | coreirgen --evidence OUTPUT.cbor"
+                "usage: coreirgen OUTPUT.amber | coreirgen --compose OUTPUT.amber | coreirgen --copy OUTPUT.amber | coreirgen --compose-copy OUTPUT.amber | coreirgen --bytes OUTPUT.bin | coreirgen --evidence OUTPUT.cbor | coreirgen --copy-evidence OUTPUT.cbor"
                     .into(),
             );
         }

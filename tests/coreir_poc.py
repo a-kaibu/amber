@@ -367,6 +367,71 @@ def main():
         f"mutated machine code audited against the derived certificate: {audit}"
     )
 
+    # --- The write-side inductive capstone: the copy loop's evidence.
+    # The ghost copy annotation - the write region's prefix of length i
+    # already holds the read region's prefix - derives the audit's
+    # memory fact mechanically; the termination measure and the cursor
+    # correspondences come from the same translation as the sum
+    # evidence.  The audit validates the whole against the final bytes
+    # of the artifact the bounded discipline verified above.
+    copy_evidence = out / "coreir-copy-evidence.cbor"
+    result = subprocess.run(
+        [str(gen_binary()), "--copy-evidence", str(copy_evidence)],
+        capture_output=True, text=True, timeout=60,
+    )
+    assert result.returncode == 0, (
+        f"coreirgen --copy-evidence failed: {result.stderr.strip()}"
+    )
+    copy_cert = out / "coreir-copy-certificate.cbor"
+    copy_contract = out / "coreir-copy-contract.cbor"
+    result = run_certgen(
+        gen, "custom", "copy8", str(copy_source),
+        str(copy_evidence), str(copy_cert), str(copy_contract),
+    )
+    assert result.returncode == 0, (
+        f"certgen refused the compiler-derived copy evidence: {result.stderr.strip()}"
+    )
+    cdoc = certdoc.decode_any(copy_evidence.read_bytes())
+    assert len(cdoc["evidence"]["memory"]) == 1, (
+        "the copy evidence must carry exactly one memory copy fact"
+    )
+    copy_ind_body = out / "coreir-copy-body.bin"
+    copy_ind_body.write_bytes(copy_artifact.read_bytes()[cstart:cend])
+    audit = cli(args.tool, "audit-cert", copy_ind_body, copy_contract, copy_cert)
+    assert audit["proof"] == "verified", (
+        f"compiler-derived copy certificate did not audit: {audit}"
+    )
+    print("write inductive x86-64-linux: verified (compiler-derived evidence)")
+
+    # --- Negative: a copy fact one byte short must never be certified -
+    # the exit edge cannot establish the full copy the contract demands
+    # from a prefix that ends one iteration early.
+    wrong_copy = copy.deepcopy(cdoc)
+    wrong_copy["evidence"] = copy.deepcopy(cdoc["evidence"])
+    mfact = wrong_copy["evidence"]["memory"][0]
+    wrong_copy["evidence"]["memory"] = [(
+        mfact[0], mfact[1],
+        ("natsub", ("var", "i", "Nat"), ("natlit", 1)),
+    )]
+    wrong_copy_file = out / "coreir-copy-wrong-evidence.cbor"
+    wrong_copy_file.write_bytes(certdoc.encode_evidence_input(wrong_copy))
+    wrong_copy_cert = out / "coreir-copy-wrong-certificate.cbor"
+    result = run_certgen(
+        gen, "custom", "copy8", str(copy_source),
+        str(wrong_copy_file), str(wrong_copy_cert), out / "coreir-copy-wrong-contract.cbor",
+    )
+    assert result.returncode != 0, "one-byte-short copy evidence was certified"
+    assert not wrong_copy_cert.exists(), "certificate emitted for invalid copy evidence"
+
+    # --- Negative: the mutated write-side artifact of the bounded leg
+    # must never audit against the derived copy certificate.
+    cmut_body = out / "coreir-copy-mutated-body.bin"
+    cmut_body.write_bytes((out / "copy-mutated.elf").read_bytes()[cstart:cend])
+    audit = cli(args.tool, "audit-cert", cmut_body, copy_contract, copy_cert)
+    assert audit["proof"] != "verified", (
+        f"mutated copy machine code audited against the derived certificate: {audit}"
+    )
+
     print("core-ir proof-of-concept acceptance: all checks passed")
 
 

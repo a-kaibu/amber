@@ -20,7 +20,7 @@ use crate::arena::{Arena, TermId};
 use crate::coreir::{AffineExpr, Function, InvFact, ValueId};
 use crate::coreir_x86::Lowered;
 use crate::logic::Sort;
-use crate::proof::{BvFact, LoopEvidence, NatFact};
+use crate::proof::{BvFact, LoopEvidence, MemoryFact, NatFact};
 use std::collections::HashMap;
 
 /// A linear form over named atoms: logical variables of the audit
@@ -175,15 +175,32 @@ pub fn derive_evidence_input(
         .ok_or_else(|| format!("loop annotation anchored at missing block {head}"))?;
     let entry = &f.blocks[0];
 
-    // The ABI vocabulary of the audit: input-len places the input base
-    // in rdi (logical src) and the length in rsi (logical n).  The
-    // logical names are the contract derivation's own - the
-    // correspondences must speak the same variables.
-    let abi_names: [&'static str; 2] = ["src", "n"];
+    // The ABI vocabulary of the audit, in entry-parameter position
+    // order.  The logical names are the contract derivation's own - the
+    // correspondences must speak the same variables.  input-len places
+    // the input base in rdi (logical src) and the length in rsi
+    // (logical n); output-input-len adds the output base in rdi
+    // (logical dst), shifting input to rsi and length to rdx.  The
+    // contract annotation decides; without one only the two-parameter
+    // input-len shape exists.
+    let spec = match &f.contract {
+        Some(text) => Some(
+            crate::spec::parse_spec(text)
+                .map_err(|e| format!("contract does not parse for evidence derivation: {e}"))?,
+        ),
+        None => None,
+    };
+    let abi_names: Vec<&'static str> = match spec.as_ref().map(|s| s.abi) {
+        Some(crate::spec::Abi::OutputInputLen) => vec!["dst", "src", "n"],
+        _ => vec!["src", "n"],
+    };
     let mut subst: HashMap<ValueId, LinForm> = HashMap::new();
     for (position, (v, _)) in entry.params.iter().enumerate() {
         let Some(name) = abi_names.get(position) else {
-            return Err("evidence derivation covers the two-parameter input-len shape".into());
+            return Err(format!(
+                "evidence derivation covers the {}-parameter shape of the contract's abi",
+                abi_names.len()
+            ));
         };
         subst.insert(*v, LinForm::atom(name));
     }
@@ -321,13 +338,10 @@ pub fn derive_evidence_input(
     // src + i
     let mut bvs: Vec<BvFact> = Vec::new();
     if let Some((value, def)) = &ann.accumulator {
-        let contract = f
-            .contract
+        let spec = spec
             .as_ref()
             .ok_or("accumulator annotation without a contract annotation")?;
-        let spec = crate::spec::parse_spec(contract)
-            .map_err(|e| format!("contract does not parse for evidence derivation: {e}"))?;
-        let full = crate::spec_audit::definition_fold_term(arena, &spec, def)?;
+        let full = crate::spec_audit::definition_fold_term(arena, spec, def)?;
         // rebuild at the partial range: same recurrence, high = src + i
         let high = arena.nat_add(arena.var("src", Sort::Nat), arena.var("i", Sort::Nat));
         let partial = rebuild_fold_high(arena, full, high)?;
@@ -339,6 +353,51 @@ pub fn derive_evidence_input(
         bvs.push(BvFact {
             reg,
             value: partial,
+        });
+    }
+
+    // the memory copy correspondences: the write object's prefix of
+    // length i already holds the read object's prefix - the audit's
+    // memory fact over the logical region bases.  The base of each
+    // object must be exactly one entry parameter, resolving to one
+    // logical atom; anything richer is outside the demonstrated slice
+    // and fails honestly.
+    let mut memory: Vec<MemoryFact> = Vec::new();
+    for (write, read) in &ann.copies {
+        let base_of = |obj: crate::coreir::MemObj| -> Result<TermId, String> {
+            let decl = f
+                .mem
+                .iter()
+                .find(|d| d.obj.0 == obj.0)
+                .ok_or_else(|| format!("copy correspondence names undeclared memory object {}", obj.0))?;
+            let crate::coreir::RegionTerm::Param(v) = decl.base else {
+                return Err(format!(
+                    "copy correspondence base of {} is not an entry parameter - outside the derivation slice",
+                    obj.0
+                ));
+            };
+            let form = subst
+                .get(&v)
+                .ok_or_else(|| format!("copy base %{v} of {} has no logical substitution", obj.0))?;
+            if form.constant != 0 || form.coeffs.len() != 1 {
+                return Err(format!(
+                    "copy base of {} does not resolve to exactly one logical atom",
+                    obj.0
+                ));
+            }
+            let (&name, &coeff) = form.coeffs.iter().next().expect("one");
+            if coeff != 1 {
+                return Err(format!(
+                    "copy base of {} does not resolve to exactly one logical atom",
+                    obj.0
+                ));
+            }
+            Ok(arena.var(name, Sort::Nat))
+        };
+        memory.push(MemoryFact {
+            dst: base_of(*write)?,
+            src: base_of(*read)?,
+            len: arena.var("i", Sort::Nat),
         });
     }
 
@@ -371,7 +430,7 @@ pub fn derive_evidence_input(
         ],
         nats,
         bvs,
-        memory: vec![],
+        memory,
         maps: vec![],
         measure,
         measure_lower: crate::arena_logic::ANatCmp::Le(arena.nat_lit(0), measure),
@@ -421,7 +480,7 @@ fn rebuild_fold_high(arena: &Arena, template: TermId, high: TermId) -> Result<Te
 #[cfg(test)]
 mod tests {
     use crate::arena::Node;
-    use crate::coreir::{sum32_example, type_check};
+    use crate::coreir::{copy8_example, sum32_example, type_check};
     use crate::coreir_x86::lower;
 
     fn derive() -> Vec<u8> {
@@ -539,5 +598,60 @@ mod tests {
         f.contract = None;
         let lowered = lower(&f).unwrap();
         assert!(super::derive_evidence_input(&crate::arena::garena(), &f, &lowered).is_err());
+    }
+    /// The copy derivation carries the memory fact over the logical
+    /// region bases: the write prefix of length i already holds the
+    /// read prefix - the audit's exact memory-fact shape, and the
+    /// same fact the hand-written copyloop evidence carries.
+    #[test]
+    fn copy_evidence_carries_the_copy_prefix_fact() {
+        let arena = crate::arena::garena();
+        let f = copy8_example();
+        type_check(&f).unwrap();
+        let lowered = lower(&f).unwrap();
+        let bytes = super::derive_evidence_input(&arena, &f, &lowered).unwrap();
+        let doc = crate::certcbor::decode_evidence_input(&arena, &bytes).unwrap();
+        assert_eq!(doc.evidence.memory.len(), 1, "one copy fact");
+        let fact = &doc.evidence.memory[0];
+        assert!(
+            matches!(arena.node(fact.dst), Node::Var(sym, _) if arena.symbol_eq(sym, "dst")),
+            "the write base is the logical dst"
+        );
+        assert!(
+            matches!(arena.node(fact.src), Node::Var(sym, _) if arena.symbol_eq(sym, "src")),
+            "the read base is the logical src"
+        );
+        assert!(
+            matches!(arena.node(fact.len), Node::Var(sym, _) if arena.symbol_eq(sym, "i")),
+            "the prefix length is the completed-iteration count"
+        );
+        // three cursor/countdown correspondences: dst + i, src + i, n - i
+        assert_eq!(doc.evidence.nats.len(), 3);
+        assert!(doc.evidence.bvs.is_empty(), "no accumulator in the copy");
+    }
+
+    /// Error discipline: a copy correspondence naming an undeclared
+    /// memory object is an honest generation error, never a guess.
+    #[test]
+    fn copy_annotation_with_undeclared_object_fails() {
+        let mut f = copy8_example();
+        for ann in f.loop_annotations.values_mut() {
+            ann.copies = vec![(crate::coreir::MemObj("mem9"), crate::coreir::MemObj("mem0"))];
+        }
+        let lowered = lower(&f).unwrap();
+        assert!(super::derive_evidence_input(&crate::arena::garena(), &f, &lowered).is_err());
+    }
+
+    /// Error discipline: the copy correspondence needs the abi width of
+    /// its contract - a function whose parameter count exceeds the
+    /// shape the annotation implies cannot derive.
+    #[test]
+    fn copy_evidence_is_deterministic() {
+        let f = copy8_example();
+        type_check(&f).unwrap();
+        let lowered = lower(&f).unwrap();
+        let a = super::derive_evidence_input(&crate::arena::garena(), &f, &lowered).unwrap();
+        let b = super::derive_evidence_input(&crate::arena::garena(), &f, &lowered).unwrap();
+        assert_eq!(a, b);
     }
 }

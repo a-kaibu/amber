@@ -643,8 +643,34 @@ evidence connection:
     evidence - the generation-side choice needs no trust, and the
     audit needed no change.
 
-  What this does not yet do: the slice is one loop, input-len shape,
-  affine countdown/cursor invariants plus one accumulator fold.
-  Nested loops, the write-side memory facts, multi-loop functions and
-  the composition of certified callees are future increments of the
-  same translation, not new architecture.
+  Extended since to the write side: the copy loop's evidence carries
+  the audit's memory fact - the write region's prefix of length i
+  already holds the read region's prefix - derived from a (write,
+  read) pair of memory objects in the loop annotation, the surface
+  `invariant dst[0..i] == src[0..i]` in its Core IR form.  The
+  contract's abi decides the logical vocabulary the correspondences
+  speak (output-input-len places dst, src, n by position); the copy
+  artifact's certificate validates through the same unmodified audit
+  and audits against the final bytes.  The harness pins the chain and
+  its negatives exactly like the sum side: a copy fact one byte short
+  is never certified, mutated machine code never audits.
+
+  The write side needed one more backend discipline beyond the
+  trampoline elimination: edge copies into a block with exactly one
+  incoming edge now execute at the block's head rather than on the
+  edge.  The edge transfer and the block head are adjacent in the
+  control flow, so the parallel-copy semantics is identical - but the
+  sinking means the loop head's exit edge, whose target is reached
+  from nowhere else, carries no copies at all: the conditional jump
+  goes straight to the exit block, no trampoline, no backward
+  non-dominance edge, the reducible shape the audit's CFG analysis
+  validates by construction.  Multi-predecessor targets keep the edge
+  discipline exactly, since different edges bind their parameters
+  differently.
+
+  What this does not yet do: the slice is one loop per function, the
+  input-len and output-input-len abi shapes, affine countdown/cursor
+  invariants plus one accumulator fold or the copy facts.  Nested
+  loops, multi-loop functions, the composition of certified callees
+  and the pointwise map facts are future increments of the same
+  translation, not new architecture.
