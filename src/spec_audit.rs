@@ -1119,7 +1119,7 @@ mod tests {
              output[4..64] = preserve\n",
         );
         let derived = derive(&crate::arena::garena(), &spec).expect("byte-sum spec derives");
-        let (_, bindings, regions, postcondition, output_base) = crate::stage3::byte_sum_evidence();
+        let (_, bindings, regions, postcondition, output_base) = crate::stage3::byte_sum_evidence(&crate::arena::garena(), );
         assert_eq!(derived.bindings, bindings);
         assert_eq!(derived.regions, regions);
         assert_eq!(derived.postcondition, Some(postcondition));
@@ -1453,9 +1453,9 @@ abi output-input-len
         assert_eq!(derived.postcondition, None);
         assert_eq!(
             derived.memory_postcondition,
-            crate::stage3::copy_memory_postcondition()
+            crate::stage3::copy_memory_postcondition(&crate::arena::garena(), )
         );
-        let (_, bindings, regions) = crate::stage3::copy_evidence();
+        let (_, bindings, regions) = crate::stage3::copy_evidence(&crate::arena::garena(), );
         assert_eq!(derived.bindings, bindings);
         assert_eq!(derived.regions, regions);
     }

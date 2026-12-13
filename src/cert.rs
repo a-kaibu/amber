@@ -409,7 +409,7 @@ fn audit_certificate_at(
         Some((start, end)) => artifact[start..end].to_vec(),
         None => artifact.to_vec(),
     };
-    crate::stage3::audit(&EntryAudit {
+    crate::stage3::audit(&crate::arena::garena(), &EntryAudit {
         bytes: body,
         evidence,
         additional_evidence,
@@ -537,7 +537,7 @@ mod tests {
     use super::*;
 
     fn byte_sum_certificate() -> (Vec<u8>, Vec<u8>, Vec<u8>) {
-        let (evidence, bindings, regions, postcondition, dst) = crate::stage3::byte_sum_evidence();
+        let (evidence, bindings, regions, postcondition, dst) = crate::stage3::byte_sum_evidence(&crate::arena::garena(), );
         let artifact = vec![
             0x31,
             0xc0,
@@ -664,7 +664,7 @@ mod tests {
     fn copy_callee_bundle() -> (Vec<u8>, Vec<u8>) {
         let (text, _caller, callee_span) = copy2_text();
         let body = text[callee_span.0..callee_span.1].to_vec();
-        let (evidence, bindings, regions) = copy_evidence();
+        let (evidence, bindings, regions) = copy_evidence(&crate::arena::garena(), );
         let audit_input = EntryAudit {
             bytes: body.clone(),
             evidence,
@@ -678,12 +678,12 @@ mod tests {
             entry_span: None,
             callee_spans: Vec::new(),
             callee_effects: Vec::new(),
-            memory_postcondition: copy_memory_postcondition(),
+            memory_postcondition: copy_memory_postcondition(&crate::arena::garena(), ),
             map_postcondition: Vec::new(),
             register_postcondition: Vec::new(),
         };
         let contract =
-            produce_contract("copy_disjoint", &audit_input, &copy_memory_postcondition())
+            produce_contract("copy_disjoint", &audit_input, &copy_memory_postcondition(&crate::arena::garena(), ))
                 .expect("callee contract");
         let certificate = produce_certificate("copy_disjoint", &body, &contract, &audit_input)
             .expect("callee certificate");
@@ -730,7 +730,7 @@ mod tests {
         ];
         let audit_input = EntryAudit {
             bytes: text[caller_span.0..caller_span.1].to_vec(),
-            evidence: copy_evidence().0,
+            evidence: copy_evidence(&crate::arena::garena(), ).0,
             additional_evidence: Vec::new(),
             length_domain: None,
             bindings: vec![(7, dst.clone()), (6, src.clone()), (2, n.clone())],
@@ -829,7 +829,7 @@ mod tests {
         // weaker contract
         let (text2, _caller, callee_span) = copy2_text();
         let body = text2[callee_span.0..callee_span.1].to_vec();
-        let (evidence, bindings, regions) = copy_evidence();
+        let (evidence, bindings, regions) = copy_evidence(&crate::arena::garena(), );
         let weak_input = EntryAudit {
             bytes: body.clone(),
             evidence,

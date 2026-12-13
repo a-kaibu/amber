@@ -267,7 +267,7 @@ fn run() -> Result<(), String> {
                     .expect("keyed");
                 let leaf = leaf_input(callee_evidence);
                 let callee_audit = custom_input_to_audit(body.clone(), &leaf, name)?;
-                let report = stage3::audit(&callee_audit);
+                let report = stage3::audit(&amber_machine_poc::arena::garena(), &callee_audit);
                 if !matches!(report.verdict, amber_machine_poc::proof::Verdict::Verified) {
                     return Err(format!(
                         "callee {name} evidence does not verify - no certificate emitted: {:?}: {}",
@@ -311,7 +311,7 @@ fn run() -> Result<(), String> {
             audit_input.entry_span = Some(caller_span);
             audit_input.callee_spans = callee_spans;
             audit_input.callee_effects = callee_effects;
-            let report = stage3::audit(&audit_input);
+            let report = stage3::audit(&amber_machine_poc::arena::garena(), &audit_input);
             if !matches!(report.verdict, amber_machine_poc::proof::Verdict::Verified) {
                 return Err(format!(
                     "caller evidence does not verify - no certificate emitted: {:?}: {}",
@@ -352,7 +352,7 @@ fn run() -> Result<(), String> {
         // Validate before certifying: the same audit the independent
         // checker runs.  Generation must never emit a certificate for
         // evidence that does not verify — fail fast with the real verdict.
-        let report = stage3::audit(&audit_input);
+        let report = stage3::audit(&amber_machine_poc::arena::garena(), &audit_input);
         if !matches!(report.verdict, amber_machine_poc::proof::Verdict::Verified) {
             return Err(format!(
                 "evidence does not verify — no certificate emitted: {:?}: {}",
@@ -385,13 +385,13 @@ fn run() -> Result<(), String> {
             let body = extract(&root, "examples/byte-sum.amber", Role::Custom("byte_sum"))?;
             let audit_input = stage3::EntryAudit {
                 bytes: body.clone(),
-                evidence: stage3::byte_sum_evidence().0,
+                evidence: stage3::byte_sum_evidence(&amber_machine_poc::arena::garena(), ).0,
                 additional_evidence: Vec::new(),
                 length_domain: None,
-                bindings: stage3::byte_sum_evidence().1,
-                regions: stage3::byte_sum_evidence().2,
-                postcondition: Some(stage3::byte_sum_evidence().3),
-                output_base: stage3::byte_sum_evidence().4,
+                bindings: stage3::byte_sum_evidence(&amber_machine_poc::arena::garena(), ).1,
+                regions: stage3::byte_sum_evidence(&amber_machine_poc::arena::garena(), ).2,
+                postcondition: Some(stage3::byte_sum_evidence(&amber_machine_poc::arena::garena(), ).3),
+                output_base: stage3::byte_sum_evidence(&amber_machine_poc::arena::garena(), ).4,
                 text: None,
                 entry_span: None,
                 callee_spans: Vec::new(),
@@ -410,7 +410,7 @@ fn run() -> Result<(), String> {
                 "examples/copy-disjoint.amber",
                 Role::Custom("copy_disjoint"),
             )?;
-            let (evidence, bindings, regions) = stage3::copy_evidence();
+            let (evidence, bindings, regions) = stage3::copy_evidence(&amber_machine_poc::arena::garena(), );
             let audit_input = stage3::EntryAudit {
                 bytes: body.clone(),
                 evidence,
@@ -424,12 +424,12 @@ fn run() -> Result<(), String> {
                 entry_span: None,
                 callee_spans: Vec::new(),
                 callee_effects: Vec::new(),
-                memory_postcondition: stage3::copy_memory_postcondition(),
+                memory_postcondition: stage3::copy_memory_postcondition(&amber_machine_poc::arena::garena(), ),
                 map_postcondition: Vec::new(),
                 register_postcondition: Vec::new(),
             };
             let contract =
-                cert::produce_contract(&entry, &audit_input, &stage3::copy_memory_postcondition())?;
+                cert::produce_contract(&entry, &audit_input, &stage3::copy_memory_postcondition(&amber_machine_poc::arena::garena(), ))?;
             let certificate = cert::produce_certificate(&entry, &body, &contract, &audit_input)?;
             (certificate, contract)
         }
@@ -458,7 +458,7 @@ fn run() -> Result<(), String> {
             // the caller instantiates that shape at the concrete chunk
             // size.  This is the composition the certificate chain binds:
             // general callee, concrete actuals.
-            let (callee_evidence, callee_bindings, callee_regions) = stage3::copy_evidence();
+            let (callee_evidence, callee_bindings, callee_regions) = stage3::copy_evidence(&amber_machine_poc::arena::garena(), );
             let callee_input = stage3::EntryAudit {
                 bytes: callee_body.clone(),
                 evidence: callee_evidence,
@@ -472,14 +472,14 @@ fn run() -> Result<(), String> {
                 entry_span: None,
                 callee_spans: Vec::new(),
                 callee_effects: Vec::new(),
-                memory_postcondition: stage3::copy_memory_postcondition(),
+                memory_postcondition: stage3::copy_memory_postcondition(&amber_machine_poc::arena::garena(), ),
                 map_postcondition: Vec::new(),
                 register_postcondition: Vec::new(),
             };
             let callee_contract = cert::produce_contract(
                 "copy_chunk",
                 &callee_input,
-                &stage3::copy_memory_postcondition(),
+                &stage3::copy_memory_postcondition(&amber_machine_poc::arena::garena(), ),
             )?;
             let callee_certificate = cert::produce_certificate(
                 "copy_chunk",
@@ -531,7 +531,7 @@ fn run() -> Result<(), String> {
             ];
             let audit_input = stage3::EntryAudit {
                 bytes: text[caller_span.0..caller_span.1].to_vec(),
-                evidence: stage3::copy_evidence().0,
+                evidence: stage3::copy_evidence(&amber_machine_poc::arena::garena(), ).0,
                 additional_evidence: Vec::new(),
                 length_domain: None,
                 bindings: vec![(7, dst), (6, src)],
