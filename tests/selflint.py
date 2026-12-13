@@ -45,6 +45,9 @@ stage3 = read("src/stage3.rs")
 logic = read("src/logic.rs")
 proof = read("src/proof.rs")
 cert = read("src/cert.rs")
+arena = read("src/arena.rs")
+arena_logic = read("src/arena_logic.rs")
+arena_proof = read("src/arena_proof.rs")
 
 # --- Issue 1a: sign extension of mov r64,imm32 -------------------------
 check(
@@ -122,31 +125,31 @@ check(
 # --- Issue 5: fold unfolding requires non-emptiness ---------------------
 check(
     "fold-unfold-requires-nonempty",
-    "nonempty" in proof and "valid only when" in proof and "the range is non-empty" in proof,
+    "nonempty" in arena_proof and "range non-empty" in arena_proof and "ANatCmp::Lt(low, high)" in arena_proof,
     "one-step unfolding must first decide low < high",
 )
 
 # --- Issue 6: structural atom identity ----------------------------------
 check(
     "atom-keys-structural",
-    "atom_key" in logic and "term.to_string(), 1" not in logic,
+    "atom_key" in arena_logic and "Node::Var(..) => display_render" in arena_logic and "_ => debug_render" in arena_logic,
     "atom keys must encode full typed structure, not display strings",
 )
 
 # --- Logic base ---------------------------------------------------------
 check(
     "substitution-capture-avoiding",
-    "free_vars" in logic and "$f" in logic,
+    "free_vars" in arena and "$f" in arena,
     "substitution must rename colliding binders",
 )
 check(
     "no-unchecked-constant-rebuild",
-    "u64::try_from(rest.constant)" in logic,
+    "u64::try_from(rest.constant)" in arena_logic,
     "out-of-range constants must not be truncated into NatLit",
 )
 check(
     "linear-arithmetic-checked",
-    "checked_mul" in logic and "checked_add" in logic,
+    "checked_mul" in arena_logic and "checked_add" in arena_logic,
     "linear-form arithmetic must be overflow-checked",
 )
 
@@ -158,7 +161,7 @@ check(
 )
 check(
     "fm-nonnegativity-atoms",
-    "non-negative by typing" in logic,
+    "non-negative by typing" in arena_logic,
     "the FM refutation system must include atom non-negativity",
 )
 check(
@@ -172,7 +175,7 @@ sample = read("examples/copy2-chunked.amber")
 callee_contract = fn_body(sample, "contract copy_chunk", 3000)
 check(
     "copy-chunk-contract-matches-usage",
-    "length 32..=32" in callee_contract and "output[31]" in callee_contract and "preserve" not in callee_contract,
+    "length 32..=32" in callee_contract and "output[0..len] = input" in callee_contract and "preserve" not in callee_contract,
     "the callee source contract must match the implementation (copies all passed bytes) and the caller (passes 32)",
 )
 
