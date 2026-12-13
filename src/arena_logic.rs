@@ -534,8 +534,8 @@ mod tests {
 
     #[test]
     fn debug_render_matches_derived_exactly() {
-        let mut arena = Arena::new();
-        let ids = corpus(&mut arena);
+        let arena = Arena::new();
+        let ids = corpus(&arena);
         for (id, golden) in ids.into_iter().zip(DEBUG_GOLDENS) {
             assert_eq!(
                 debug_render(&arena, id),
@@ -547,8 +547,8 @@ mod tests {
 
     #[test]
     fn display_render_matches_exactly() {
-        let mut arena = Arena::new();
-        let ids = corpus(&mut arena);
+        let arena = Arena::new();
+        let ids = corpus(&arena);
         for (id, golden) in ids.into_iter().zip(DISPLAY_GOLDENS) {
             assert_eq!(
                 display_render(&arena, id),
@@ -563,8 +563,8 @@ mod tests {
         // The corpus members are linear by construction: decomposition
         // must succeed, and coefficients+constant must be exact on a
         // representative pinned shape.
-        let mut arena = Arena::new();
-        let ids = corpus(&mut arena);
+        let arena = Arena::new();
+        let ids = corpus(&arena);
         for id in ids {
             if arena.sort(id) != Sort::Nat {
                 continue;
@@ -583,7 +583,7 @@ mod tests {
 
     #[test]
     fn linear_equality_verdicts_match_legacy() {
-        let mut arena = Arena::new();
+        let arena = Arena::new();
         let nat = Sort::Nat;
         let pairs: Vec<(TermId, TermId)> = {
             let a = arena.var("a", nat);

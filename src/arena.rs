@@ -1354,7 +1354,7 @@ expected: {}",
         // both occurrences - with hash-consing this is the construction
         // itself rather than a memoization discipline, which is exactly
         // why the migration retires the bug class.
-        let mut arena = Arena::new();
+        let arena = Arena::new();
         let nat = Sort::Nat;
         let x = arena.var("x", nat);
         let zero = arena.nat_lit(0);
@@ -1377,7 +1377,7 @@ expected: {}",
 
     #[test]
     fn alpha_equivalence_harness_selfcheck() {
-        let mut arena = Arena::new();
+        let arena = Arena::new();
         let nat = Sort::Nat;
         // Same shape, different binder names: alpha-equivalent.
         let zero = arena.nat_lit(0);
@@ -1402,7 +1402,7 @@ expected: {}",
 
     #[test]
     fn symbols_intern_stably() {
-        let mut arena = Arena::new();
+        let arena = Arena::new();
         let a = arena.intern_symbol("mem0");
         let b = arena.intern_symbol("i");
         let c = arena.intern_symbol("mem0");
@@ -1413,7 +1413,7 @@ expected: {}",
 
     #[test]
     fn sort_classification_matches_term() {
-        let mut arena = Arena::new();
+        let arena = Arena::new();
         let byte = arena.bv_lit(Sort::Bv8, 3);
         assert_eq!(arena.sort(byte), Sort::Bv8);
         let wide = arena.zext(Sort::Bv64, byte);

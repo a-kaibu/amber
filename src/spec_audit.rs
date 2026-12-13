@@ -1118,11 +1118,6 @@ mod tests {
         }));
     }
 
-    /// The copy enumeration becomes memory-prefix facts, not 64 per-byte
-    /// equations: positional byte obligations cannot match writes inside a
-    /// symbolic-length loop, so the derivation must detect the contiguous
-    /// copy shape and switch representations.
-    #[test]
     /// repeat32 unrolls at translation time: the CRC bit-step shape with
     /// count 2 must produce exactly the twice-nested bitwise chain, with
     /// the outer fold accumulator surviving only in the innermost init

@@ -504,11 +504,7 @@ pub struct State {
 
 /// Arena-native construction shorthand: one scoped borrow per
 /// operation, the discipline documented in arena.rs.
-use crate::arena::{
-    Node, gbv_add, gbv_and, gbv_lit, gbv_select, gbv_shr, gbv_sub, gbv_to_nat, gbv_ule, gbv_ult,
-    gbv_xor, gintern_symbol, gload8, gnat_add, gnat_div, gnat_lit, gnat_scale, gnat_sub,
-    gnat_to_bv, gnode, gsimplify, gsort, gsubstitute, gtrunc, gvar, gzext,
-};
+use crate::arena::Node;
 
 fn bv64_lit_a(arena: &crate::arena::Arena, value: u64) -> TermId {
     arena.bv_lit(Sort::Bv64, value)
@@ -1317,7 +1313,7 @@ impl State {
                         })
                         .collect::<Result<Vec<_>, _>>()?;
                     for (low, high) in &pristine_required {
-                        let mut threatens = |base: TermId,
+                        let threatens = |base: TermId,
                                              extent: TermId,
                                              what: &str|
                          -> Result<(), String> {
@@ -1669,6 +1665,11 @@ pub fn bvs_agree(arena: &crate::arena::Arena, a: TermId, b: TermId) -> Decision 
 
 #[cfg(test)]
 mod tests {
+    use crate::arena::{
+        gbv_add, gbv_and, gbv_lit, gbv_select, gbv_shr, gbv_sub, gbv_to_nat, gbv_ule, gbv_ult,
+        gbv_xor, gload8, gnat_add, gnat_div, gnat_lit, gnat_sub,
+        gnat_to_bv, gsimplify, gtrunc, gvar, gzext,
+    };
     /// A region the callee both reads and writes is two distinct
     /// preconditions at the call site: the read requires initialized,
     /// readable memory (the callee's own proof assumed exactly that when

@@ -519,7 +519,7 @@ impl Tables {
                 }
             }
             let mut child_iter = children.into_iter();
-            let mut next_child = &mut || child_iter.next().expect("operand count validated");
+            let next_child = &mut || child_iter.next().expect("operand count validated");
             let id = match node[0] {
                 OP_NATLIT => arena.nat_lit(immediates[0]),
                 OP_BVLIT => arena.bv_lit(sorts[0], immediates[0]),

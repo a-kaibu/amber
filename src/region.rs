@@ -314,13 +314,13 @@ mod tests {
 
     #[test]
     fn access_within_symbolic_cursor() {
-        let mut arena = Arena::new();
+        let arena = Arena::new();
         // Region src[base, base+n); access one byte at base+i with i < n
         // is linear-arithmetic decidable: base <= base+i cancels base.
-        let n = nat_var(&mut arena, "n");
-        let i = nat_var(&mut arena, "i");
-        let region = sym_region(&mut arena, "mem", "src", n, Permissions::READ);
-        let src = nat_var(&mut arena, "src");
+        let n = nat_var(&arena, "n");
+        let i = nat_var(&arena, "i");
+        let region = sym_region(&arena, "mem", "src", n, Permissions::READ);
+        let src = nat_var(&arena, "src");
         let access_base = arena.nat_add(src, i);
         let access = Access {
             memory: "mem",
@@ -332,15 +332,15 @@ mod tests {
         // Lower bound decides true exactly; the upper bound needs the
         // hypothesis i + 1 <= n, which the linear fragment cannot decide
         // without it - soundly Unknown.
-        let src2 = nat_var(&mut arena, "src");
+        let src2 = nat_var(&arena, "src");
         let base_i = arena.nat_add(src2, i);
         let one = arena.nat_lit(1);
         let lo_plus = arena.nat_add(base_i, one);
-        let src3 = nat_var(&mut arena, "src");
+        let src3 = nat_var(&arena, "src");
         let hi = arena.nat_add(src3, n);
         let upper_only = ANatCmp::Le(lo_plus, hi);
         assert_eq!(
-            upper_only.decide_under(&mut arena, &[]).unwrap(),
+            upper_only.decide_under(&arena, &[]).unwrap(),
             Decision::Unknown
         );
         // With the loop invariant i < n as a hypothesis, the same check is
@@ -348,81 +348,81 @@ mod tests {
         // will invoke it.
         let hypotheses = [ANatCmp::Lt(i, n)];
         assert_eq!(
-            upper_only.decide_under(&mut arena, &hypotheses).unwrap(),
+            upper_only.decide_under(&arena, &hypotheses).unwrap(),
             Decision::True
         );
         // And the region access check itself is legal under the invariant.
         assert_eq!(
-            access_within_under(&mut arena, &region, &access, &hypotheses).unwrap(),
+            access_within_under(&arena, &region, &access, &hypotheses).unwrap(),
             Decision::True
         );
     }
 
     #[test]
     fn invalid_split_is_rejected() {
-        let mut arena = Arena::new();
-        let n = nat_var(&mut arena, "n");
-        let region = sym_region(&mut arena, "mem", "base", n, Permissions::READ_WRITE);
+        let arena = Arena::new();
+        let n = nat_var(&arena, "n");
+        let region = sym_region(&arena, "mem", "base", n, Permissions::READ_WRITE);
         // Splitting at n + 1 when the length is n must be a hard error.
-        let n2 = nat_var(&mut arena, "n");
+        let n2 = nat_var(&arena, "n");
         let one = arena.nat_lit(1);
         let too_far = arena.nat_add(n2, one);
-        let bad = split(&mut arena, &region, too_far);
+        let bad = split(&arena, &region, too_far);
         assert!(bad.is_err(), "oversized split must be rejected");
         // Splitting at exactly n is legal.
-        let n3 = nat_var(&mut arena, "n");
-        let good = split(&mut arena, &region, n3);
+        let n3 = nat_var(&arena, "n");
+        let good = split(&arena, &region, n3);
         assert!(good.is_ok(), "split at the full length is valid");
     }
 
     #[test]
     fn split_recombines_to_identity() {
-        let mut arena = Arena::new();
-        let n = nat_var(&mut arena, "n");
-        let region = sym_region(&mut arena, "mem", "base", n, Permissions::READ);
+        let arena = Arena::new();
+        let n = nat_var(&arena, "n");
+        let region = sym_region(&arena, "mem", "base", n, Permissions::READ);
         // k <= n does not hold unconditionally, so splitting at k requires
         // the hypothesis - exactly as loop-carried obligations do.
-        let k = nat_var(&mut arena, "k");
-        assert!(recombined_length_is_identity(&mut arena, &region, k, &[]).is_err());
-        let k2 = nat_var(&mut arena, "k");
-        let n2 = nat_var(&mut arena, "n");
+        let k = nat_var(&arena, "k");
+        assert!(recombined_length_is_identity(&arena, &region, k, &[]).is_err());
+        let k2 = nat_var(&arena, "k");
+        let n2 = nat_var(&arena, "n");
         let hypotheses = [ANatCmp::Le(k2, n2)];
-        let k3 = nat_var(&mut arena, "k");
+        let k3 = nat_var(&arena, "k");
         assert!(
-            recombined_length_is_identity(&mut arena, &region, k3, &hypotheses).unwrap(),
+            recombined_length_is_identity(&arena, &region, k3, &hypotheses).unwrap(),
             "split halves must sum to the original length"
         );
     }
 
     #[test]
     fn concrete_disjointness_and_overlap() {
-        let mut arena = Arena::new();
+        let arena = Arena::new();
         let z = arena.nat_lit(0);
         let s16 = arena.nat_lit(16);
         let a = Region::new(&arena, "mem", z, s16, Permissions::READ, true).unwrap();
         let b = Region::new(&arena, "mem", s16, s16, Permissions::WRITE, false).unwrap();
-        assert_eq!(disjoint(&mut arena, &a, &b).unwrap(), Decision::True);
+        assert_eq!(disjoint(&arena, &a, &b).unwrap(), Decision::True);
         let eight = arena.nat_lit(8);
         let c = Region::new(&arena, "mem", eight, s16, Permissions::READ, true).unwrap();
         assert_eq!(
-            disjoint(&mut arena, &a, &c).unwrap(),
+            disjoint(&arena, &a, &c).unwrap(),
             Decision::Unknown,
             "concrete overlap in the linear fragment is conservatively Unknown, never wrongly disjoint"
         );
         // Different memory objects are disjoint by construction.
         let d = Region::new(&arena, "other", z, s16, Permissions::READ, true).unwrap();
-        assert_eq!(disjoint(&mut arena, &a, &d).unwrap(), Decision::True);
+        assert_eq!(disjoint(&arena, &a, &d).unwrap(), Decision::True);
     }
 
     #[test]
     fn region_set_rejects_overlap_and_checks_access() {
-        let mut arena = Arena::new();
+        let arena = Arena::new();
         let z = arena.nat_lit(0);
         let s64 = arena.nat_lit(64);
         let a = Region::new(&arena, "mem", z, s64, Permissions::READ, true).unwrap();
         let b = Region::new(&arena, "mem", s64, s64, Permissions::WRITE, false).unwrap();
         let set =
-            RegionSet::new(&mut arena, vec![a, b]).expect("disjoint concrete regions form a set");
+            RegionSet::new(&arena, vec![a, b]).expect("disjoint concrete regions form a set");
         let legal = Access {
             memory: "mem",
             base: arena.nat_lit(100),
@@ -431,7 +431,7 @@ mod tests {
             must_be_initialized: false,
         };
         assert_eq!(
-            set.check_access(&mut arena, &legal).unwrap(),
+            set.check_access(&arena, &legal).unwrap(),
             Decision::True
         );
         let illegal = Access {
@@ -442,7 +442,7 @@ mod tests {
             must_be_initialized: false,
         };
         assert_eq!(
-            set.check_access(&mut arena, &illegal).unwrap(),
+            set.check_access(&arena, &illegal).unwrap(),
             Decision::False,
             "write past the end must be rejected"
         );
@@ -456,7 +456,7 @@ mod tests {
             must_be_initialized: true,
         };
         assert_eq!(
-            set.check_access(&mut arena, &uninit_read).unwrap(),
+            set.check_access(&arena, &uninit_read).unwrap(),
             Decision::False
         );
     }
