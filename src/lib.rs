@@ -13,6 +13,7 @@ pub mod certcbor;
 pub mod common;
 pub mod concrete;
 pub mod coreir;
+pub mod coreir_region;
 pub mod coreir_x86;
 pub mod csat;
 pub mod elf_component;

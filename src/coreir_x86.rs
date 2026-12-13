@@ -728,6 +728,8 @@ fn lower_term(
 /// guess.
 pub fn lower(f: &Function) -> Result<Lowered, String> {
     type_check(f).map_err(|e| format!("lowering requires a type-correct function: {e}"))?;
+    crate::coreir_region::check_memory(f)
+        .map_err(|e| format!("lowering requires a memory-legal function: {e}"))?;
     let alloc = allocate(f)?;
     let mut e = Emit::new();
     let mut trampolines: Vec<(String, BlockId, Vec<(Reg, Src)>)> = Vec::new();
@@ -863,6 +865,13 @@ mod tests {
                 }
                 Terminator::Ret(_) => {}
             }
+        }
+        // the ghost invariant anchoring follows the blocks: invariant
+        // keys are block indices, so the permutation remaps them exactly
+        // as it remaps the branch targets - block 2 (body) is now 3
+        let inv2 = f.invariants.remove(&2u32);
+        if let Some(facts) = inv2 {
+            f.invariants.insert(3u32, facts);
         }
         type_check(&f).unwrap();
         let lowered = lower(&f).unwrap();

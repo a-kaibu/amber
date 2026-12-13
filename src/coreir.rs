@@ -143,6 +143,56 @@ pub struct Block {
     pub term: Terminator,
 }
 
+/// A memory object declaration: the compile-time region facts of one
+/// memory object the function may access - base and length as affine
+/// region terms over entry parameters, permissions and initialization.
+/// Everything here is verification metadata: it erases completely, and
+/// the region checker of `coreir_region` validates every memory access
+/// against it statically.
+#[derive(Debug, Clone)]
+pub struct MemDecl {
+    pub obj: MemObj,
+    pub base: RegionTerm,
+    pub length: RegionTerm,
+    pub readable: bool,
+    pub writable: bool,
+    pub initialized: bool,
+}
+
+/// Affine arithmetic over entry parameters, in mathematical naturals -
+/// compile-time region arithmetic never wraps, exactly the design's
+/// separation of mathematical and machine integers.
+#[derive(Debug, Clone)]
+pub enum RegionTerm {
+    /// An entry parameter (a block-0 parameter) lifted into naturals.
+    Param(ValueId),
+    Const(u64),
+    Add(Box<RegionTerm>, Box<RegionTerm>),
+}
+
+/// A loop invariant fact over a block's parameters and the entry
+/// parameters, in the linear fragment: generation-supplied ghost
+/// arithmetic the region checker uses as hypotheses.  Their validity is
+/// never trusted - the artifact-first audit re-derives the loop's
+/// semantics independently; the hypotheses exist so the compile-time
+/// discipline can reject broken programs early and structure the
+/// evidence the audit consumes.
+#[derive(Debug, Clone)]
+pub enum InvFact {
+    /// Two affine expressions over machine values are equal as naturals.
+    Eq(AffineExpr, AffineExpr),
+    /// The left affine expression is at most the right, as naturals.
+    Le(AffineExpr, AffineExpr),
+}
+
+/// Affine expressions over machine SSA values, for invariant statements.
+#[derive(Debug, Clone)]
+pub enum AffineExpr {
+    Value(ValueId),
+    Const(u64),
+    Add(Box<AffineExpr>, Box<AffineExpr>),
+}
+
 /// A function: entry is block 0, and block 0's parameters are the
 /// function's parameters in ABI order.
 #[derive(Debug, Clone)]
@@ -150,6 +200,12 @@ pub struct Function {
     pub name: String,
     pub blocks: Vec<Block>,
     pub result_ty: Ty,
+    /// Memory object declarations - the region facts of the contract's
+    /// memory footprint.  Empty means no memory access is legal at all.
+    pub mem: Vec<MemDecl>,
+    /// Loop invariant hypotheses per block - ghost arithmetic, erased
+    /// entirely.  Keyed by block index.
+    pub invariants: std::collections::HashMap<BlockId, Vec<InvFact>>,
 }
 
 /// Type-check a function under the Core IR discipline.  Everything here is
@@ -437,9 +493,52 @@ pub fn sum32_example() -> Function {
     let len2 = 16u32;
     let acc_done = 17u32;
 
+    let mut invariants = std::collections::HashMap::new();
+    // The cursor/countdown correspondence of the byte-sum loop: the
+    // cursor advanced exactly as the countdown decreased, so their sum
+    // is the constant end of the input; the countdown never exceeds the
+    // original length.  Generation states these as ghost arithmetic;
+    // the audit re-proves the loop semantics without them.
+    let cur = AffineExpr::Add(
+        Box::new(AffineExpr::Value(ptr_p)),
+        Box::new(AffineExpr::Value(len_p)),
+    );
+    let end = AffineExpr::Add(
+        Box::new(AffineExpr::Value(ptr_in)),
+        Box::new(AffineExpr::Value(len_in)),
+    );
+    invariants.insert(
+        1u32,
+        vec![
+            InvFact::Eq(cur.clone(), end.clone()),
+            InvFact::Le(AffineExpr::Value(len_p), AffineExpr::Value(len_in)),
+        ],
+    );
+    invariants.insert(
+        2u32,
+        vec![
+            InvFact::Eq(
+                AffineExpr::Add(
+                    Box::new(AffineExpr::Value(ptr_b)),
+                    Box::new(AffineExpr::Value(len_b)),
+                ),
+                end,
+            ),
+            InvFact::Le(AffineExpr::Value(len_b), AffineExpr::Value(len_in)),
+        ],
+    );
     Function {
         name: "sum32".into(),
         result_ty: Ty::I32,
+        mem: vec![MemDecl {
+            obj: MemObj("mem0"),
+            base: RegionTerm::Param(ptr_in),
+            length: RegionTerm::Param(len_in),
+            readable: true,
+            writable: false,
+            initialized: true,
+        }],
+        invariants,
         blocks: vec![
             // block 0 - entry: hoist constants, enter the loop check with
             // a zero accumulator.
