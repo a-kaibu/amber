@@ -1470,6 +1470,7 @@ impl State {
     /// store is provably elsewhere, the read falls through to the initial
     /// memory object.  Undecidable aliasing is unsupported — fail-closed,
     /// never a guess.
+    #[cfg(test)]
     fn read_byte(
         &self,
         arena: &crate::arena::Arena,
@@ -2120,6 +2121,7 @@ mod tests {
         assert!(!state.accesses[1].write);
     }
 
+    #[test]
     fn trunc_distributes_over_zext_addition() {
         // trunc8(zext32(x) + zext32(y)) collapses to x +8 y - the lane-
         // arithmetic collapse byte filters rely on.  The operands here are
@@ -2134,9 +2136,12 @@ mod tests {
             ),
         );
         let collapsed = gsimplify(wide);
+        // The comparison baseline is the SIMPLIFIED lane addition:
+        // canonicalization orders commutative operands, so the raw
+        // construction order is not the normal form to compare against.
         assert_eq!(
             collapsed,
-            gbv_add(x, y),
+            gsimplify(gbv_add(x, y)),
             "machine-width addition must collapse to width-8 lane addition"
         );
     }

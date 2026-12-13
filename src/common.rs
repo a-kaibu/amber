@@ -9,6 +9,10 @@ pub type Answer<T> = Result<T, String>;
 /// distinct name is leaked exactly once so identities can remain `Copy`.
 /// The number of distinct names in any verification run is bounded by the
 /// size of the package data that declared them.
+/// Process-lifetime interning for entry/role names - same ownership
+/// contract as `cert::intern` (see there): bounded by distinct consumed
+/// input, never shrinking, service-deployment remediation is the
+/// migration of the Role enums to owned names.
 pub fn intern(name: &str) -> &'static str {
     use std::collections::BTreeSet;
     use std::sync::{Mutex, OnceLock};

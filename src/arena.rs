@@ -203,11 +203,32 @@ pub struct Arena {
     /// The rewrite_empty_folds memo, same ownership argument, keyed by
     /// (basis, term).
     pub(crate) rewrite_cache: std::cell::RefCell<HashMap<(u32, TermId), TermId>>,
+    /// Fresh-name counter for capture-avoiding binder renaming.  Owned
+    /// by the arena because freshness only needs to be unique among the
+    /// names interned in THIS arena - a process-global counter would
+    /// make generated names depend on unrelated construction history,
+    /// needlessly breaking cross-run reproducibility.  Callers must
+    /// still collision-check candidates against the free variables of
+    /// the terms they rewrite: input-controlled names may already carry
+    /// the renaming suffix, so counter novelty alone is not capture
+    /// freedom.
+    fresh_counter: std::cell::Cell<u64>,
 }
 
 impl Arena {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Allocate the next arena-local fresh-name serial.  See the
+    /// `fresh_counter` field for the ownership contract: the serial is
+    /// unique within this arena only, and callers remain responsible for
+    /// collision-checking the candidate name against the free variables
+    /// of the terms under rewriting.
+    pub(crate) fn fresh_id(&self) -> u64 {
+        let id = self.fresh_counter.get();
+        self.fresh_counter.set(id + 1);
+        id
     }
 
     /// Intern a hypothesis basis: the same hypothesis sequence always
@@ -796,11 +817,15 @@ impl Arena {
                 } else {
                     // Renaming for capture avoidance: any binder occurring
                     // free in the substituted value must not bind the
-                    // occurrences the substitution brings in - the exact
-                    // legacy discipline, including the freshness naming.
-                    use std::sync::atomic::{AtomicU64, Ordering};
-                    static FRESH: AtomicU64 = AtomicU64::new(0);
+                    // occurrences the substitution brings in.  The fresh
+                    // serial is arena-local (see `fresh_id`), and the
+                    // candidate is collision-checked against the free
+                    // variables of BOTH the value and the step body -
+                    // input-controlled symbol names may already carry the
+                    // `$f` suffix, so counter novelty alone would not be
+                    // capture freedom on adversarial input.
                     let free = self.free_vars(value);
+                    let step_free = self.free_vars(step);
                     let mut step_var = step_var;
                     let mut acc_var = acc_var;
                     let acc_sort = self.sort(step);
@@ -809,12 +834,32 @@ impl Arena {
                     let mut renamed: Vec<(SymbolId, SymbolId, Sort)> = Vec::new();
                     for (binder, binder_sort) in step_binder_sorts {
                         if free.iter().any(|(v, s)| *v == binder && *s == binder_sort) {
-                            let fresh_name = format!(
-                                "{}$f{}",
-                                self.symbol_text(binder),
-                                FRESH.fetch_add(1, Ordering::Relaxed)
-                            );
-                            let fresh = self.intern_symbol(&fresh_name);
+                            let base = self.symbol_text(binder).to_string();
+                            let fresh = loop {
+                                let candidate =
+                                    format!("{}$f{}", base, self.fresh_id());
+                                let sym = self.intern_symbol(&candidate);
+                                // The exclusion set is conservative: free
+                                // variables of the value AND the step body,
+                                // plus both ORIGINAL binder names - an
+                                // input-controlled co-binder could itself
+                                // carry the `$f` suffix, and renaming one
+                                // binder onto the other would capture just
+                                // as surely as a free-variable collision.
+                                // The original names are the right baseline:
+                                // the renaming substitutions only run after
+                                // this loop, so collisions are judged against
+                                // the body as it actually stands.
+                                let taken = sym == step_binder_sorts[0].0
+                                    || sym == step_binder_sorts[1].0
+                                    || free
+                                        .iter()
+                                        .chain(step_free.iter())
+                                        .any(|(v, _)| *v == sym);
+                                if !taken {
+                                    break sym;
+                                }
+                            };
                             renamed.push((binder, fresh, binder_sort));
                             if binder == step_var {
                                 step_var = fresh;
@@ -1141,6 +1186,18 @@ thread_local! {
 /// any scoped closure, which is what makes the shim insertion purely
 /// positional.  Every use is a conversion debt marker: grep for
 /// `garena()` to find the remaining unconverted consumers.
+/// Access the thread-global compatibility arena.
+///
+/// Ownership discipline (R14): this handle exists for one-shot
+/// generation tooling and test fixtures - contexts where one arena
+/// per thread IS the correct lifetime, since the process exits before
+/// any second logical session begins.  Verification proper never uses
+/// it: `cert::audit_certificate` constructs a fresh session arena per
+/// audit, and evidence builders take their arena by parameter.  Any
+/// NEW code that produces or consumes terms inside a longer-lived
+/// process must thread an explicit arena rather than reaching for this
+/// handle - the global arena's lifetime is the thread's, which is
+/// never the right owner for session data.
 pub fn garena() -> std::rc::Rc<Arena> {
     GLOBAL_ARENA.with(|arena| arena.clone())
 }

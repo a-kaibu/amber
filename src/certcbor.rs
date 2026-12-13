@@ -591,10 +591,6 @@ impl Assembler {
         crate::arena::with_global(|arena| self.intern(arena, root))
     }
 
-    /// Transitional thread-global variant of `intern_cmp`.
-    pub fn intern_cmp_global(&mut self, cmp: &crate::arena_logic::ANatCmp) -> (u64, u64, u64) {
-        crate::arena::with_global(|arena| self.intern_cmp(arena, cmp))
-    }
 }
 
 /// The sort of every node, computed bottom-up over the topological

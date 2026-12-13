@@ -900,7 +900,7 @@ fn resolve(path: &Path, contents: &[u8]) -> Answer<(Loaded, Vec<u8>)> {
                 })?;
                 match registered.insert(selection.role, (contract.id.clone(), text, spec)) {
                     None => {}
-                    Some(existing) => {
+                    Some(_existing) => {
                         return Err(format!(
                             "custom entry {} selected with conflicting contracts",
                             entry_name

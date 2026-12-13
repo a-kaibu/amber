@@ -44,6 +44,23 @@ pub const MODEL_ID: &str = "amber-x86-64-restricted-v3";
 /// Intern a string as `&'static str`, deduplicated through a global pool.
 /// Certificates are few and small; the pool bounds memory to the distinct
 /// names actually seen.
+/// Process-lifetime string interning for the `&'static str` name fields
+/// of the structural audit types (regions, memory facts, entry roles).
+///
+/// Ownership and lifetime discipline (R14): the leak is structural, not
+/// accidental - the audit types carry `&'static str` because they cross
+/// produce/audit boundaries with no owner to borrow from, so interning
+/// is what keeps the representation cheap.  The pool grows with the
+/// DISTINCT names in consumed input, bounded proportionally by input
+/// bytes (small constant amplification), and never shrinks.  That is
+/// acceptable for the one-shot CLI processes the pipeline currently
+/// runs in, but it is a documented remediation item before any
+/// long-running verification service: the migration path is replacing
+/// the name fields with owned or arena-interned representations
+/// (`String`/`Rc<str>` or symbol ids), which touches Region, the
+/// proof.rs fact types, the Role enums and their consumers together -
+/// deliberately one refactor, since half-measures would leave the
+/// lifetime contracts inconsistent.
 pub fn intern(name: &str) -> &'static str {
     static POOL: OnceLock<Mutex<HashSet<&'static str>>> = OnceLock::new();
     let pool = POOL.get_or_init(|| Mutex::new(HashSet::new()));
@@ -889,7 +906,7 @@ mod tests {
         // The depth cap is what makes the recursion total.
         let (callee_contract, callee_certificate) = copy_callee_bundle();
         let body_len = {
-            let (text, _c, span) = copy2_text();
+            let (_, _c, span) = copy2_text();
             span.1 - span.0
         };
         let (text, _caller, callee_span) = copy2_text();

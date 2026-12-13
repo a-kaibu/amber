@@ -1200,10 +1200,8 @@ fn alpha_normalized_step_pair(
     right_step: &str,
     right_acc: &str,
 ) -> (TermId, TermId) {
-    use std::sync::atomic::{AtomicU64, Ordering};
-    static FRESH: AtomicU64 = AtomicU64::new(0);
     loop {
-        let id = FRESH.fetch_add(1, Ordering::Relaxed);
+        let id = arena.fresh_id();
         let fresh_step = format!("$foldi{id}");
         let fresh_acc = format!("$folda{id}");
         let collision = |arena: &Arena, term: TermId| {
@@ -1529,20 +1527,12 @@ pub fn terms_congruent_within_fixed_hypotheses_global(
 
 /// Global-arena convenience wrappers for the rewrite utilities - one
 /// scoped borrow per call, the producer-migration surface.
-pub fn rewrite_empty_folds_global(id: TermId, hypotheses: &[ANatCmp]) -> TermId {
-    crate::arena::with_global(|arena| rewrite_empty_folds(arena, id, hypotheses))
-}
-
 pub fn rewrite_with_equalities_global(id: TermId, hypotheses: &[ANatCmp]) -> TermId {
     crate::arena::with_global(|arena| rewrite_with_equalities(arena, id, hypotheses))
 }
 
 pub fn collapse_trunc_zext_global(id: TermId) -> TermId {
     crate::arena::with_global(|arena| collapse_trunc_zext(arena, id))
-}
-
-pub fn refold_step_applications_fixpoint_global(id: TermId) -> TermId {
-    crate::arena::with_global(|arena| refold_step_applications_fixpoint(arena, id))
 }
 
 // ---------------------------------------------------------------------------

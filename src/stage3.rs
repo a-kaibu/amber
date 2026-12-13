@@ -2911,7 +2911,7 @@ mod tests {
         // copies breaks the chain: the first copy's prefix is invalidated
         // and the second copy's source is no longer provably pristine, so
         // strict provenance must fail closed rather than compose a lie.
-        let (mut text, caller_span, callee_span) = copychain_text();
+        let (text, _caller_span, callee_span) = copychain_text();
         // Rebuild the text with a byte store into scratch after call1:
         // xor eax,eax ; mov [r10], al — one byte of scratch clobbered.
         let callee: &[u8] = &text[callee_span.0..callee_span.1];

@@ -10183,7 +10183,7 @@ mod tests {
 
         // The checker rejects width-mismatched operands: an add64 whose
         // operands are width 32 is malformed wire, not a proof.
-        let mut forged = serde_json::to_value(&lifted).unwrap();
+        let forged = serde_json::to_value(&lifted).unwrap();
         // sanity: the valid form parses
         assert!(serde_json::from_value::<Bv>(forged.clone()).is_ok());
     }

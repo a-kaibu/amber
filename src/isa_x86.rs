@@ -646,15 +646,6 @@ mod tests {
             .unwrap_or_else(|e| panic!("{what}: independent checker rejects proof: {e}"));
     }
 
-    /// One-bit assertion: encode the bit expression and constrain it true.
-    fn bit_cnf(bv: &mut Bvx, bit: Ref) -> (u32, Vec<Vec<i32>>) {
-        assert_eq!(bv.width(bit), 1);
-        let mut blaster = Blaster::new();
-        let bits = blaster.encode(bv, bit);
-        blaster.force(bits[0]);
-        (blaster.cnf.vars, blaster.cnf.clauses.clone())
-    }
-
     #[test]
     fn xor_self_is_zero_with_zf_at_width32() {
         // The xor-zeroing idiom: x ^ x == 0 and ZF is set, CF/OF clear,

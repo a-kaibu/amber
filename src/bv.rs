@@ -220,14 +220,6 @@ impl Bvx {
 // ---------------------------------------------------------------------------
 
 impl Bvx {
-    fn mask(width: u32) -> u64 {
-        if width >= 64 {
-            u64::MAX
-        } else {
-            (1u64 << width) - 1
-        }
-    }
-
     /// Evaluate the expression with concrete input values, returning the
     /// low 64 bits; the expression width must not exceed 64.  Internally
     /// evaluation proceeds in 128 bits so intermediate nodes up to width

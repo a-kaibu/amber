@@ -131,6 +131,7 @@ impl Op {
     /// entry ABI check: callee-saved registers must survive the entry
     /// unchanged, and since the vocabulary has no save/restore sequence any
     /// write to one is necessarily a clobber.
+    #[cfg(test)]
     pub(crate) fn write_target(&self) -> Option<Reg> {
         match *self {
             Op::Mov(to, _)
@@ -171,6 +172,7 @@ impl Op {
     }
 
     /// Callee-saved registers in the SysV AMD64 ABI the machine models.
+    #[cfg(test)]
     pub(crate) fn clobbers_callee_saved(&self) -> bool {
         matches!(
             self.write_target(),
