@@ -93,7 +93,7 @@ impl Region {
     }
 
     /// End of the region as a natural term.
-    pub fn end(&self, arena: &mut Arena) -> TermId {
+    pub fn end(&self, arena: &Arena) -> TermId {
         arena.nat_add(self.base, self.length)
     }
 }
@@ -113,7 +113,7 @@ pub struct Access {
 /// three-valued decision — `Unknown` means the linear fragment could not
 /// settle the arithmetic, which is always sound to treat as unproved.
 pub fn access_within(
-    arena: &mut Arena,
+    arena: &Arena,
     region: &Region,
     access: &Access,
 ) -> Result<Decision, String> {
@@ -122,7 +122,7 @@ pub fn access_within(
 
 /// Hypothesis-scoped variant — see `split_under`.
 pub fn access_within_under(
-    arena: &mut Arena,
+    arena: &Arena,
     region: &Region,
     access: &Access,
     hypotheses: &[ANatCmp],
@@ -148,7 +148,7 @@ pub fn access_within_under(
 
 /// Disjointness of two regions.  Decidable exactly when one of the linear
 /// end/base comparisons settles; otherwise `Unknown`.
-pub fn disjoint(arena: &mut Arena, a: &Region, b: &Region) -> Result<Decision, String> {
+pub fn disjoint(arena: &Arena, a: &Region, b: &Region) -> Result<Decision, String> {
     if a.memory != b.memory {
         return Ok(Decision::True);
     }
@@ -170,7 +170,7 @@ pub fn disjoint(arena: &mut Arena, a: &Region, b: &Region) -> Result<Decision, S
 /// rejected unless `offset <= length` is decidable-true in the linear
 /// fragment — invalid permission splits are a hard error, per B1.
 pub fn split(
-    arena: &mut Arena,
+    arena: &Arena,
     region: &Region,
     offset: TermId,
 ) -> Result<(Region, Region), String> {
@@ -181,7 +181,7 @@ pub fn split(
 /// invariant bounds as hypotheses (e.g. `i < n`), and the split legality
 /// may depend on them.
 pub fn split_under(
-    arena: &mut Arena,
+    arena: &Arena,
     region: &Region,
     offset: TermId,
     hypotheses: &[ANatCmp],
@@ -221,7 +221,7 @@ pub fn split_under(
 /// followed by length recombination is the identity, and the two halves are
 /// disjoint with the upper starting exactly at the lower's end.
 pub fn recombined_length_is_identity(
-    arena: &mut Arena,
+    arena: &Arena,
     region: &Region,
     offset: TermId,
     hypotheses: &[ANatCmp],
@@ -241,7 +241,7 @@ pub struct RegionSet {
 }
 
 impl RegionSet {
-    pub fn new(arena: &mut Arena, regions: Vec<Region>) -> Result<Self, String> {
+    pub fn new(arena: &Arena, regions: Vec<Region>) -> Result<Self, String> {
         for i in 0..regions.len() {
             for j in (i + 1)..regions.len() {
                 match disjoint(arena, &regions[i], &regions[j])? {
@@ -262,14 +262,14 @@ impl RegionSet {
 
     /// Check an access against every region: legal exactly when at least
     /// one region contains it.
-    pub fn check_access(&self, arena: &mut Arena, access: &Access) -> Result<Decision, String> {
+    pub fn check_access(&self, arena: &Arena, access: &Access) -> Result<Decision, String> {
         self.check_access_under(arena, access, &[])
     }
 
     /// Hypothesis-scoped variant — see `split_under`.
     pub fn check_access_under(
         &self,
-        arena: &mut Arena,
+        arena: &Arena,
         access: &Access,
         hypotheses: &[ANatCmp],
     ) -> Result<Decision, String> {
@@ -297,12 +297,12 @@ mod tests {
     /// every test owns its arena rather than sharing the thread-global
     /// one, which is exactly the discipline the verification-session
     /// design generalizes.
-    fn nat_var(arena: &mut Arena, name: &'static str) -> TermId {
+    fn nat_var(arena: &Arena, name: &'static str) -> TermId {
         arena.var(name, Sort::Nat)
     }
 
     fn sym_region(
-        arena: &mut Arena,
+        arena: &Arena,
         memory: &'static str,
         base: &'static str,
         len: TermId,

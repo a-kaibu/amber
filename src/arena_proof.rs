@@ -26,7 +26,7 @@ use crate::logic::{Decision, Sort};
 // fold(low..high) = step[high-1](fold(low..high-1)).
 // ---------------------------------------------------------------------------
 
-pub fn unfold_step_once_arena(arena: &mut Arena, fold: TermId) -> Option<(TermId, TermId)> {
+pub fn unfold_step_once_arena(arena: &Arena, fold: TermId) -> Option<(TermId, TermId)> {
     if let Node::Fold {
         recurrence,
         memory,
@@ -64,7 +64,7 @@ pub fn unfold_step_once_arena(arena: &mut Arena, fold: TermId) -> Option<(TermId
 // TermId - valid for the fixed hypothesis basis of the invocation).
 // ---------------------------------------------------------------------------
 
-pub fn rewrite_empty_folds(arena: &mut Arena, id: TermId, hypotheses: &[ANatCmp]) -> TermId {
+pub fn rewrite_empty_folds(arena: &Arena, id: TermId, hypotheses: &[ANatCmp]) -> TermId {
     if let Some(hit) = arena.rewrite_cache.borrow().get(&id).copied() {
         return hit;
     }
@@ -73,7 +73,7 @@ pub fn rewrite_empty_folds(arena: &mut Arena, id: TermId, hypotheses: &[ANatCmp]
     result
 }
 
-fn rewrite_empty_folds_uncached(arena: &mut Arena, id: TermId, hypotheses: &[ANatCmp]) -> TermId {
+fn rewrite_empty_folds_uncached(arena: &Arena, id: TermId, hypotheses: &[ANatCmp]) -> TermId {
     let node = arena.node(id).clone();
     let rewritten = match node {
         Node::Zext(s, inner) => {
@@ -216,7 +216,7 @@ fn rewrite_empty_folds_uncached(arena: &mut Arena, id: TermId, hypotheses: &[ANa
 // atom-key string discipline and the plain-variable reversibility tests.
 // ---------------------------------------------------------------------------
 
-pub fn rewrite_with_equalities(arena: &mut Arena, id: TermId, hypotheses: &[ANatCmp]) -> TermId {
+pub fn rewrite_with_equalities(arena: &Arena, id: TermId, hypotheses: &[ANatCmp]) -> TermId {
     let mut result = id;
     for hypothesis in hypotheses {
         let ANatCmp::Eq(a, b) = hypothesis else {
@@ -242,7 +242,7 @@ pub fn rewrite_with_equalities(arena: &mut Arena, id: TermId, hypotheses: &[ANat
             let Node::Var(var_sym, Sort::Nat) = arena.node(atom) else {
                 continue;
             };
-            let var_sym = *var_sym;
+            let var_sym = var_sym;
             let mut rest = difference.clone();
             rest.coefficients.remove(&atom);
             if !rest.scale(-coefficient) {
@@ -288,7 +288,7 @@ pub fn rewrite_with_equalities(arena: &mut Arena, id: TermId, hypotheses: &[ANat
 // collapse_trunc_zext: the standalone trunc-of-zext collapse.
 // ---------------------------------------------------------------------------
 
-pub fn collapse_trunc_zext(arena: &mut Arena, id: TermId) -> TermId {
+pub fn collapse_trunc_zext(arena: &Arena, id: TermId) -> TermId {
     let node = arena.node(id).clone();
     match node {
         Node::Trunc(sort, inner) => {
@@ -363,17 +363,17 @@ fn contains_natdiv(arena: &Arena, id: TermId) -> bool {
             | Node::BvXor(a, b)
             | Node::BvAnd(a, b)
             | Node::BvUlt(a, b)
-            | Node::BvUle(a, b) => scan(arena, *a, seen) || scan(arena, *b, seen),
+            | Node::BvUle(a, b) => scan(arena, a, seen) || scan(arena, b, seen),
             Node::BvSelect(c, t, e) => {
-                scan(arena, *c, seen) || scan(arena, *t, seen) || scan(arena, *e, seen)
+                scan(arena, c, seen) || scan(arena, t, seen) || scan(arena, e, seen)
             }
             Node::NatScale(_, x)
             | Node::Zext(_, x)
             | Node::Trunc(_, x)
             | Node::NatToBv(_, x)
             | Node::BvToNat(x)
-            | Node::BvShr(x, _) => scan(arena, *x, seen),
-            Node::Load8(_, x) => scan(arena, *x, seen),
+            | Node::BvShr(x, _) => scan(arena, x, seen),
+            Node::Load8(_, x) => scan(arena, x, seen),
             Node::Fold {
                 low,
                 high,
@@ -381,10 +381,10 @@ fn contains_natdiv(arena: &Arena, id: TermId) -> bool {
                 step,
                 ..
             } => {
-                scan(arena, *low, seen)
-                    || scan(arena, *high, seen)
-                    || scan(arena, *init, seen)
-                    || scan(arena, *step, seen)
+                scan(arena, low, seen)
+                    || scan(arena, high, seen)
+                    || scan(arena, init, seen)
+                    || scan(arena, step, seen)
             }
             _ => false,
         }
@@ -399,10 +399,10 @@ fn contains_natdiv(arena: &Arena, id: TermId) -> bool {
 // arena proper.
 // ---------------------------------------------------------------------------
 
-fn substitute_var(arena: &mut Arena, id: TermId, var: &str, value: TermId) -> TermId {
+fn substitute_var(arena: &Arena, id: TermId, var: &str, value: TermId) -> TermId {
     let node = arena.node(id).clone();
     match node {
-        Node::Var(name, _) if arena.symbol(name) == var => value,
+        Node::Var(name, _) if arena.symbol_text(name) == var => value,
         Node::NatAdd(a, b) => {
             let (sa, sb) = (
                 substitute_var(arena, a, var, value),
@@ -509,7 +509,7 @@ fn substitute_var(arena: &mut Arena, id: TermId, var: &str, value: TermId) -> Te
 
 fn template_mentions_var(arena: &Arena, id: TermId, var: &str) -> bool {
     match arena.node(id) {
-        Node::Var(name, _) => arena.symbol(*name) == var,
+        Node::Var(name, _) => arena.symbol_text(name) == var,
         Node::NatAdd(a, b)
         | Node::NatSub(a, b)
         | Node::BvAdd(a, b)
@@ -518,18 +518,18 @@ fn template_mentions_var(arena: &Arena, id: TermId, var: &str) -> bool {
         | Node::BvAnd(a, b)
         | Node::BvUlt(a, b)
         | Node::BvUle(a, b) => {
-            template_mentions_var(arena, *a, var) || template_mentions_var(arena, *b, var)
+            template_mentions_var(arena, a, var) || template_mentions_var(arena, b, var)
         }
         Node::Zext(_, x) | Node::Trunc(_, x) | Node::NatToBv(_, x) | Node::BvToNat(x) => {
-            template_mentions_var(arena, *x, var)
+            template_mentions_var(arena, x, var)
         }
         Node::BvShr(x, _) | Node::Load8(_, x) | Node::NatScale(_, x) | Node::NatDiv(_, x) => {
-            template_mentions_var(arena, *x, var)
+            template_mentions_var(arena, x, var)
         }
         Node::BvSelect(c, t2, e) => {
-            template_mentions_var(arena, *c, var)
-                || template_mentions_var(arena, *t2, var)
-                || template_mentions_var(arena, *e, var)
+            template_mentions_var(arena, c, var)
+                || template_mentions_var(arena, t2, var)
+                || template_mentions_var(arena, e, var)
         }
         Node::Fold {
             low,
@@ -538,10 +538,10 @@ fn template_mentions_var(arena: &Arena, id: TermId, var: &str) -> bool {
             step,
             ..
         } => {
-            template_mentions_var(arena, *low, var)
-                || template_mentions_var(arena, *high, var)
-                || template_mentions_var(arena, *init, var)
-                || template_mentions_var(arena, *step, var)
+            template_mentions_var(arena, low, var)
+                || template_mentions_var(arena, high, var)
+                || template_mentions_var(arena, init, var)
+                || template_mentions_var(arena, step, var)
         }
         _ => false,
     }
@@ -616,7 +616,7 @@ fn match_step_template_core(
         }
     }
     if let Node::Var(name, _) = arena.node(template) {
-        let sname = arena.symbol(*name);
+        let sname = arena.symbol_text(name);
         if sname == acc_var {
             return Some((Some(term), None));
         }
@@ -722,7 +722,7 @@ fn match_step_template_core(
             fn mentions_hole(arena: &Arena, t: TermId, acc_var: &str, step_var: &str) -> bool {
                 match arena.node(t) {
                     Node::Var(name, _) => {
-                        let sname = arena.symbol(*name);
+                        let sname = arena.symbol_text(name);
                         sname == acc_var || sname == step_var
                     }
                     Node::NatAdd(a, b)
@@ -733,21 +733,21 @@ fn match_step_template_core(
                     | Node::BvAnd(a, b)
                     | Node::BvUlt(a, b)
                     | Node::BvUle(a, b) => {
-                        mentions_hole(arena, *a, acc_var, step_var)
-                            || mentions_hole(arena, *b, acc_var, step_var)
+                        mentions_hole(arena, a, acc_var, step_var)
+                            || mentions_hole(arena, b, acc_var, step_var)
                     }
                     Node::Zext(_, x)
                     | Node::Trunc(_, x)
                     | Node::NatToBv(_, x)
-                    | Node::BvToNat(x) => mentions_hole(arena, *x, acc_var, step_var),
+                    | Node::BvToNat(x) => mentions_hole(arena, x, acc_var, step_var),
                     Node::BvShr(x, _)
                     | Node::Load8(_, x)
                     | Node::NatScale(_, x)
-                    | Node::NatDiv(_, x) => mentions_hole(arena, *x, acc_var, step_var),
+                    | Node::NatDiv(_, x) => mentions_hole(arena, x, acc_var, step_var),
                     Node::BvSelect(c, t2, e) => {
-                        mentions_hole(arena, *c, acc_var, step_var)
-                            || mentions_hole(arena, *t2, acc_var, step_var)
-                            || mentions_hole(arena, *e, acc_var, step_var)
+                        mentions_hole(arena, c, acc_var, step_var)
+                            || mentions_hole(arena, t2, acc_var, step_var)
+                            || mentions_hole(arena, e, acc_var, step_var)
                     }
                     _ => false,
                 }
@@ -783,7 +783,7 @@ fn match_step_template_core(
 /// Find the load address template that mentions the step variable.
 fn find_step_address_template(arena: &Arena, id: TermId, step_var: &str) -> Option<TermId> {
     match arena.node(id) {
-        Node::Load8(_, addr) if template_mentions_var(arena, *addr, step_var) => Some(*addr),
+        Node::Load8(_, addr) if template_mentions_var(arena, addr, step_var) => Some(addr),
         Node::BvAdd(a, b)
         | Node::BvSub(a, b)
         | Node::BvXor(a, b)
@@ -791,17 +791,17 @@ fn find_step_address_template(arena: &Arena, id: TermId, step_var: &str) -> Opti
         | Node::NatAdd(a, b)
         | Node::NatSub(a, b)
         | Node::BvUlt(a, b)
-        | Node::BvUle(a, b) => find_step_address_template(arena, *a, step_var)
-            .or_else(|| find_step_address_template(arena, *b, step_var)),
+        | Node::BvUle(a, b) => find_step_address_template(arena, a, step_var)
+            .or_else(|| find_step_address_template(arena, b, step_var)),
         Node::Zext(_, x) | Node::Trunc(_, x) | Node::NatToBv(_, x) | Node::BvToNat(x) => {
-            find_step_address_template(arena, *x, step_var)
+            find_step_address_template(arena, x, step_var)
         }
         Node::BvShr(x, _) | Node::NatScale(_, x) | Node::NatDiv(_, x) => {
-            find_step_address_template(arena, *x, step_var)
+            find_step_address_template(arena, x, step_var)
         }
-        Node::BvSelect(c, t2, e) => find_step_address_template(arena, *c, step_var)
-            .or_else(|| find_step_address_template(arena, *t2, step_var))
-            .or_else(|| find_step_address_template(arena, *e, step_var)),
+        Node::BvSelect(c, t2, e) => find_step_address_template(arena, c, step_var)
+            .or_else(|| find_step_address_template(arena, t2, step_var))
+            .or_else(|| find_step_address_template(arena, e, step_var)),
         _ => None,
     }
 }
@@ -813,10 +813,10 @@ struct FoldTemplate {
     step_var: String,
 }
 
-fn collect_fold_templates(arena: &mut Arena, id: TermId, out: &mut Vec<(String, FoldTemplate)>) {
+fn collect_fold_templates(arena: &Arena, id: TermId, out: &mut Vec<(String, FoldTemplate)>) {
     use std::collections::HashSet;
     fn visit(
-        arena: &mut Arena,
+        arena: &Arena,
         id: TermId,
         out: &mut Vec<(String, FoldTemplate)>,
         seen: &mut HashSet<TermId>,
@@ -837,7 +837,7 @@ fn collect_fold_templates(arena: &mut Arena, id: TermId, out: &mut Vec<(String, 
                 init,
                 ..
             } => {
-                let rec_name = arena.symbol(recurrence).to_string();
+                let rec_name = arena.symbol_text(recurrence).to_string();
                 if !out.iter().any(|(r, _)| *r == rec_name) {
                     // The template must be in the same canonical basis as
                     // the simplified chains it matches - canonical
@@ -847,8 +847,8 @@ fn collect_fold_templates(arena: &mut Arena, id: TermId, out: &mut Vec<(String, 
                         rec_name,
                         FoldTemplate {
                             step: simplified,
-                            acc_var: arena.symbol(acc_var).to_string(),
-                            step_var: arena.symbol(step_var).to_string(),
+                            acc_var: arena.symbol_text(acc_var).to_string(),
+                            step_var: arena.symbol_text(step_var).to_string(),
                         },
                     ));
                 }
@@ -892,7 +892,7 @@ fn collect_fold_templates(arena: &mut Arena, id: TermId, out: &mut Vec<(String, 
 // sharing IS the memo space, no owner pairs.
 // ---------------------------------------------------------------------------
 
-pub fn refold_step_applications(arena: &mut Arena, id: TermId) -> TermId {
+pub fn refold_step_applications(arena: &Arena, id: TermId) -> TermId {
     use std::collections::HashMap;
     let mut templates = Vec::new();
     collect_fold_templates(arena, id, &mut templates);
@@ -900,7 +900,7 @@ pub fn refold_step_applications(arena: &mut Arena, id: TermId) -> TermId {
         return id;
     }
     fn walk(
-        arena: &mut Arena,
+        arena: &Arena,
         id: TermId,
         templates: &[(String, FoldTemplate)],
         memo: &mut HashMap<TermId, TermId>,
@@ -1050,7 +1050,7 @@ pub fn refold_step_applications(arena: &mut Arena, id: TermId) -> TermId {
                     }
                     None => idx_can == high_can,
                 };
-                if arena.symbol(acc_rec) == recurrence.as_str() && address_matches {
+                if arena.symbol_text(acc_rec) == recurrence.as_str() && address_matches {
                     let one = arena.nat_lit(1);
                     let extended_raw = arena.nat_add(high, one);
                     let extended = simplify_arena(arena, extended_raw);
@@ -1079,7 +1079,7 @@ pub fn refold_step_applications(arena: &mut Arena, id: TermId) -> TermId {
 /// Iterate the refold pass to a fixpoint - exact legacy discipline:
 /// simplify between passes, structural (id) equality for convergence,
 /// eight-pass bound.
-pub fn refold_step_applications_fixpoint(arena: &mut Arena, id: TermId) -> TermId {
+pub fn refold_step_applications_fixpoint(arena: &Arena, id: TermId) -> TermId {
     let mut current = refold_step_applications(arena, id);
     for _ in 0..8 {
         let simped = simplify_arena(arena, current);
@@ -1139,7 +1139,7 @@ pub fn terms_equal_dag(_arena: &Arena, a: TermId, b: TermId) -> bool {
     a == b
 }
 
-fn terms_congruent_core(arena: &mut Arena, a: TermId, b: TermId, hypotheses: &[ANatCmp]) -> bool {
+fn terms_congruent_core(arena: &Arena, a: TermId, b: TermId, hypotheses: &[ANatCmp]) -> bool {
     if a == b {
         return true;
     }
@@ -1163,7 +1163,7 @@ fn terms_congruent_core(arena: &mut Arena, a: TermId, b: TermId, hypotheses: &[A
 }
 
 fn terms_congruent_core_uncached(
-    arena: &mut Arena,
+    arena: &Arena,
     a: TermId,
     b: TermId,
     hypotheses: &[ANatCmp],
@@ -1200,7 +1200,7 @@ fn terms_congruent_core_uncached(
 // ---------------------------------------------------------------------------
 
 fn alpha_normalized_step_pair(
-    arena: &mut Arena,
+    arena: &Arena,
     left: TermId,
     left_step: &str,
     left_acc: &str,
@@ -1216,14 +1216,14 @@ fn alpha_normalized_step_pair(
         let fresh_acc = format!("$folda{id}");
         let collision = |arena: &Arena, term: TermId| {
             arena.free_vars(term).iter().any(|(name, _)| {
-                let s = arena.symbol(*name);
+                let s = arena.symbol_text(*name);
                 s == fresh_step || s == fresh_acc
             })
         };
         if collision(arena, left) || collision(arena, right) {
             continue;
         }
-        let normalize = |arena: &mut Arena, term: TermId, step_var: &str, acc_var: &str| {
+        let normalize = |arena: &Arena, term: TermId, step_var: &str, acc_var: &str| {
             let fs = arena.var(&fresh_step, Sort::Nat);
             let sv = arena.intern_symbol(step_var);
             let renamed = arena.substitute(term, sv, Sort::Nat, fs);
@@ -1245,9 +1245,9 @@ fn alpha_normalized_step_pair(
 // constructor-matched descent with the commutative orientation heuristic.
 // ---------------------------------------------------------------------------
 
-fn congruence_deep(arena: &mut Arena, a: TermId, b: TermId, hypotheses: &[ANatCmp]) -> bool {
+fn congruence_deep(arena: &Arena, a: TermId, b: TermId, hypotheses: &[ANatCmp]) -> bool {
     // Empty-range folds are exactly their initial value.
-    let empty_init = |arena: &mut Arena, term: TermId| -> Option<TermId> {
+    let empty_init = |arena: &Arena, term: TermId| -> Option<TermId> {
         if let Node::Fold {
             low, high, init, ..
         } = arena.node(term).clone()
@@ -1269,7 +1269,7 @@ fn congruence_deep(arena: &mut Arena, a: TermId, b: TermId, hypotheses: &[ANatCm
     }
     // One-step unfolding requires the range non-empty - undecided means
     // no unfolding, exactly legacy.
-    let nonempty = |arena: &mut Arena, fold: TermId| -> bool {
+    let nonempty = |arena: &Arena, fold: TermId| -> bool {
         if let Node::Fold { low, high, .. } = arena.node(fold).clone() {
             matches!(
                 ANatCmp::Lt(low, high).decide_under(arena, hypotheses),
@@ -1302,7 +1302,7 @@ fn congruence_deep(arena: &mut Arena, a: TermId, b: TermId, hypotheses: &[ANatCm
     // Trunc-wrapped folds unfold inside the trunc, with the same
     // non-emptiness discipline and the exact legacy cross-check: only
     // unfold one side when the other is not already the same shape.
-    let trunc_fold_unfold = |arena: &mut Arena, term: TermId| -> Option<TermId> {
+    let trunc_fold_unfold = |arena: &Arena, term: TermId| -> Option<TermId> {
         if let Node::Trunc(sort, inner) = arena.node(term).clone() {
             if matches!(arena.node(inner), Node::Fold { .. }) && nonempty(arena, inner) {
                 if let Some((_prefix, unfolded)) = unfold_step_once_arena(arena, inner) {
@@ -1313,9 +1313,9 @@ fn congruence_deep(arena: &mut Arena, a: TermId, b: TermId, hypotheses: &[ANatCm
         None
     };
     let b_is_trunc_fold =
-        matches!(arena.node(b), Node::Trunc(_, x) if matches!(arena.node(*x), Node::Fold { .. }));
+        matches!(arena.node(b), Node::Trunc(_, x) if matches!(arena.node(x), Node::Fold { .. }));
     let a_is_trunc_fold =
-        matches!(arena.node(a), Node::Trunc(_, x) if matches!(arena.node(*x), Node::Fold { .. }));
+        matches!(arena.node(a), Node::Trunc(_, x) if matches!(arena.node(x), Node::Fold { .. }));
     if !b_is_trunc_fold {
         if let Some(unfolded) = trunc_fold_unfold(arena, a) {
             let prepared = prepare_unfolded(arena, unfolded, hypotheses);
@@ -1355,7 +1355,7 @@ fn congruence_deep(arena: &mut Arena, a: TermId, b: TermId, hypotheses: &[ANatCm
             // Prefer the pairing whose immediate constructors already
             // agree - a search-order heuristic only, exactly legacy.
             let same_head = |arena: &Arena, a: TermId, b: TermId| {
-                std::mem::discriminant(arena.node(a)) == std::mem::discriminant(arena.node(b))
+                std::mem::discriminant(&arena.node(a)) == std::mem::discriminant(&arena.node(b))
             };
             let direct_heads =
                 usize::from(same_head(arena, x1, x2)) + usize::from(same_head(arena, y1, y2));
@@ -1413,10 +1413,10 @@ fn congruence_deep(arena: &mut Arena, a: TermId, b: TermId, hypotheses: &[ANatCm
         ) => {
             // Steps compare up to alpha-equivalence in one shared fresh
             // binder namespace, exactly legacy.
-            let sv1n = arena.symbol(sv1).to_string();
-            let av1n = arena.symbol(av1).to_string();
-            let sv2n = arena.symbol(sv2).to_string();
-            let av2n = arena.symbol(av2).to_string();
+            let sv1n = arena.symbol_text(sv1).to_string();
+            let av1n = arena.symbol_text(av1).to_string();
+            let sv2n = arena.symbol_text(sv2).to_string();
+            let av2n = arena.symbol_text(av2).to_string();
             let (st1_alpha, st2_alpha) =
                 alpha_normalized_step_pair(arena, st1, &sv1n, &av1n, st2, &sv2n, &av2n);
             m1 == m2
@@ -1431,7 +1431,7 @@ fn congruence_deep(arena: &mut Arena, a: TermId, b: TermId, hypotheses: &[ANatCm
 
 /// Prepare arithmetic manufactured by a fold unfolding - exact legacy:
 /// hypothesis equalities first, then guarded deep natural normalization.
-fn prepare_unfolded(arena: &mut Arena, id: TermId, hypotheses: &[ANatCmp]) -> TermId {
+fn prepare_unfolded(arena: &Arena, id: TermId, hypotheses: &[ANatCmp]) -> TermId {
     let rewritten = rewrite_with_equalities(arena, id, hypotheses);
     normalize_nats_under_arena(arena, rewritten, hypotheses)
 }
@@ -1449,7 +1449,7 @@ fn prepare_unfolded(arena: &mut Arena, id: TermId, hypotheses: &[ANatCmp]) -> Te
 // ---------------------------------------------------------------------------
 
 fn terms_congruent_under_body(
-    arena: &mut Arena,
+    arena: &Arena,
     a: TermId,
     b: TermId,
     hypotheses: &[ANatCmp],
@@ -1480,7 +1480,7 @@ fn terms_congruent_under_body(
 /// The full boundary: refresh the fuel budget, reset the hypothesis-scoped
 /// caches, run the body - exact legacy discipline.
 pub fn terms_congruent_under_arena(
-    arena: &mut Arena,
+    arena: &Arena,
     a: TermId,
     b: TermId,
     hypotheses: &[ANatCmp],
@@ -1495,7 +1495,7 @@ pub fn terms_congruent_under_arena(
 }
 
 /// Congruence without hypotheses.
-pub fn terms_congruent_arena(arena: &mut Arena, a: TermId, b: TermId) -> bool {
+pub fn terms_congruent_arena(arena: &Arena, a: TermId, b: TermId) -> bool {
     terms_congruent_under_arena(arena, a, b, &[])
 }
 
@@ -1503,7 +1503,7 @@ pub fn terms_congruent_arena(arena: &mut Arena, a: TermId, b: TermId) -> bool {
 /// caches - exact legacy discipline: fuel refreshes per obligation, the
 /// derived-verdict cache stays warm across the comparisons of one basis.
 pub fn terms_congruent_within_fixed_hypotheses_arena(
-    arena: &mut Arena,
+    arena: &Arena,
     a: TermId,
     b: TermId,
     hypotheses: &[ANatCmp],

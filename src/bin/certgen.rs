@@ -133,7 +133,7 @@ fn custom_input_to_audit(
     let mut regions = Vec::new();
     for region in input.regions.as_ref().expect("hand-written checked") {
         regions.push(
-            amber_machine_poc::region::Region::new(
+            amber_machine_poc::region::Region::new(&amber_machine_poc::arena::garena(), 
                 cert::intern(&region.memory),
                 region.base,
                 region.length,
@@ -491,7 +491,7 @@ fn run() -> Result<(), String> {
             let thirty_two = amber_machine_poc::arena::gnat_lit(32);
             let sixty_four = amber_machine_poc::arena::gnat_lit(64);
             let regions = vec![
-                amber_machine_poc::region::Region::new(
+                amber_machine_poc::region::Region::new(&amber_machine_poc::arena::garena(), 
                     "mem0",
                     src,
                     sixty_four,
@@ -499,7 +499,7 @@ fn run() -> Result<(), String> {
                     true,
                 )
                 .map_err(|e| e.to_string())?,
-                amber_machine_poc::region::Region::new(
+                amber_machine_poc::region::Region::new(&amber_machine_poc::arena::garena(), 
                     "mem0",
                     dst,
                     sixty_four,

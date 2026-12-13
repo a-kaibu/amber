@@ -131,7 +131,7 @@ pub fn rewrite_head_leaf_bridges(term: TermId, nats: &[NatFact]) -> TermId {
                 // Entry registers use architectural spellings for r0-r7
                 // (rax..rdi) and numeric spellings for r8-r15.
                 let reg = crate::arena::with_global(|ar| {
-                    let name = ar.symbol(name);
+                    let name = ar.symbol_text(name);
                     name.strip_prefix("entry_").and_then(|rest| match rest {
                         "rax" => Some(0),
                         "rcx" => Some(1),
@@ -562,7 +562,7 @@ pub fn execute_path(
                                 started.elapsed(),
                             );
                         }
-                        state.step(other, placed.offset, &accumulated)?;
+                        crate::arena::with_global(|arena| state.step(arena, other, placed.offset, &accumulated))?;
                     }
                 }
             }
@@ -615,7 +615,7 @@ pub fn assume_invariant(
     use crate::arena::{gintern_symbol, gsubstitute, gzext};
     let iter_id = iter;
     let iter_sym = gintern_symbol(evidence.iter);
-    let mut state = State::entry(entry_memory);
+    let mut state = crate::arena::with_global(|arena| State::entry(arena, entry_memory));
     for fact in evidence.instantiate_nats(iter_id) {
         state.nats[fact.reg as usize] = Some(fact.value);
     }
@@ -1224,7 +1224,7 @@ mod tests {
         // edge shape - output[k] = input(k) before the lane starts).
         let expr = crate::arena::gload8("mem0", crate::arena::gnat_add(src.clone(), k.clone()));
         let make_state = |count: usize, corrupt: Option<usize>| {
-            let mut state = crate::symexec::State::entry("mem0");
+            let mut state = crate::symexec::State::entry(&crate::arena::garena(), "mem0");
             for position in 0..count {
                 let content = if corrupt == Some(position) {
                     crate::arena::gload8("mem0", crate::arena::gnat_lit(99))
@@ -1546,7 +1546,7 @@ mod tests {
 
     #[test]
     fn readback_rewrite_uses_exact_correspondence() {
-        let mut state = State::entry("mem0");
+        let mut state = State::entry(&crate::arena::garena(), "mem0");
         state.nats[6] = Some(imp(crate::arena::gnat_add(
             crate::arena::gvar("src", Sort::Nat),
             crate::arena::gvar("i", Sort::Nat),
@@ -2164,7 +2164,7 @@ mod tests {
             .iter()
             .find(|(k, _)| *k == PathKind::Initialization)
             .expect("init path");
-        let mut entry = State::entry("mem0");
+        let mut entry = State::entry(&crate::arena::garena(), "mem0");
         entry.nats[2] = Some(imp(n.clone()));
         entry.nats[6] = Some(imp(src.clone()));
         entry.nats[7] = Some(imp(dst.clone()));
@@ -2324,7 +2324,7 @@ mod tests {
             .iter()
             .find(|(k, _)| *k == PathKind::Initialization)
             .expect("initialization path");
-        let mut entry = State::entry("mem0");
+        let mut entry = State::entry(&crate::arena::garena(), "mem0");
         // ABI bindings: rdx = n, rsi = src, rdi = dst (naturals, exact).
         entry.nats[2] = Some(imp(n.clone()));
         entry.nats[6] = Some(imp(src.clone()));
@@ -2459,7 +2459,7 @@ mod tests {
             .iter()
             .find(|(k, _)| *k == PathKind::Bypass)
             .expect("bypass path");
-        let mut zero_entry = State::entry("mem0");
+        let mut zero_entry = State::entry(&crate::arena::garena(), "mem0");
         zero_entry.nats[2] = Some(imp(n.clone()));
         zero_entry.nats[6] = Some(imp(src.clone()));
         zero_entry.nats[7] = Some(imp(dst.clone()));

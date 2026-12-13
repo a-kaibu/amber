@@ -269,7 +269,7 @@ pub fn audit(entry: &EntryAudit) -> AuditReport {
     let base_hypotheses = entry
         .length_domain
         .as_ref()
-        .map(|d| d.hypotheses())
+        .map(|d| crate::arena::with_global(|arena| d.hypotheses(arena)))
         .unwrap_or_default();
     let footprint = RegionSet {
         regions: entry.regions.clone(),
@@ -283,7 +283,7 @@ pub fn audit(entry: &EntryAudit) -> AuditReport {
     };
     let loop_strict = strict_provenance(entry);
     let fresh_entry_state = |entry: &EntryAudit| {
-        let mut state = State::entry("mem0");
+        let mut state = crate::arena::with_global(|arena| State::entry(arena, "mem0"));
         state.calls = loop_contracts.clone();
         state.strict_provenance = loop_strict;
         state.separation = separation_extents(entry);
@@ -654,7 +654,7 @@ fn check_exit_goals(
             // writes, copy prefixes, map prefixes and call shadows with
             // the same priority as execution, and Initial carries the
             // miss proof every write-scan performed by hand.
-            let resolution = match state.resolve_byte(address, arrival) {
+            let resolution = match crate::arena::with_global(|arena| state.resolve_byte(arena, address, arrival)) {
                 Ok(resolution) => resolution,
                 Err(reason) => {
                     return Some(fail(Verdict::Unsupported, reason));
@@ -1151,11 +1151,11 @@ fn audit_compositional(
     let base_hypotheses = entry
         .length_domain
         .as_ref()
-        .map(|domain| domain.hypotheses())
+        .map(|domain| crate::arena::with_global(|arena| domain.hypotheses(arena)))
         .unwrap_or_default();
     let mut postcondition_checked = false;
     for (kind, path) in &paths {
-        let mut state = State::entry("mem0");
+        let mut state = crate::arena::with_global(|arena| State::entry(arena, "mem0"));
         state.strict_provenance = strict;
         state.calls = contracts.clone();
         state.separation = separation_extents(entry);
@@ -3556,7 +3556,7 @@ mod tests {
             len_step: 1,
             length: crate::arena::gvar("k", Sort::Nat),
         };
-        let hypotheses = domain.hypotheses();
+        let hypotheses = domain.hypotheses(&crate::arena::garena(), );
         let k = || crate::arena::gvar("k", Sort::Nat);
         let shifted = crate::arena::gsimplify(crate::arena::gnat_add(
             crate::arena::gnat_div(4, crate::arena::gnat_sub(k(), crate::arena::gnat_lit(4))),

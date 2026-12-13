@@ -89,21 +89,21 @@ fn order_key(arena: &Arena, id: TermId) -> (u8, u64) {
         }
         let node = arena.node(id);
         let mut h = DefaultHasher::new();
-        std::mem::discriminant(node).hash(&mut h);
+        std::mem::discriminant(&node).hash(&mut h);
         let base = h.finish();
         match node {
-            Node::NatLit(v) | Node::BvLit(_, v) => combine(base, *v),
+            Node::NatLit(v) | Node::BvLit(_, v) => combine(base, v),
             Node::BvShr(inner, k) => {
-                combine(combine(base, walk(arena, *inner, memo)), u64::from(*k))
+                combine(combine(base, walk(arena, inner, memo)), u64::from(k))
             }
             Node::NatScale(k, inner) | Node::NatDiv(k, inner) => {
-                combine(combine(base, *k), walk(arena, *inner, memo))
+                combine(combine(base, k), walk(arena, inner, memo))
             }
             Node::Zext(_, inner)
             | Node::Trunc(_, inner)
             | Node::NatToBv(_, inner)
             | Node::BvToNat(inner)
-            | Node::Load8(_, inner) => combine(base, walk(arena, *inner, memo)),
+            | Node::Load8(_, inner) => combine(base, walk(arena, inner, memo)),
             Node::NatAdd(a, b)
             | Node::NatSub(a, b)
             | Node::BvAdd(a, b)
@@ -112,15 +112,15 @@ fn order_key(arena: &Arena, id: TermId) -> (u8, u64) {
             | Node::BvAnd(a, b)
             | Node::BvUlt(a, b)
             | Node::BvUle(a, b) => {
-                combine(combine(base, walk(arena, *a, memo)), walk(arena, *b, memo))
+                combine(combine(base, walk(arena, a, memo)), walk(arena, b, memo))
             }
             Node::BvSelect(c, t, e) => combine(
-                combine(combine(base, walk(arena, *c, memo)), walk(arena, *t, memo)),
-                walk(arena, *e, memo),
+                combine(combine(base, walk(arena, c, memo)), walk(arena, t, memo)),
+                walk(arena, e, memo),
             ),
             Node::Var(name, _) => {
                 let mut h2 = base;
-                for byte in arena.symbol(*name).bytes() {
+                for byte in arena.symbol_text(name).bytes() {
                     h2 = combine(h2, u64::from(byte));
                 }
                 h2
@@ -132,21 +132,21 @@ fn order_key(arena: &Arena, id: TermId) -> (u8, u64) {
                 step,
                 ..
             } => {
-                let x = combine(base, walk(arena, *low, memo));
-                let x = combine(x, walk(arena, *high, memo));
-                let x = combine(x, walk(arena, *init, memo));
-                combine(x, walk(arena, *step, memo))
+                let x = combine(base, walk(arena, low, memo));
+                let x = combine(x, walk(arena, high, memo));
+                let x = combine(x, walk(arena, init, memo));
+                combine(x, walk(arena, step, memo))
             }
         }
     }
     let mut memo = std::collections::HashMap::new();
-    (constructor_rank(arena.node(id)), walk(arena, id, &mut memo))
+    (constructor_rank(&arena.node(id)), walk(arena, id, &mut memo))
 }
 
 /// Canonicalize the operand order of the commutative bitvector
 /// operators - exact legacy discipline: addition, xor, conjunction
 /// reorder by the total order key.
-fn order_commutative(arena: &mut Arena, id: TermId) -> TermId {
+fn order_commutative(arena: &Arena, id: TermId) -> TermId {
     match arena.node(id).clone() {
         Node::BvAdd(a, b) => {
             if order_key(arena, a) > order_key(arena, b) {
@@ -179,11 +179,11 @@ fn order_commutative(arena: &mut Arena, id: TermId) -> TermId {
 // id equality here - exactly the same relation under hash-consing.
 // ---------------------------------------------------------------------------
 
-fn simplify_shallow_arena(arena: &mut Arena, id: TermId) -> TermId {
+fn simplify_shallow_arena(arena: &Arena, id: TermId) -> TermId {
     simplify_arena(arena, id)
 }
 
-fn simplify_local(arena: &mut Arena, id: TermId) -> TermId {
+fn simplify_local(arena: &Arena, id: TermId) -> TermId {
     match arena.node(id).clone() {
         // Literal natural arithmetic evaluates exactly.  Subtraction is
         // partial in this logic, so it folds only when the mathematical
@@ -539,7 +539,7 @@ fn simplify_local(arena: &mut Arena, id: TermId) -> TermId {
                 _ => None,
             };
             if let Some((op, a, b)) = distributes {
-                let narrow = |arena: &mut Arena, t: TermId| -> TermId {
+                let narrow = |arena: &Arena, t: TermId| -> TermId {
                     let tr = arena.trunc(sort, t);
                     simplify_shallow_arena(arena, tr)
                 };
@@ -564,7 +564,7 @@ fn simplify_local(arena: &mut Arena, id: TermId) -> TermId {
             // discipline.
             if let Node::BvSelect(condition, then, otherwise) = arena.node(inner).clone() {
                 let (condition, then, otherwise) = (condition, then, otherwise);
-                let narrow = |arena: &mut Arena, t: TermId| -> TermId {
+                let narrow = |arena: &Arena, t: TermId| -> TermId {
                     let tr = arena.trunc(sort, t);
                     simplify_shallow_arena(arena, tr)
                 };
@@ -645,9 +645,9 @@ fn simplify_local(arena: &mut Arena, id: TermId) -> TermId {
 // TermIds - no owner retention, no dangling, no reuse hazard.
 // ---------------------------------------------------------------------------
 
-fn simplify_once_rc_arena(arena: &mut Arena, root: TermId) -> TermId {
+fn simplify_once_rc_arena(arena: &Arena, root: TermId) -> TermId {
     use std::collections::HashMap;
-    fn pass(arena: &mut Arena, id: TermId, memo: &mut HashMap<TermId, TermId>) -> TermId {
+    fn pass(arena: &Arena, id: TermId, memo: &mut HashMap<TermId, TermId>) -> TermId {
         if let Some(hit) = memo.get(&id) {
             return *hit;
         }
@@ -764,7 +764,7 @@ fn simplify_once_rc_arena(arena: &mut Arena, root: TermId) -> TermId {
 /// exactly the legacy 32-iteration bound.  Every rule is
 /// semantics-preserving, so any iteration count is sound; the bound only
 /// guards against a rewrite cycle.
-pub fn simplify_arena(arena: &mut Arena, id: TermId) -> TermId {
+pub fn simplify_arena(arena: &Arena, id: TermId) -> TermId {
     let mut current = simplify_once_rc_arena(arena, id);
     for _ in 0..32 {
         let next = simplify_once_rc_arena(arena, current);

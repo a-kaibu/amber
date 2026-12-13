@@ -25,80 +25,80 @@ pub fn debug_render(arena: &Arena, id: TermId) -> String {
     match arena.node(id) {
         Node::NatLit(v) => format!("NatLit({v})"),
         Node::BvLit(sort, v) => format!("BvLit({sort:?}, {v})"),
-        Node::Var(sym, sort) => format!("Var({:?}, {sort:?})", arena.symbol(*sym)),
+        Node::Var(sym, sort) => format!("Var({:?}, {sort:?})", arena.symbol_text(sym)),
         Node::NatAdd(a, b) => {
             format!(
                 "NatAdd({}, {})",
-                debug_render(arena, *a),
-                debug_render(arena, *b)
+                debug_render(arena, a),
+                debug_render(arena, b)
             )
         }
         Node::NatSub(a, b) => {
             format!(
                 "NatSub({}, {})",
-                debug_render(arena, *a),
-                debug_render(arena, *b)
+                debug_render(arena, a),
+                debug_render(arena, b)
             )
         }
-        Node::NatScale(k, x) => format!("NatScale({k}, {})", debug_render(arena, *x)),
-        Node::NatDiv(k, x) => format!("NatDiv({k}, {})", debug_render(arena, *x)),
-        Node::Zext(sort, x) => format!("Zext({sort:?}, {})", debug_render(arena, *x)),
-        Node::Trunc(sort, x) => format!("Trunc({sort:?}, {})", debug_render(arena, *x)),
-        Node::NatToBv(sort, x) => format!("NatToBv({sort:?}, {})", debug_render(arena, *x)),
+        Node::NatScale(k, x) => format!("NatScale({k}, {})", debug_render(arena, x)),
+        Node::NatDiv(k, x) => format!("NatDiv({k}, {})", debug_render(arena, x)),
+        Node::Zext(sort, x) => format!("Zext({sort:?}, {})", debug_render(arena, x)),
+        Node::Trunc(sort, x) => format!("Trunc({sort:?}, {})", debug_render(arena, x)),
+        Node::NatToBv(sort, x) => format!("NatToBv({sort:?}, {})", debug_render(arena, x)),
         Node::BvAdd(a, b) => {
             format!(
                 "BvAdd({}, {})",
-                debug_render(arena, *a),
-                debug_render(arena, *b)
+                debug_render(arena, a),
+                debug_render(arena, b)
             )
         }
         Node::BvSub(a, b) => {
             format!(
                 "BvSub({}, {})",
-                debug_render(arena, *a),
-                debug_render(arena, *b)
+                debug_render(arena, a),
+                debug_render(arena, b)
             )
         }
         Node::BvXor(a, b) => {
             format!(
                 "BvXor({}, {})",
-                debug_render(arena, *a),
-                debug_render(arena, *b)
+                debug_render(arena, a),
+                debug_render(arena, b)
             )
         }
         Node::BvAnd(a, b) => {
             format!(
                 "BvAnd({}, {})",
-                debug_render(arena, *a),
-                debug_render(arena, *b)
+                debug_render(arena, a),
+                debug_render(arena, b)
             )
         }
         Node::BvUlt(a, b) => {
             format!(
                 "BvUlt({}, {})",
-                debug_render(arena, *a),
-                debug_render(arena, *b)
+                debug_render(arena, a),
+                debug_render(arena, b)
             )
         }
         Node::BvUle(a, b) => {
             format!(
                 "BvUle({}, {})",
-                debug_render(arena, *a),
-                debug_render(arena, *b)
+                debug_render(arena, a),
+                debug_render(arena, b)
             )
         }
         Node::BvSelect(c, a, b) => format!(
             "BvSelect({}, {}, {})",
-            debug_render(arena, *c),
-            debug_render(arena, *a),
-            debug_render(arena, *b)
+            debug_render(arena, c),
+            debug_render(arena, a),
+            debug_render(arena, b)
         ),
-        Node::BvToNat(x) => format!("BvToNat({})", debug_render(arena, *x)),
-        Node::BvShr(x, k) => format!("BvShr({}, {k})", debug_render(arena, *x)),
+        Node::BvToNat(x) => format!("BvToNat({})", debug_render(arena, x)),
+        Node::BvShr(x, k) => format!("BvShr({}, {k})", debug_render(arena, x)),
         Node::Load8(memory, x) => format!(
             "Load8({:?}, {})",
-            arena.symbol(*memory),
-            debug_render(arena, *x)
+            arena.symbol_text(memory),
+            debug_render(arena, x)
         ),
         Node::Fold {
             recurrence,
@@ -111,14 +111,14 @@ pub fn debug_render(arena: &Arena, id: TermId) -> String {
             step,
         } => format!(
             "Fold {{ recurrence: {:?}, memory: {:?}, low: {}, high: {}, init: {}, step_var: {:?}, acc_var: {:?}, step: {} }}",
-            arena.symbol(*recurrence),
-            arena.symbol(*memory),
-            debug_render(arena, *low),
-            debug_render(arena, *high),
-            debug_render(arena, *init),
-            arena.symbol(*step_var),
-            arena.symbol(*acc_var),
-            debug_render(arena, *step)
+            arena.symbol_text(recurrence),
+            arena.symbol_text(memory),
+            debug_render(arena, low),
+            debug_render(arena, high),
+            debug_render(arena, init),
+            arena.symbol_text(step_var),
+            arena.symbol_text(acc_var),
+            debug_render(arena, step)
         ),
     }
 }
@@ -130,78 +130,78 @@ pub fn display_render(arena: &Arena, id: TermId) -> String {
     match arena.node(id) {
         Node::NatLit(v) => format!("{v}"),
         Node::BvLit(sort, v) => format!("{v}:{sort}"),
-        Node::Var(sym, sort) => format!("{}:{sort}", arena.symbol(*sym)),
+        Node::Var(sym, sort) => format!("{}:{sort}", arena.symbol_text(sym)),
         Node::NatAdd(a, b) => {
             format!(
                 "({} + {})",
-                display_render(arena, *a),
-                display_render(arena, *b)
+                display_render(arena, a),
+                display_render(arena, b)
             )
         }
         Node::NatSub(a, b) => {
             format!(
                 "({} - {})",
-                display_render(arena, *a),
-                display_render(arena, *b)
+                display_render(arena, a),
+                display_render(arena, b)
             )
         }
-        Node::NatScale(k, x) => format!("{k}*{}", display_render(arena, *x)),
-        Node::NatDiv(k, x) => format!("{}/{k}", display_render(arena, *x)),
-        Node::Zext(_, x) => format!("zext({})", display_render(arena, *x)),
-        Node::Trunc(_, x) => format!("trunc({})", display_render(arena, *x)),
-        Node::NatToBv(_, x) => format!("nat2bv({})", display_render(arena, *x)),
+        Node::NatScale(k, x) => format!("{k}*{}", display_render(arena, x)),
+        Node::NatDiv(k, x) => format!("{}/{k}", display_render(arena, x)),
+        Node::Zext(_, x) => format!("zext({})", display_render(arena, x)),
+        Node::Trunc(_, x) => format!("trunc({})", display_render(arena, x)),
+        Node::NatToBv(_, x) => format!("nat2bv({})", display_render(arena, x)),
         Node::BvAdd(a, b) => {
             format!(
                 "({} +bv {})",
-                display_render(arena, *a),
-                display_render(arena, *b)
+                display_render(arena, a),
+                display_render(arena, b)
             )
         }
         Node::BvSub(a, b) => {
             format!(
                 "({} -bv {})",
-                display_render(arena, *a),
-                display_render(arena, *b)
+                display_render(arena, a),
+                display_render(arena, b)
             )
         }
         Node::BvXor(a, b) => {
             format!(
                 "({} ^bv {})",
-                display_render(arena, *a),
-                display_render(arena, *b)
+                display_render(arena, a),
+                display_render(arena, b)
             )
         }
         Node::BvAnd(a, b) => {
             format!(
                 "({} &bv {})",
-                display_render(arena, *a),
-                display_render(arena, *b)
+                display_render(arena, a),
+                display_render(arena, b)
             )
         }
         Node::BvUlt(a, b) => {
             format!(
                 "({} <ubv {})",
-                display_render(arena, *a),
-                display_render(arena, *b)
+                display_render(arena, a),
+                display_render(arena, b)
             )
         }
         Node::BvUle(a, b) => {
             format!(
                 "({} <=ubv {})",
-                display_render(arena, *a),
-                display_render(arena, *b)
+                display_render(arena, a),
+                display_render(arena, b)
             )
         }
         Node::BvSelect(c, t, e) => format!(
             "select({}, {}, {})",
-            display_render(arena, *c),
-            display_render(arena, *t),
-            display_render(arena, *e)
+            display_render(arena, c),
+            display_render(arena, t),
+            display_render(arena, e)
         ),
-        Node::BvToNat(x) => format!("bv2nat({})", display_render(arena, *x)),
-        Node::BvShr(x, amount) => format!("({} >> {amount})", display_render(arena, *x)),
+        Node::BvToNat(x) => format!("bv2nat({})", display_render(arena, x)),
+        Node::BvShr(x, amount) => format!("({} >> {amount})", display_render(arena, x)),
         Node::Load8(memory, x) => {
-            format!("{}[{}]", arena.symbol(*memory), display_render(arena, *x))
+            format!("{}[{}]", arena.symbol_text(memory), display_render(arena, x))
         }
         Node::Fold {
             recurrence,
@@ -211,10 +211,10 @@ pub fn display_render(arena: &Arena, id: TermId) -> String {
             ..
         } => format!(
             "{}({}, {}, {})",
-            arena.symbol(*recurrence),
-            arena.symbol(*memory),
-            display_render(arena, *low),
-            display_render(arena, *high)
+            arena.symbol_text(recurrence),
+            arena.symbol_text(memory),
+            display_render(arena, low),
+            display_render(arena, high)
         ),
     }
 }
@@ -303,27 +303,27 @@ impl ALinearForm {
         }
         Ok(match arena.node(id) {
             Node::NatLit(value) => ALinearForm {
-                constant: i128::from(*value),
+                constant: i128::from(value),
                 coefficients: BTreeMap::new(),
             },
             Node::NatAdd(a, b) => {
-                let mut form = Self::of(arena, *a)?;
-                if !form.add(&Self::of(arena, *b)?) {
+                let mut form = Self::of(arena, a)?;
+                if !form.add(&Self::of(arena, b)?) {
                     return Err("linear form overflow in addition".to_string());
                 }
                 form
             }
             Node::NatSub(a, b) => {
-                let mut form = Self::of(arena, *a)?;
-                let mut neg = Self::of(arena, *b)?;
+                let mut form = Self::of(arena, a)?;
+                let mut neg = Self::of(arena, b)?;
                 if !neg.scale(-1) || !form.add(&neg) {
                     return Err("linear form overflow in subtraction".to_string());
                 }
                 form
             }
             Node::NatScale(k, inner) => {
-                let mut form = Self::of(arena, *inner)?;
-                if !form.scale(i128::from(*k)) {
+                let mut form = Self::of(arena, inner)?;
+                if !form.scale(i128::from(k)) {
                     return Err("linear form overflow in scaling".to_string());
                 }
                 form
@@ -352,7 +352,7 @@ mod tests {
     /// The corpus every renderer differential test shares: arithmetic,
     /// conversions, comparisons, loads and folds - the shapes whose
     /// renderings the decision machinery parses.
-    fn corpus(arena: &mut Arena) -> Vec<TermId> {
+    fn corpus(arena: &Arena) -> Vec<TermId> {
         let nat = Sort::Nat;
         let mut out = vec![
             arena.nat_lit(0),
@@ -639,7 +639,7 @@ impl ANatCmp {
     /// it serves production).
     pub fn decide_under(
         &self,
-        arena: &mut Arena,
+        arena: &Arena,
         hypotheses: &[ANatCmp],
     ) -> Result<Decision, String> {
         let (lo, hi) = self.operands();
@@ -657,7 +657,7 @@ impl ANatCmp {
 
     fn decide_under_linear(
         &self,
-        arena: &mut Arena,
+        arena: &Arena,
         hypotheses: &[ANatCmp],
     ) -> Result<Decision, String> {
         // Division axioms: every quotient atom floor(x/k) satisfies the
@@ -677,7 +677,7 @@ impl ANatCmp {
         }
         for div in &divs {
             if let Node::NatDiv(k, x) = arena.node(*div) {
-                let (k, x) = (*k, *x);
+                let (k, x) = (k, x);
                 let scaled = arena.nat_scale(k, *div);
                 augmented.push(ANatCmp::Le(scaled, x));
                 let one = arena.nat_lit(1);
@@ -722,7 +722,7 @@ impl ANatCmp {
                 // rewrite structurally; other nonlinear residues are
                 // coefficients but never solve targets.
                 let variable_name = match arena.node(atom) {
-                    Node::Var(sym, Sort::Nat) => Some(arena.symbol(*sym).to_string()),
+                    Node::Var(sym, Sort::Nat) => Some(arena.symbol_text(sym).to_string()),
                     _ => None,
                 };
                 let atom_term_target = match arena.node(atom) {
@@ -779,7 +779,7 @@ impl ANatCmp {
         // The rewriting closures: equalities first, then slack
         // introduction for inequality hypotheses with a lone natural atom
         // on the larger side - exactly the legacy shapes.
-        let rewrite_once = |arena: &mut Arena, term: TermId| -> TermId {
+        let rewrite_once = |arena: &Arena, term: TermId| -> TermId {
             let mut rewritten = term;
             for (target, replacement) in &equalities {
                 match target {
@@ -808,7 +808,7 @@ impl ANatCmp {
                 match arena.node(high) {
                     Node::Var(_, Sort::Nat) => {
                         let name = match arena.node(high) {
-                            Node::Var(sym, _) => arena.symbol(*sym).to_string(),
+                            Node::Var(sym, _) => arena.symbol_text(sym).to_string(),
                             _ => unreachable!(),
                         };
                         rewritten =
@@ -824,7 +824,7 @@ impl ANatCmp {
         };
         // Fixpoint, exactly the legacy bound: substitutions cascade, so
         // iterate to stability or 8 rounds.
-        let rewrite = |arena: &mut Arena, term: TermId| -> TermId {
+        let rewrite = |arena: &Arena, term: TermId| -> TermId {
             let mut current = term;
             for _ in 0..8 {
                 let next = rewrite_once(arena, current);
@@ -1008,13 +1008,13 @@ enum AEqTarget {
 /// only NatAdd/NatSub/NatScale positions recurse; everything else is
 /// opaque.  Variables match by name text.
 fn substitute_nat_linear_arena(
-    arena: &mut Arena,
+    arena: &Arena,
     id: TermId,
     name: &str,
     replacement: TermId,
 ) -> TermId {
     match arena.node(id).clone() {
-        Node::Var(sym, Sort::Nat) if arena.symbol(sym) == name => replacement,
+        Node::Var(sym, Sort::Nat) if arena.symbol_text(sym) == name => replacement,
         Node::NatAdd(a, b) => {
             let sa = substitute_nat_linear_arena(arena, a, name, replacement);
             let sb = substitute_nat_linear_arena(arena, b, name, replacement);
@@ -1037,7 +1037,7 @@ fn substitute_nat_linear_arena(
 /// the opacity of load and fold interiors.  Structural equality is id
 /// equality in the arena, which is exactly the legacy `==` on terms.
 fn replace_term_arena(
-    arena: &mut Arena,
+    arena: &Arena,
     id: TermId,
     target: TermId,
     replacement: TermId,
@@ -1131,12 +1131,12 @@ fn replace_term_arena(
 fn collect_nat_subtractions_arena(arena: &Arena, id: TermId, out: &mut Vec<(TermId, TermId)>) {
     match arena.node(id) {
         Node::NatSub(a, b) => {
-            let pair = (*a, *b);
+            let pair = (a, b);
             if !out.contains(&pair) {
                 out.push(pair);
             }
-            collect_nat_subtractions_arena(arena, *a, out);
-            collect_nat_subtractions_arena(arena, *b, out);
+            collect_nat_subtractions_arena(arena, a, out);
+            collect_nat_subtractions_arena(arena, b, out);
         }
         Node::NatAdd(a, b)
         | Node::BvAdd(a, b)
@@ -1145,13 +1145,13 @@ fn collect_nat_subtractions_arena(arena: &Arena, id: TermId, out: &mut Vec<(Term
         | Node::BvAnd(a, b)
         | Node::BvUlt(a, b)
         | Node::BvUle(a, b) => {
-            collect_nat_subtractions_arena(arena, *a, out);
-            collect_nat_subtractions_arena(arena, *b, out);
+            collect_nat_subtractions_arena(arena, a, out);
+            collect_nat_subtractions_arena(arena, b, out);
         }
         Node::BvSelect(c, t, e) => {
-            collect_nat_subtractions_arena(arena, *c, out);
-            collect_nat_subtractions_arena(arena, *t, out);
-            collect_nat_subtractions_arena(arena, *e, out);
+            collect_nat_subtractions_arena(arena, c, out);
+            collect_nat_subtractions_arena(arena, t, out);
+            collect_nat_subtractions_arena(arena, e, out);
         }
         Node::NatScale(_, inner)
         | Node::NatDiv(_, inner)
@@ -1159,8 +1159,8 @@ fn collect_nat_subtractions_arena(arena: &Arena, id: TermId, out: &mut Vec<(Term
         | Node::Trunc(_, inner)
         | Node::NatToBv(_, inner)
         | Node::BvToNat(inner)
-        | Node::BvShr(inner, _) => collect_nat_subtractions_arena(arena, *inner, out),
-        Node::Load8(_, index) => collect_nat_subtractions_arena(arena, *index, out),
+        | Node::BvShr(inner, _) => collect_nat_subtractions_arena(arena, inner, out),
+        Node::Load8(_, index) => collect_nat_subtractions_arena(arena, index, out),
         Node::Fold {
             low,
             high,
@@ -1168,10 +1168,10 @@ fn collect_nat_subtractions_arena(arena: &Arena, id: TermId, out: &mut Vec<(Term
             step,
             ..
         } => {
-            collect_nat_subtractions_arena(arena, *low, out);
-            collect_nat_subtractions_arena(arena, *high, out);
-            collect_nat_subtractions_arena(arena, *init, out);
-            collect_nat_subtractions_arena(arena, *step, out);
+            collect_nat_subtractions_arena(arena, low, out);
+            collect_nat_subtractions_arena(arena, high, out);
+            collect_nat_subtractions_arena(arena, init, out);
+            collect_nat_subtractions_arena(arena, step, out);
         }
         Node::NatLit(_) | Node::BvLit(_, _) | Node::Var(_, _) => {}
     }
@@ -1187,10 +1187,10 @@ fn collect_divs_arena(arena: &Arena, id: TermId, out: &mut Vec<TermId>) {
     }
     match arena.node(id) {
         Node::NatAdd(a, b) | Node::NatSub(a, b) => {
-            collect_divs_arena(arena, *a, out);
-            collect_divs_arena(arena, *b, out);
+            collect_divs_arena(arena, a, out);
+            collect_divs_arena(arena, b, out);
         }
-        Node::NatScale(_, inner) | Node::NatDiv(_, inner) => collect_divs_arena(arena, *inner, out),
+        Node::NatScale(_, inner) | Node::NatDiv(_, inner) => collect_divs_arena(arena, inner, out),
         _ => {}
     }
 }
@@ -1426,7 +1426,7 @@ mod decide_tests {
 /// shape discipline: positive and negative contributions grouped into
 /// one subtraction, coefficients in key order.  None means a coefficient
 /// or constant is outside the exactly representable natural range.
-fn rebuild_linear_form_arena(arena: &mut Arena, form: &ALinearForm) -> Option<TermId> {
+fn rebuild_linear_form_arena(arena: &Arena, form: &ALinearForm) -> Option<TermId> {
     let mut positive_terms = Vec::new();
     let mut negative_terms = Vec::new();
     let mut positive_constant = 0u64;
@@ -1458,7 +1458,7 @@ fn rebuild_linear_form_arena(arena: &mut Arena, form: &ALinearForm) -> Option<Te
     }
     // The exact legacy summation shape: constant first, then the terms
     // in order, left-nested.
-    fn sum_terms(arena: &mut Arena, constant: u64, terms: Vec<TermId>) -> Option<TermId> {
+    fn sum_terms(arena: &Arena, constant: u64, terms: Vec<TermId>) -> Option<TermId> {
         if terms.is_empty() && constant == 0 {
             return None;
         }
@@ -1501,7 +1501,7 @@ impl ANatCmp {
     }
 }
 
-pub fn normalize_nat_under_arena(arena: &mut Arena, id: TermId, hypotheses: &[ANatCmp]) -> TermId {
+pub fn normalize_nat_under_arena(arena: &Arena, id: TermId, hypotheses: &[ANatCmp]) -> TermId {
     if arena.sort(id) != Sort::Nat {
         return id;
     }
@@ -1528,21 +1528,21 @@ fn mentions_sorted_var_arena(arena: &Arena, hypothesis: &ANatCmp, name: &str, so
     arena
         .free_vars(a)
         .iter()
-        .any(|(v, s)| arena.symbol(*v) == name && *s == sort)
+        .any(|(v, s)| arena.symbol_text(*v) == name && *s == sort)
         || arena
             .free_vars(b)
             .iter()
-            .any(|(v, s)| arena.symbol(*v) == name && *s == sort)
+            .any(|(v, s)| arena.symbol_text(*v) == name && *s == sort)
 }
 
 /// Deep hypothesis-directed natural normalization - the exact legacy
 /// recursion including the fold-binder scope discipline: hypotheses
 /// mentioning either binder (in its exact sort) are excluded inside the
 /// step body, and a filtered context uses a fresh memo.
-pub fn normalize_nats_under_arena(arena: &mut Arena, id: TermId, hypotheses: &[ANatCmp]) -> TermId {
+pub fn normalize_nats_under_arena(arena: &Arena, id: TermId, hypotheses: &[ANatCmp]) -> TermId {
     use std::collections::HashMap;
     fn deep(
-        arena: &mut Arena,
+        arena: &Arena,
         id: TermId,
         hypotheses: &[ANatCmp],
         memo: &mut HashMap<TermId, TermId>,
@@ -1632,8 +1632,8 @@ pub fn normalize_nats_under_arena(arena: &mut Arena, id: TermId, hypotheses: &[A
                 // same spelling, never about the fold's per-index
                 // binders.  Both binders filtered in their exact sorts.
                 let acc_sort = arena.sort(step);
-                let step_var_name = arena.symbol(step_var).to_string();
-                let acc_var_name = arena.symbol(acc_var).to_string();
+                let step_var_name = arena.symbol_text(step_var).to_string();
+                let acc_var_name = arena.symbol_text(acc_var).to_string();
                 let step_hypotheses: Vec<ANatCmp> = hypotheses
                     .iter()
                     .filter(|hypothesis| {

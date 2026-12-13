@@ -244,7 +244,7 @@ impl Assembler {
                         Node::NatLit(v) => vec![OP_NATLIT, v],
                         Node::BvLit(sort, v) => vec![OP_BVLIT, sort_id(sort), v],
                         Node::Var(sym, sort) => {
-                            vec![OP_VAR, self.intern_symbol(arena.symbol(sym)), sort_id(sort)]
+                            vec![OP_VAR, self.intern_symbol(&arena.symbol_text(sym)), sort_id(sort)]
                         }
                         Node::NatScale(k, a) => vec![OP_NATSCALE, k, child(a)],
                         Node::NatDiv(k, a) => vec![OP_NATDIV, k, child(a)],
@@ -255,7 +255,7 @@ impl Assembler {
                         Node::BvShr(a, k) => vec![OP_BVSHR, child(a), k as u64],
                         Node::Load8(memory, index) => vec![
                             OP_LOAD8,
-                            self.intern_symbol(arena.symbol(memory)),
+                            self.intern_symbol(&arena.symbol_text(memory)),
                             child(index),
                         ],
                         Node::NatAdd(a, b) => vec![OP_NATADD, child(a), child(b)],
@@ -280,13 +280,13 @@ impl Assembler {
                             step,
                         } => vec![
                             OP_FOLD,
-                            self.intern_symbol(arena.symbol(recurrence)),
-                            self.intern_symbol(arena.symbol(memory)),
+                            self.intern_symbol(&arena.symbol_text(recurrence)),
+                            self.intern_symbol(&arena.symbol_text(memory)),
                             child(low),
                             child(high),
                             child(init),
-                            self.intern_symbol(arena.symbol(step_var)),
-                            self.intern_symbol(arena.symbol(acc_var)),
+                            self.intern_symbol(&arena.symbol_text(step_var)),
+                            self.intern_symbol(&arena.symbol_text(acc_var)),
                             child(step),
                         ],
                     };
@@ -483,7 +483,7 @@ impl Tables {
     /// maximal sharing in the table lands as shared ids.
     pub fn reconstruct(
         &self,
-        arena: &mut crate::arena::Arena,
+        arena: &crate::arena::Arena,
         root: u64,
     ) -> Result<crate::arena::TermId, String> {
         if root as usize >= self.nodes.len() {
@@ -567,7 +567,7 @@ impl Tables {
     /// Decode a comparison triple directly into the arena form.
     pub fn reconstruct_cmp(
         &self,
-        arena: &mut crate::arena::Arena,
+        arena: &crate::arena::Arena,
         cmpop: u64,
         a: u64,
         b: u64,

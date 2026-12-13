@@ -130,17 +130,27 @@ pub enum Node {
 /// change or be reused - the property the whole migration rests on.
 #[derive(Debug, Default)]
 pub struct Arena {
-    nodes: Vec<Node>,
+    /// Interior-mutability discipline: every table lives behind its own
+    /// RefCell, and no method ever holds a borrow across a nested call.
+    /// Construction is a leaf operation - interning borrows, inserts and
+    /// releases - so reentrancy is structurally absent, and nested
+    /// construction expressions (a constructor whose arguments are
+    /// themselves constructions) are ordinary safe code rather than a
+    /// borrow violation.  This is exactly the runtime discipline the
+    /// thread-global arena already enforced per operation; moving it
+    /// inside the object is what lets verification sessions OWN arenas
+    /// without giving up natural construction style.
+    nodes: std::cell::RefCell<Vec<Node>>,
     /// The sort of every node, computed once at interning time from the
     /// children's cached sorts.  Registration IS sort validation: a node
     /// whose operands do not fit its operator is rejected before it ever
     /// enters the table, so every id in the arena denotes a well-sorted
     /// term - the invariant the wire decoder has always enforced, now
     /// imposed on internal producers as well.
-    sorts: Vec<Sort>,
-    cons: HashMap<Node, TermId>,
-    symbols: Vec<Box<str>>,
-    symcons: HashMap<Box<str>, SymbolId>,
+    sorts: std::cell::RefCell<Vec<Sort>>,
+    cons: std::cell::RefCell<HashMap<Node, TermId>>,
+    symbols: std::cell::RefCell<Vec<Box<str>>>,
+    symcons: std::cell::RefCell<HashMap<Box<str>, SymbolId>>,
     /// Hypothesis-scoped congruence verdict cache.  Owned by the arena
     /// because bare ids are only meaningful within one arena: a
     /// thread-local cache keyed by ids would collide across arena
@@ -159,34 +169,43 @@ impl Arena {
 
     /// Intern a symbol name: the same text is always the same id within
     /// this arena.
-    pub fn intern_symbol(&mut self, name: &str) -> SymbolId {
-        if let Some(id) = self.symcons.get(name) {
+    pub fn intern_symbol(&self, name: &str) -> SymbolId {
+        if let Some(id) = self.symcons.borrow().get(name) {
             return *id;
         }
-        let id = SymbolId::new(self.symbols.len() as u32);
+        let id = SymbolId::new(self.symbols.borrow().len() as u32);
         let owned: Box<str> = name.into();
-        self.symbols.push(owned.clone());
-        self.symcons.insert(owned, id);
+        self.symbols.borrow_mut().push(owned.clone());
+        self.symcons.borrow_mut().insert(owned, id);
         id
     }
 
-    /// The text behind a symbol id.
-    pub fn symbol(&self, id: SymbolId) -> &str {
-        &self.symbols[id.index()]
+    /// The text behind a symbol id as an owned copy: interior
+    /// mutability means no reference can escape the table borrow.
+    /// Comparisons in hot paths should use `symbol_eq` instead, which
+    /// never allocates.
+    pub fn symbol_text(&self, id: SymbolId) -> String {
+        self.symbols.borrow()[id.index()].to_string()
+    }
+
+    /// Allocation-free symbol comparison - the hot-path shape inside
+    /// substitution and decision loops.
+    pub fn symbol_eq(&self, id: SymbolId, name: &str) -> bool {
+        &*self.symbols.borrow()[id.index()] == name
     }
 
     /// Hash-consing constructor: structurally identical nodes are the
     /// same id, so the table is maximal-sharing by construction and
     /// structural equality is integer equality on ids.
-    pub fn intern(&mut self, node: Node) -> TermId {
-        if let Some(id) = self.cons.get(&node) {
+    pub fn intern(&self, node: Node) -> TermId {
+        if let Some(id) = self.cons.borrow().get(&node) {
             return *id;
         }
         let sort = self.validate_node_sort(&node);
-        let id = TermId::new(self.nodes.len() as u32);
-        self.nodes.push(node.clone());
-        self.sorts.push(sort);
-        self.cons.insert(node, id);
+        let id = TermId::new(self.nodes.borrow().len() as u32);
+        self.nodes.borrow_mut().push(node.clone());
+        self.sorts.borrow_mut().push(sort);
+        self.cons.borrow_mut().insert(node, id);
         id
     }
 
@@ -200,7 +219,8 @@ impl Arena {
     /// present; hash-consing amortizes the check to once per distinct
     /// node ever interned.
     fn validate_node_sort(&self, node: &Node) -> Sort {
-        let sort_of = |child: TermId| -> Sort { self.sorts[child.index()] };
+        let sorts = self.sorts.borrow();
+        let sort_of = |child: TermId| -> Sort { sorts[child.index()] };
         let mismatch = |what: &str, node: &Node| -> ! {
             panic!("ill-sorted term construction: {what}: {node:?}")
         };
@@ -320,105 +340,116 @@ impl Arena {
     }
 
     /// The node behind an id.
-    pub fn node(&self, id: TermId) -> &Node {
-        &self.nodes[id.index()]
+    /// Owned copy of the node behind an id - the accessor shape under
+    /// interior mutability, since no reference can escape the table
+    /// borrow.  Nodes are small fixed-size enums; the copy is trivial
+    /// beside the hashing work construction already performs.
+    pub fn node(&self, id: TermId) -> Node {
+        self.nodes.borrow()[id.index()].clone()
+    }
+
+    /// Owned copy of the node behind an id - the shape threaded
+    /// construction code matches on, since holding the shared reference
+    /// would conflict with the next mutable construction.
+    pub fn node_cloned(&self, id: TermId) -> Node {
+        self.nodes.borrow()[id.index()].clone()
     }
 
     /// Number of interned nodes - maximal sharing means this counts
     /// distinct structures, not occurrences.
     pub fn node_count(&self) -> usize {
-        self.nodes.len()
+        self.nodes.borrow().len()
     }
 
     // Per-variant constructors: the call sites of the migration read
     // like the old `Term::` constructors, and the hash-consing is in
     // exactly one place.
 
-    pub fn nat_lit(&mut self, value: u64) -> TermId {
+    pub fn nat_lit(&self, value: u64) -> TermId {
         self.intern(Node::NatLit(value))
     }
 
-    pub fn bv_lit(&mut self, sort: Sort, value: u64) -> TermId {
+    pub fn bv_lit(&self, sort: Sort, value: u64) -> TermId {
         self.intern(Node::BvLit(sort, value))
     }
 
-    pub fn var(&mut self, name: &str, sort: Sort) -> TermId {
+    pub fn var(&self, name: &str, sort: Sort) -> TermId {
         let sym = self.intern_symbol(name);
         self.intern(Node::Var(sym, sort))
     }
 
-    pub fn nat_add(&mut self, a: TermId, b: TermId) -> TermId {
+    pub fn nat_add(&self, a: TermId, b: TermId) -> TermId {
         self.intern(Node::NatAdd(a, b))
     }
 
-    pub fn nat_sub(&mut self, a: TermId, b: TermId) -> TermId {
+    pub fn nat_sub(&self, a: TermId, b: TermId) -> TermId {
         self.intern(Node::NatSub(a, b))
     }
 
-    pub fn nat_scale(&mut self, k: u64, x: TermId) -> TermId {
+    pub fn nat_scale(&self, k: u64, x: TermId) -> TermId {
         self.intern(Node::NatScale(k, x))
     }
 
-    pub fn nat_div(&mut self, k: u64, x: TermId) -> TermId {
+    pub fn nat_div(&self, k: u64, x: TermId) -> TermId {
         self.intern(Node::NatDiv(k, x))
     }
 
-    pub fn zext(&mut self, sort: Sort, x: TermId) -> TermId {
+    pub fn zext(&self, sort: Sort, x: TermId) -> TermId {
         self.intern(Node::Zext(sort, x))
     }
 
-    pub fn trunc(&mut self, sort: Sort, x: TermId) -> TermId {
+    pub fn trunc(&self, sort: Sort, x: TermId) -> TermId {
         self.intern(Node::Trunc(sort, x))
     }
 
-    pub fn nat_to_bv(&mut self, sort: Sort, x: TermId) -> TermId {
+    pub fn nat_to_bv(&self, sort: Sort, x: TermId) -> TermId {
         self.intern(Node::NatToBv(sort, x))
     }
 
-    pub fn bv_add(&mut self, a: TermId, b: TermId) -> TermId {
+    pub fn bv_add(&self, a: TermId, b: TermId) -> TermId {
         self.intern(Node::BvAdd(a, b))
     }
 
-    pub fn bv_sub(&mut self, a: TermId, b: TermId) -> TermId {
+    pub fn bv_sub(&self, a: TermId, b: TermId) -> TermId {
         self.intern(Node::BvSub(a, b))
     }
 
-    pub fn bv_xor(&mut self, a: TermId, b: TermId) -> TermId {
+    pub fn bv_xor(&self, a: TermId, b: TermId) -> TermId {
         self.intern(Node::BvXor(a, b))
     }
 
-    pub fn bv_and(&mut self, a: TermId, b: TermId) -> TermId {
+    pub fn bv_and(&self, a: TermId, b: TermId) -> TermId {
         self.intern(Node::BvAnd(a, b))
     }
 
-    pub fn bv_ult(&mut self, a: TermId, b: TermId) -> TermId {
+    pub fn bv_ult(&self, a: TermId, b: TermId) -> TermId {
         self.intern(Node::BvUlt(a, b))
     }
 
-    pub fn bv_ule(&mut self, a: TermId, b: TermId) -> TermId {
+    pub fn bv_ule(&self, a: TermId, b: TermId) -> TermId {
         self.intern(Node::BvUle(a, b))
     }
 
-    pub fn bv_select(&mut self, c: TermId, a: TermId, b: TermId) -> TermId {
+    pub fn bv_select(&self, c: TermId, a: TermId, b: TermId) -> TermId {
         self.intern(Node::BvSelect(c, a, b))
     }
 
-    pub fn bv_to_nat(&mut self, x: TermId) -> TermId {
+    pub fn bv_to_nat(&self, x: TermId) -> TermId {
         self.intern(Node::BvToNat(x))
     }
 
-    pub fn bv_shr(&mut self, x: TermId, k: u32) -> TermId {
+    pub fn bv_shr(&self, x: TermId, k: u32) -> TermId {
         self.intern(Node::BvShr(x, k))
     }
 
-    pub fn load8(&mut self, memory: &str, index: TermId) -> TermId {
+    pub fn load8(&self, memory: &str, index: TermId) -> TermId {
         let sym = self.intern_symbol(memory);
         self.intern(Node::Load8(sym, index))
     }
 
     #[allow(clippy::too_many_arguments)]
     pub fn fold(
-        &mut self,
+        &self,
         recurrence: &str,
         memory: &str,
         low: TermId,
@@ -447,7 +478,7 @@ impl Arena {
     /// Construct a fold whose binder symbols are already interned - the
     /// reuse path for transforms that preserve binding structure.
     pub fn fold_reuse(
-        &mut self,
+        &self,
         recurrence: SymbolId,
         memory: SymbolId,
         low: TermId,
@@ -472,7 +503,7 @@ impl Arena {
     /// The sort of an interned node - same classification as
     /// `Term::sort`.
     pub fn sort(&self, id: TermId) -> Sort {
-        self.sorts[id.index()]
+        self.sorts.borrow()[id.index()]
     }
 }
 
@@ -495,7 +526,7 @@ impl Arena {
 
     fn collect_free(&self, id: TermId, out: &mut Vec<(SymbolId, Sort)>) {
         match self.node(id) {
-            Node::Var(name, sort) => out.push((*name, *sort)),
+            Node::Var(name, sort) => out.push((name, sort)),
             Node::Fold {
                 low,
                 high,
@@ -505,20 +536,20 @@ impl Arena {
                 step,
                 ..
             } => {
-                self.collect_free(*low, out);
-                self.collect_free(*high, out);
-                self.collect_free(*init, out);
+                self.collect_free(low, out);
+                self.collect_free(high, out);
+                self.collect_free(init, out);
                 let mut inner = Vec::new();
-                self.collect_free(*step, &mut inner);
+                self.collect_free(step, &mut inner);
                 for (var, sort) in inner {
-                    if var != *step_var && var != *acc_var {
+                    if var != step_var && var != acc_var {
                         out.push((var, sort));
                     }
                 }
             }
             Node::NatLit(_) | Node::BvLit(_, _) => {}
             other => {
-                for child in node_children(other) {
+                for child in node_children(&other) {
                     self.collect_free(child, out);
                 }
             }
@@ -540,7 +571,7 @@ impl Arena {
     /// Depth discipline matches the legacy recursion exactly - deep
     /// terms need the big-stack threading the binaries already use.
     pub fn substitute(
-        &mut self,
+        &self,
         root: TermId,
         name: SymbolId,
         sort: Sort,
@@ -551,7 +582,7 @@ impl Arena {
     }
 
     fn subst_rc(
-        &mut self,
+        &self,
         id: TermId,
         name: SymbolId,
         sort: Sort,
@@ -583,10 +614,10 @@ impl Arena {
                     // the step body: only the range and initial value
                     // substitute.  Hash-consing shares the reconstruction
                     // automatically when nothing changed.
-                    let step_var_name = self.symbol(step_var).to_string();
-                    let acc_var_name = self.symbol(acc_var).to_string();
-                    let recurrence_name = self.symbol(recurrence).to_string();
-                    let memory_name = self.symbol(memory).to_string();
+                    let step_var_name = self.symbol_text(step_var).to_string();
+                    let acc_var_name = self.symbol_text(acc_var).to_string();
+                    let recurrence_name = self.symbol_text(recurrence).to_string();
+                    let memory_name = self.symbol_text(memory).to_string();
                     self.fold(
                         &recurrence_name,
                         &memory_name,
@@ -615,7 +646,7 @@ impl Arena {
                         if free.iter().any(|(v, s)| *v == binder && *s == binder_sort) {
                             let fresh_name = format!(
                                 "{}$f{}",
-                                self.symbol(binder),
+                                self.symbol_text(binder),
                                 FRESH.fetch_add(1, Ordering::Relaxed)
                             );
                             let fresh = self.intern_symbol(&fresh_name);
@@ -637,10 +668,10 @@ impl Arena {
                         step_owned = self.substitute(step_owned, binder, binder_sort, fresh_var);
                     }
                     let step_s = self.subst_rc(step_owned, name, sort, value, memo);
-                    let step_var_name = self.symbol(step_var).to_string();
-                    let acc_var_name = self.symbol(acc_var).to_string();
-                    let recurrence_name = self.symbol(recurrence).to_string();
-                    let memory_name = self.symbol(memory).to_string();
+                    let step_var_name = self.symbol_text(step_var).to_string();
+                    let acc_var_name = self.symbol_text(acc_var).to_string();
+                    let recurrence_name = self.symbol_text(recurrence).to_string();
+                    let memory_name = self.symbol_text(memory).to_string();
                     self.fold(
                         &recurrence_name,
                         &memory_name,
@@ -672,7 +703,7 @@ impl Arena {
     /// results.  Hash-consing makes an all-unchanged reconstruction the
     /// same id, so sharing preservation needs no explicit test.
     fn substitute_structural(
-        &mut self,
+        &self,
         node: &Node,
         id: TermId,
         name: SymbolId,
@@ -793,9 +824,9 @@ impl Arena {
                     return false;
                 }
                 // Both bound consistently, or both free and identical.
-                match (left.get(va), right.get(vb)) {
-                    (Some(mapped), _) => *mapped == *vb,
-                    (_, Some(mapped)) => *mapped == *va,
+                match (left.get(&va), right.get(&vb)) {
+                    (Some(mapped), _) => *mapped == vb,
+                    (_, Some(mapped)) => *mapped == va,
                     (None, None) => va == vb,
                 }
             }
@@ -824,9 +855,9 @@ impl Arena {
                 if ra != rb || ma != mb {
                     return false;
                 }
-                if !self.alpha_under(*la, *lb, left, right)
-                    || !self.alpha_under(*ha, *hb, left, right)
-                    || !self.alpha_under(*ia, *ib, left, right)
+                if !self.alpha_under(la, lb, left, right)
+                    || !self.alpha_under(ha, hb, left, right)
+                    || !self.alpha_under(ia, ib, left, right)
                 {
                     return false;
                 }
@@ -834,12 +865,12 @@ impl Arena {
                 // the binders themselves need not share names.  The acc
                 // sorts must match - they are the step's sort - and the
                 // step sort equality is implied if the bodies compare.
-                let (sva, ava, svb, avb) = (*sva, *ava, *svb, *avb);
+                let (sva, ava, svb, avb) = (sva, ava, svb, avb);
                 let prior_l1 = left.insert(sva, svb);
                 let prior_l2 = left.insert(ava, avb);
                 let prior_r1 = right.insert(svb, sva);
                 let prior_r2 = right.insert(avb, ava);
-                let bodies = self.alpha_under(*ta, *tb, left, right);
+                let bodies = self.alpha_under(ta, tb, left, right);
                 match prior_l1 {
                     Some(v) => {
                         left.insert(sva, v);
@@ -878,17 +909,17 @@ impl Arena {
                 // Same constructor, pairwise alpha-equal children.  The
                 // variant inventory is fixed, so a discriminant check plus
                 // the child enumeration is exhaustive.
-                if std::mem::discriminant(x) != std::mem::discriminant(y) {
+                if std::mem::discriminant(&x) != std::mem::discriminant(&y) {
                     return false;
                 }
                 // Non-child payload must match exactly: literal values,
                 // sorts, scale/division constants, shift amounts, memory
                 // symbols.
-                if !same_payload(x, y) {
+                if !same_payload(&x, &y) {
                     return false;
                 }
-                let xc = node_children(x);
-                let yc = node_children(y);
+                let xc = node_children(&x);
+                let yc = node_children(&y);
                 xc.len() == yc.len()
                     && xc
                         .into_iter()
@@ -934,12 +965,30 @@ fn same_payload(x: &Node, y: &Node) -> bool {
 // ---------------------------------------------------------------------------
 
 thread_local! {
-    static GLOBAL_ARENA: std::cell::RefCell<Arena> = std::cell::RefCell::new(Arena::new());
+    static GLOBAL_ARENA: std::rc::Rc<Arena> = std::rc::Rc::new(Arena::new());
 }
 
-/// Run `f` with exclusive access to the thread's construction arena.
-pub fn with_global<R>(f: impl FnOnce(&mut Arena) -> R) -> R {
-    GLOBAL_ARENA.with(|arena| f(&mut arena.borrow_mut()))
+/// A shareable handle to the thread's global arena.  Migration shim:
+/// the explicit-arena conversion threads ownership through producers
+/// bottom-up, and consumers not yet converted receive their arena
+/// through this handle at the call site - `state.step(&garena(), ..)`.
+/// The Rc clone keeps the borrow valid for the whole expression without
+/// any scoped closure, which is what makes the shim insertion purely
+/// positional.  Every use is a conversion debt marker: grep for
+/// `garena()` to find the remaining unconverted consumers.
+pub fn garena() -> std::rc::Rc<Arena> {
+    GLOBAL_ARENA.with(|arena| arena.clone())
+}
+
+/// Run `f` with access to the thread's construction arena.
+pub fn with_global<R>(f: impl FnOnce(&Arena) -> R) -> R {
+    // Shared borrow, deliberately: construction is `&self` under the
+    // arena's interior mutability, so nothing ever needs exclusive
+    // access to the thread-local cell itself - and nested `with_global`
+    // closures (a shimmed consumer calling a global helper, say) are
+    // ordinary coexisting shared borrows rather than a reentrancy
+    // panic.  The migration interim keeps no mutable path at all.
+    GLOBAL_ARENA.with(|arena| f(&**arena))
 }
 
 /// Read-only node access scoped to a clone: the clone is cheap (nodes
@@ -1048,7 +1097,7 @@ pub fn gintern_symbol(name: &str) -> crate::arena::SymbolId {
 /// The text behind a symbol id in the global arena - the encode side of
 /// the certificate codec needs names, not ids.
 pub fn gsymbol_text(id: crate::arena::SymbolId) -> String {
-    with_global(|ar| ar.symbol(id).to_string())
+    with_global(|ar| ar.symbol_text(id).to_string())
 }
 /// Simplify in the global arena - the production simplifier for
 /// arena-native producers.
@@ -1359,7 +1408,7 @@ expected: {}",
         let c = arena.intern_symbol("mem0");
         assert_eq!(a, c);
         assert_ne!(a, b);
-        assert_eq!(arena.symbol(a), "mem0");
+        assert_eq!(arena.symbol_text(a), "mem0");
     }
 
     #[test]

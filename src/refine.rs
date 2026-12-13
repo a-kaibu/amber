@@ -76,9 +76,9 @@ mod tests {
     /// sail-derived add-in-zero-extended-write32 semantics.
     #[test]
     fn add32_result_matches_isa_semantics() {
-        let mut state = State::entry("mem0");
+        let mut state = State::entry(&crate::arena::garena(), "mem0");
         state
-            .step(&Insn::Add32 { dst: 0, src: 1 }, 0, &[])
+            .step(&crate::arena::garena(), &Insn::Add32 { dst: 0, src: 1 }, 0, &[])
             .expect("step");
         let post = state.regs[0].clone();
 
@@ -118,9 +118,9 @@ mod tests {
     /// 64-bit addition refines directly.
     #[test]
     fn add64_result_matches_isa_semantics() {
-        let mut state = State::entry("mem0");
+        let mut state = State::entry(&crate::arena::garena(), "mem0");
         state
-            .step(&Insn::Add64 { dst: 0, src: 1 }, 0, &[])
+            .step(&crate::arena::garena(), &Insn::Add64 { dst: 0, src: 1 }, 0, &[])
             .expect("step");
         let post = state.regs[0].clone();
         let mut bv = Bvx::new();
@@ -134,8 +134,8 @@ mod tests {
     /// inc preserves CF and is addition-of-one for the result value.
     #[test]
     fn inc64_result_matches_isa_semantics() {
-        let mut state = State::entry("mem0");
-        state.step(&Insn::Inc64 { reg: 0 }, 0, &[]).expect("step");
+        let mut state = State::entry(&crate::arena::garena(), "mem0");
+        state.step(&crate::arena::garena(), &Insn::Inc64 { reg: 0 }, 0, &[]).expect("step");
         let post = state.regs[0].clone();
         let mut bv = Bvx::new();
         let sym = term_to_bv_global(&mut bv, post).expect("translatable");
@@ -148,8 +148,8 @@ mod tests {
     /// dec is subtraction-of-one for the result value.
     #[test]
     fn dec64_result_matches_isa_semantics() {
-        let mut state = State::entry("mem0");
-        state.step(&Insn::Dec64 { reg: 0 }, 0, &[]).expect("step");
+        let mut state = State::entry(&crate::arena::garena(), "mem0");
+        state.step(&crate::arena::garena(), &Insn::Dec64 { reg: 0 }, 0, &[]).expect("step");
         let post = state.regs[0].clone();
         let mut bv = Bvx::new();
         let sym = term_to_bv_global(&mut bv, post).expect("translatable");
@@ -163,9 +163,9 @@ mod tests {
     #[test]
     fn shr32_result_matches_isa_semantics() {
         for imm in [1u8, 7, 31] {
-            let mut state = State::entry("mem0");
+            let mut state = State::entry(&crate::arena::garena(), "mem0");
             state
-                .step(&Insn::Shr32 { reg: 0, imm }, 0, &[])
+                .step(&crate::arena::garena(), &Insn::Shr32 { reg: 0, imm }, 0, &[])
                 .expect("step");
             let post = state.regs[0].clone();
             let mut bv = Bvx::new();
@@ -185,9 +185,9 @@ mod tests {
     /// refinement here is the value semantics of the write itself.
     #[test]
     fn store8_value_matches_isa_semantics() {
-        let mut state = State::entry("mem0");
+        let mut state = State::entry(&crate::arena::garena(), "mem0");
         state
-            .step(
+            .step(&crate::arena::garena(), 
                 &Insn::Store8 {
                     base: 1,
                     disp: 0,
@@ -212,9 +212,9 @@ mod tests {
     #[test]
     fn mov64imm32_constant_matches_isa_semantics() {
         for imm in [0i32, 1, -1, -8, i32::MAX, i32::MIN] {
-            let mut state = State::entry("mem0");
+            let mut state = State::entry(&crate::arena::garena(), "mem0");
             state
-                .step(&Insn::Mov64Imm32 { reg: 0, imm }, 0, &[])
+                .step(&crate::arena::garena(), &Insn::Mov64Imm32 { reg: 0, imm }, 0, &[])
                 .expect("step");
             let post = state.regs[0].clone();
             let mut bv = Bvx::new();
@@ -231,9 +231,9 @@ mod tests {
     /// chain, and the bridge encodes the memory byte as an input.
     #[test]
     fn movzxload8_result_matches_isa_semantics() {
-        let mut state = State::entry("mem0");
+        let mut state = State::entry(&crate::arena::garena(), "mem0");
         state
-            .step(
+            .step(&crate::arena::garena(), 
                 &Insn::MovzxLoad8 {
                     dst32: 0,
                     base: 1,
@@ -255,9 +255,9 @@ mod tests {
     /// mov r64, r64 transfers exactly the source value.
     #[test]
     fn mov64_result_matches_isa_semantics() {
-        let mut state = State::entry("mem0");
+        let mut state = State::entry(&crate::arena::garena(), "mem0");
         state
-            .step(&Insn::Mov64 { dst: 0, src: 1 }, 0, &[])
+            .step(&crate::arena::garena(), &Insn::Mov64 { dst: 0, src: 1 }, 0, &[])
             .expect("step");
         let post = state.regs[0].clone();
         let mut bv = Bvx::new();
@@ -272,9 +272,9 @@ mod tests {
     /// on exactly this correspondence.
     #[test]
     fn test64_zf_matches_isa_semantics() {
-        let mut state = State::entry("mem0");
+        let mut state = State::entry(&crate::arena::garena(), "mem0");
         state
-            .step(&Insn::Test64 { a: 0, b: 1 }, 0, &[])
+            .step(&crate::arena::garena(), &Insn::Test64 { a: 0, b: 1 }, 0, &[])
             .expect("step");
         let source = state.zf.clone().expect("zf tracked").bv;
 
@@ -295,9 +295,9 @@ mod tests {
     /// xor r32, r32 - the zero idiom - must refine to the same composition.
     #[test]
     fn xor32_result_matches_isa_semantics() {
-        let mut state = State::entry("mem0");
+        let mut state = State::entry(&crate::arena::garena(), "mem0");
         state
-            .step(&Insn::Xor32 { dst: 0, src: 1 }, 0, &[])
+            .step(&crate::arena::garena(), &Insn::Xor32 { dst: 0, src: 1 }, 0, &[])
             .expect("step");
         let post = state.regs[0].clone();
 

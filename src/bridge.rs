@@ -40,7 +40,7 @@ pub fn term_to_bv(
             let width = sort
                 .bv_width()
                 .ok_or("nat-sorted variable outside NatToBv")?;
-            Ok(bv.var(arena.symbol(sym), width))
+            Ok(bv.var(&arena.symbol_text(sym), width))
         }
         Node::Zext(sort, inner) => {
             let target = sort.bv_width().ok_or("Zext to non-bv sort")?;
@@ -126,7 +126,7 @@ pub fn term_to_bv(
         // address computation correctness is a separate concern validated
         // through the access-obligation chain, not here.
         Node::Load8(memory, _index) => {
-            let name = format!("byte_{}", arena.symbol(memory));
+            let name = format!("byte_{}", arena.symbol_text(memory));
             Ok(bv.var(&name, 8))
         }
         Node::Fold { .. } => {
@@ -188,7 +188,7 @@ fn nat_term_as_bv(
         }
         // A nat variable is an unknown natural; at width w it is simply
         // an unknown w-bit value.
-        Node::Var(sym, Sort::Nat) => Ok(bv.var(arena.symbol(sym), width)),
+        Node::Var(sym, Sort::Nat) => Ok(bv.var(&arena.symbol_text(sym), width)),
         other => Err(format!("nat term not translatable: {other:?}")),
     }
 }
