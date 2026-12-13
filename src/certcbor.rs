@@ -176,7 +176,7 @@ impl Assembler {
     /// walker, so the emitted table is byte-identical for the same
     /// structure; memoization keys on ids, which is structural equality
     /// exactly, so sharing is maximal by construction.
-    pub fn intern_global(&mut self, root: crate::arena::TermId) -> u64 {
+    pub fn intern(&mut self, arena: &crate::arena::Arena, root: crate::arena::TermId) -> u64 {
         use crate::arena::Node;
         enum Work {
             Visit(crate::arena::TermId),
@@ -191,7 +191,7 @@ impl Assembler {
                         continue;
                     }
                     stack.push(Work::Build(id));
-                    let node = crate::arena::gnode(id);
+                    let node = arena.node(id).clone();
                     match node {
                         Node::NatLit(_) | Node::BvLit(_, _) | Node::Var(_, _) => {}
                         Node::NatAdd(a, b)
@@ -239,15 +239,13 @@ impl Assembler {
                     let child = |t: crate::arena::TermId| -> u64 {
                         *memo.get(&t).expect("post-order: children interned first")
                     };
-                    let node = crate::arena::gnode(id);
+                    let node = arena.node(id).clone();
                     let operands: Vec<u64> = match node {
                         Node::NatLit(v) => vec![OP_NATLIT, v],
                         Node::BvLit(sort, v) => vec![OP_BVLIT, sort_id(sort), v],
-                        Node::Var(sym, sort) => vec![
-                            OP_VAR,
-                            self.intern_symbol(&crate::arena::gsymbol_text(sym)),
-                            sort_id(sort),
-                        ],
+                        Node::Var(sym, sort) => {
+                            vec![OP_VAR, self.intern_symbol(arena.symbol(sym)), sort_id(sort)]
+                        }
                         Node::NatScale(k, a) => vec![OP_NATSCALE, k, child(a)],
                         Node::NatDiv(k, a) => vec![OP_NATDIV, k, child(a)],
                         Node::Zext(sort, a) => vec![OP_ZEXT, sort_id(sort), child(a)],
@@ -257,7 +255,7 @@ impl Assembler {
                         Node::BvShr(a, k) => vec![OP_BVSHR, child(a), k as u64],
                         Node::Load8(memory, index) => vec![
                             OP_LOAD8,
-                            self.intern_symbol(&crate::arena::gsymbol_text(memory)),
+                            self.intern_symbol(arena.symbol(memory)),
                             child(index),
                         ],
                         Node::NatAdd(a, b) => vec![OP_NATADD, child(a), child(b)],
@@ -282,13 +280,13 @@ impl Assembler {
                             step,
                         } => vec![
                             OP_FOLD,
-                            self.intern_symbol(&crate::arena::gsymbol_text(recurrence)),
-                            self.intern_symbol(&crate::arena::gsymbol_text(memory)),
+                            self.intern_symbol(arena.symbol(recurrence)),
+                            self.intern_symbol(arena.symbol(memory)),
                             child(low),
                             child(high),
                             child(init),
-                            self.intern_symbol(&crate::arena::gsymbol_text(step_var)),
-                            self.intern_symbol(&crate::arena::gsymbol_text(acc_var)),
+                            self.intern_symbol(arena.symbol(step_var)),
+                            self.intern_symbol(arena.symbol(acc_var)),
                             child(step),
                         ],
                     };
@@ -301,12 +299,16 @@ impl Assembler {
     }
 
     /// Arena-native comparison interning: same wire triple.
-    pub fn intern_cmp_global(&mut self, cmp: &crate::arena_logic::ANatCmp) -> (u64, u64, u64) {
+    pub fn intern_cmp(
+        &mut self,
+        arena: &crate::arena::Arena,
+        cmp: &crate::arena_logic::ANatCmp,
+    ) -> (u64, u64, u64) {
         use crate::arena_logic::ANatCmp;
         match cmp {
-            ANatCmp::Le(a, b) => (CMP_LE, self.intern_global(*a), self.intern_global(*b)),
-            ANatCmp::Lt(a, b) => (CMP_LT, self.intern_global(*a), self.intern_global(*b)),
-            ANatCmp::Eq(a, b) => (CMP_EQ, self.intern_global(*a), self.intern_global(*b)),
+            ANatCmp::Le(a, b) => (CMP_LE, self.intern(arena, *a), self.intern(arena, *b)),
+            ANatCmp::Lt(a, b) => (CMP_LT, self.intern(arena, *a), self.intern(arena, *b)),
+            ANatCmp::Eq(a, b) => (CMP_EQ, self.intern(arena, *a), self.intern(arena, *b)),
         }
     }
 
@@ -479,10 +481,20 @@ impl Tables {
     /// audit-side decode path.  The constructors are pure hash-consing
     /// (never simplification), so the reconstruction is exact, and
     /// maximal sharing in the table lands as shared ids.
-    pub fn reconstruct_global(&self, root: u64) -> Result<crate::arena::TermId, String> {
+    pub fn reconstruct(
+        &self,
+        arena: &mut crate::arena::Arena,
+        root: u64,
+    ) -> Result<crate::arena::TermId, String> {
         if root as usize >= self.nodes.len() {
             return Err(format!("term node {root} missing"));
         }
+        // SESSION-SCOPING NOTE: the built table is a cache of TermIds in
+        // whichever arena first reconstructed these nodes.  Sound today
+        // because exactly one arena exists per thread; when verification
+        // sessions own independent arenas this cache must key by session
+        // (or move into the session) - tracked as part of the R1/R4
+        // conversion.
         if let Some(table) = self.built.borrow().as_ref() {
             return table
                 .get(root as usize)
@@ -509,27 +521,27 @@ impl Tables {
             let mut child_iter = children.into_iter();
             let mut next_child = &mut || child_iter.next().expect("operand count validated");
             let id = match node[0] {
-                OP_NATLIT => crate::arena::gnat_lit(immediates[0]),
-                OP_BVLIT => crate::arena::gbv_lit(sorts[0], immediates[0]),
-                OP_VAR => crate::arena::gvar(syms[0], sorts[0]),
-                OP_NATSCALE => crate::arena::gnat_scale(immediates[0], next_child()),
-                OP_NATDIV => crate::arena::gnat_div(immediates[0], next_child()),
-                OP_ZEXT => crate::arena::gzext(sorts[0], next_child()),
-                OP_TRUNC => crate::arena::gtrunc(sorts[0], next_child()),
-                OP_NATTOBV => crate::arena::gnat_to_bv(sorts[0], next_child()),
-                OP_BVTONAT => crate::arena::gbv_to_nat(next_child()),
-                OP_BVSHR => crate::arena::gbv_shr(next_child(), immediates[0] as u32),
-                OP_LOAD8 => crate::arena::gload8(syms[0], next_child()),
-                OP_NATADD => crate::arena::gnat_add(next_child(), next_child()),
-                OP_NATSUB => crate::arena::gnat_sub(next_child(), next_child()),
-                OP_BVADD => crate::arena::gbv_add(next_child(), next_child()),
-                OP_BVSUB => crate::arena::gbv_sub(next_child(), next_child()),
-                OP_BVXOR => crate::arena::gbv_xor(next_child(), next_child()),
-                OP_BVAND => crate::arena::gbv_and(next_child(), next_child()),
-                OP_BVULT => crate::arena::gbv_ult(next_child(), next_child()),
-                OP_BVULE => crate::arena::gbv_ule(next_child(), next_child()),
-                OP_BVSELECT => crate::arena::gbv_select(next_child(), next_child(), next_child()),
-                OP_FOLD => crate::arena::gfold(
+                OP_NATLIT => arena.nat_lit(immediates[0]),
+                OP_BVLIT => arena.bv_lit(sorts[0], immediates[0]),
+                OP_VAR => arena.var(syms[0], sorts[0]),
+                OP_NATSCALE => arena.nat_scale(immediates[0], next_child()),
+                OP_NATDIV => arena.nat_div(immediates[0], next_child()),
+                OP_ZEXT => arena.zext(sorts[0], next_child()),
+                OP_TRUNC => arena.trunc(sorts[0], next_child()),
+                OP_NATTOBV => arena.nat_to_bv(sorts[0], next_child()),
+                OP_BVTONAT => arena.bv_to_nat(next_child()),
+                OP_BVSHR => arena.bv_shr(next_child(), immediates[0] as u32),
+                OP_LOAD8 => arena.load8(syms[0], next_child()),
+                OP_NATADD => arena.nat_add(next_child(), next_child()),
+                OP_NATSUB => arena.nat_sub(next_child(), next_child()),
+                OP_BVADD => arena.bv_add(next_child(), next_child()),
+                OP_BVSUB => arena.bv_sub(next_child(), next_child()),
+                OP_BVXOR => arena.bv_xor(next_child(), next_child()),
+                OP_BVAND => arena.bv_and(next_child(), next_child()),
+                OP_BVULT => arena.bv_ult(next_child(), next_child()),
+                OP_BVULE => arena.bv_ule(next_child(), next_child()),
+                OP_BVSELECT => arena.bv_select(next_child(), next_child(), next_child()),
+                OP_FOLD => arena.fold(
                     syms[0],
                     syms[1],
                     next_child(),
@@ -553,21 +565,57 @@ impl Tables {
     }
 
     /// Decode a comparison triple directly into the arena form.
-    pub fn reconstruct_cmp_global(
+    pub fn reconstruct_cmp(
         &self,
+        arena: &mut crate::arena::Arena,
         cmpop: u64,
         a: u64,
         b: u64,
     ) -> Result<crate::arena_logic::ANatCmp, String> {
         use crate::arena_logic::ANatCmp;
-        let x = self.reconstruct_global(a)?;
-        let y = self.reconstruct_global(b)?;
+        let x = self.reconstruct(arena, a)?;
+        let y = self.reconstruct(arena, b)?;
         match cmpop {
             CMP_LE => Ok(ANatCmp::Le(x, y)),
             CMP_LT => Ok(ANatCmp::Lt(x, y)),
             CMP_EQ => Ok(ANatCmp::Eq(x, y)),
             other => Err(format!("unknown comparison op {other}")),
         }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Transition surface - the pre-conversion thread-global entry points.
+// Construction and interning delegate through one scoped borrow; the
+// shims die as the certificate pipeline converts to session arenas.
+// ---------------------------------------------------------------------------
+
+impl Assembler {
+    /// Transitional thread-global variant of `intern`.
+    pub fn intern_global(&mut self, root: crate::arena::TermId) -> u64 {
+        crate::arena::with_global(|arena| self.intern(arena, root))
+    }
+
+    /// Transitional thread-global variant of `intern_cmp`.
+    pub fn intern_cmp_global(&mut self, cmp: &crate::arena_logic::ANatCmp) -> (u64, u64, u64) {
+        crate::arena::with_global(|arena| self.intern_cmp(arena, cmp))
+    }
+}
+
+impl Tables {
+    /// Transitional thread-global variant of `reconstruct`.
+    pub fn reconstruct_global(&self, root: u64) -> Result<crate::arena::TermId, String> {
+        crate::arena::with_global(|arena| self.reconstruct(arena, root))
+    }
+
+    /// Transitional thread-global variant of `reconstruct_cmp`.
+    pub fn reconstruct_cmp_global(
+        &self,
+        cmpop: u64,
+        a: u64,
+        b: u64,
+    ) -> Result<crate::arena_logic::ANatCmp, String> {
+        crate::arena::with_global(|arena| self.reconstruct_cmp(arena, cmpop, a, b))
     }
 }
 
