@@ -1121,6 +1121,20 @@ result u32 = sum"
         assert_eq!(annotated.bytes, bare.bytes);
     }
 
+    #[test]
+    fn loop_annotation_is_erased() {
+        // the decreases/accumulator annotations are ghost exactly like
+        // the contract and the invariant facts: they exist for the
+        // evidence derivation alone and never reach the machine code.
+        // Pinning this keeps the lowering honest if a future increment
+        // is tempted to thread them into codegen.
+        let annotated = crate::coreir_x86::lower(&sum32_example()).unwrap();
+        let mut bare = sum32_example();
+        bare.loop_annotations.clear();
+        let bare = crate::coreir_x86::lower(&bare).unwrap();
+        assert_eq!(annotated.bytes, bare.bytes);
+    }
+
     /// control every negative test is a mutation of.
     #[test]
     fn sum32_example_is_well_formed() {
