@@ -457,5 +457,5 @@ The proof of concept exists and passes its acceptance gate
 
 The deliberately honest limitations of the initial backend - no
 spilling, no trunc/ult lowering, entry ABI of at most two parameters,
-rel8 branch range - are documented in the module headers and fail
+rel8 range on conditional branches - are documented in the module headers and fail
 closed.
