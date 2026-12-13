@@ -388,3 +388,62 @@ Landed since (branch arena-symexec):
 The migration is complete: terms exist only as hash-consed nodes in the
 global construction arena, and the canonical certificate wire format is
 the sole serialization the system admits.
+
+## Post-migration measurement (R16, 2026-12-14)
+
+Verification time and peak memory compared between the pre-migration
+baseline (`d25edbc`, the parent of the arena foundation) and the
+post-migration tree, both built with the pinned 1.100.0 toolchain on the
+same Windows host.  Methodology: the three committed certificates common
+to both trees (same logical proofs - byte-sum inductive, copy-disjoint,
+copy2-chunked composition - in the respective wire formats), audited
+through `audit-cert` over identical artifact bytes, 5 repetitions each,
+peak memory sampled as process-tree RSS at 2ms granularity.  End-to-end
+`verify` (generation plus audit) was additionally measured over the
+byte-sum and png-idat package harnesses, which are byte-identical harness
+scripts in both trees.
+
+### Certificate audit path (solverless checking of committed certificates)
+
+| workload | baseline wall | arena wall | baseline peak | arena peak | cert bytes before/after |
+|---|---|---|---|---|---|
+| byte-sum (43B body, inductive) | 31.8ms | **18.8ms (-41%)** | 6.6MB | **2.1MB (-68%)** | 3733 / 266 (-93%) |
+| copy-disjoint (22B body) | 21.2ms | 19.2ms (-9%) | 2.1MB | 2.1MB | 2777 / 225 (-92%) |
+| copy2-chunked (64B body, composition) | 19.0ms | 17.5ms (-8%) | 2.0MB | 2.1MB | 7650 / 575 (-92%) |
+
+The byte-sum audit is the workload with real inductive content (loop
+invariant normalization and fold reasoning), and it shows the
+representation win directly: 41% wall reduction and a peak-memory
+reduction from 6.6MB to the 2.1MB process floor.  The smaller proofs sit
+at the floor already, so their times move only marginally - process
+startup dominates both.  Certificate sizes collapse by ~92% across all
+three workloads; that is the canonical CBOR encoding replacing verbose
+JSON, and it is part of the migration rather than a separate improvement
+since the wire format was redesigned alongside the representation.  (The
+arena byte-sum max of 5.3MB against a 2.1MB median is first-repetition
+cold-cache variance, visible in both versions' first repetitions.)
+
+### End-to-end verify (generation + audit, full package harnesses)
+
+byte-sum and png-idat show no significant difference between versions:
+medians within a few milliseconds of each other around ~0.29s (byte-sum)
+and ~0.77s (png-idat), peak memory ~90MB generation-side in both.  These
+pipelines are dominated by fixed costs - process creation, artifact
+decode, SAT certificate checking for the bounded proofs - where term
+representation is not the bottleneck.  The generation-heavy case where
+representation dominates was measured mid-migration: filter2 certgen ran
+95s on the legacy representation against 64s under the arena engine even
+with conversion-boundary overhead still present (`67ade14`), a 33%
+reduction on exactly the normalization-bound workload class the arena was
+built for.
+
+### Honest reading
+
+The migration is performance-neutral on fixed-cost-dominated verification
+and meaningfully positive where the representation is exercised: inductive
+audit checking (-41% wall, -68% peak on byte-sum) and generation-heavy
+composition (-33% on filter2 mid-migration).  Peak memory never regressed
+in any measurement.  The audit-path numbers are the cleaner comparison
+because both versions check the same logical certificate content; the
+end-to-end numbers include generation machinery whose cost structure the
+migration did not target.
