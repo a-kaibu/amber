@@ -573,7 +573,7 @@ fn fold_term(
         (variable.as_str(), enclosing, outer)
     };
     let step_term = expr_term(arena, step, spec, step_memory, &step_outer, depth, memo)?;
-    Ok(crate::arena::gfold(
+    Ok(arena.fold(
         &recurrence,
         "mem0",
         low_term,
@@ -1232,7 +1232,7 @@ mod tests {
         // fold with the bitwise-unrolled step.
         let expected = crate::arena::gtrunc(
             Sort::Bv8,
-            crate::arena::gfold(
+            crate::arena::garena().fold(
                 "crc32".into(),
                 "mem0",
                 crate::arena::gvar("src", Sort::Nat),

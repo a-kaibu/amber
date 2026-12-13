@@ -26,6 +26,32 @@ use std::collections::HashMap;
 /// A newtype rather than an alias: term ids and symbol ids are distinct
 /// universes, and the compiler rejects mixing them.  The representation
 /// stays a single u32 - the wrapper is zero-cost.
+///
+/// ARENA AFFINITY (R12): an id is meaningless outside the arena that
+/// minted it.  The same integer in a different arena is a different
+/// term or no term at all, and nothing in the bit pattern says which
+/// arena is home - by design, because pairing every id with an arena
+/// identity would double the representation the whole system is built
+/// to keep small.  Affinity is therefore enforced by ownership and API
+/// shape rather than by the type:
+///
+///   - verification sessions own their arena; nothing carrying ids
+///     leaves the session boundary (`audit_certificate` returns plain
+///     verdicts, never terms), so session ids cannot dangle or mix;
+///   - wire translations (`certcbor::Reconstruction`) are owned locals
+///     of one decode call, built into that decode's arena exactly once;
+///   - the thread-global arena exists for tests and one-shot
+///     generation binaries, where ids are sound because their arena is
+///     immortal and singular within the process;
+///   - within this crate, passing ids across arenas is a logic error
+///     the type system cannot rule out - the discipline above is the
+///     contract, and the construction-time panics (out-of-range table
+///     indexing) catch only the lucky half of violations.
+///
+/// Should a consumer ever need the compiler itself to enforce affinity,
+/// the reserved design is lifetime branding (`Arena<'brand>`,
+/// `TermId<'brand>`) - deliberately not taken today because the brand
+/// parameter infects every structure that carries ids.
 #[repr(transparent)]
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct TermId(u32);

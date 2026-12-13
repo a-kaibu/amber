@@ -803,7 +803,7 @@ pub fn byte_sum_evidence(
         ),
     );
     let fold = |high: TermId| {
-        crate::arena::gfold(
+        arena.fold(
             "sum32",
             "mem0",
             src,
@@ -2338,7 +2338,7 @@ mod tests {
                 ..
             } = crate::arena::gnode(fact.value)
             {
-                fact.value = crate::arena::gfold(
+                fact.value = crate::arena::garena().fold(
                     &crate::arena::gsymbol_text(recurrence),
                     &crate::arena::gsymbol_text(memory),
                     low,
@@ -2494,7 +2494,7 @@ mod tests {
 
     fn sum32_fold(high: crate::arena::TermId) -> crate::arena::TermId {
         let src = crate::arena::gvar("src", Sort::Nat);
-        crate::arena::gfold(
+        crate::arena::garena().fold(
             "sum32",
             "mem0",
             src.clone(),
@@ -2728,7 +2728,7 @@ mod tests {
     }
 
     fn fold_over(low: crate::arena::TermId, high: crate::arena::TermId) -> crate::arena::TermId {
-        crate::arena::gfold(
+        crate::arena::garena().fold(
             "sum32",
             "mem0",
             low,
@@ -3038,7 +3038,7 @@ mod tests {
         let src = crate::arena::gvar("src", Sort::Nat);
         let row = |k: crate::arena::TermId| -> crate::arena::TermId {
             let base = crate::arena::gnat_add(src.clone(), crate::arena::gnat_scale(4, k));
-            crate::arena::gfold(
+            crate::arena::garena().fold(
                 "sum32",
                 "mem0",
                 base.clone(),
@@ -3055,7 +3055,7 @@ mod tests {
                 ),
             )
         };
-        crate::arena::gfold(
+        crate::arena::garena().fold(
             "rowsum32",
             "mem0",
             crate::arena::gnat_lit(0),

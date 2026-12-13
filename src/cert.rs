@@ -980,4 +980,109 @@ mod tests {
         let report = audit_certificate(&artifact, &contract, b"{ not json");
         assert_eq!(report.verdict, Verdict::InvalidCertificate);
     }
+
+    /// R13: the audit is a function of the input bytes, not of the
+    /// session it runs in.  Sequential independent sessions must agree,
+    /// and parallel sessions on independent threads must agree - any
+    /// leakage of thread-global or cross-session state into the audit
+    /// path would show up here as a divergent verdict.
+    #[test]
+    fn independent_sessions_agree_on_verdicts() {
+        let (artifact, contract, certificate) = byte_sum_certificate();
+        let first = audit_certificate(&artifact, &contract, &certificate);
+        let second = audit_certificate(&artifact, &contract, &certificate);
+        assert_eq!(first.verdict, Verdict::Verified);
+        assert_eq!(
+            first.verdict, second.verdict,
+            "sequential independent sessions diverged"
+        );
+        let mut handles = Vec::new();
+        for _ in 0..4 {
+            let artifact = artifact.clone();
+            let contract = contract.clone();
+            let certificate = certificate.clone();
+            handles.push(std::thread::spawn(move || {
+                audit_certificate(&artifact, &contract, &certificate).verdict
+            }));
+        }
+        for handle in handles {
+            assert_eq!(
+                handle.join().expect("audit thread"),
+                Verdict::Verified,
+                "parallel independent sessions diverged"
+            );
+        }
+    }
+
+    /// R13: verification outcomes must not depend on the order terms
+    /// were interned in.  Producing the same logical evidence into two
+    /// independent arenas - one of them pre-loaded with noise terms
+    /// that shift every subsequent id - yields certificates that are
+    /// different byte strings over different tables, and both must
+    /// still verify.  If normalization or proof search depended on the
+    /// accidental id order, the shifted production would diverge.
+    #[test]
+    fn construction_order_shift_does_not_change_verdicts() {
+        fn produce_in(arena: &crate::arena::Arena) -> (Vec<u8>, Vec<u8>, Vec<u8>) {
+            let (evidence, bindings, regions, postcondition, dst) =
+                crate::stage3::byte_sum_evidence(arena);
+            let (artifact, _, _) = byte_sum_certificate();
+            let audit_input = EntryAudit {
+                bytes: artifact.clone(),
+                evidence,
+                additional_evidence: Vec::new(),
+                length_domain: None,
+                bindings,
+                regions,
+                postcondition: Some(postcondition),
+                output_base: dst,
+                text: None,
+                entry_span: None,
+                callee_spans: Vec::new(),
+                callee_effects: Vec::new(),
+                memory_postcondition: Vec::new(),
+                map_postcondition: Vec::new(),
+                register_postcondition: Vec::new(),
+            };
+            let contract =
+                produce_contract(arena, "byte_sum", &audit_input, &[]).expect("contract serializes");
+            let certificate = produce_certificate(arena, "byte_sum", &artifact, &contract, &audit_input)
+                .expect("certificate serializes");
+            (artifact, contract, certificate)
+        }
+
+        let arena_plain = crate::arena::Arena::new();
+        let (artifact, contract_plain, certificate_plain) = produce_in(&arena_plain);
+
+        let arena_shifted = crate::arena::Arena::new();
+        // Pre-intern noise that shares nothing with the evidence
+        // vocabulary: every id the evidence production subsequently
+        // mints is shifted, so iteration order over TermId-keyed maps
+        // differs from the plain production's.
+        for i in 0..37 {
+            let noise = arena_shifted.var(&format!("noise{i}"), crate::logic::Sort::Nat);
+            let _ = arena_shifted.nat_add(noise, arena_shifted.nat_lit(i));
+        }
+        let (_, contract_shifted, certificate_shifted) = produce_in(&arena_shifted);
+
+        // The wire encoding is canonical: the assembler numbers nodes
+        // by first-encounter order over the logical dag, so the arena's
+        // internal id assignment cannot leak into the encoding at all.
+        // The shifted production is byte-identical - the strongest
+        // reproducibility statement the format can make.
+        assert_eq!(
+            certificate_plain, certificate_shifted,
+            "the canonical encoding must hide internal id order entirely"
+        );
+        assert_eq!(contract_plain, contract_shifted);
+        let plain = audit_certificate(&artifact, &contract_plain, &certificate_plain);
+        let shifted = audit_certificate(&artifact, &contract_shifted, &certificate_shifted);
+        assert_eq!(plain.verdict, Verdict::Verified);
+        assert_eq!(
+            shifted.verdict,
+            Verdict::Verified,
+            "order-shifted construction diverged: {}",
+            shifted.detail
+        );
+    }
 }
