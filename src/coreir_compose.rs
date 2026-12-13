@@ -426,6 +426,13 @@ pub fn wrapper_example() -> Function {
             initialized: true,
         }],
         invariants: HashMap::new(),
+        contract: Some(
+            "length 0..=64
+abi input-len
+def sum = fold(i, 0, len, const32(0), add32(acc, zext32(input(i))))
+result u32 = sum"
+                .into(),
+        ),
         blocks: vec![Block {
             params: vec![(ptr_in, Ty::I64), (len_in, Ty::I64)],
             insts: vec![Inst {
@@ -471,6 +478,12 @@ pub fn copy_wrapper_example() -> Function {
             },
         ],
         invariants: HashMap::new(),
+        contract: Some(
+            "length 64..=64
+abi output-input-len
+output[0..len] = input"
+                .into(),
+        ),
         blocks: vec![Block {
             params: vec![(dst_in, Ty::I64), (src_in, Ty::I64), (len_in, Ty::I64)],
             insts: vec![Inst {

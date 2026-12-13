@@ -41,16 +41,6 @@ use amber_machine_poc::coreir_compose::{
 };
 use amber_machine_poc::coreir_x86::{Line, Lowered, lower, render_implementation};
 
-const SPEC: &str = "length 0..=64\nabi input-len\ndef sum = fold(i, 0, len, const32(0), add32(acc, zext32(input(i))))\nresult u32 = sum\n";
-
-// Fixed-length domain, exactly the copy2-chunked precedent: the bounded
-// verification path covers every byte of the physical output region at
-// every length of the domain, and a variable-length copy leaves the
-// beyond-prefix bytes needing preservation rules the compositional
-// evidence machinery owns - a spec-language boundary, not a Core IR
-// one.  The loop itself is length-parametric machine code regardless.
-const COPY_SPEC: &str = "length 64..=64\nabi output-input-len\noutput[0..len] = input\n";
-
 fn json_string(text: &str) -> String {
     let mut out = String::from("\"");
     for c in text.chars() {
@@ -156,7 +146,10 @@ fn main() -> Result<(), String> {
                 "amber-coreir-compose",
                 "sum32",
                 "sum32.words.v1",
-                SPEC,
+                inlined
+                    .contract
+                    .as_deref()
+                    .expect("the inlined composition keeps the caller's contract"),
                 &composed,
             )?;
         }
@@ -178,7 +171,10 @@ fn main() -> Result<(), String> {
                 "amber-coreir-compose-copy",
                 "copy_wrapper",
                 "copy8.bytes.v1",
-                COPY_SPEC,
+                inlined
+                    .contract
+                    .as_deref()
+                    .expect("the inlined composition keeps the caller's contract"),
                 &lowered,
             )?;
         }
@@ -195,7 +191,9 @@ fn main() -> Result<(), String> {
                 "amber-coreir-copy",
                 "copy8",
                 "copy8.bytes.v1",
-                COPY_SPEC,
+                copy.contract
+                    .as_deref()
+                    .expect("the copy example carries its contract"),
                 &lowered_copy,
             )?;
         }
@@ -205,7 +203,10 @@ fn main() -> Result<(), String> {
                 "amber-coreir-sum32",
                 "sum32",
                 "sum32.words.v1",
-                SPEC,
+                sum32_example()
+                    .contract
+                    .as_deref()
+                    .expect("the sum example carries its contract"),
                 &lowered,
             )?;
         }

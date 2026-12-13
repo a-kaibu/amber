@@ -790,6 +790,8 @@ pub fn lower(f: &Function) -> Result<Lowered, String> {
     type_check(f).map_err(|e| format!("lowering requires a type-correct function: {e}"))?;
     crate::coreir_region::check_memory(f)
         .map_err(|e| format!("lowering requires a memory-legal function: {e}"))?;
+    crate::coreir::check_contract(f)
+        .map_err(|e| format!("lowering requires a consistent contract annotation: {e}"))?;
     let alloc = allocate(f)?;
     let mut e = Emit::new();
     let mut trampolines: Vec<(String, BlockId, Vec<(Reg, Src)>)> = Vec::new();

@@ -564,20 +564,35 @@ Landed since, closing the write end to end:
   three vertical slices - byte-sum, composition, and the write-side
   copy - each facing the audit alone.
 
-Not yet landed, in rough priority order:
+Landed since, closing composition and the contract connection:
 
-- write composition: a callee that writes memory, composed into a
-  caller.  The frame rule's substance turns out to be already implied
+- write composition: a caller whose body is one call to the byte-copy
+  callee.  The frame rule's substance turns out to be already implied
   by the structure: the callee's write footprint must land inside the
-  caller's writable region it is handed (containment, already checked),
-  and exclusivity makes every other region of the same object disjoint
-  from that region - so the footprint is disjoint from everything else
-  the caller holds, with no additional proof content.  The remaining
-  work is the demonstration: the copy8 callee composed and compiled end
-  to end.
-- arithmetic postconditions: result contracts beyond the memory
-  footprint, connecting the compile-time discipline to the register
-  postcondition vocabulary the audit already validates.
+  caller's writable region it is handed (containment), and exclusivity
+  makes every other region of the same object disjoint from that
+  region - the footprint is disjoint from everything else the caller
+  holds, with no additional proof content.  Handing the write into a
+  read-only region is statically rejected.  The compose-copy artifact
+  verifies through the unmodified audit - 64 obligations - its machine
+  code byte-identical to the standalone copy, exactly as it must be for
+  an identity wrapper: composition is correct when what inlines is what
+  verifies.  The harness carries four vertical slices.
+- arithmetic postconditions, in their honest compile-time form: the
+  contract annotation as ghost text in the audit's own specification
+  vocabulary, parsed by the audit's own parser - the single source of
+  truth for the vocabulary - and checked for consistency with the
+  function it annotates: the abi shape against the entry parameters,
+  the result declaration's width against the return type, the memory
+  roles the specification assumes against the regions the memory
+  discipline enforces.  The driver derives the emitted contract-set
+  from the annotation; no hand-written specification text lives outside
+  the functions anymore.  What this does not do is prove the machine
+  code meets the specification - that judgment belongs to the audit
+  alone.  Erasure is pinned: annotated and unannotated functions lower
+  to byte-identical machine code.
+
+Not yet landed, in rough priority order:
 - the invariant/evidence connection: compile-time ghost arithmetic as
   the input shape of certificate generation for the inductive audit
   path - the scaling story beyond bounded verification.

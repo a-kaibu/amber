@@ -185,7 +185,7 @@ pub struct MemDecl {
 /// Affine arithmetic over entry parameters, in mathematical naturals -
 /// compile-time region arithmetic never wraps, exactly the design's
 /// separation of mathematical and machine integers.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RegionTerm {
     /// An entry parameter (a block-0 parameter) lifted into naturals.
     Param(ValueId),
@@ -229,6 +229,16 @@ pub struct Function {
     /// Loop invariant hypotheses per block - ghost arithmetic, erased
     /// entirely.  Keyed by block index.
     pub invariants: std::collections::HashMap<BlockId, Vec<InvFact>>,
+    /// The function's contract in the audit's own specification
+    /// vocabulary - ghost text, erased entirely: it shapes the emitted
+    /// contract-set but never the machine code.  The compile-time
+    /// discipline checks its consistency with the signature and the
+    /// memory declarations (`check_contract`), so the specification the
+    /// artifact faces is the one the checked function actually carries -
+    /// the register postcondition vocabulary connected to the
+    /// compile-time discipline, with the audit's parser as the single
+    /// source of truth for the vocabulary itself.
+    pub contract: Option<String>,
 }
 
 /// Type-check a function under the Core IR discipline.  Everything here is
@@ -592,6 +602,106 @@ fn check_branch_args(
 // rsi = length; result in eax as the wrapping u32 sum of the input bytes.
 // ---------------------------------------------------------------------------
 
+/// The contract consistency discipline: the ghost contract annotation
+/// must parse in the audit's own specification vocabulary - the audit's
+/// parser is the single source of truth for that vocabulary - and its
+/// shape must be consistent with the function's signature and memory
+/// declarations.  What this proves: the specification the artifact will
+/// face is one the checked function can honestly carry - the abi shape
+/// matches the entry parameters, the result declaration matches the
+/// return type, and the memory roles the specification assumes (a
+/// readable initialized input, a writable output) are exactly the
+/// regions the memory discipline enforces.  What it does not prove:
+/// that the machine code meets the specification - that judgment belongs
+/// to the audit alone, and nothing here pretends otherwise.
+pub fn check_contract(f: &Function) -> Result<(), String> {
+    let Some(text) = &f.contract else {
+        return Ok(());
+    };
+    let spec = crate::spec::parse_spec(text)
+        .map_err(|e| format!("function {}: contract does not parse: {e}", f.name))?;
+    let entry = &f.blocks[0];
+    let param_id = |at: usize| -> Result<ValueId, String> {
+        entry
+            .params
+            .get(at)
+            .map(|(v, _)| *v)
+            .ok_or_else(|| format!("function {}: too few entry parameters", f.name))
+    };
+    let region_is = |decl: &MemDecl, base: ValueId, len: ValueId| {
+        decl.base == RegionTerm::Param(base) && decl.length == RegionTerm::Param(len)
+    };
+    match spec.abi {
+        crate::spec::Abi::InputLen => {
+            if entry.params.len() != 2 {
+                return Err(format!(
+                    "function {}: abi input-len wants exactly (input, len), the entry block has {}",
+                    f.name,
+                    entry.params.len()
+                ));
+            }
+            // the integer-returning shape: a result declaration is
+            // mandatory in the vocabulary, and its width is u32 - the
+            // function must return i32
+            if spec.result_expr().is_some() && f.result_ty != Ty::I32 {
+                return Err(format!(
+                    "function {}: the contract's result is u32 but the function returns {}",
+                    f.name,
+                    f.result_ty.name()
+                ));
+            }
+            let (input, len) = (param_id(0)?, param_id(1)?);
+            if !f
+                .mem
+                .iter()
+                .any(|d| d.readable && d.initialized && region_is(d, input, len))
+            {
+                return Err(format!(
+                    "function {}: abi input-len assumes a readable initialized input                      region over the entry parameters - no declaration provides it",
+                    f.name
+                ));
+            }
+        }
+        crate::spec::Abi::OutputInputLen => {
+            if entry.params.len() != 3 {
+                return Err(format!(
+                    "function {}: abi output-input-len wants exactly (output, input, len),                      the entry block has {}",
+                    f.name,
+                    entry.params.len()
+                ));
+            }
+            let (output, input, len) = (param_id(0)?, param_id(1)?, param_id(2)?);
+            if !f
+                .mem
+                .iter()
+                .any(|d| d.readable && d.initialized && region_is(d, input, len))
+            {
+                return Err(format!(
+                    "function {}: abi output-input-len assumes a readable initialized input                      region over (input, len) - no declaration provides it",
+                    f.name
+                ));
+            }
+            if !f
+                .mem
+                .iter()
+                .any(|d| d.writable && region_is(d, output, len))
+            {
+                return Err(format!(
+                    "function {}: abi output-input-len assumes a writable output region                      over (output, len) - no declaration provides it",
+                    f.name
+                ));
+            }
+        }
+        other => {
+            return Err(format!(
+                "function {}: contract abi shape {other:?} is outside the compile-time                  consistency discipline's vocabulary",
+                f.name
+            ));
+        }
+    }
+    Ok(())
+}
+
 pub fn sum32_example() -> Function {
     // Sequential value numbering in construction order.  Blocks:
     //   0 entry(%0 ptr:i64, %1 len:i64) - hoist constants, enter the loop
@@ -668,6 +778,13 @@ pub fn sum32_example() -> Function {
             initialized: true,
         }],
         invariants,
+        contract: Some(
+            "length 0..=64
+abi input-len
+def sum = fold(i, 0, len, const32(0), add32(acc, zext32(input(i))))
+result u32 = sum"
+                .into(),
+        ),
         blocks: vec![
             // block 0 - entry: hoist constants, enter the loop check with
             // a zero accumulator.
@@ -819,6 +936,12 @@ pub fn copy8_example() -> Function {
             },
         ],
         invariants,
+        contract: Some(
+            "length 64..=64
+abi output-input-len
+output[0..len] = input"
+                .into(),
+        ),
         blocks: vec![
             Block {
                 params: vec![(dst_in, Ty::I64), (src_in, Ty::I64), (len_in, Ty::I64)],
@@ -886,6 +1009,77 @@ mod tests {
     use super::*;
 
     /// The example is well-formed under its own discipline - the positive
+    #[test]
+    fn contract_examples_are_consistent() {
+        check_contract(&sum32_example()).unwrap();
+        check_contract(&copy8_example()).unwrap();
+    }
+
+    #[test]
+    fn contract_unparseable_rejected() {
+        let mut f = sum32_example();
+        f.contract = Some("this is not a spec".into());
+        assert!(check_contract(&f).is_err());
+    }
+
+    #[test]
+    fn contract_abi_arity_mismatch_rejected() {
+        // the input-len contract on the three-parameter copy shape
+        let mut f = copy8_example();
+        f.contract = Some(
+            "length 0..=64
+abi input-len
+def sum = fold(i, 0, len, const32(0), add32(acc, zext32(input(i))))
+result u32 = sum"
+                .into(),
+        );
+        assert!(check_contract(&f).is_err());
+    }
+
+    #[test]
+    fn contract_missing_input_region_rejected() {
+        // the contract assumes the input region - removing the
+        // declaration must be caught, because then the specification's
+        // memory assumption is one the function does not carry
+        let mut f = sum32_example();
+        f.mem.clear();
+        assert!(check_contract(&f).is_err());
+    }
+
+    #[test]
+    fn contract_result_width_mismatch_rejected() {
+        let mut f = sum32_example();
+        f.result_ty = Ty::I64;
+        assert!(check_contract(&f).is_err());
+    }
+
+    #[test]
+    fn contract_write_region_readonly_rejected() {
+        // the output role must be writable: a contract facing a
+        // read-only output declaration is inconsistent
+        let mut f = copy8_example();
+        f.mem[1].writable = false;
+        assert!(check_contract(&f).is_err());
+    }
+
+    #[test]
+    fn contract_absent_is_not_an_error() {
+        let mut f = sum32_example();
+        f.contract = None;
+        check_contract(&f).unwrap();
+    }
+
+    #[test]
+    fn contract_annotation_is_erased() {
+        // the ghost contract never reaches the machine code: annotated
+        // and unannotated lowerings are byte-identical
+        let annotated = crate::coreir_x86::lower(&sum32_example()).unwrap();
+        let mut bare = sum32_example();
+        bare.contract = None;
+        let bare = crate::coreir_x86::lower(&bare).unwrap();
+        assert_eq!(annotated.bytes, bare.bytes);
+    }
+
     /// control every negative test is a mutation of.
     #[test]
     fn sum32_example_is_well_formed() {
