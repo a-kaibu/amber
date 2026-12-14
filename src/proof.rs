@@ -428,6 +428,70 @@ pub fn enumerate_paths(cfg: &Cfg) -> Vec<(PathKind, Path)> {
     result
 }
 
+/// The nesting structure of a CFG's natural loops.  Reducible
+/// single-latch loops nest strictly: given two loops, either their
+/// bodies are disjoint or one lies entirely inside the other - partial
+/// overlap cannot arise from dominance back edges, and the construction
+/// validates it rather than assuming it.  `parent[i]` is the index of
+/// the loop immediately containing loop i, if any; `depth` counts the
+/// enclosing loops, so depth-zero loops are the outermost.  The
+/// hierarchical audit verifies innermost-first: an inner loop's
+/// preservation never crosses another head, exactly because nothing
+/// nests inside it.
+#[derive(Debug, Clone)]
+pub struct Nesting {
+    pub parent: Vec<Option<usize>>,
+    pub depth: Vec<usize>,
+}
+
+pub fn analyze_nesting(cfg: &Cfg) -> Result<Nesting, String> {
+    let count = cfg.loops.len();
+    let mut parent: Vec<Option<usize>> = vec![None; count];
+    let mut depth = vec![0usize; count];
+    for i in 0..count {
+        for j in 0..count {
+            if i == j {
+                continue;
+            }
+            let inner = &cfg.loops[i];
+            let outer = &cfg.loops[j];
+            if outer.body.contains(&inner.head) {
+                // containment is of whole bodies or it is not nesting at
+                // all: a head inside with the latch outside straddles
+                // the boundary, which no reducible nesting produces
+                for block in &inner.body {
+                    if !outer.body.contains(block) {
+                        return Err(format!(
+                            "loops at heads {} and {} overlap partially - neither nested nor disjoint",
+                            inner.head, outer.head
+                        ));
+                    }
+                }
+                // the parent is the INNERMOST container: nesting is
+                // transitive, so the immediate parent is the containing
+                // loop itself contained by every other container
+                let better = match parent[i] {
+                    None => true,
+                    Some(current) => cfg.loops[j].body.len() < cfg.loops[current].body.len(),
+                };
+                if better {
+                    parent[i] = Some(j);
+                }
+            }
+        }
+    }
+    for i in 0..count {
+        let mut d = 0usize;
+        let mut at = parent[i];
+        while let Some(p) = at {
+            d += 1;
+            at = parent[p];
+        }
+        depth[i] = d;
+    }
+    Ok(Nesting { parent, depth })
+}
+
 /// Endpoint-exact path classification for entries with several loops in
 /// sequence.  `PathKind` is retained for the established single-loop
 /// checker; this richer classification is additive and does not change
@@ -1300,6 +1364,59 @@ mod tests {
             !preservation_of(outer.head),
             "the outer loop has NO preservation path - the inner head cuts it"
         );
+    }
+
+    /// The nesting analysis over the same hand-encoded nest: the inner
+    /// loop's parent is the outer loop, depths are one and zero, and
+    /// the sequential shapes the audit already proves keep every loop
+    /// at depth zero with no parents - the analysis is additive.
+    #[test]
+    fn nesting_analysis_classifies_the_hand_encoded_nest() {
+        let bytes: Vec<u8> = vec![
+            0x48, 0x85, 0xc9, // 0: test rcx, rcx
+            0x74, 0x14, // 3: jz +20 -> 25 (exit)
+            0xba, 0x02, 0x00, 0x00, 0x00, // 5: mov edx, 2
+            0x48, 0x85, 0xd2, // 10: test rdx, rdx  <- inner head
+            0x74, 0x05, // 13: jz +5 -> 20 (cont)
+            0x48, 0xff, 0xca, // 15: dec rdx
+            0xeb, 0xf6, // 18: jmp -10 -> 10 (inner back edge)
+            0x48, 0xff, 0xc9, // 20: dec rcx
+            0xeb, 0xe7, // 23: jmp -25 -> 0 (outer back edge)
+            0xc3, // 25: ret
+        ];
+        let placed = crate::x86::decode_all(&bytes).unwrap();
+        let cfg = build_cfg(&placed, bytes.len()).expect("nested cfg recovers");
+        let nesting = analyze_nesting(&cfg).unwrap();
+        assert_eq!(nesting.parent.len(), 2);
+        let outer_idx = cfg
+            .loops
+            .iter()
+            .position(|l| cfg.blocks[l.head].start == 0)
+            .expect("outer");
+        let inner_idx = cfg
+            .loops
+            .iter()
+            .position(|l| cfg.blocks[l.head].start == 10)
+            .expect("inner");
+        assert_eq!(nesting.parent[inner_idx], Some(outer_idx), "the inner loop nests in the outer");
+        assert_eq!(nesting.parent[outer_idx], None, "the outer loop is top-level");
+        assert_eq!(nesting.depth[inner_idx], 1);
+        assert_eq!(nesting.depth[outer_idx], 0);
+    }
+
+    /// The byte-sum fragment - the flat single-loop shape every
+    /// certified artifact in the tree shares - is entirely depth zero:
+    /// the analysis changes nothing for the shapes already proven.
+    #[test]
+    fn nesting_analysis_is_all_zero_for_flat_loops() {
+        let f = crate::coreir::sum32_example();
+        crate::coreir::type_check(&f).unwrap();
+        let lowered = crate::coreir_x86::lower(&f).unwrap();
+        let placed = crate::x86::decode_all(&lowered.bytes).unwrap();
+        let cfg = build_cfg(&placed, lowered.bytes.len()).expect("flat cfg");
+        let nesting = analyze_nesting(&cfg).unwrap();
+        assert!(nesting.parent.iter().all(|p| p.is_none()));
+        assert!(nesting.depth.iter().all(|d| *d == 0));
     }
 
     fn natcmp_le(a: crate::arena::TermId, b: crate::arena::TermId) -> ANatCmp {
