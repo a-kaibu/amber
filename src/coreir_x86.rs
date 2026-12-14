@@ -623,10 +623,38 @@ fn lower_inst(e: &mut Emit, f: &Function, alloc: &Allocation, inst: &Inst) -> Re
             }
             Ok(())
         }
-        Op::Trunc(..) => Err(
-            "trunc is outside the initial backend: masking forms are not yet in the vocabulary"
-                .into(),
-        ),
+        Op::Trunc(target, v) => {
+            // The representation invariant makes truncation a mask:
+            // every narrow value lives zero-extended in its register, so
+            // truncating to the byte width is a 32-bit move followed by
+            // and-with-255.  The long imm32 form is the only correct
+            // emission: the short 83 form sign-extends its byte
+            // immediate, making 0xff the identity mask rather than a
+            // byte extraction, which is exactly why the audit decodes
+            // the extraction shape from the 81 form.  The 32-bit writes
+            // zero the upper half for free, so the mask is exact for a
+            // source of either width.  Narrowing to widths other than
+            // the byte stays outside the slice honestly.
+            if *target != Ty::I8 {
+                return Err(
+                    "trunc to widths other than byte is outside the initial backend".into()
+                );
+            }
+            let result = alloc.map[&inst.result];
+            match src_of(f, alloc, *v) {
+                Src::R(r) => mov_rr(e, result, r, false),
+                Src::K(value) => mov_imm32(e, result, value as u32),
+            }
+            let mut bytes = Vec::new();
+            if result.high() {
+                bytes.push(rex(false, false, false, true));
+            }
+            bytes.push(0x81);
+            bytes.push(0xC0 | (4 << 3) | result.low3());
+            bytes.extend_from_slice(&0xffu32.to_le_bytes());
+            e.ins(&bytes, format!("and {}, 255", reg_name(result, false)));
+            Ok(())
+        }
         Op::Ult(..) => {
             Err("ult is outside the initial backend: only equality fuses into branches".into())
         }

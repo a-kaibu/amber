@@ -39,7 +39,7 @@
 //!    or: coreirgen --twoloop OUTPUT.amber      (the multi-loop package)
 //!    or: coreirgen --twoloop-evidence OUTPUT.cbor   (the multi-loop evidence)
 
-use amber_machine_poc::coreir::{copy8_example, sum32_example, twoloop_example, type_check, type_check_program};
+use amber_machine_poc::coreir::{copy8_example, mapinc_example, sum32_example, twoloop_example, type_check, type_check_program};
 use amber_machine_poc::coreir_compose::{
     check_calls, copy_wrapper_example, inline_program, wrapper_example,
 };
@@ -133,7 +133,8 @@ fn main() -> Result<(), String> {
                 || flag == "--copy-evidence"
                 || flag == "--twoloop-evidence"
                 || flag == "--compose-evidence"
-                || flag == "--compose-copy-evidence" =>
+                || flag == "--compose-copy-evidence"
+                || flag == "--mapinc-evidence" =>
         {
             // the capstone shape: the compiler as the evidence's author.
             // The ghost annotations and the backend placement table
@@ -168,6 +169,8 @@ fn main() -> Result<(), String> {
                 sum32_example()
             } else if flag == "--copy-evidence" {
                 copy8_example()
+            } else if flag == "--mapinc-evidence" {
+                mapinc_example()
             } else {
                 twoloop_example()
             };
@@ -253,6 +256,25 @@ fn main() -> Result<(), String> {
                     .as_deref()
                     .expect("the copy example carries its contract"),
                 &lowered_copy,
+            )?;
+        }
+        [_, flag, output] if flag == "--mapinc" => {
+            // the pointwise-map artifact: the byte-wise increment loop -
+            // the simplest shape whose evidence carries the audit's
+            // ranged-map fact
+            let mapf = mapinc_example();
+            type_check(&mapf)
+                .map_err(|e| format!("internal: the mapinc example must type check: {e}"))?;
+            let lowered_map = lower(&mapf)?;
+            emit_contract_package(
+                output,
+                "amber-coreir-mapinc",
+                "mapinc",
+                "mapinc.bytes.v1",
+                mapf.contract
+                    .as_deref()
+                    .expect("the mapinc example carries its contract"),
+                &lowered_map,
             )?;
         }
         [_, flag, output] if flag == "--twoloop" => {

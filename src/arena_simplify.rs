@@ -315,6 +315,24 @@ fn simplify_local(arena: &Arena, id: TermId) -> TermId {
             )
         }
         Node::BvAnd(a, b) if a == b => a,
+        // and with the all-ones mask is the identity at every width -
+        // exact ring algebra.  The byte-extraction discipline emits
+        // and(x, 255) after narrowing, and the machine-level extraction
+        // is semantically the byte itself: without this identity the
+        // masked form and the unmasked byte differ syntactically while
+        // being the same value at every input.
+        Node::BvAnd(a, b)
+            if matches!(arena.node(a).clone(), Node::BvLit(s, v) if v & width_mask(s.bv_width().unwrap_or(64)) == width_mask(s.bv_width().unwrap_or(64))
+                && s.bv_width().is_some())
+                || matches!(arena.node(b).clone(), Node::BvLit(s, v) if v & width_mask(s.bv_width().unwrap_or(64)) == width_mask(s.bv_width().unwrap_or(64))
+                    && s.bv_width().is_some()) =>
+        {
+            if matches!(arena.node(a).clone(), Node::BvLit(..)) {
+                b
+            } else {
+                a
+            }
+        }
         // 1 ^ (x & 1) is exactly the zero test of the low bit.
         Node::BvXor(a, b)
             if matches!(arena.node(a).clone(), Node::BvLit(_, 1))
@@ -878,6 +896,27 @@ mod tests {
             crate::arena::gbv_lit(Sort::Bv64, 11),
             nb,
         ));
+    }
+
+    #[test]
+    fn and_all_ones_identity_matches() {
+        // and(x, all-ones) collapses to x at every width - the
+        // byte-extraction mask the backend emits after truncating,
+        // semantically the value itself
+        let x8 = var("x", Sort::Bv8);
+        let m8 = crate::arena::gbv_and(x8, crate::arena::gbv_lit(Sort::Bv8, 0xff));
+        differential(m8);
+        let x32 = var("y", Sort::Bv32);
+        let m32 = crate::arena::gbv_and(x32, crate::arena::gbv_lit(Sort::Bv32, 0xffff_ffff));
+        differential(m32);
+        let x64 = var("z", Sort::Bv64);
+        let m64 = crate::arena::gbv_and(x64, crate::arena::gbv_lit(Sort::Bv64, u64::MAX));
+        differential(m64);
+        // a non-identity mask must NOT collapse: and(x, 0x0f) is a real
+        // masking, and the differential harness validates the simplified
+        // form is still semantically exact whatever it is
+        let half = crate::arena::gbv_and(x8, crate::arena::gbv_lit(Sort::Bv8, 0x0f));
+        differential(half);
     }
 
     #[test]

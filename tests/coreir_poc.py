@@ -554,6 +554,99 @@ def main():
         f"mutated machine code audited against the composition certificate: {audit}"
     )
 
+    # --- The pointwise-map inductive capstone: the byte-increment
+    # loop.  The stored value carries the backend's explicit
+    # extraction mask after the width-narrowing add; the audit reads
+    # the mask through its exact bitvector algebra (the all-ones
+    # identity), and the compiler-derived evidence carries the
+    # contract's own map expression at the partial length.
+    map_source = out / "coreir-mapinc.amber"
+    result = subprocess.run(
+        [str(gen_binary()), "--mapinc", str(map_source)],
+        capture_output=True, text=True, timeout=60,
+    )
+    assert result.returncode == 0, f"coreirgen --mapinc failed: {result.stderr.strip()}"
+    map_lock = Path(str(map_source) + ".contract-set.json")
+    assert map_lock.exists(), "mapinc mode must emit the contract-set draft"
+
+    map_artifact = out / "mapinc.elf"
+    report = cli(args.tool, "build", str(map_source), "x86-64-linux", str(map_artifact), timeout=60)
+    assert report["proof"] == "unknown", f"mapinc build failed: {report}"
+    report = cli(
+        args.tool, "verify", str(map_artifact), str(layout_for(out, map_artifact)),
+        str(map_lock), args.prover, str(out / "mapinc-proof.json"), timeout=300,
+    )
+    assert report["proof"] == "verified", (
+        f"mapinc artifact not verified: {json.dumps(report)[:400]}"
+    )
+    print(f"mapinc x86-64-linux: verified ({report['detail']['obligations']} obligations)")
+
+    # the derived-evidence inductive leg
+    map_evidence = out / "coreir-mapinc-evidence.cbor"
+    result = subprocess.run(
+        [str(gen_binary()), "--mapinc-evidence", str(map_evidence)],
+        capture_output=True, text=True, timeout=60,
+    )
+    assert result.returncode == 0, (
+        f"coreirgen --mapinc-evidence failed: {result.stderr.strip()}"
+    )
+    map_cert = out / "coreir-mapinc-certificate.cbor"
+    map_contract = out / "coreir-mapinc-contract.cbor"
+    result = run_certgen(
+        gen, "custom", "mapinc", str(map_source),
+        str(map_evidence), str(map_cert), str(map_contract),
+    )
+    assert result.returncode == 0, (
+        f"certgen refused the compiler-derived mapinc evidence: {result.stderr.strip()}"
+    )
+    mdoc = certdoc.decode_any(map_evidence.read_bytes())
+    assert len(mdoc["evidence"]["maps"]) == 1, (
+        "the mapinc evidence must carry exactly one ranged-map fact"
+    )
+    mlayout = json.loads(Path(layout_for(out, map_artifact)).read_bytes())
+    mstart, mend = mlayout["entries"]["mapinc"]
+    map_body = out / "coreir-mapinc-body.bin"
+    map_body.write_bytes(map_artifact.read_bytes()[mstart:mend])
+    audit = cli(args.tool, "audit-cert", map_body, map_contract, map_cert)
+    assert audit["proof"] == "verified", (
+        f"compiler-derived mapinc certificate did not audit: {audit}"
+    )
+    print("map inductive x86-64-linux: verified (compiler-derived evidence)")
+
+    # --- Negative: a map fact one byte short must never be certified -
+    # the exit edge cannot establish the full map the contract demands
+    # from a prefix that ends one iteration early.
+    wrong_map = copy.deepcopy(mdoc)
+    wrong_map["evidence"] = copy.deepcopy(mdoc["evidence"])
+    mfact = wrong_map["evidence"]["maps"][0]
+    wrong_map["evidence"]["maps"] = [(
+        mfact[0],
+        ("natsub", ("var", "i", "Nat"), ("natlit", 1)),
+        mfact[2], mfact[3],
+    )]
+    wrong_map_file = out / "coreir-mapinc-wrong-evidence.cbor"
+    wrong_map_file.write_bytes(certdoc.encode_evidence_input(wrong_map))
+    wrong_map_cert = out / "coreir-mapinc-wrong-certificate.cbor"
+    result = run_certgen(
+        gen, "custom", "mapinc", str(map_source),
+        str(wrong_map_file), str(wrong_map_cert), out / "coreir-mapinc-wrong-contract.cbor",
+    )
+    assert result.returncode != 0, "one-byte-short map evidence was certified"
+    assert not wrong_map_cert.exists(), "certificate emitted for invalid map evidence"
+
+    # --- Negative: the certificate is bound to the exact bytes -
+    # corrupt the store instruction's encoding and the mutation must
+    # never audit against the derived certificate.
+    mmut = bytearray(map_artifact.read_bytes())
+    mstore = mstart + bytes(map_artifact.read_bytes()[mstart:mend]).index(bytes.fromhex("8807"))
+    mmut[mstore] ^= 0x07
+    mmut_body = out / "coreir-mapinc-mutated-body.bin"
+    mmut_body.write_bytes(bytes(mmut)[mstart:mend])
+    audit = cli(args.tool, "audit-cert", mmut_body, map_contract, map_cert)
+    assert audit["proof"] != "verified", (
+        f"mutated mapinc machine code audited against the derived certificate: {audit}"
+    )
+
     print("core-ir proof-of-concept acceptance: all checks passed")
 
 

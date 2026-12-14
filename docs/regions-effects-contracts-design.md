@@ -725,6 +725,54 @@ evidence connection:
   composition translation - composition is not a new evidence shape,
   it is the same shape one inlining pass earlier.
 
-  Nested loops, sequentially-dependent loops and the pointwise map
-  facts are future increments of the same translation, not new
-  architecture.
+  Extended since to the pointwise map facts: the byte-increment loop
+  (mapinc) stores not the input byte but its increment, and its
+  evidence carries the audit's ranged-map fact - output[0..i] already
+  holds the map expression at every position.  The derivation is the
+  same reuse architecture as the accumulator and copy shapes: the
+  contract's own map postcondition, derived through the same lowering
+  the contract derivation uses, with exactly its length rebuilt at the
+  completed-iteration count - the expression is never restated, so the
+  invariant cannot drift from the contract.  Map facts are
+  structurally separate from copy facts in the evidence vocabulary, so
+  copy-only provenance cannot smuggle a map through.  The harness pins
+  the chain and its negatives exactly like the copy side: a map fact
+  one byte short is never certified, mutated machine code never
+  audits.
+
+  Two generation-side landings shaped the increment, both exact
+  bitvector discipline rather than new architecture:
+
+  * The width-narrowing store value needed the backend's first
+    trunc lowering: byte extraction is and r32, imm32 with the full
+    immediate form (81 /4 id) because the short form's byte immediate
+    sign-extends - 0xff would become 0xffffffff, an identity mask.
+    The audit's decoder already spoke exactly this instruction, so
+    the audit needed no change.
+  * The masked value and the contract's trunc expression are the
+    same byte at every input but differed syntactically: the
+    simplifier's ring algebra already distributed the truncation
+    over the narrowing add, yet nothing collapsed the all-ones
+    extraction mask.  and(x, 2^w - 1) = x is exact bitvector
+    algebra at every width; the rule now sits in the shared
+    simplifier next to the other ring identities, validated by the
+    same differential harness that validates every simplification -
+    semantic equivalence against concrete evaluation, never shape
+    matching alone.  With the identity in place the certificate's
+    preservation obligation decides solver-less, exactly like every
+    other obligation class.
+
+  The bounded discipline posed one vocabulary constraint worth
+  recording: it asks the specification to cover every byte of the
+  physical output region at every declared length, and the spec
+  language's tail fills take constant bounds only, so a ranged map
+  over 0..len cannot cover the len..CAP tail at shorter lengths.
+  The png slices answer by unrolling the map into per-byte
+  select-guarded equations; mapinc answers like copy8 - the
+  contract fixes the length at 64, the one length at which the
+  range covers the region exactly.  The inductive evidence is
+  length-parametric regardless: the invariant speaks of the
+  symbolic len throughout.
+
+  Nested loops and sequentially-dependent loops are future
+  increments of the same translation, not new architecture.

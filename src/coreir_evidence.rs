@@ -563,6 +563,66 @@ fn derive_loop_evidence(
         });
     }
 
+    // the pointwise map correspondences: the write object's prefix of
+    // length i already holds the contract's map expression positionally.
+    // The expression is NEVER restated here - the derivation takes the
+    // spec-derived map postcondition (the contract derivation's own
+    // output) and rebuilds exactly its length at the completed-iteration
+    // count, the same reuse discipline as the accumulator fold.  The
+    // demonstrated slice is one map rule over one write object; the
+    // object named in the annotation must be the contract's output
+    // object, resolving to the logical dst.
+    let mut maps: Vec<crate::proof::MapFact> = Vec::new();
+    if !ann.maps.is_empty() {
+        let spec = spec
+            .as_ref()
+            .ok_or("map annotation without a contract annotation")?;
+        let derived = crate::spec_audit::derive(arena, spec)
+            .map_err(|e| format!("contract does not derive for map evidence: {e}"))?;
+        if derived.map_postcondition.len() != 1 {
+            return Err(format!(
+                "map evidence derivation covers exactly one contract map rule, {} present",
+                derived.map_postcondition.len()
+            ));
+        }
+        let fact = &derived.map_postcondition[0];
+        for obj in &ann.maps {
+            let decl = f
+                .mem
+                .iter()
+                .find(|d| d.obj.0 == obj.0)
+                .ok_or_else(|| format!("map correspondence names undeclared memory object {}", obj.0))?;
+            let crate::coreir::RegionTerm::Param(v) = decl.base else {
+                return Err(format!(
+                    "map correspondence base of {} is not an entry parameter - outside the derivation slice",
+                    obj.0
+                ));
+            };
+            let form = subst
+                .get(&v)
+                .ok_or_else(|| format!("map base %{v} of {} has no logical substitution", obj.0))?;
+            if form.constant != 0 || form.coeffs.len() != 1 {
+                return Err(format!(
+                    "map base of {} does not resolve to exactly one logical atom",
+                    obj.0
+                ));
+            }
+            let (&name, &coeff) = form.coeffs.iter().next().expect("one");
+            if coeff != 1 || name != "dst" {
+                return Err(format!(
+                    "map base of {} does not resolve to the contract's output base",
+                    obj.0
+                ));
+            }
+            maps.push(crate::proof::MapFact {
+                dst: fact.dst,
+                len: arena.var("i", Sort::Nat),
+                var: fact.var,
+                expr: fact.expr,
+            });
+        }
+    }
+
     let i = arena.var("i", Sort::Nat);
     let n = arena.var("n", Sort::Nat);
     // the termination measure of a test-at-top loop is (n + 1) - i, not
@@ -593,7 +653,7 @@ fn derive_loop_evidence(
         nats,
         bvs,
         memory,
-        maps: vec![],
+        maps,
         measure,
         measure_lower: crate::arena_logic::ANatCmp::Le(arena.nat_lit(0), measure),
     })
@@ -850,6 +910,58 @@ mod tests {
         assert!(
             !pins_n(&doc.additional_evidence[0]),
             "loop two does not pin a dead register"
+        );
+    }
+
+    /// The pointwise map derivation: the loop-invariant map fact is the
+    /// contract's own map postcondition with exactly its length rebuilt
+    /// at the completed-iteration count - the expression is never
+    /// restated, so the correspondence cannot drift from the contract.
+    #[test]
+    fn mapinc_derives_the_map_fact_at_partial_length() {
+        let arena = crate::arena::garena();
+        let mapinc = crate::coreir::mapinc_example();
+        type_check(&mapinc).unwrap();
+        let lowered = lower(&mapinc).unwrap();
+        let bytes = super::derive_evidence_input(&arena, &mapinc, &lowered).unwrap();
+        let doc = crate::certcbor::decode_evidence_input(&arena, &bytes).unwrap();
+        assert_eq!(doc.evidence.maps.len(), 1, "exactly one map fact derives");
+        let fact = &doc.evidence.maps[0];
+        assert_eq!(fact.var, "k", "the position variable is the contract's own");
+        // the length is exactly the iteration variable - the partial
+        // prefix discipline
+        assert!(
+            matches!(arena.node(fact.len), crate::arena::Node::Var(sym, _) if arena.symbol_eq(sym, "i")),
+            "the map length is the completed-iteration count"
+        );
+        // the expression is the contract's own, derived independently
+        let spec = crate::spec::parse_spec(
+            crate::coreir::mapinc_example().contract.as_deref().unwrap()
+        ).unwrap();
+        let derived = crate::spec_audit::derive(&arena, &spec).unwrap();
+        assert_eq!(derived.map_postcondition.len(), 1);
+        assert_eq!(
+            fact.expr, derived.map_postcondition[0].expr,
+            "the invariant expression is the contract's own map expression, never a paraphrase"
+        );
+        // copy facts do not appear: the shapes are structurally separate
+        assert!(doc.evidence.memory.is_empty(), "no copy facts in a map loop");
+    }
+
+    /// Error discipline: naming an object other than the contract's
+    /// output in the map annotation fails honestly - the derivation
+    /// never guesses.
+    #[test]
+    fn map_annotation_on_the_input_object_fails_honestly() {
+        let arena = crate::arena::garena();
+        let mut mapinc = crate::coreir::mapinc_example();
+        mapinc.loop_annotations.get_mut(&1u32).unwrap().maps = vec![crate::coreir::MemObj("mem0")];
+        type_check(&mapinc).unwrap();
+        let lowered = lower(&mapinc).unwrap();
+        let err = super::derive_evidence_input(&arena, &mapinc, &lowered).unwrap_err();
+        assert!(
+            err.contains("output base"),
+            "honest failure names the violated discipline: {err}"
         );
     }
 

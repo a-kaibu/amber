@@ -245,6 +245,16 @@ pub struct LoopAnnotation {
     /// audit's memory fact mechanically; nothing here is trusted, a
     /// wrong correspondence simply refutes the certificate.
     pub copies: Vec<(MemObj, MemObj)>,
+    /// Pointwise map correspondences at the loop head: the write
+    /// object's prefix of length i already holds the contract's map
+    /// expression positionally - the surface `invariant dst[k] ==
+    /// expr(k) for k in [0, i)` clause of a byte-wise map loop.  The
+    /// expression itself is the contract's own, never restated here:
+    /// the derivation takes the spec-derived map postcondition and
+    /// rebuilds exactly its length at i, so the correspondence is the
+    /// contract's map truncated at the completed-iteration count by
+    /// construction, never a paraphrase.
+    pub maps: Vec<MemObj>,
 }
 
 /// A function: entry is block 0, and block 0's parameters are the
@@ -827,6 +837,7 @@ result u32 = sum"
                 decreases: 7u32,
                 accumulator: Some((5u32, "sum".into())),
                 copies: vec![],
+                maps: vec![],
             },
         )]),
         blocks: vec![
@@ -992,6 +1003,7 @@ output[0..len] = input"
                 decreases: 8u32,
                 accumulator: None,
                 copies: vec![(MemObj("mem1"), MemObj("mem0"))],
+                maps: vec![],
             },
         )]),
         blocks: vec![
@@ -1031,6 +1043,185 @@ output[0..len] = input"
                     Inst {
                         result: store_tok,
                         op: Op::Store8(MemObj("mem1"), dst_b, byte_v),
+                    },
+                    Inst {
+                        result: dst2,
+                        op: Op::Add(Ty::I64, dst_b, one64),
+                    },
+                    Inst {
+                        result: src2,
+                        op: Op::Add(Ty::I64, src_b, one64),
+                    },
+                    Inst {
+                        result: len2,
+                        op: Op::Sub(Ty::I64, len_b, one64),
+                    },
+                ],
+                term: Terminator::Br(1, vec![dst2, src2, len2]),
+            },
+            Block {
+                params: vec![(acc_done, Ty::I32)],
+                insts: vec![],
+                term: Terminator::Ret(acc_done),
+            },
+        ],
+    }
+}
+
+// ---------------------------------------------------------------------------
+// The mapinc example: the byte-wise increment loop - the pointwise-map
+// counterpart of copy8.  Reads every input byte, stores byte + 1 to the
+// output: output[k] = input(k) + 1 positionally, the simplest map shape
+// the audit's ranged-map facts express.  Structure mirrors copy8 exactly
+// apart from the arithmetic on the byte.
+// ---------------------------------------------------------------------------
+
+pub fn mapinc_example() -> Function {
+    let dst_in = 0u32;
+    let src_in = 1u32;
+    let len_in = 2u32;
+    let zero32 = 3u32;
+    let zero64 = 4u32;
+    let one64 = 5u32;
+    let one32 = 6u32;
+    let dst_p = 7u32;
+    let src_p = 8u32;
+    let len_p = 9u32;
+    let is_zero = 10u32;
+    let dst_b = 11u32;
+    let src_b = 12u32;
+    let len_b = 13u32;
+    let byte_v = 14u32;
+    let byte32 = 15u32;
+    let inc32 = 16u32;
+    let inc8 = 17u32;
+    let store_tok = 18u32;
+    let dst2 = 19u32;
+    let src2 = 20u32;
+    let len2 = 21u32;
+    let acc_done = 22u32;
+
+    let mut invariants = std::collections::HashMap::new();
+    // The same cursor/countdown correspondences as copy8 - both cursors
+    // advance exactly as the countdown decreases.
+    for (blk, (d, sr, l)) in [(1u32, (dst_p, src_p, len_p)), (2u32, (dst_b, src_b, len_b))] {
+        invariants.insert(
+            blk,
+            vec![
+                InvFact::Eq(
+                    AffineExpr::Add(
+                        Box::new(AffineExpr::Value(sr)),
+                        Box::new(AffineExpr::Value(l)),
+                    ),
+                    AffineExpr::Add(
+                        Box::new(AffineExpr::Value(src_in)),
+                        Box::new(AffineExpr::Value(len_in)),
+                    ),
+                ),
+                InvFact::Eq(
+                    AffineExpr::Add(
+                        Box::new(AffineExpr::Value(d)),
+                        Box::new(AffineExpr::Value(l)),
+                    ),
+                    AffineExpr::Add(
+                        Box::new(AffineExpr::Value(dst_in)),
+                        Box::new(AffineExpr::Value(len_in)),
+                    ),
+                ),
+                InvFact::Le(AffineExpr::Value(l), AffineExpr::Value(len_in)),
+            ],
+        );
+    }
+    Function {
+        name: "mapinc".into(),
+        result_ty: Ty::I32,
+        mem: vec![
+            MemDecl {
+                obj: MemObj("mem0"),
+                base: RegionTerm::Param(src_in),
+                length: RegionTerm::Param(len_in),
+                readable: true,
+                writable: false,
+                initialized: true,
+            },
+            MemDecl {
+                obj: MemObj("mem1"),
+                base: RegionTerm::Param(dst_in),
+                length: RegionTerm::Param(len_in),
+                readable: false,
+                writable: true,
+                initialized: false,
+            },
+        ],
+        invariants,
+        contract: Some(
+            "length 64..=64
+abi output-input-len
+output[0..len] = map(k, trunc8(add32(zext32(input(k)), const32(1))))"
+                .into(),
+        ),
+        loop_annotations: std::collections::HashMap::from([(
+            1u32,
+            LoopAnnotation {
+                decreases: 9u32,
+                accumulator: None,
+                copies: vec![],
+                maps: vec![MemObj("mem1")],
+            },
+        )]),
+        blocks: vec![
+            Block {
+                params: vec![(dst_in, Ty::I64), (src_in, Ty::I64), (len_in, Ty::I64)],
+                insts: vec![
+                    Inst {
+                        result: zero32,
+                        op: Op::Const(Ty::I32, 0),
+                    },
+                    Inst {
+                        result: zero64,
+                        op: Op::Const(Ty::I64, 0),
+                    },
+                    Inst {
+                        result: one64,
+                        op: Op::Const(Ty::I64, 1),
+                    },
+                    Inst {
+                        result: one32,
+                        op: Op::Const(Ty::I32, 1),
+                    },
+                ],
+                term: Terminator::Br(1, vec![dst_in, src_in, len_in]),
+            },
+            Block {
+                params: vec![(dst_p, Ty::I64), (src_p, Ty::I64), (len_p, Ty::I64)],
+                insts: vec![Inst {
+                    result: is_zero,
+                    op: Op::Eq(Ty::I64, len_p, zero64),
+                }],
+                term: Terminator::Cbr(is_zero, 3, vec![zero32], 2, vec![dst_p, src_p, len_p]),
+            },
+            Block {
+                params: vec![(dst_b, Ty::I64), (src_b, Ty::I64), (len_b, Ty::I64)],
+                insts: vec![
+                    Inst {
+                        result: byte_v,
+                        op: Op::Load8(MemObj("mem0"), src_b),
+                    },
+                    Inst {
+                        result: byte32,
+                        op: Op::Zext(Ty::I32, byte_v),
+                    },
+                    Inst {
+                        result: inc32,
+                        op: Op::Add(Ty::I32, byte32, one32),
+                    },
+                    Inst {
+                        result: inc8,
+                        op: Op::Trunc(Ty::I8, inc32),
+                    },
+                    Inst {
+                        result: store_tok,
+                        op: Op::Store8(MemObj("mem1"), dst_b, inc8),
                     },
                     Inst {
                         result: dst2,
@@ -1120,6 +1311,7 @@ result u32 = const32(0)"
                     decreases: cd1,
                     accumulator: None,
                     copies: vec![],
+                    maps: vec![],
                 },
             ),
             (
@@ -1128,6 +1320,7 @@ result u32 = const32(0)"
                     decreases: cd2,
                     accumulator: None,
                     copies: vec![],
+                    maps: vec![],
                 },
             ),
         ]),

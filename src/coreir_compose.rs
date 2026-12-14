@@ -314,6 +314,7 @@ fn inline_one(
                     .as_ref()
                     .map(|(v, def)| (subst(shift(*v)), def.clone())),
                 copies: ann.copies.clone(),
+                maps: ann.maps.clone(),
             },
         );
     }
