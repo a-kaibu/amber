@@ -1233,6 +1233,83 @@ mod tests {
         *t.borrow()
     }
 
+    /// The nested-loop structural fact: a hand-encoded two-level
+    /// countdown nest recovers as two natural loops, and the loop-cut
+    /// path enumeration produces the INNER loop's preservation but no
+    /// path for the OUTER loop's preservation - because every outer
+    /// iteration crosses the inner head, where the enumeration cuts.
+    /// This is exactly why the coverage check rejects nested control
+    /// flow as Unsupported today (honest failure, never a false
+    /// verification), and it is the fact the hierarchical summarization
+    /// design must change: the inner loop has to become an atomic step
+    /// in the outer path, the same abstraction a verified callee
+    /// already is.
+    #[test]
+    fn nested_loop_enumeration_has_no_outer_preservation_path() {
+        // test rcx,rcx / jz exit / mov edx,2 / inner: test rdx,rdx /
+        // jz cont / dec rdx / jmp inner / cont: dec rcx / jmp top /
+        // exit: ret
+        let bytes: Vec<u8> = vec![
+            0x48, 0x85, 0xc9, // 0: test rcx, rcx
+            0x74, 0x14, // 3: jz +20 -> 25 (exit)
+            0xba, 0x02, 0x00, 0x00, 0x00, // 5: mov edx, 2
+            0x48, 0x85, 0xd2, // 10: test rdx, rdx  <- inner head
+            0x74, 0x05, // 13: jz +5 -> 20 (cont)
+            0x48, 0xff, 0xca, // 15: dec rdx
+            0xeb, 0xf6, // 18: jmp -10 -> 10 (inner back edge)
+            0x48, 0xff, 0xc9, // 20: dec rcx
+            0xeb, 0xe7, // 23: jmp -25 -> 0 (outer back edge)
+            0xc3, // 25: ret
+        ];
+        let placed = crate::x86::decode_all(&bytes).unwrap();
+        let cfg = build_cfg(&placed, bytes.len()).expect("nested cfg recovers");
+        assert_eq!(cfg.loops.len(), 2, "two natural loops");
+        let outer = cfg
+            .loops
+            .iter()
+            .find(|l| cfg.blocks[l.head].start == 0)
+            .expect("outer loop at offset 0");
+        let inner = cfg
+            .loops
+            .iter()
+            .find(|l| cfg.blocks[l.head].start == 10)
+            .expect("inner loop at offset 10");
+        assert!(
+            inner.body.len() < outer.body.len(),
+            "the inner body is strictly inside the outer body"
+        );
+        assert!(
+            outer.body.contains(&inner.head),
+            "the inner head is part of the outer loop body - nesting"
+        );
+        let paths = enumerate_paths(&cfg);
+        if std::env::var("NEST_DEBUG").is_ok() {
+            for (kind, path) in &paths {
+                eprintln!("{kind:?}: {:?}", path.blocks);
+            }
+            for (i, b) in cfg.blocks.iter().enumerate() {
+                eprintln!("block {i} at {:#x}", b.start);
+            }
+        }
+        // A genuine preservation path starts AND ends at the same head
+        // (the legacy PathKind labels every head-to-head path
+        // "Preservation", including the transition into the inner head,
+        // so the endpoints are what must be compared).
+        let preservation_of = |head: usize| {
+            paths.iter().any(|(_, path)| {
+                path.blocks[0] == head && *path.blocks.last().expect("nonempty") == head
+            })
+        };
+        assert!(
+            preservation_of(inner.head),
+            "the inner loop has its preservation path"
+        );
+        assert!(
+            !preservation_of(outer.head),
+            "the outer loop has NO preservation path - the inner head cuts it"
+        );
+    }
+
     fn natcmp_le(a: crate::arena::TermId, b: crate::arena::TermId) -> ANatCmp {
         ANatCmp::Le(a, b)
     }

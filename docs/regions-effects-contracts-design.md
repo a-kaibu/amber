@@ -911,3 +911,46 @@ evidence connection:
   separation deciding the overlap exactly as the destination
   side already does.  That is hardening for a configuration the
   slice does not yet generate, not a hole in it.
+
+  Scoping the nested-loop increment, from a reading of the
+  loop-cut path discipline and a hand-encoded probe (pinned in
+  proof.rs): the failure is honest, not silent.  The coverage
+  check requires every loop head's initialization, preservation
+  and exit paths to exist, and the enumeration can never produce
+  the outer loop's preservation - every outer iteration crosses
+  the inner head, where the enumeration cuts.  Nested control
+  flow therefore rejects as Unsupported, never verifies falsely.
+  The increment is additive, and it is the largest remaining one,
+  because the outer preservation fundamentally cannot be a path:
+  it must be a composition.  The design that falls out:
+
+  - Verify the inner loop first, exactly as today: its
+    preservation is a path entirely inside its own body, and its
+    initialization is quantified over every outer-invariant
+    arrival state - per-iteration reinitialization is the normal
+    case, not a special one.
+  - In outer paths the inner loop becomes an ATOMIC STEP, the
+    same abstraction a verified callee already is: entering the
+    inner head in a state satisfying the inner invariant's
+    initialization obligations, control leaves the inner exit in
+    the invariant's state instantiated at the final iteration
+    count.  For countdown loops that count is exact - the
+    reinitialized start value determines it - so the summary is
+    precise, not approximate.
+  - The outer loop's invariant then speaks about per-iteration
+    effects at outer granularity: memory facts the inner loop
+    establishes per outer iteration compose adjoining, exactly
+    the adjoining-composition rule the sequential copy chain
+    already uses - a matrix fill's row prefixes unioning into
+    the completed-rows prefix is the same shape as chunk copies.
+
+  The keystone is the loop-exit summary: registers and memory
+  facts of the inner invariant instantiated at the exit count,
+  applied as a state transformation.  It is also exactly what
+  value-mediated dependence needs - a value produced by one loop
+  and consumed by another is the producer's summary instantiating
+  into the consumer's entry substitution - so the two remaining
+  increments share their core mechanism, and the memory-mediated
+  discipline already validated every piece of its memory side:
+  exit-count instantiation in the sequential transitions, region
+  separation in the invalidation, resolution in the byte chains.
