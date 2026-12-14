@@ -814,5 +814,25 @@ evidence connection:
   failure today, and the substitution's widening is the design
   question when that increment comes.
 
+  A first probe of the memory-mediated increment sharpened the real
+  design question, and it is not where the reading suggested: the
+  audit composition is free, but the INTERFACE is not.  A scratch
+  region the middle loop writes and the later loop reads cannot
+  ride the contract's abi - output-input-len is exactly
+  (output, input, len), there is no fourth parameter for scratch,
+  and the consistency discipline rightly refuses a function whose
+  entry shape exceeds the contract's vocabulary.  The certified
+  interface of a multi-pass pipeline is a spec-language question -
+  how the abi vocabulary admits scratch regions whose contents the
+  contract never mentions (existential, not positional) - not an
+  evidence-derivation question.  Composition through inlining may
+  yet be the honest answer: a scratch object created inside one
+  composed function body never crosses the certified interface at
+  all - exactly how the streaming pipelines the workspace ships
+  already pass chunk buffers - so the dependent-loop increment is
+  more naturally a COMPOSITION increment (memory-object creation
+  in the caller, threaded through two inlined callees) than an
+  evidence-shape increment.
+
   Nested loops and sequentially-dependent loops are future
   increments of the same translation, not new architecture.
