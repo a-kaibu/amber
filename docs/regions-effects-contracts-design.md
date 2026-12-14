@@ -896,3 +896,18 @@ evidence connection:
   work, as is value-mediated dependence (an SSA value of one
   loop feeding another), which remains the wider increment the
   earlier note describes.
+
+  One semantic invariant future increments must know: copy
+  prefixes state byte equality against memory as it stands, and
+  the invalidation discipline watches only the destination side.
+  A write to a fact's SOURCE region therefore does not drop the
+  fact - and the demonstrated shapes are nonetheless exact,
+  because any such write either overlaps the watching lower
+  fact's destination (the scratch chain's own tamper evidence)
+  or violates the read-only input discipline, so the chain the
+  exit relies on cannot complete.  A shape whose intermediate is
+  written without any watching fact - a third region, say -
+  would need source-aware invalidation, with the region
+  separation deciding the overlap exactly as the destination
+  side already does.  That is hardening for a configuration the
+  slice does not yet generate, not a hole in it.
