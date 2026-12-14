@@ -39,7 +39,7 @@
 //!    or: coreirgen --twoloop OUTPUT.amber      (the multi-loop package)
 //!    or: coreirgen --twoloop-evidence OUTPUT.cbor   (the multi-loop evidence)
 
-use amber_machine_poc::coreir::{copy8_example, mapinc_example, sum32_example, twoloop_example, upfilter_example, type_check, type_check_program};
+use amber_machine_poc::coreir::{copy8_example, deptwo_example, mapinc_example, sum32_example, twoloop_example, upfilter_example, type_check, type_check_program};
 use amber_machine_poc::coreir_compose::{
     check_calls, copy_wrapper_example, inline_program, wrapper_example,
 };
@@ -135,7 +135,8 @@ fn main() -> Result<(), String> {
                 || flag == "--compose-evidence"
                 || flag == "--compose-copy-evidence"
                 || flag == "--mapinc-evidence"
-                || flag == "--upfilter-evidence" =>
+                || flag == "--upfilter-evidence"
+                || flag == "--deptwo-evidence" =>
         {
             // the capstone shape: the compiler as the evidence's author.
             // The ghost annotations and the backend placement table
@@ -174,6 +175,8 @@ fn main() -> Result<(), String> {
                 mapinc_example()
             } else if flag == "--upfilter-evidence" {
                 upfilter_example()
+            } else if flag == "--deptwo-evidence" {
+                deptwo_example()
             } else {
                 twoloop_example()
             };
@@ -296,6 +299,24 @@ fn main() -> Result<(), String> {
                     .as_deref()
                     .expect("the upfilter example carries its contract"),
                 &lowered_upf,
+            )?;
+        }
+        [_, flag, output] if flag == "--deptwo" => {
+            // the dependent-loop artifact: input into scratch, scratch
+            // into output - memory-mediated sequential dependence
+            let dep = deptwo_example();
+            type_check(&dep)
+                .map_err(|e| format!("internal: the deptwo example must type check: {e}"))?;
+            let lowered_dep = lower(&dep)?;
+            emit_contract_package(
+                output,
+                "amber-coreir-deptwo",
+                "deptwo",
+                "deptwo.bytes.v1",
+                dep.contract
+                    .as_deref()
+                    .expect("the deptwo example carries its contract"),
+                &lowered_dep,
             )?;
         }
         [_, flag, output] if flag == "--twoloop" => {

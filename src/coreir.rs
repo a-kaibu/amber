@@ -779,12 +779,6 @@ pub fn check_contract(f: &Function) -> Result<(), String> {
                 ));
             }
         }
-        other => {
-            return Err(format!(
-                "function {}: contract abi shape {other:?} is outside the compile-time                  consistency discipline's vocabulary",
-                f.name
-            ));
-        }
     }
     Ok(())
 }
@@ -1514,6 +1508,274 @@ output[0..len] = map(k, trunc8(add32(zext32(input(k)), zext32(previous(k)))))"
                 ],
                 term: Terminator::Br(1, vec![dst2, src2, prev2, len2]),
             },
+            Block {
+                params: vec![(acc_done, Ty::I32)],
+                insts: vec![],
+                term: Terminator::Ret(acc_done),
+            },
+        ],
+    }
+}
+
+// ---------------------------------------------------------------------------
+// The deptwo example: two sequential DEPENDENT copy loops - the first
+// copies the input into the scratch arena, the second copies the
+// scratch into the output.  Memory-mediated dependence: loop two's read
+// region is exactly loop one's write region, and the audit validates
+// the second copy fact against writes the first loop made - the memory
+// threading does the composition, no value ever leaves its region.
+// The scratch is the spec language's own existential interface: the
+// arena immediately past the input, scratch bytes of it, never a
+// contract parameter - exactly how the streaming pipelines pass their
+// chunk buffers.
+// ---------------------------------------------------------------------------
+
+pub fn deptwo_example() -> Function {
+    let dst_in = 0u32;
+    let src_in = 1u32;
+    let len_in = 2u32;
+    let zero32 = 3u32;
+    let zero64 = 4u32;
+    let one64 = 5u32;
+    // loop one cursors: block 1 head, block 2 body
+    let d1p = 6u32;
+    let s1p = 7u32;
+    let l1p = 8u32;
+    let z1 = 9u32;
+    let d1b = 10u32;
+    let s1b = 11u32;
+    let l1b = 12u32;
+    let byte1 = 13u32;
+    let st1 = 14u32;
+    let d1n = 15u32;
+    let s1n = 16u32;
+    let l1n = 17u32;
+    // loop two cursors: block 4 head, block 5 body
+    let d2p = 18u32;
+    let s2p = 19u32;
+    let l2p = 20u32;
+    let z2 = 21u32;
+    let d2b = 22u32;
+    let s2b = 23u32;
+    let l2b = 24u32;
+    let byte2 = 25u32;
+    let st2 = 26u32;
+    let d2n = 27u32;
+    let s2n = 28u32;
+    let l2n = 29u32;
+    // the scratch base - the arena immediately past the input - is an
+    // affine region term, not a parameter: the spec language's scratch
+    // discipline places it exactly there
+    let tmp_base = 30u32;
+    let acc_done = 31u32;
+    let d1f = 32u32;
+    let s1f = 33u32;
+    let len2r = 34u32;
+
+    let mut invariants = std::collections::HashMap::new();
+    // loop one: scratch cursor and input cursor advance with the countdown
+    for (blk, (d, sr, l)) in [(1u32, (d1p, s1p, l1p)), (2u32, (d1b, s1b, l1b))] {
+        invariants.insert(
+            blk,
+            vec![
+                InvFact::Eq(
+                    AffineExpr::Add(
+                        Box::new(AffineExpr::Value(sr)),
+                        Box::new(AffineExpr::Value(l)),
+                    ),
+                    AffineExpr::Add(
+                        Box::new(AffineExpr::Value(src_in)),
+                        Box::new(AffineExpr::Value(len_in)),
+                    ),
+                ),
+                InvFact::Eq(
+                    AffineExpr::Add(
+                        Box::new(AffineExpr::Value(d)),
+                        Box::new(AffineExpr::Value(l)),
+                    ),
+                    AffineExpr::Add(
+                        Box::new(AffineExpr::Value(tmp_base)),
+                        Box::new(AffineExpr::Value(len_in)),
+                    ),
+                ),
+                InvFact::Le(AffineExpr::Value(l), AffineExpr::Value(len_in)),
+            ],
+        );
+    }
+    // loop two: output cursor and scratch cursor advance with its countdown
+    for (blk, (d, sr, l)) in [(4u32, (d2p, s2p, l2p)), (5u32, (d2b, s2b, l2b))] {
+        invariants.insert(
+            blk,
+            vec![
+                InvFact::Eq(
+                    AffineExpr::Add(
+                        Box::new(AffineExpr::Value(sr)),
+                        Box::new(AffineExpr::Value(l)),
+                    ),
+                    AffineExpr::Add(
+                        Box::new(AffineExpr::Value(tmp_base)),
+                        Box::new(AffineExpr::Value(len_in)),
+                    ),
+                ),
+                InvFact::Eq(
+                    AffineExpr::Add(
+                        Box::new(AffineExpr::Value(d)),
+                        Box::new(AffineExpr::Value(l)),
+                    ),
+                    AffineExpr::Add(
+                        Box::new(AffineExpr::Value(dst_in)),
+                        Box::new(AffineExpr::Value(len_in)),
+                    ),
+                ),
+                InvFact::Le(AffineExpr::Value(l), AffineExpr::Value(len_in)),
+            ],
+        );
+    }
+    let consts = vec![
+        Inst { result: zero32, op: Op::Const(Ty::I32, 0) },
+        Inst { result: zero64, op: Op::Const(Ty::I64, 0) },
+        Inst { result: one64, op: Op::Const(Ty::I64, 1) },
+    ];
+    Function {
+        name: "deptwo".into(),
+        result_ty: Ty::I32,
+        mem: vec![
+            MemDecl {
+                obj: MemObj("mem0"),
+                base: RegionTerm::Param(src_in),
+                length: RegionTerm::Param(len_in),
+                readable: true,
+                writable: false,
+                initialized: true,
+            },
+            MemDecl {
+                obj: MemObj("mem1"),
+                base: RegionTerm::Param(dst_in),
+                length: RegionTerm::Param(len_in),
+                readable: false,
+                writable: true,
+                initialized: false,
+            },
+            // the scratch arena: read-write, uninitialized, exactly the
+            // spec language's existential interface - its base is the
+            // affine term src+len, not a parameter
+            MemDecl {
+                obj: MemObj("mem2"),
+                base: RegionTerm::Add(
+                    Box::new(RegionTerm::Param(src_in)),
+                    Box::new(RegionTerm::Param(len_in)),
+                ),
+                length: RegionTerm::Param(len_in),
+                readable: true,
+                writable: true,
+                initialized: false,
+            },
+        ],
+        invariants,
+        contract: Some(
+            "length 64..=64
+abi output-input-len
+scratch len
+output[0..len] = input"
+                .into(),
+        ),
+        loop_annotations: std::collections::HashMap::from([
+            (
+                1u32,
+                LoopAnnotation {
+                    decreases: l1p,
+                    accumulator: None,
+                    copies: vec![(MemObj("mem2"), MemObj("mem0"))],
+                    maps: vec![],
+                },
+            ),
+            (
+                4u32,
+                LoopAnnotation {
+                    decreases: l2p,
+                    accumulator: None,
+                    copies: vec![(MemObj("mem1"), MemObj("mem2"))],
+                    maps: vec![],
+                },
+            ),
+        ]),
+        blocks: vec![
+            // block 0 - entry: hoist constants, compute the scratch base,
+            // enter loop one with the scratch cursor at the arena base
+            Block {
+                params: vec![
+                    (dst_in, Ty::I64),
+                    (src_in, Ty::I64),
+                    (len_in, Ty::I64),
+                ],
+                insts: {
+                    let mut v = consts.clone();
+                    v.push(Inst {
+                        result: tmp_base,
+                        op: Op::Add(Ty::I64, src_in, len_in),
+                    });
+                    v
+                },
+                term: Terminator::Br(1, vec![tmp_base, src_in, len_in]),
+            },
+            // block 1 - loop one head - on exit the final cursors ride
+            // to the preheader: the scratch end and the input end carry
+            // everything the second loop needs, because tmp = src + len
+            // makes len = d1f - s1f and the scratch base s1f itself
+            Block {
+                params: vec![(d1p, Ty::I64), (s1p, Ty::I64), (l1p, Ty::I64)],
+                insts: vec![Inst {
+                    result: z1,
+                    op: Op::Eq(Ty::I64, l1p, zero64),
+                }],
+                term: Terminator::Cbr(z1, 3, vec![d1p, s1p], 2, vec![d1p, s1p, l1p]),
+            },
+            // block 2 - loop one body: input byte into scratch
+            Block {
+                params: vec![(d1b, Ty::I64), (s1b, Ty::I64), (l1b, Ty::I64)],
+                insts: vec![
+                    Inst { result: byte1, op: Op::Load8(MemObj("mem0"), s1b) },
+                    Inst { result: st1, op: Op::Store8(MemObj("mem2"), d1b, byte1) },
+                 
+                    Inst { result: d1n, op: Op::Add(Ty::I64, d1b, one64) },
+                    Inst { result: s1n, op: Op::Add(Ty::I64, s1b, one64) },
+                    Inst { result: l1n, op: Op::Sub(Ty::I64, l1b, one64) },
+                ],
+                term: Terminator::Br(1, vec![d1n, s1n, l1n]),
+            },
+            // block 3 - loop one exit / loop two PREHEADER: recover the
+            // second countdown arithmetically - len = (tmp+len)-(src+len)
+            // - so no entry value but dst_in survives the first loop
+            Block {
+                params: vec![(d1f, Ty::I64), (s1f, Ty::I64)],
+                insts: vec![Inst {
+                    result: len2r,
+                    op: Op::Sub(Ty::I64, d1f, s1f),
+                }],
+                term: Terminator::Br(4, vec![dst_in, s1f, len2r]),
+            },
+            // block 4 - loop two head
+            Block {
+                params: vec![(d2p, Ty::I64), (s2p, Ty::I64), (l2p, Ty::I64)],
+                insts: vec![Inst {
+                    result: z2,
+                    op: Op::Eq(Ty::I64, l2p, zero64),
+                }],
+                term: Terminator::Cbr(z2, 6, vec![zero32], 5, vec![d2p, s2p, l2p]),
+            },
+            // block 5 - loop two body: scratch byte into output
+            Block {
+                params: vec![(d2b, Ty::I64), (s2b, Ty::I64), (l2b, Ty::I64)],
+                insts: vec![
+                    Inst { result: byte2, op: Op::Load8(MemObj("mem2"), s2b) },
+                    Inst { result: st2, op: Op::Store8(MemObj("mem1"), d2b, byte2) },
+                    Inst { result: d2n, op: Op::Add(Ty::I64, d2b, one64) },
+                    Inst { result: s2n, op: Op::Add(Ty::I64, s2b, one64) },
+                    Inst { result: l2n, op: Op::Sub(Ty::I64, l2b, one64) },
+                ],
+                term: Terminator::Br(4, vec![d2n, s2n, l2n]),
+            },
+            // block 6 - exit
             Block {
                 params: vec![(acc_done, Ty::I32)],
                 insts: vec![],

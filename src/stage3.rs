@@ -749,6 +749,22 @@ fn check_exit_goals(
             Ok(Decision::True)
         );
         if !found {
+            if std::env::var("AMBER_DEBUG_PROOF").is_ok() {
+                for px in &state.prefixes {
+                    eprintln!(
+                        "exit-prefix dst={} src={} len={}",
+                        crate::arena_logic::display_render(arena, px.dst),
+                        crate::arena_logic::display_render(arena, px.src),
+                        crate::arena_logic::display_render(arena, px.len)
+                    );
+                }
+                eprintln!(
+                    "exit-goal dst={} src={} len={}",
+                    crate::arena_logic::display_render(arena, fdst),
+                    crate::arena_logic::display_render(arena, fsrc),
+                    crate::arena_logic::display_render(arena, flen)
+                );
+            }
             return Some(fail(
                 Verdict::Unproved,
                 format!("output range is not established in this exit path"),

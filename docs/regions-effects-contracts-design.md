@@ -834,5 +834,65 @@ evidence connection:
   in the caller, threaded through two inlined callees) than an
   evidence-shape increment.
 
-  Nested loops and sequentially-dependent loops are future
-  increments of the same translation, not new architecture.
+  Nested loops are a future increment of the same translation,
+  not new architecture.
+
+  The sequentially-dependent increment landed - and the answer was
+  neither of the two the scoping notes weighed.  The interface
+  question dissolved on contact with the spec language itself:
+  scratch declarations already exist there, derived as a
+  read-write region at src+len immediately past the input, so no
+  abi parameter is ever needed - the arena layout is structural,
+  exactly the shape the strict-provenance composition checks
+  already rely on.  deptwo is a single function: loop one copies
+  input into the scratch, loop two copies scratch into output,
+  memory-mediated dependence with no value leaving its region.
+  What the increment actually required, in landing order:
+
+  - The compile-time memory discipline learned write-before-read
+    initialization across sequential loops: a region uninitialized
+    at entry is readable in blocks machine-order-after a loop whose
+    copy annotation writes it.  The scratch is honestly declared
+    uninitialized at entry - the ordering discipline is the
+    compiler checking its own construction, never a coverage proof;
+    coverage is the artifact audit's obligation.
+  - The audit's prefix invalidation learned region separation:
+    a write provably inside one contract region cannot alias a
+    prefix provably inside another - the same disjointness the
+    read side's write-log scan already relied on, now symmetric.
+    Without it the second loop's output writes dropped the first
+    loop's scratch fact, because no arithmetic relates the output
+    and scratch bases.
+  - The copy-fact extension rule learned to read the source byte
+    in the CURRENT state through the byte resolution, degrading
+    exactly to the initial-memory load when nothing ever wrote
+    the source.  The original form compared against initial
+    memory directly - exact for pristine inputs, meaningless for
+    a source region an earlier loop wrote.
+  - Byte-equality transitivity over copy prefixes completed the
+    chain rules: copy(dst, mid, len) with copy(mid, src, len)
+    establishes copy(dst, src, len), positionally exact.
+  - The load-bearing evidence fact: the first loop's copy fact at
+    its FINAL length is part of the second loop's invariant
+    evidence.  The head cut assumes a fresh invariant state - a
+    memory fact established before the loop that the invariant
+    does not state is simply not in scope inside it.  With the
+    carried fact the second invariant is inductive (region
+    separation keeps it across the output writes), the transition
+    initializes it (the first loop's exit count equals the final
+    length under the exit hypotheses), and the exit chain closes.
+    The harness pins this negatively: evidence without the
+    carried fact is refused.
+
+  The one boundary the increment did not cross: the bounded
+  machine's region model is input/output only, and a writable
+  scratch arena inside one function is outside its approval
+  vocabulary - every prior scratch use was compositional, the
+  intermediate being the callee's own output region.  deptwo's
+  validation is the inductive audit alone, which is complete for
+  the shape - memory safety, copy semantics, and the exit chain
+  are all discharged solver-less against the exact bytes.
+  Extending the bounded machine is independent infrastructure
+  work, as is value-mediated dependence (an SSA value of one
+  loop feeding another), which remains the wider increment the
+  earlier note describes.

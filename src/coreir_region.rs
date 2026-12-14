@@ -35,8 +35,8 @@ use std::collections::{BTreeMap, HashMap};
 /// the natural-length discipline of the memory contracts they serve.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Affine {
-    constant: i128,
-    coeffs: BTreeMap<ValueId, i128>,
+    pub(crate) constant: i128,
+    pub(crate) coeffs: BTreeMap<ValueId, i128>,
 }
 
 impl Affine {
@@ -250,12 +250,18 @@ pub(crate) fn region_form(term: &RegionTerm) -> Affine {
     }
 }
 
-/// Translate an invariant affine expression into the checker's form.
-fn inv_form(expr: &AffineExpr) -> Affine {
+/// Translate an invariant affine expression with SSA values expanded
+/// through the forward affine analysis.  The expansion is exact - the
+/// analyzed form of every analysable value IS the value's mathematical
+/// content - and it is what makes a computed anchor (the scratch arena
+/// base src+len, an SSA addition rather than an entry parameter) connect
+/// to the region extent the memory discipline checks against.  Values
+/// outside the affine fragment stay atoms, exactly as before.
+fn inv_form_expanded(expr: &AffineExpr, forms: &HashMap<ValueId, Affine>) -> Affine {
     match expr {
-        AffineExpr::Value(v) => Affine::atom(*v),
+        AffineExpr::Value(v) => forms.get(v).cloned().unwrap_or_else(|| Affine::atom(*v)),
         AffineExpr::Const(k) => Affine::konst(*k as i128),
-        AffineExpr::Add(a, b) => inv_form(a).add(&inv_form(b)),
+        AffineExpr::Add(a, b) => inv_form_expanded(a, forms).add(&inv_form_expanded(b, forms)),
     }
 }
 
@@ -266,20 +272,22 @@ fn inv_form(expr: &AffineExpr) -> Affine {
 /// at least one in naturals - and the fact transfers to the target block
 /// through the argument the operand rides in on.
 pub(crate) fn facts_for(f: &Function, b: usize) -> Vec<Inequality> {
+    let forms = analyze(f);
     let mut hypotheses: Vec<Inequality> = Vec::new();
-    // invariant hypotheses anchored at this block - ghost arithmetic
+    // invariant hypotheses anchored at this block - ghost arithmetic,
+    // with computed SSA anchors expanded through the forward analysis
     if let Some(invs) = f.invariants.get(&(b as BlockId)) {
         for inv in invs {
             match inv {
                 InvFact::Eq(x, y) => {
-                    let xa = inv_form(x);
-                    let ya = inv_form(y);
+                    let xa = inv_form_expanded(x, &forms);
+                    let ya = inv_form_expanded(y, &forms);
                     // an equality is a pair of inequalities in the system
                     hypotheses.push(xa.sub(&ya));
                     hypotheses.push(ya.sub(&xa));
                 }
                 InvFact::Le(x, y) => {
-                    hypotheses.push(inv_form(y).sub(&inv_form(x)));
+                    hypotheses.push(inv_form_expanded(y, &forms).sub(&inv_form_expanded(x, &forms)));
                 }
             }
         }
@@ -347,6 +355,29 @@ pub(crate) fn facts_for(f: &Function, b: usize) -> Vec<Inequality> {
 /// which is the audit's role.
 pub fn check_memory(f: &Function) -> Result<(), String> {
     let forms = analyze(f);
+    // Write-before-read initialization across sequential loops: a region
+    // uninitialized at entry is readable in blocks AFTER the head of a
+    // loop whose copy annotation writes it, in machine-layout order.
+    // The discipline is the compiler checking its own construction -
+    // the annotations are exactly the compiler's knowledge that the
+    // earlier loop stores the region's contents before control reaches
+    // the later reads, and machine order conservatively rejects reads
+    // positioned before the writing loop.  This is a compile-time
+    // approximation of the ordering, never a coverage proof: whether the
+    // writes actually establish the bytes the reads consume is the
+    // artifact audit's obligation, discharged solver-less against the
+    // derived evidence.  Single-loop functions carry no cross-loop
+    // initialization and the discipline is exactly the entry flag there.
+    let mut initialized_after: std::collections::HashMap<crate::coreir::MemObj, u32> =
+        std::collections::HashMap::new();
+    for (&head, ann) in f.loop_annotations.iter() {
+        for (write, _) in &ann.copies {
+            initialized_after
+                .entry(*write)
+                .and_modify(|h| *h = (*h).min(head))
+                .or_insert(head);
+        }
+    }
     for (b, block) in f.blocks.iter().enumerate() {
         let hypotheses = facts_for(f, b);
         for inst in &block.insts {
@@ -379,7 +410,11 @@ pub fn check_memory(f: &Function) -> Result<(), String> {
                         continue;
                     }
                 } else {
-                    if !decl.readable || !decl.initialized {
+                    let initialized = decl.initialized
+                        || initialized_after
+                            .get(obj)
+                            .is_some_and(|h| (*h as usize) < b);
+                    if !decl.readable || !initialized {
                         continue;
                     }
                 }

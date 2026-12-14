@@ -1360,9 +1360,9 @@ pub fn parse_spec(text: &str) -> Result<Spec, String> {
             "result-returning entries do not take output memory rules in this slice".into(),
         );
     }
-    if scratch.is_some() && abi != Abi::InputLen {
+    if scratch.is_some() && !matches!(abi, Abi::InputLen | Abi::OutputInputLen) {
         return Err(
-            "scratch arena declarations are currently supported for abi input-len entries".into(),
+            "scratch arena declarations are currently supported for input-carrying abi entries".into(),
         );
     }
     Ok(Spec {

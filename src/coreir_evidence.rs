@@ -203,6 +203,35 @@ pub fn derive_evidence_input(
         };
         entry_subst.insert(*v, LinForm::atom(name));
     }
+    // Computed entry anchors join the substitution: a value defined by
+    // affine arithmetic over the entry parameters - the scratch arena
+    // base src+len is the shape - carries exactly its mathematical
+    // content into the logical vocabulary, because the forward affine
+    // analysis is exact.  Without the expansion the invariant equations
+    // reference an atom the entry substitution cannot speak for, and
+    // the cursor equations honestly do not solve.
+    for (v, form) in crate::coreir_region::analyze(f) {
+        if entry_subst.contains_key(&v) {
+            continue;
+        }
+        let mut composed = LinForm::constant(form.constant as i64);
+        let mut resolvable = true;
+        for (atom, coeff) in &form.coeffs {
+            let Some(base) = entry_subst.get(atom) else {
+                resolvable = false;
+                break;
+            };
+            let mut scaled = base.clone();
+            scaled.constant *= *coeff as i64;
+            for c in scaled.coeffs.values_mut() {
+                *c *= *coeff as i64;
+            }
+            composed.add(&scaled);
+        }
+        if resolvable {
+            entry_subst.insert(v, composed);
+        }
+    }
 
     // one evidence per annotated loop, in machine-layout order: blocks
     // emit in IR order, so block-index order is exactly the order the
@@ -212,10 +241,35 @@ pub fn derive_evidence_input(
     annotated.sort_by_key(|(head, _)| **head);
     let live_in = live_in_sets(f);
     let mut evidences = Vec::with_capacity(annotated.len());
+    let mut carried: Vec<MemoryFact> = Vec::new();
     for (&head, ann) in annotated {
-        evidences.push(derive_loop_evidence(
-            arena, f, lowered, head, ann, &entry_subst, spec.as_ref(), &live_in,
-        )?);
+        let ev = derive_loop_evidence(
+            arena, f, lowered, head, ann, &entry_subst, spec.as_ref(), &live_in, &carried,
+        )?;
+        // Facts this loop establishes, in their final form: the copy runs
+        // the write object's full declared length - the derivation's
+        // generation-side choice of the final length, untrusted exactly
+        // like everything else here.  A loop that does not actually
+        // complete the region yields evidence the audit rejects.
+        for (index, (write, _read)) in ann.copies.iter().enumerate() {
+            let decl = f
+                .mem
+                .iter()
+                .find(|d| d.obj.0 == write.0)
+                .ok_or_else(|| format!("copy correspondence names undeclared memory object {}", write.0))?;
+            let len = resolve_logical_region_term(
+                arena,
+                &entry_subst,
+                &decl.length,
+                &format!("copy length of {}", write.0),
+            )?;
+            carried.push(MemoryFact {
+                dst: ev.memory[index].dst,
+                src: ev.memory[index].src,
+                len,
+            });
+        }
+        evidences.push(ev);
     }
     let mut evidences = evidences.into_iter();
     let evidence = evidences.next().expect("nonempty");
@@ -312,6 +366,64 @@ fn live_in_sets(f: &Function) -> Vec<std::collections::BTreeSet<ValueId>> {
     }
 }
 
+/// Resolve a compile-time region term into the audit's logical
+/// vocabulary through the entry substitution: entry parameters directly,
+/// or region arithmetic over them - the scratch arena base src+len is a
+/// sum of two logical atoms, and the audit's natural arithmetic decides
+/// the correspondence exactly.  The term is built by folding the form;
+/// coefficients beyond one are honest failures, the slice demonstrates
+/// positive unit linear forms.
+fn resolve_logical_region_term(
+    arena: &Arena,
+    subst: &HashMap<ValueId, LinForm>,
+    term: &crate::coreir::RegionTerm,
+    what: &str,
+) -> Result<TermId, String> {
+    let form = match term {
+        crate::coreir::RegionTerm::Param(v) => subst
+            .get(v)
+            .cloned()
+            .ok_or_else(|| format!("{what} %{v} has no logical substitution"))?,
+        crate::coreir::RegionTerm::Add(x, y) => {
+            let param_form = |t: &crate::coreir::RegionTerm| -> Result<LinForm, String> {
+                let crate::coreir::RegionTerm::Param(v) = t else {
+                    return Err(format!(
+                        "{what} nests non-parameter region arithmetic - outside the derivation slice"
+                    ));
+                };
+                subst
+                    .get(v)
+                    .cloned()
+                    .ok_or_else(|| format!("{what} %{v} has no logical substitution"))
+            };
+            let mut acc = param_form(x)?;
+            acc.add(&param_form(y)?);
+            acc
+        }
+        crate::coreir::RegionTerm::Const(_) => {
+            return Err(format!("{what} is a constant - outside the derivation slice"))
+        }
+    };
+    let mut out: Option<TermId> = if form.constant != 0 {
+        Some(arena.nat_lit(form.constant as u64))
+    } else {
+        None
+    };
+    for (&name, &coeff) in form.coeffs.iter() {
+        if coeff != 1 {
+            return Err(format!(
+                "{what} carries coefficient {coeff} - outside the derivation slice"
+            ));
+        }
+        let atom = arena.var(name, Sort::Nat);
+        out = Some(match out {
+            None => atom,
+            Some(acc) => arena.nat_add(acc, atom),
+        });
+    }
+    out.ok_or_else(|| format!("{what} resolves to the empty form"))
+}
+
 /// Derive one loop's evidence: the decreases anchor plus the invariant
 /// equations at that loop's own head, solved against the shared entry
 /// substitution.  Everything per-loop - the carried values, the register
@@ -326,6 +438,7 @@ fn derive_loop_evidence(
     entry_subst: &HashMap<ValueId, LinForm>,
     spec: Option<&crate::spec::Spec>,
     live_in: &[std::collections::BTreeSet<ValueId>],
+    carried: &[MemoryFact],
 ) -> Result<LoopEvidence, String> {
     let head_block = f
         .blocks
@@ -533,29 +646,12 @@ fn derive_loop_evidence(
                 .iter()
                 .find(|d| d.obj.0 == obj.0)
                 .ok_or_else(|| format!("copy correspondence names undeclared memory object {}", obj.0))?;
-            let crate::coreir::RegionTerm::Param(v) = decl.base else {
-                return Err(format!(
-                    "copy correspondence base of {} is not an entry parameter - outside the derivation slice",
-                    obj.0
-                ));
-            };
-            let form = subst
-                .get(&v)
-                .ok_or_else(|| format!("copy base %{v} of {} has no logical substitution", obj.0))?;
-            if form.constant != 0 || form.coeffs.len() != 1 {
-                return Err(format!(
-                    "copy base of {} does not resolve to exactly one logical atom",
-                    obj.0
-                ));
-            }
-            let (&name, &coeff) = form.coeffs.iter().next().expect("one");
-            if coeff != 1 {
-                return Err(format!(
-                    "copy base of {} does not resolve to exactly one logical atom",
-                    obj.0
-                ));
-            }
-            Ok(arena.var(name, Sort::Nat))
+            resolve_logical_region_term(
+                arena,
+                &subst,
+                &decl.base,
+                &format!("copy base of {}", obj.0),
+            )
         };
         memory.push(MemoryFact {
             dst: base_of(*write)?,
@@ -563,6 +659,15 @@ fn derive_loop_evidence(
             len: arena.var("i", Sort::Nat),
         });
     }
+    // Sequentially-dependent loops: memory facts earlier loops establish
+    // at their FINAL length are part of this loop's invariant - they
+    // hold at every arrival at this head and this loop's writes cannot
+    // disturb them (the audit's region separation decides that), so the
+    // invariant is inductive exactly when the loop's own facts are.
+    // Without them the head-cut forgets the intermediate's provenance
+    // and the exit chain cannot form.  The facts are iteration-independent
+    // closed terms over the entry parameters - no substitution applies.
+    memory.extend_from_slice(carried);
 
     // the pointwise map correspondences: the write object's prefix of
     // length i already holds the contract's map expression positionally.
@@ -692,7 +797,7 @@ fn rebuild_fold_high(arena: &Arena, template: TermId, high: TermId) -> Result<Te
 #[cfg(test)]
 mod tests {
     use crate::arena::Node;
-    use crate::coreir::{copy8_example, sum32_example, twoloop_example, type_check};
+    use crate::coreir::{copy8_example, sum32_example, deptwo_example, twoloop_example, type_check};
     use crate::coreir_x86::lower;
 
     fn derive() -> Vec<u8> {
@@ -1048,5 +1153,66 @@ mod tests {
         let a = super::derive_evidence_input(&crate::arena::garena(), &f, &lowered).unwrap();
         let b = super::derive_evidence_input(&crate::arena::garena(), &f, &lowered).unwrap();
         assert_eq!(a, b);
+    }
+
+    /// The dependent-loops shape: the FIRST loop's evidence carries its
+    /// own copy fact at the iteration count, and the SECOND loop's
+    /// evidence carries its own copy fact plus the first loop's fact at
+    /// its FINAL length - the intermediate's provenance is part of the
+    /// second invariant exactly because the head cut would otherwise
+    /// forget it.  The final length is the write object's declared
+    /// region length: closed over the entry parameters, mentioning no
+    /// iteration variable.
+    #[test]
+    fn deptwo_second_loop_carries_the_first_fact_at_final_length() {
+        let arena = crate::arena::garena();
+        let f = deptwo_example();
+        type_check(&f).unwrap();
+        let lowered = lower(&f).unwrap();
+        let bytes = super::derive_evidence_input(&arena, &f, &lowered).unwrap();
+        let doc = crate::certcbor::decode_evidence_input(&arena, &bytes).unwrap();
+        assert_eq!(doc.additional_evidence.len(), 1, "two loops, one additional");
+        assert_eq!(doc.evidence.memory.len(), 1, "loop one carries its own fact only");
+        let second = &doc.additional_evidence[0];
+        assert_eq!(second.memory.len(), 2, "loop two carries its own fact plus the first");
+        let carried = &second.memory[1];
+        // the carried fact is the scratch-input copy at the full length:
+        // no iteration variable anywhere in it - it is the first loop's
+        // FINAL state, not a loop-carried quantity of the second
+        let render = |t: crate::arena::TermId| crate::arena_logic::display_render(&arena, t);
+        for (what, t) in [("dst", carried.dst), ("src", carried.src), ("len", carried.len)] {
+            let r = render(t);
+            assert!(!r.contains('i'), "carried {what} is iteration-independent: {r}");
+        }
+    }
+
+    /// The carried fact's positions: the intermediate is the scratch
+    /// arena at src+n in both directions - the first loop writes it
+    /// from the input, the second reads it into the output.
+    #[test]
+    fn deptwo_carried_fact_positions_match_the_scratch_arena() {
+        let arena = crate::arena::garena();
+        let f = deptwo_example();
+        type_check(&f).unwrap();
+        let lowered = lower(&f).unwrap();
+        let bytes = super::derive_evidence_input(&arena, &f, &lowered).unwrap();
+        let doc = crate::certcbor::decode_evidence_input(&arena, &bytes).unwrap();
+        let carried = &doc.additional_evidence[0].memory[1];
+        let render = |t: crate::arena::TermId| crate::arena_logic::display_render(&arena, t);
+        let len = render(carried.len);
+        assert!(len.contains('n'), "the final length is the entry length: {len}");
+        assert!(!len.contains('i'), "the final length is not the iteration count: {len}");
+    }
+
+    /// The initialization discipline: the scratch arena is honestly
+    /// uninitialized at entry, and the compile-time memory discipline
+    /// still accepts the second loop's reads - the first loop's copy
+    /// annotation writes the scratch in machine order before them.
+    #[test]
+    fn deptwo_scratch_is_uninitialized_yet_type_checks() {
+        let f = deptwo_example();
+        let scratch = f.mem.iter().find(|d| d.writable && d.readable).expect("scratch decl");
+        assert!(!scratch.initialized, "scratch is honestly uninitialized at entry");
+        crate::coreir_region::check_memory(&f).unwrap();
     }
 }

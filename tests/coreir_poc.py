@@ -501,6 +501,88 @@ def main():
     assert result.returncode != 0, "evidence without the transition pin was certified"
     assert not unpinned_cert.exists(), "certificate emitted for unpinned evidence"
 
+    # --- The dependent-loops capstone: two sequential DEPENDENT copy
+    # loops - loop one copies the input into the scratch arena, loop two
+    # copies the scratch into the output.  Memory-mediated composition:
+    # the first loop's copy fact at its FINAL length is part of the
+    # second loop's invariant evidence, the audit's region separation
+    # keeps it in scope across the second loop's output writes, and the
+    # exit obligation - output holds the input - is exactly the byte-
+    # equality chain through the intermediate.  One memory threading,
+    # no value ever leaves its region.
+    dep_source = out / "deptwo.amber"
+    result = subprocess.run(
+        [str(gen_binary()), "--deptwo", str(dep_source)],
+        capture_output=True, text=True, timeout=60,
+    )
+    assert result.returncode == 0, f"coreirgen --deptwo failed: {result.stderr.strip()}"
+    # NOTE - no bounded leg here: the bounded machine's region model is
+    # input/output only - a writable scratch arena inside one function
+    # is outside its approval vocabulary, exactly because every prior
+    # scratch use was compositional (the intermediate was the callee's
+    # OUTPUT region).  Extending the bounded machine is an independent
+    # infrastructure increment.  The inductive audit below is the
+    # complete validation for this shape: memory safety, the copy
+    # semantics, and the exit chain are all discharged solver-less
+    # against the exact bytes.
+    dep_evidence = out / "coreir-deptwo-evidence.cbor"
+    result = subprocess.run(
+        [str(gen_binary()), "--deptwo-evidence", str(dep_evidence)],
+        capture_output=True, text=True, timeout=60,
+    )
+    assert result.returncode == 0, (
+        f"coreirgen --deptwo-evidence failed: {result.stderr.strip()}"
+    )
+    dep_cert = out / "coreir-deptwo-certificate.cbor"
+    dep_contract = out / "coreir-deptwo-contract.cbor"
+    result = run_certgen(
+        gen, "custom", "deptwo", str(dep_source),
+        str(dep_evidence), str(dep_cert), str(dep_contract),
+    )
+    assert result.returncode == 0, (
+        f"certgen refused the compiler-derived deptwo evidence: {result.stderr.strip()}"
+    )
+    ddoc = certdoc.decode_any(dep_evidence.read_bytes())
+    assert len(ddoc["additional_evidence"]) == 1, (
+        "the deptwo evidence must carry one primary plus one additional loop evidence"
+    )
+    dep_artifact = out / "deptwo.elf"
+    build = cli(args.tool, "build", dep_source, "x86-64-linux", dep_artifact)
+    assert build["test"] in ("passed", "not_run"), f"deptwo build failed: {build}"
+    dlayout = json.loads((out / "deptwo.elf.layout.json").read_bytes())
+    dstart, dend = dlayout["entries"]["deptwo"]
+    dep_body = out / "coreir-deptwo-body.bin"
+    dep_body.write_bytes(dep_artifact.read_bytes()[dstart:dend])
+    audit = cli(args.tool, "audit-cert", dep_body, dep_contract, dep_cert)
+    assert audit["proof"] == "verified", (
+        f"compiler-derived deptwo certificate did not audit: {audit}"
+    )
+    print("dependent-loops inductive x86-64-linux: verified (compiler-derived evidence)")
+
+    # --- Negative: the carried fact is LOAD-BEARING, not incidental.
+    # Dropping the first loop's copy fact from the second loop's
+    # invariant evidence breaks the chain exactly where the design says
+    # it must: the exit obligation then asks the output to hold the
+    # input with only the output-scratch leg in scope, and no rule can
+    # finish the composition.  The certificate must never exist.
+    second = copy.deepcopy(ddoc)
+    second["additional_evidence"] = copy.deepcopy(ddoc["additional_evidence"])
+    inner = copy.deepcopy(ddoc["additional_evidence"][0])
+    assert len(inner["memory"]) == 2, (
+        "the second loop's invariant must carry its own copy fact plus the carried first-loop fact"
+    )
+    inner["memory"] = inner["memory"][:1]
+    second["additional_evidence"] = [inner]
+    uncarried_file = out / "coreir-deptwo-uncarried-evidence.cbor"
+    uncarried_file.write_bytes(certdoc.encode_evidence_input(second))
+    uncarried_cert = out / "coreir-deptwo-uncarried-certificate.cbor"
+    result = run_certgen(
+        gen, "custom", "deptwo", str(dep_source),
+        str(uncarried_file), str(uncarried_cert), out / "coreir-deptwo-uncarried-contract.cbor",
+    )
+    assert result.returncode != 0, "evidence without the carried fact was certified"
+    assert not uncarried_cert.exists(), "certificate emitted for uncarried evidence"
+
     # --- The composition capstone: the certified callee composed into
     # its caller.  Compilation inlines the call; the SAME derivation
     # reads the embedded loop, because the caller passes its own entry

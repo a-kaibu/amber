@@ -429,9 +429,30 @@ fn invalidate_prefixes_overlapping(
     base: TermId,
     len: TermId,
     hypotheses: &[ANatCmp],
+    separation: &[(TermId, TermId)],
 ) {
     let end_sum = arena.nat_add(base, len);
     let end = crate::arena_simplify::simplify_arena(arena, end_sum);
+    // The write's own contract region, when the whole range is provably
+    // inside one: distinct contract regions are disjoint allocations, so
+    // a write inside one cannot alias a prefix inside another - the same
+    // separation the read side's write-log scan already relies on.  This
+    // is what lets a second loop's output writes leave the FIRST loop's
+    // scratch prefixes in scope: output and scratch are different regions
+    // even though no arithmetic relates their logical bases.
+    let range_region = |rbase: TermId, rlen: TermId| -> Option<usize> {
+        for (idx, (eb, el)) in separation.iter().enumerate() {
+            let lo = ANatCmp::Le(*eb, rbase).decide_under(arena, hypotheses);
+            let hi_end = arena.nat_add(rbase, rlen);
+            let eend = arena.nat_add(*eb, *el);
+            let hi = ANatCmp::Le(hi_end, eend).decide_under(arena, hypotheses);
+            if matches!(lo, Ok(Decision::True)) && matches!(hi, Ok(Decision::True)) {
+                return Some(idx);
+            }
+        }
+        None
+    };
+    let write_region = range_region(base, len);
     let mut kept = Vec::new();
     for prefix in prefixes.drain(..) {
         let pend_sum = arena.nat_add(prefix.dst, prefix.len);
@@ -441,7 +462,11 @@ fn invalidate_prefixes_overlapping(
         let below = ANatCmp::Le(end, prefix.dst).decide_under(arena, hypotheses);
         let above = ANatCmp::Le(pend, base).decide_under(arena, hypotheses);
         let disjoint = matches!(below, Ok(Decision::True)) || matches!(above, Ok(Decision::True));
-        if disjoint {
+        let region_disjoint = match (write_region, range_region(prefix.dst, prefix.len)) {
+            (Some(w), Some(p)) => w != p,
+            _ => false,
+        };
+        if disjoint || region_disjoint {
             kept.push(prefix);
         }
     }
@@ -1019,12 +1044,14 @@ impl State {
                     at,
                 });
                 let value = arena.trunc(Sort::Bv8, self.regs[*src8 as usize]);
+                let separation = self.separation.clone();
                 invalidate_prefixes_overlapping(
                     arena,
                     &mut self.prefixes,
                     address,
                     arena.nat_lit(1),
                     hypotheses,
+                    &separation,
                 );
                 let region = self.extent_index(arena, address, hypotheses)?;
                 self.writes.push(Write {
@@ -1195,12 +1222,14 @@ impl State {
                 //    neither in the write log nor in a prefix are
                 //    unsupported rather than unsound.
                 for (base, len) in &extents {
+                    let separation = self.separation.clone();
                     invalidate_prefixes_overlapping(
                         arena,
                         &mut self.prefixes,
                         *base,
                         *len,
                         hypotheses,
+                        &separation,
                     );
                 }
                 self.shadows.extend(extents);
