@@ -989,3 +989,24 @@ evidence connection:
     needs - a row copy advancing the cursor by exactly the row
     length per outer iteration is the matrix shape's precision
     requirement.
+
+  Both decisions are now implemented and pinned.  apply_loop_summary
+  is the state transformation - havoc every register to a fresh
+  distinct unknown, pin the invariant at the exit count, add the
+  memory prefixes additively, record no obligations (the inner
+  loop's own verification discharged them; the summary subsumes
+  them exactly as a verified callee's contract does) - and
+  execute_path_crossing is the flat stepping discipline with the
+  hook exactly where the design puts it: reaching a nested head
+  mid-path validates the invariant at iteration zero against the
+  live pre-inner state, applies the summary at a fresh count atom,
+  and lets the head's own test execute in the summary state so the
+  ordinary edge machinery records the exit condition.  The unit
+  pins on the hand-encoded nest: the outer preservation path
+  executes across the inner loop atomically, and corrupting the
+  invariant's initialization value (claiming the count starts at
+  3 where the machine writes 2) fails the crossing exactly at the
+  re-entry point.  Remaining: the driver integration - nesting-
+  aware evidence zipping and coverage, hierarchical enumeration
+  for outer loops with the crossings map built from the inner
+  loops' verified evidence - then the memory-bearing matrix shape.

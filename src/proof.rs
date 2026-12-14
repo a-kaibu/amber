@@ -692,12 +692,40 @@ pub fn hypotheses_infeasible(arena: &crate::arena::Arena, hypotheses: &[ANatCmp]
 /// Execute the straight-line instruction content of a path, skipping
 /// control-flow terminators (the driver resolves branches itself).
 /// `hypotheses` are in scope for access obligations and readbacks.
+/// Execute a path with no inner-loop crossings - the flat discipline,
+/// exactly as it has always been.  This is the right entry point for
+/// innermost loops, where nothing nests inside and the hierarchical
+/// machinery is the identity.
 pub fn execute_path(
     arena: &crate::arena::Arena,
     cfg: &Cfg,
     path: &Path,
     state: &mut State,
     hypotheses: &[ANatCmp],
+) -> Result<Vec<ANatCmp>, String> {
+    execute_path_crossing(arena, cfg, path, state, hypotheses, None)
+}
+
+/// Execute a hierarchical path: the flat stepping discipline plus the
+/// inner-loop crossing.  `crossings` maps a nested head's block index
+/// to the evidence its own verification already established - the
+/// inner invariant the summary instantiates.  Reaching such a head
+/// mid-path does not step its body: the pre-inner state must establish
+/// the invariant at iteration zero (the inner initialization obligation
+/// discharged exactly where the machine re-enters the loop, once per
+/// outer iteration by induction), the state becomes the invariant at a
+/// fresh exit-count atom, and the head's own test then executes in that
+/// state - the exit edge's branch condition pins the count exactly as
+/// the flat loop-exit discipline has it.  Everything else about path
+/// execution - edges, hypotheses, obligations - is unchanged, because
+/// the crossing IS the execution of an atomic verified step.
+pub fn execute_path_crossing(
+    arena: &crate::arena::Arena,
+    cfg: &Cfg,
+    path: &Path,
+    state: &mut State,
+    hypotheses: &[ANatCmp],
+    crossings: Option<&std::collections::BTreeMap<usize, LoopEvidence>>,
 ) -> Result<Vec<ANatCmp>, String> {
     // Any trailing loop-head block is an arrival marker, not an execution:
     // the invariant is checked AT the head, before the body runs.  This
@@ -720,6 +748,20 @@ pub fn execute_path(
             path.blocks.len() > 1 && position + 1 == path.blocks.len() && heads.contains(&block);
         let instructions = &cfg.blocks[block].instructions;
         if !is_trailing_head {
+            if let Some(inner) = crossings.and_then(|c| c.get(&block)) {
+                let zero = arena.nat_lit(0);
+                match invariant_holds(arena, state, inner, zero, &accumulated, &[])? {
+                    Decision::True => {}
+                    other => {
+                        return Err(format!(
+                            "inner-loop invariant not established at the crossing head {block}: {other:?}"
+                        ))
+                    }
+                }
+                let nonce = arena.fresh_id();
+                let exit_count = arena.var(&format!("xiter{nonce}"), Sort::Nat);
+                apply_loop_summary(arena, state, inner, exit_count);
+            }
             let debug = std::env::var("AMBER_DEBUG_PROOF").is_ok();
             let mut count = 0usize;
             for placed in instructions {
@@ -817,6 +859,71 @@ pub fn assume_invariant(
         });
     }
     state
+}
+
+/// The state transformation at a hierarchical crossing: what execution
+/// knows immediately after a verified inner loop completes.  Every
+/// register is havoc'd to a fresh distinct unknown and the inner
+/// invariant is then pinned at the exit count - the exact discipline of
+/// `assume_invariant`, transplanted onto a live state rather than a
+/// fresh entry one.  The pinning discipline is what makes the havoc
+/// exact rather than lossy: the inner invariant must pin every register
+/// live across the inner loop, outer-carried ones included, and the
+/// inner loop's own preservation proof is exactly what validates that
+/// those pins are inductive.  A register the inner invariant does not
+/// pin is one the inner loop does not meaningfully preserve - havoc is
+/// the sound reading.
+///
+/// Memory facts are additive: the inner loop's copy and map prefixes,
+/// instantiated at the exit count, join whatever outer facts are
+/// already in scope.  No invalidation happens here - the register-only
+/// inner slice writes no memory, so nothing in scope can be disturbed,
+/// and the memory-writing inner slice is exactly where the region-aware
+/// invalidation machinery already proven in the sequential increments
+/// applies.  Obligations need no threading either: the inner loop's own
+/// verification discharged its access and arithmetic obligations, so
+/// the crossing records none - the summary subsumes them, exactly as a
+/// verified callee's contract does in compositional execution.
+pub fn apply_loop_summary(
+    arena: &crate::arena::Arena,
+    state: &mut crate::symexec::State,
+    evidence: &LoopEvidence,
+    iter: TermId,
+) {
+    let iter_sym = arena.intern_symbol(evidence.iter);
+    let nonce = arena.fresh_id();
+    static NAMES: [&str; 16] = [
+        "rax", "rcx", "rdx", "rbx", "rsp", "rbp", "rsi", "rdi", "r8", "r9", "r10", "r11",
+        "r12", "r13", "r14", "r15",
+    ];
+    for (idx, name) in NAMES.iter().enumerate() {
+        state.regs[idx] = arena.var(&format!("cross{nonce}_{name}"), Sort::Bv64);
+        state.nats[idx] = None;
+    }
+    state.zf = None;
+    state.sf = None;
+    state.cf_clear = None;
+    for fact in evidence.instantiate_nats(arena, iter) {
+        state.nats[fact.reg as usize] = Some(fact.value);
+    }
+    for fact in evidence.instantiate_bvs(arena, iter) {
+        state.regs[fact.reg as usize] = arena.zext(Sort::Bv64, fact.value);
+    }
+    for fact in &evidence.memory {
+        state.prefixes.push(crate::symexec::PrefixCopy {
+            dst: arena.substitute(fact.dst, iter_sym, Sort::Nat, iter),
+            src: arena.substitute(fact.src, iter_sym, Sort::Nat, iter),
+            len: arena.substitute(fact.len, iter_sym, Sort::Nat, iter),
+        });
+    }
+    for fact in &evidence.maps {
+        state.map_prefixes.push(crate::symexec::PrefixMap {
+            dst: arena.substitute(fact.dst, iter_sym, Sort::Nat, iter),
+            len: arena.substitute(fact.len, iter_sym, Sort::Nat, iter),
+            var: fact.var,
+            expr: fact.expr,
+        });
+    }
 }
 
 /// Verify that a 64-bit register value is exactly the zero-extension of
@@ -1572,6 +1679,175 @@ mod tests {
         assert!(
             !inner.body.contains(&blocks[at + 1]),
             "the path leaves the inner loop right at the head"
+        );
+    }
+
+    /// The summary application is the exact discipline of the invariant
+    /// assumption transplanted onto a live state: pinned registers take
+    /// the invariant's values at the exit count, unpinned registers are
+    /// fresh distinct unknowns - never the pre-crossing values, which
+    /// the inner loop may have clobbered, and never entry-correlated
+    /// atoms, which would be a silent strengthening.
+    #[test]
+    fn loop_summary_havocs_unpinned_and_pins_the_invariant() {
+        let arena = crate::arena::garena();
+        let arena = arena.as_ref();
+        let mut state = crate::symexec::State::entry(arena, "mem0");
+        let before: Vec<crate::arena::TermId> = state.regs.to_vec();
+        let evidence = sum_evidence(3);
+        let j = arena.var("jexit", Sort::Nat);
+        state.zf = Some(crate::symexec::ZfSource {
+            bv: state.regs[0],
+            nat: None,
+        });
+        apply_loop_summary(arena, &mut state, &evidence, j);
+        // pinned natural facts are in scope
+        assert!(state.nats[2].is_some(), "countdown register pinned");
+        assert!(state.nats[6].is_some(), "cursor register pinned");
+        assert!(state.nats[7].is_some(), "frame register pinned");
+        // the frame fact pins the register exactly at its invariant
+        // value - dst itself, independent of the exit count
+        let dst = crate::arena::gvar("dst", Sort::Nat);
+        assert_eq!(state.nats[7].expect("pinned"), dst);
+        // the bitvector fact landed as a zero-extended low half
+        if let crate::arena::Node::Zext(Sort::Bv64, _) = arena.node(state.regs[0]) {
+        } else {
+            panic!("the accumulator fact is a zero-extension");
+        }
+        // unpinned registers are havoc'd: fresh, distinct from the
+        // pre-crossing values, distinct from each other
+        assert_ne!(state.regs[1], before[1], "rbx is havoc'd, not preserved");
+        assert_ne!(state.regs[1], state.regs[3], "havoc atoms are distinct");
+        // and the pinned registers no longer carry their pre-crossing
+        // bitvector shape either - the invariant owns them now
+        assert_ne!(state.regs[0], before[0], "rax belongs to the invariant");
+        // flag provenance is dropped - the head test re-derives it
+        assert!(state.zf.is_none(), "zf provenance is cleared");
+    }
+
+    /// The crossing hook end to end on the hand-encoded nest: the
+    /// outer preservation path executes across the inner loop
+    /// atomically.  The inner invariant - rdx counts down from 2, so
+    /// rdx = 2 - i at iteration i - is established by the pre-inner
+    /// state (mov edx, 2 just ran), the summary applies at a fresh
+    /// exit count, and the outer latch arithmetic completes the path.
+    /// Corrupting the invariant's initialization value must fail the
+    /// crossing exactly where the machine re-enters the inner loop.
+    fn nest_bytes() -> Vec<u8> {
+        vec![
+            0x48, 0x85, 0xc9, // 0: test rcx, rcx
+            0x74, 0x14, // 3: jz +20 -> 25 (exit)
+            0xba, 0x02, 0x00, 0x00, 0x00, // 5: mov edx, 2
+            0x48, 0x85, 0xd2, // 10: test rdx, rdx  <- inner head
+            0x74, 0x05, // 13: jz +5 -> 20 (cont)
+            0x48, 0xff, 0xca, // 15: dec rdx
+            0xeb, 0xf6, // 18: jmp -10 -> 10 (inner back edge)
+            0x48, 0xff, 0xc9, // 20: dec rcx
+            0xeb, 0xe7, // 23: jmp -25 -> 0 (outer back edge)
+            0xc3, // 25: ret
+        ]
+    }
+
+    fn inner_countdown_evidence(head: usize, start: u64) -> LoopEvidence {
+        let i = crate::arena::gvar("i", Sort::Nat);
+        let measure = crate::arena::gnat_sub(crate::arena::gnat_lit(start), i.clone());
+        LoopEvidence {
+            head,
+            iter: "i",
+            bounds: vec![natcmp_le(crate::arena::gnat_lit(0), i.clone())],
+            nats: vec![NatFact {
+                reg: 2,
+                value: imp(measure.clone()),
+            }],
+            bvs: vec![],
+            memory: vec![],
+            maps: vec![],
+            measure: imp(measure),
+            measure_lower: natcmp_le(crate::arena::gnat_lit(0), measure),
+        }
+    }
+
+    fn outer_preservation_path(cfg: &Cfg, nesting: &Nesting) -> Path {
+        let paths = enumerate_paths_hierarchical(cfg, nesting);
+        paths
+            .iter()
+            .find(|(_, p)| p.blocks[0] == 0 && *p.blocks.last().expect("nonempty") == 0 && p.blocks.len() > 2)
+            .map(|(_, p)| p.clone())
+            .expect("the outer preservation path exists")
+    }
+
+    #[test]
+    fn crossing_executes_the_inner_loop_atomically() {
+        let bytes = nest_bytes();
+        let placed = crate::x86::decode_all(&bytes).unwrap();
+        let cfg = build_cfg(&placed, bytes.len()).expect("nested cfg recovers");
+        let nesting = analyze_nesting(&cfg).unwrap();
+        let inner_head = cfg
+            .blocks
+            .iter()
+            .position(|b| b.start == 10)
+            .expect("inner head block");
+        let mut crossings = std::collections::BTreeMap::new();
+        crossings.insert(inner_head, inner_countdown_evidence(inner_head, 2));
+        let path = outer_preservation_path(&cfg, &nesting);
+        // start from a state where the outer count rcx is a live
+        // natural - the outer invariant in miniature
+        let arena = crate::arena::garena();
+        let mut state = crate::symexec::State::entry(&arena, "mem0");
+        let outer = arena.var("outercount", Sort::Nat);
+        state.nats[1] = Some(outer);
+        let result = execute_path_crossing(
+            &arena,
+            &cfg,
+            &path,
+            &mut state,
+            &[],
+            Some(&crossings),
+        );
+        assert!(
+            result.is_ok(),
+            "the crossing execution completes: {:?}",
+            result.err()
+        );
+        // the exit hypotheses pin the inner count to zero at the exit
+        // count - the exact arithmetic the countdown correspondence
+        // then resolves to the final iteration
+        let arrival = result.expect("checked");
+        assert!(
+            !arrival.is_empty(),
+            "the crossing records the exit-edge condition"
+        );
+    }
+
+    #[test]
+    fn crossing_rejects_an_invariant_the_state_does_not_establish() {
+        let bytes = nest_bytes();
+        let placed = crate::x86::decode_all(&bytes).unwrap();
+        let cfg = build_cfg(&placed, bytes.len()).expect("nested cfg recovers");
+        let nesting = analyze_nesting(&cfg).unwrap();
+        let inner_head = cfg
+            .blocks
+            .iter()
+            .position(|b| b.start == 10)
+            .expect("inner head block");
+        let mut crossings = std::collections::BTreeMap::new();
+        // corrupt: the invariant claims the count starts at 3, the
+        // machine initializes it to 2 - initialization must fail
+        crossings.insert(inner_head, inner_countdown_evidence(inner_head, 3));
+        let path = outer_preservation_path(&cfg, &nesting);
+        let arena = crate::arena::garena();
+        let mut state = crate::symexec::State::entry(&arena, "mem0");
+        let result = execute_path_crossing(
+            &arena,
+            &cfg,
+            &path,
+            &mut state,
+            &[],
+            Some(&crossings),
+        );
+        assert!(
+            result.is_err(),
+            "a wrong initialization value fails the crossing"
         );
     }
 
