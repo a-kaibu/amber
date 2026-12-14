@@ -501,6 +501,59 @@ def main():
     assert result.returncode != 0, "evidence without the transition pin was certified"
     assert not unpinned_cert.exists(), "certificate emitted for unpinned evidence"
 
+    # --- The composition capstone: the certified callee composed into
+    # its caller.  Compilation inlines the call; the SAME derivation
+    # reads the embedded loop, because the caller passes its own entry
+    # parameters straight through - the callee's loop-carried values
+    # resolve to the composition's entry parameters exactly.  No new
+    # machinery: the multi-loop translation was already the composition
+    # translation, because inlining preserves the SSA structure the
+    # derivation reads.
+    for leg, mode, entry, artifact, layout_entry in [
+        ("compose", "--compose-evidence", "sum32", compose_artifact, "sum32"),
+        ("compose-copy", "--compose-copy-evidence", "copy_wrapper", cc_artifact, "copy_wrapper"),
+    ]:
+        ev = out / f"coreir-{leg}-evidence.cbor"
+        result = subprocess.run(
+            [str(gen_binary()), mode, str(ev)],
+            capture_output=True, text=True, timeout=60,
+        )
+        assert result.returncode == 0, (
+            f"coreirgen {mode} failed: {result.stderr.strip()}"
+        )
+        cert = out / f"coreir-{leg}-certificate.cbor"
+        contract = out / f"coreir-{leg}-contract.cbor"
+        src = compose_source if leg == "compose" else cc_source
+        result = run_certgen(
+            gen, "custom", entry, str(src),
+            str(ev), str(cert), str(contract),
+        )
+        assert result.returncode == 0, (
+            f"certgen refused the compiler-derived {leg} evidence: {result.stderr.strip()}"
+        )
+        clayout = json.loads((out / (artifact.name + ".layout.json")).read_bytes())
+        cstart, cend = clayout["entries"][layout_entry]
+        body = out / f"coreir-{leg}-body.bin"
+        body.write_bytes(artifact.read_bytes()[cstart:cend])
+        audit = cli(args.tool, "audit-cert", body, contract, cert)
+        assert audit["proof"] == "verified", (
+            f"compiler-derived {leg} certificate did not audit: {audit}"
+        )
+        print(f"composition inductive x86-64-linux ({leg}): verified (compiler-derived evidence)")
+
+    # --- Negative: the composition certificate is bound to the exact
+    # composed bytes.  Note the identity wrapper inlines to byte-identical
+    # machine code with the standalone artifact - the call frame dissolves
+    # completely - so the meaningful byte-binding mutation is the bounded
+    # leg's mutated artifact: those bytes must never audit against the
+    # composition's certificate either.
+    comp_cert = out / "coreir-compose-certificate.cbor"
+    comp_contract = out / "coreir-compose-contract.cbor"
+    audit = cli(args.tool, "audit-cert", mut_body, comp_contract, comp_cert)
+    assert audit["proof"] != "verified", (
+        f"mutated machine code audited against the composition certificate: {audit}"
+    )
+
     print("core-ir proof-of-concept acceptance: all checks passed")
 
 

@@ -853,6 +853,51 @@ mod tests {
         );
     }
 
+    /// The composition capstone: the derivation reads the INLINED
+    /// composition's embedded loop exactly as if it were written in one
+    /// function - the caller passes its own entry parameters straight
+    /// through, so the callee's carried values resolve to the
+    /// composition's entry parameters.  The read side pins the shape;
+    /// the end-to-end validation is the harness leg.
+    #[test]
+    fn composition_derives_through_inlining() {
+        let arena = crate::arena::garena();
+        let program = vec![
+            crate::coreir_compose::wrapper_example(),
+            crate::coreir::sum32_example(),
+        ];
+        crate::coreir::type_check_program(&program).unwrap();
+        let inlined = crate::coreir_compose::inline_program(&program[0], &program).unwrap();
+        let lowered = lower(&inlined).unwrap();
+        let bytes = super::derive_evidence_input(&arena, &inlined, &lowered).unwrap();
+        let doc = crate::certcbor::decode_evidence_input(&arena, &bytes).unwrap();
+        assert!(
+            doc.additional_evidence.is_empty(),
+            "the composition embeds exactly one loop"
+        );
+        // the accumulator correspondence survives inlining: the fold is
+        // the contract's own at the partial range
+        assert_eq!(doc.evidence.bvs.len(), 1, "the fold correspondence derives");
+    }
+
+    /// The write composition: the copy fact derives through inlining
+    /// exactly as the standalone copy loop's does - the caller hands
+    /// the callee its own regions, so the bases resolve.
+    #[test]
+    fn write_composition_derives_through_inlining() {
+        let arena = crate::arena::garena();
+        let program = vec![
+            crate::coreir_compose::copy_wrapper_example(),
+            crate::coreir::copy8_example(),
+        ];
+        crate::coreir::type_check_program(&program).unwrap();
+        let inlined = crate::coreir_compose::inline_program(&program[0], &program).unwrap();
+        let lowered = lower(&inlined).unwrap();
+        let bytes = super::derive_evidence_input(&arena, &inlined, &lowered).unwrap();
+        let doc = crate::certcbor::decode_evidence_input(&arena, &bytes).unwrap();
+        assert_eq!(doc.evidence.memory.len(), 1, "the copy fact derives through inlining");
+    }
+
     /// Error discipline across the multi-loop boundary: a loop whose
     /// carried values are not determined by the entry parameters fails
     /// honestly - sequencing through another loop's results is outside

@@ -699,6 +699,32 @@ evidence connection:
   fails honestly at the unsolved substitution, never a guess.  The
   abi shapes remain input-len and output-input-len, the invariant
   fragment affine countdown/cursor plus one accumulator fold or the
-  copy facts.  Nested loops, sequentially-dependent loops, the
-  composition of certified callees and the pointwise map facts are
-  future increments of the same translation, not new architecture.
+  copy facts.
+
+  Extended since to the composition of certified callees - and the
+  landing needed no new derivation machinery at all.  Compilation
+  inlines the call; the callee's loop arrives embedded in one
+  function, its annotations shifted alongside.  Because the caller
+  passes its own entry parameters straight through, the embedded
+  loop's carried values resolve to the composition's entry parameters
+  under exactly the same affine substitution as the standalone case,
+  and the derivation reads the composition as if it had been written
+  in one function.  Both compositions - the read side (wrapper over
+  the byte-sum callee) and the write side (wrapper over the byte-copy
+  callee, memory fact and all) - validate through the unmodified
+  audit and audit verified against the final bytes.  The harness pins
+  both legs and the byte binding through the mutated artifact.  One
+  observation sharpened the landing: the identity wrapper inlines to
+  byte-identical machine code with the standalone artifact - the call
+  frame dissolves completely - so composition here is exactly the
+  same artifact reaching the audit through a second, independently
+  derived evidence path; the audit validates bytes, and identical
+  bytes verify identically under either certificate.
+  The architectural reading: inlining preserves the SSA structure the
+  derivation reads, so the multi-loop translation was already the
+  composition translation - composition is not a new evidence shape,
+  it is the same shape one inlining pass earlier.
+
+  Nested loops, sequentially-dependent loops and the pointwise map
+  facts are future increments of the same translation, not new
+  architecture.

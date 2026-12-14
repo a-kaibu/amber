@@ -129,13 +129,41 @@ fn main() -> Result<(), String> {
     let lowered = lower(&function)?;
     match args.as_slice() {
         [_, flag, output]
-            if flag == "--evidence" || flag == "--copy-evidence" || flag == "--twoloop-evidence" =>
+            if flag == "--evidence"
+                || flag == "--copy-evidence"
+                || flag == "--twoloop-evidence"
+                || flag == "--compose-evidence"
+                || flag == "--compose-copy-evidence" =>
         {
             // the capstone shape: the compiler as the evidence's author.
             // The ghost annotations and the backend placement table
             // derive the loop evidence in machine vocabulary - the
             // artifact-first audit validates it exactly like the
             // hand-written inputs, never seeing this derivation
+            if flag == "--compose-evidence" || flag == "--compose-copy-evidence" {
+                // the composition capstone: the caller inlines the
+                // callee, and the SAME derivation reads the embedded
+                // loop - the callee's entry parameters resolve to the
+                // caller's own exactly because the caller passes them
+                // straight through
+                let program = if flag == "--compose-evidence" {
+                    vec![wrapper_example(), sum32_example()]
+                } else {
+                    vec![copy_wrapper_example(), copy8_example()]
+                };
+                type_check_program(&program)
+                    .map_err(|e| format!("internal: the composition must type check: {e}"))?;
+                let inlined = inline_program(&program[0], &program)?;
+                let lowered_inlined = lower(&inlined)?;
+                let cbor = amber_machine_poc::coreir_evidence::derive_evidence_input(
+                    &amber_machine_poc::arena::garena(),
+                    &inlined,
+                    &lowered_inlined,
+                )?;
+                std::fs::write(output, &cbor).map_err(|e| e.to_string())?;
+                println!("wrote {} evidence-input bytes to {output}", cbor.len());
+                return Ok(());
+            }
             let example = if flag == "--evidence" {
                 sum32_example()
             } else if flag == "--copy-evidence" {
