@@ -1043,6 +1043,35 @@ mod tests {
         type_check(&crate::coreir::sum32_example()).unwrap();
     }
 
+    /// The nested-loop backend probe: the smallest nested shape - an
+    /// outer countdown reinitializing an inner countdown per iteration -
+    /// type checks, lowers to machine bytes, and the recovered CFG is
+    /// exactly two nested natural loops: reducible control flow the
+    /// audit's hierarchical design then speaks about.  Retiring this
+    /// first, ahead of the audit architecture: if the backend could not
+    /// lay out nesting, the increment would reshape.
+    #[test]
+    fn nestprobe_lowers_to_a_reducible_nested_cfg() {
+        let f = crate::coreir::nestprobe_example();
+        type_check(&f).unwrap();
+        let lowered = lower(&f).unwrap();
+        let placed = crate::x86::decode_all(&lowered.bytes).unwrap();
+        let cfg = crate::x86::build_cfg(&placed, lowered.bytes.len()).unwrap();
+        assert_eq!(cfg.loops.len(), 2, "two natural loops in the nest");
+        let mut by_size: Vec<_> = cfg.loops.iter().collect();
+        by_size.sort_by_key(|l| l.body.len());
+        let inner = by_size[0];
+        let outer = by_size[1];
+        assert!(
+            outer.body.contains(&inner.head) && outer.body.contains(&inner.latch),
+            "the inner loop is entirely inside the outer body"
+        );
+        assert!(
+            !inner.body.contains(&outer.head),
+            "nesting, not interleaving: the outer head is outside the inner body"
+        );
+    }
+
     /// The inverted layout - then edge fallthrough - exercises the
     /// else-trampoline arm: permuting block order must still lower, and
     /// both edges must keep their copies on their own paths.

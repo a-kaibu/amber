@@ -1518,6 +1518,119 @@ output[0..len] = map(k, trunc8(add32(zext32(input(k)), zext32(previous(k)))))"
 }
 
 // ---------------------------------------------------------------------------
+// The nestprobe example: the smallest nested control-flow shape - an
+// outer countdown whose body reinitializes and runs an inner countdown
+// to completion on every iteration, the accumulator counting total
+// inner iterations across the nest.  No memory at all: the probe
+// exists to exercise the backend's nested control flow (layout,
+// edge copies, trampolines, register allocation across two loop
+// levels) and the CFG recovery's nesting structure, ahead of the
+// hierarchical summarization the audit needs for it.  Blocks:
+//   0 entry - hoist constants, enter the outer loop
+//   1 outer head(oc, acc) - test, exit or body
+//   2 outer body - reinitialize the inner countdown to two
+//   3 inner head(ic, oc, acc) - test, back to the outer latch or body
+//   4 inner body - acc increments, ic decreases, back edge
+//   5 outer latch - oc decreases, outer back edge
+//   6 exit(acc) - return
+// ---------------------------------------------------------------------------
+
+pub fn nestprobe_example() -> Function {
+    let n_in = 0u32;
+    let z64 = 1u32;
+    let o64 = 2u32;
+    let t64 = 3u32;
+    let z32 = 4u32;
+    let o32 = 5u32;
+    let oc = 6u32;
+    let acc = 7u32;
+    let ocz = 8u32;
+    let oc2 = 9u32;
+    let acc2 = 10u32;
+    let ic = 11u32;
+    let oc3 = 12u32;
+    let acc3 = 13u32;
+    let icz = 14u32;
+    let ic2 = 15u32;
+    let oc4 = 16u32;
+    let acc4 = 17u32;
+    let acc5 = 18u32;
+    let ic3 = 19u32;
+    let oc5 = 20u32;
+    let acc6 = 21u32;
+    let oc6 = 22u32;
+    let accf = 23u32;
+    Function {
+        name: "nestprobe".into(),
+        result_ty: Ty::I32,
+        mem: vec![],
+        invariants: std::collections::HashMap::new(),
+        contract: None,
+        loop_annotations: std::collections::HashMap::new(),
+        blocks: vec![
+            Block {
+                params: vec![(n_in, Ty::I64)],
+                insts: vec![
+                    Inst { result: z64, op: Op::Const(Ty::I64, 0) },
+                    Inst { result: o64, op: Op::Const(Ty::I64, 1) },
+                    Inst { result: t64, op: Op::Const(Ty::I64, 2) },
+                    Inst { result: z32, op: Op::Const(Ty::I32, 0) },
+                    Inst { result: o32, op: Op::Const(Ty::I32, 1) },
+                ],
+                term: Terminator::Br(1, vec![n_in, z32]),
+            },
+            Block {
+                params: vec![(oc, Ty::I64), (acc, Ty::I32)],
+                insts: vec![Inst {
+                    result: ocz,
+                    op: Op::Eq(Ty::I64, oc, z64),
+                }],
+                term: Terminator::Cbr(ocz, 6, vec![acc], 2, vec![oc, acc]),
+            },
+            Block {
+                params: vec![(oc2, Ty::I64), (acc2, Ty::I32)],
+                insts: vec![],
+                term: Terminator::Br(3, vec![t64, oc2, acc2]),
+            },
+            Block {
+                params: vec![(ic, Ty::I64), (oc3, Ty::I64), (acc3, Ty::I32)],
+                insts: vec![Inst {
+                    result: icz,
+                    op: Op::Eq(Ty::I64, ic, z64),
+                }],
+                term: Terminator::Cbr(icz, 5, vec![oc3, acc3], 4, vec![ic, oc3, acc3]),
+            },
+            Block {
+                params: vec![(ic2, Ty::I64), (oc4, Ty::I64), (acc4, Ty::I32)],
+                insts: vec![
+                    Inst {
+                        result: acc5,
+                        op: Op::Add(Ty::I32, acc4, o32),
+                    },
+                    Inst {
+                        result: ic3,
+                        op: Op::Sub(Ty::I64, ic2, o64),
+                    },
+                ],
+                term: Terminator::Br(3, vec![ic3, oc4, acc5]),
+            },
+            Block {
+                params: vec![(oc5, Ty::I64), (acc6, Ty::I32)],
+                insts: vec![Inst {
+                    result: oc6,
+                    op: Op::Sub(Ty::I64, oc5, o64),
+                }],
+                term: Terminator::Br(1, vec![oc6, acc6]),
+            },
+            Block {
+                params: vec![(accf, Ty::I32)],
+                insts: vec![],
+                term: Terminator::Ret(accf),
+            },
+        ],
+    }
+}
+
 // The deptwo example: two sequential DEPENDENT copy loops - the first
 // copies the input into the scratch arena, the second copies the
 // scratch into the output.  Memory-mediated dependence: loop two's read
