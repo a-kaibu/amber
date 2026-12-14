@@ -190,6 +190,7 @@ pub fn derive_evidence_input(
     };
     let abi_names: Vec<&'static str> = match spec.as_ref().map(|s| s.abi) {
         Some(crate::spec::Abi::OutputInputLen) => vec!["dst", "src", "n"],
+        Some(crate::spec::Abi::OutputInputPreviousLen) => vec!["dst", "src", "prev", "n"],
         _ => vec!["src", "n"],
     };
     let mut entry_subst: HashMap<ValueId, LinForm> = HashMap::new();
@@ -946,6 +947,31 @@ mod tests {
         );
         // copy facts do not appear: the shapes are structurally separate
         assert!(doc.evidence.memory.is_empty(), "no copy facts in a map loop");
+    }
+
+    /// The two-input map shape: the PNG up filter's loop derives its
+    /// ranged-map fact through exactly the same instantiation - the
+    /// derivation never reads the expression, so a second input stream
+    /// is no new machinery, and the four-parameter ABI pins the entry
+    /// substitution through the output-input-previous-len vocabulary.
+    #[test]
+    fn upfilter_derives_the_two_input_map_fact() {
+        let arena = crate::arena::garena();
+        let upf = crate::coreir::upfilter_example();
+        type_check(&upf).unwrap();
+        let lowered = lower(&upf).unwrap();
+        let bytes = super::derive_evidence_input(&arena, &upf, &lowered).unwrap();
+        let doc = crate::certcbor::decode_evidence_input(&arena, &bytes).unwrap();
+        assert_eq!(doc.evidence.maps.len(), 1, "exactly one map fact derives");
+        let fact = &doc.evidence.maps[0];
+        let spec = crate::spec::parse_spec(
+            crate::coreir::upfilter_example().contract.as_deref().unwrap()
+        ).unwrap();
+        let derived = crate::spec_audit::derive(&arena, &spec).unwrap();
+        assert_eq!(
+            fact.expr, derived.map_postcondition[0].expr,
+            "the invariant expression is the contract's own, two input streams and all"
+        );
     }
 
     /// Error discipline: naming an object other than the contract's

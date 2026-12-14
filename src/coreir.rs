@@ -738,6 +738,47 @@ pub fn check_contract(f: &Function) -> Result<(), String> {
                 ));
             }
         }
+        crate::spec::Abi::OutputInputPreviousLen => {
+            if entry.params.len() != 4 {
+                return Err(format!(
+                    "function {}: abi output-input-previous-len wants exactly (output, input, previous, len),                      the entry block has {}",
+                    f.name,
+                    entry.params.len()
+                ));
+            }
+            let (output, input, previous, len) =
+                (param_id(0)?, param_id(1)?, param_id(2)?, param_id(3)?);
+            if !f
+                .mem
+                .iter()
+                .any(|d| d.readable && d.initialized && region_is(d, input, len))
+            {
+                return Err(format!(
+                    "function {}: abi output-input-previous-len assumes a readable initialized input                      region over (input, len) - no declaration provides it",
+                    f.name
+                ));
+            }
+            if !f
+                .mem
+                .iter()
+                .any(|d| d.readable && d.initialized && region_is(d, previous, len))
+            {
+                return Err(format!(
+                    "function {}: abi output-input-previous-len assumes a readable initialized previous                      region over (previous, len) - no declaration provides it",
+                    f.name
+                ));
+            }
+            if !f
+                .mem
+                .iter()
+                .any(|d| d.writable && region_is(d, output, len))
+            {
+                return Err(format!(
+                    "function {}: abi output-input-previous-len assumes a writable output region                      over (output, len) - no declaration provides it",
+                    f.name
+                ));
+            }
+        }
         other => {
             return Err(format!(
                 "function {}: contract abi shape {other:?} is outside the compile-time                  consistency discipline's vocabulary",
@@ -1237,6 +1278,241 @@ output[0..len] = map(k, trunc8(add32(zext32(input(k)), const32(1))))"
                     },
                 ],
                 term: Terminator::Br(1, vec![dst2, src2, len2]),
+            },
+            Block {
+                params: vec![(acc_done, Ty::I32)],
+                insts: vec![],
+                term: Terminator::Ret(acc_done),
+            },
+        ],
+    }
+}
+
+// ---------------------------------------------------------------------------
+// The upfilter example: the PNG up-filter shape - output[k] = input(k) +
+// previous(k) positionally, the two-input pointwise map.  Structure
+// mirrors mapinc exactly apart from the second input stream: a third
+// cursor rides the loop, and the byte arithmetic adds the two loads.
+// The entry parameter order is the audit's output-input-previous-len
+// argument passing: rdi output, rsi input, rdx previous, rcx length.
+// ---------------------------------------------------------------------------
+
+pub fn upfilter_example() -> Function {
+    let dst_in = 0u32;
+    let src_in = 1u32;
+    let prev_in = 2u32;
+    let len_in = 3u32;
+    let zero32 = 4u32;
+    let zero64 = 5u32;
+    let one64 = 6u32;
+    let dst_p = 7u32;
+    let src_p = 8u32;
+    let prev_p = 9u32;
+    let len_p = 10u32;
+    let is_zero = 11u32;
+    let dst_b = 12u32;
+    let src_b = 13u32;
+    let prev_b = 14u32;
+    let len_b = 15u32;
+    let byte_v = 16u32;
+    let pbyte_v = 17u32;
+    let byte32 = 18u32;
+    let pbyte32 = 19u32;
+    let sum32v = 20u32;
+    let sum8 = 21u32;
+    let store_tok = 22u32;
+    let dst2 = 23u32;
+    let src2 = 24u32;
+    let prev2 = 25u32;
+    let len2 = 26u32;
+    let acc_done = 27u32;
+
+    let mut invariants = std::collections::HashMap::new();
+    // The cursor/countdown correspondences of copy8/mapinc, one per
+    // stream: every cursor advances exactly as the countdown decreases.
+    for (blk, (d, sr, pv, l)) in [
+        (1u32, (dst_p, src_p, prev_p, len_p)),
+        (2u32, (dst_b, src_b, prev_b, len_b)),
+    ] {
+        invariants.insert(
+            blk,
+            vec![
+                InvFact::Eq(
+                    AffineExpr::Add(
+                        Box::new(AffineExpr::Value(sr)),
+                        Box::new(AffineExpr::Value(l)),
+                    ),
+                    AffineExpr::Add(
+                        Box::new(AffineExpr::Value(src_in)),
+                        Box::new(AffineExpr::Value(len_in)),
+                    ),
+                ),
+                InvFact::Eq(
+                    AffineExpr::Add(
+                        Box::new(AffineExpr::Value(pv)),
+                        Box::new(AffineExpr::Value(l)),
+                    ),
+                    AffineExpr::Add(
+                        Box::new(AffineExpr::Value(prev_in)),
+                        Box::new(AffineExpr::Value(len_in)),
+                    ),
+                ),
+                InvFact::Eq(
+                    AffineExpr::Add(
+                        Box::new(AffineExpr::Value(d)),
+                        Box::new(AffineExpr::Value(l)),
+                    ),
+                    AffineExpr::Add(
+                        Box::new(AffineExpr::Value(dst_in)),
+                        Box::new(AffineExpr::Value(len_in)),
+                    ),
+                ),
+                InvFact::Le(AffineExpr::Value(l), AffineExpr::Value(len_in)),
+            ],
+        );
+    }
+    Function {
+        name: "upfilter".into(),
+        result_ty: Ty::I32,
+        mem: vec![
+            MemDecl {
+                obj: MemObj("mem0"),
+                base: RegionTerm::Param(src_in),
+                length: RegionTerm::Param(len_in),
+                readable: true,
+                writable: false,
+                initialized: true,
+            },
+            MemDecl {
+                obj: MemObj("mem1"),
+                base: RegionTerm::Param(dst_in),
+                length: RegionTerm::Param(len_in),
+                readable: false,
+                writable: true,
+                initialized: false,
+            },
+            MemDecl {
+                obj: MemObj("mem2"),
+                base: RegionTerm::Param(prev_in),
+                length: RegionTerm::Param(len_in),
+                readable: true,
+                writable: false,
+                initialized: true,
+            },
+        ],
+        invariants,
+        contract: Some(
+            "length 64..=64
+abi output-input-previous-len
+output[0..len] = map(k, trunc8(add32(zext32(input(k)), zext32(previous(k)))))"
+                .into(),
+        ),
+        loop_annotations: std::collections::HashMap::from([(
+            1u32,
+            LoopAnnotation {
+                decreases: len_p,
+                accumulator: None,
+                copies: vec![],
+                maps: vec![MemObj("mem1")],
+            },
+        )]),
+        blocks: vec![
+            Block {
+                params: vec![
+                    (dst_in, Ty::I64),
+                    (src_in, Ty::I64),
+                    (prev_in, Ty::I64),
+                    (len_in, Ty::I64),
+                ],
+                insts: vec![
+                    Inst {
+                        result: zero32,
+                        op: Op::Const(Ty::I32, 0),
+                    },
+                    Inst {
+                        result: zero64,
+                        op: Op::Const(Ty::I64, 0),
+                    },
+                    Inst {
+                        result: one64,
+                        op: Op::Const(Ty::I64, 1),
+                    },
+                ],
+                term: Terminator::Br(1, vec![dst_in, src_in, prev_in, len_in]),
+            },
+            Block {
+                params: vec![
+                    (dst_p, Ty::I64),
+                    (src_p, Ty::I64),
+                    (prev_p, Ty::I64),
+                    (len_p, Ty::I64),
+                ],
+                insts: vec![Inst {
+                    result: is_zero,
+                    op: Op::Eq(Ty::I64, len_p, zero64),
+                }],
+                term: Terminator::Cbr(
+                    is_zero,
+                    3,
+                    vec![zero32],
+                    2,
+                    vec![dst_p, src_p, prev_p, len_p],
+                ),
+            },
+            Block {
+                params: vec![
+                    (dst_b, Ty::I64),
+                    (src_b, Ty::I64),
+                    (prev_b, Ty::I64),
+                    (len_b, Ty::I64),
+                ],
+                insts: vec![
+                    Inst {
+                        result: byte_v,
+                        op: Op::Load8(MemObj("mem0"), src_b),
+                    },
+                    Inst {
+                        result: pbyte_v,
+                        op: Op::Load8(MemObj("mem2"), prev_b),
+                    },
+                    Inst {
+                        result: byte32,
+                        op: Op::Zext(Ty::I32, byte_v),
+                    },
+                    Inst {
+                        result: pbyte32,
+                        op: Op::Zext(Ty::I32, pbyte_v),
+                    },
+                    Inst {
+                        result: sum32v,
+                        op: Op::Add(Ty::I32, byte32, pbyte32),
+                    },
+                    Inst {
+                        result: sum8,
+                        op: Op::Trunc(Ty::I8, sum32v),
+                    },
+                    Inst {
+                        result: store_tok,
+                        op: Op::Store8(MemObj("mem1"), dst_b, sum8),
+                    },
+                    Inst {
+                        result: dst2,
+                        op: Op::Add(Ty::I64, dst_b, one64),
+                    },
+                    Inst {
+                        result: src2,
+                        op: Op::Add(Ty::I64, src_b, one64),
+                    },
+                    Inst {
+                        result: prev2,
+                        op: Op::Add(Ty::I64, prev_b, one64),
+                    },
+                    Inst {
+                        result: len2,
+                        op: Op::Sub(Ty::I64, len_b, one64),
+                    },
+                ],
+                term: Terminator::Br(1, vec![dst2, src2, prev2, len2]),
             },
             Block {
                 params: vec![(acc_done, Ty::I32)],

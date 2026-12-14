@@ -39,7 +39,7 @@
 //!    or: coreirgen --twoloop OUTPUT.amber      (the multi-loop package)
 //!    or: coreirgen --twoloop-evidence OUTPUT.cbor   (the multi-loop evidence)
 
-use amber_machine_poc::coreir::{copy8_example, mapinc_example, sum32_example, twoloop_example, type_check, type_check_program};
+use amber_machine_poc::coreir::{copy8_example, mapinc_example, sum32_example, twoloop_example, upfilter_example, type_check, type_check_program};
 use amber_machine_poc::coreir_compose::{
     check_calls, copy_wrapper_example, inline_program, wrapper_example,
 };
@@ -134,7 +134,8 @@ fn main() -> Result<(), String> {
                 || flag == "--twoloop-evidence"
                 || flag == "--compose-evidence"
                 || flag == "--compose-copy-evidence"
-                || flag == "--mapinc-evidence" =>
+                || flag == "--mapinc-evidence"
+                || flag == "--upfilter-evidence" =>
         {
             // the capstone shape: the compiler as the evidence's author.
             // The ghost annotations and the backend placement table
@@ -171,6 +172,8 @@ fn main() -> Result<(), String> {
                 copy8_example()
             } else if flag == "--mapinc-evidence" {
                 mapinc_example()
+            } else if flag == "--upfilter-evidence" {
+                upfilter_example()
             } else {
                 twoloop_example()
             };
@@ -275,6 +278,24 @@ fn main() -> Result<(), String> {
                     .as_deref()
                     .expect("the mapinc example carries its contract"),
                 &lowered_map,
+            )?;
+        }
+        [_, flag, output] if flag == "--upfilter" => {
+            // the two-input pointwise-map artifact: the PNG up-filter
+            // shape - output byte k is input(k) + previous(k)
+            let upf = upfilter_example();
+            type_check(&upf)
+                .map_err(|e| format!("internal: the upfilter example must type check: {e}"))?;
+            let lowered_upf = lower(&upf)?;
+            emit_contract_package(
+                output,
+                "amber-coreir-upfilter",
+                "upfilter",
+                "upfilter.bytes.v1",
+                upf.contract
+                    .as_deref()
+                    .expect("the upfilter example carries its contract"),
+                &lowered_upf,
             )?;
         }
         [_, flag, output] if flag == "--twoloop" => {

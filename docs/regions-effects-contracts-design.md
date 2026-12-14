@@ -774,5 +774,26 @@ evidence connection:
   length-parametric regardless: the invariant speaks of the
   symbolic len throughout.
 
+  Extended since to the two-input map shape: the PNG up filter's
+  loop reads input(k) and previous(k) positionally and stores their
+  sum - output-input-previous-len, the four-parameter ABI.  The
+  landing confirmed the derivation's central reuse property: it
+  never reads the map expression at all, so the second input stream
+  is no new machinery - the contract's own two-stream expression
+  instantiates at the partial length exactly as the one-stream
+  shape did, and the certificate validated through the unmodified
+  audit on the first attempt.  What the shape did require was
+  generation-side width, all exact and all pinned: the entry ABI
+  extended to the fourth SysV argument register, the consistency
+  discipline learned the abi's region assumptions (two readable
+  initialized inputs, one writable output), and the allocation
+  pool admitted rsi once the second entry parameter dies - the
+  loop body peaks at six simultaneous values, four cursors plus
+  the two widened bytes at the add, which the five-register pool
+  does not cover.  Register-pool membership is a generation-side
+  choice needing no trust: the bounded discipline re-verified
+  every artifact's semantics after the change, the two-input
+  shape's own verification included.
+
   Nested loops and sequentially-dependent loops are future
   increments of the same translation, not new architecture.

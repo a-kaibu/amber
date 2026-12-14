@@ -309,7 +309,13 @@ fn liveness(f: &Function) -> Liveness {
 /// rsp is untouchable, rbx/rbp stay outside the initial vocabulary, r11
 /// is the scratch for copies and constant rematerialization.  rax is in
 /// the pool but comes last - the result must land there at return.
-const POOL: &[Reg] = &[RCX, RDX, R8, R9, R10, RAX];
+// rsi enters the pool alongside the positional ABI registers: it is
+// pinned only while the second entry parameter lives, and linear scan
+// returns it to the free list exactly like rdx and rcx once that value
+// dies.  The two-input map shape's loop body peaks at six simultaneous
+// values - four loop-carried cursors/countdown plus the two widened
+// bytes at the add - which the pool covers only with rsi included.
+const POOL: &[Reg] = &[RSI, RCX, RDX, R8, R9, R10, RAX];
 const SCRATCH: Reg = R11;
 
 struct Allocation {
@@ -342,12 +348,14 @@ fn allocate(f: &Function) -> Result<Allocation, String> {
     let mut map: HashMap<ValueId, Reg> = HashMap::new();
     let mut free: Vec<Reg> = pool.clone();
     let mut entry_copies: Vec<(Reg, Reg)> = Vec::new();
-    // ABI pinning: rdi/rsi/rdx positional, the output-input-length shape
-    // and its prefixes.
-    let abi = [RDI, RSI, RDX];
+    // ABI pinning: rdi/rsi/rdx/rcx positional - the SysV argument order,
+    // covering the output-input-length shape, its prefixes, and the
+    // output-input-previous-length shape whose fourth parameter is the
+    // length.
+    let abi = [RDI, RSI, RDX, RCX];
     for (i, (v, _)) in f.blocks[0].params.iter().enumerate() {
         let reg = abi.get(i).copied().ok_or_else(|| {
-            "entry ABI supports at most three parameters in this proof of concept".to_string()
+            "entry ABI supports at most four parameters in this proof of concept".to_string()
         })?;
         if has_stores && i == 0 {
             // rdi is scratch under the store discipline: the parameter
@@ -469,14 +477,24 @@ fn emit_parallel_copy(e: &mut Emit, mut copies: Vec<(Reg, Src)>, w: bool) {
         Src::R(r) => *r != *dst,
         Src::K(_) => true,
     });
-    while !copies.is_empty() {
-        if let Some(pos) = copies.iter().position(|(_, s)| matches!(s, Src::K(_))) {
-            let (dst, src) = copies.remove(pos);
-            if let Src::K(value) = src {
-                mov_imm32(e, dst, value as u32);
-            }
-            continue;
+    // Constant materializations emit LAST, never first: a constant's
+    // destination register may still be the source of a register copy
+    // in the same parallel batch - the edge transfer is where the
+    // source's last use sits, so its register is free to reuse as a
+    // home exactly here, and writing the constant early would clobber
+    // the value the copy still has to read.  Constants depend on
+    // nothing, so deferring them past every register copy is always
+    // correct; the copies read the old values, then the constants land.
+    let mut constants: Vec<(Reg, u64)> = Vec::new();
+    copies.retain(|(dst, src)| {
+        if let Src::K(value) = src {
+            constants.push((*dst, *value));
+            false
+        } else {
+            true
         }
+    });
+    while !copies.is_empty() {
         if let Some(pos) = copies.iter().position(|(dst, _)| {
             !copies
                 .iter()
@@ -497,6 +515,9 @@ fn emit_parallel_copy(e: &mut Emit, mut copies: Vec<(Reg, Src)>, w: bool) {
                 }
             }
         }
+    }
+    for (dst, value) in constants {
+        mov_imm32(e, dst, value as u32);
     }
 }
 
@@ -1088,7 +1109,7 @@ mod tests {
         let at = text.iter().position(|t| *t == "block3").expect("body label");
         assert_eq!(
             &text[at + 1..at + 4],
-            ["mov r11, rax", "mov rax, r9", "mov r9, r11"],
+            ["mov r11, rsi", "mov rsi, r10", "mov r10, r11"],
             "the edge copies sink to the body head: {text:?}"
         );
     }

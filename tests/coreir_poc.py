@@ -135,7 +135,7 @@ def main():
     # turn the loop pointer increment into a decrement: a guaranteed
     # semantic change inside the entry span - the bounded proof is
     # exhaustive over the length range, so any wrong iteration refutes.
-    inc_offset = start + text.index(bytes.fromhex("49ffc2")) + 2
+    inc_offset = start + text.index(bytes.fromhex("48ffc0")) + 2
     body[inc_offset] ^= 0x08
     mutated = out / "mutated.elf"
     mutated.write_bytes(bytes(body))
@@ -645,6 +645,75 @@ def main():
     audit = cli(args.tool, "audit-cert", mmut_body, map_contract, map_cert)
     assert audit["proof"] != "verified", (
         f"mutated mapinc machine code audited against the derived certificate: {audit}"
+    )
+
+    # --- The two-input map capstone: the PNG up-filter shape.  The
+    # loop reads two input streams positionally; the evidence carries
+    # the contract's own two-stream map expression, and the audit
+    # validates both load streams against their input regions exactly
+    # as the hand-written corpus does.  The derivation never reads the
+    # expression - the second input stream is no new machinery.
+    upf_source = out / "coreir-upfilter.amber"
+    result = subprocess.run(
+        [str(gen_binary()), "--upfilter", str(upf_source)],
+        capture_output=True, text=True, timeout=60,
+    )
+    assert result.returncode == 0, f"coreirgen --upfilter failed: {result.stderr.strip()}"
+    upf_lock = Path(str(upf_source) + ".contract-set.json")
+    upf_artifact = out / "upfilter.elf"
+    report = cli(args.tool, "build", str(upf_source), "x86-64-linux", str(upf_artifact), timeout=60)
+    assert report["proof"] == "unknown", f"upfilter build failed: {report}"
+    report = cli(
+        args.tool, "verify", str(upf_artifact), str(layout_for(out, upf_artifact)),
+        str(upf_lock), args.prover, str(out / "upfilter-proof.json"), timeout=300,
+    )
+    assert report["proof"] == "verified", (
+        f"upfilter artifact not verified: {json.dumps(report)[:400]}"
+    )
+    print(f"upfilter x86-64-linux: verified ({report['detail']['obligations']} obligations)")
+
+    upf_evidence = out / "coreir-upfilter-evidence.cbor"
+    result = subprocess.run(
+        [str(gen_binary()), "--upfilter-evidence", str(upf_evidence)],
+        capture_output=True, text=True, timeout=60,
+    )
+    assert result.returncode == 0, (
+        f"coreirgen --upfilter-evidence failed: {result.stderr.strip()}"
+    )
+    upf_cert = out / "coreir-upfilter-certificate.cbor"
+    upf_contract = out / "coreir-upfilter-contract.cbor"
+    result = run_certgen(
+        gen, "custom", "upfilter", str(upf_source),
+        str(upf_evidence), str(upf_cert), str(upf_contract),
+    )
+    assert result.returncode == 0, (
+        f"certgen refused the compiler-derived upfilter evidence: {result.stderr.strip()}"
+    )
+    udoc = certdoc.decode_any(upf_evidence.read_bytes())
+    assert len(udoc["evidence"]["maps"]) == 1, (
+        "the upfilter evidence must carry exactly one ranged-map fact"
+    )
+    ulayout = json.loads(Path(layout_for(out, upf_artifact)).read_bytes())
+    ustart, uend = ulayout["entries"]["upfilter"]
+    upf_body = out / "coreir-upfilter-body.bin"
+    upf_body.write_bytes(upf_artifact.read_bytes()[ustart:uend])
+    audit = cli(args.tool, "audit-cert", upf_body, upf_contract, upf_cert)
+    assert audit["proof"] == "verified", (
+        f"compiler-derived upfilter certificate did not audit: {audit}"
+    )
+    print("two-input map inductive x86-64-linux: verified (compiler-derived evidence)")
+
+    # --- Negative: the two-input certificate is bound to the exact
+    # bytes - corrupt the store instruction's encoding and the mutation
+    # must never audit against the derived certificate.
+    umut = bytearray(upf_artifact.read_bytes())
+    ustore = ustart + bytes(upf_artifact.read_bytes()[ustart:uend]).index(bytes.fromhex("8807"))
+    umut[ustore] ^= 0x07
+    umut_body = out / "coreir-upfilter-mutated-body.bin"
+    umut_body.write_bytes(bytes(umut)[ustart:uend])
+    audit = cli(args.tool, "audit-cert", umut_body, upf_contract, upf_cert)
+    assert audit["proof"] != "verified", (
+        f"mutated upfilter machine code audited against the derived certificate: {audit}"
     )
 
     print("core-ir proof-of-concept acceptance: all checks passed")
