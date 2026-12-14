@@ -1283,14 +1283,6 @@ mod tests {
             "the inner head is part of the outer loop body - nesting"
         );
         let paths = enumerate_paths(&cfg);
-        if std::env::var("NEST_DEBUG").is_ok() {
-            for (kind, path) in &paths {
-                eprintln!("{kind:?}: {:?}", path.blocks);
-            }
-            for (i, b) in cfg.blocks.iter().enumerate() {
-                eprintln!("block {i} at {:#x}", b.start);
-            }
-        }
         // A genuine preservation path starts AND ends at the same head
         // (the legacy PathKind labels every head-to-head path
         // "Preservation", including the transition into the inner head,
