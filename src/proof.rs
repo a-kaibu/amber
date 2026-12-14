@@ -492,6 +492,111 @@ pub fn analyze_nesting(cfg: &Cfg) -> Result<Nesting, String> {
     Ok(Nesting { parent, depth })
 }
 
+/// Hierarchical path enumeration for nested control flow.  The DFS is
+/// the loop-cut enumeration with exactly one change: a path reaching a
+/// NESTED head mid-path does not cut there - it crosses the inner loop
+/// atomically, continuing along the head's edges that leave the inner
+/// body rather than entering it.  Depth-zero heads still cut, so
+/// sequential composition shapes are unchanged, and the inner loop's own
+/// verification paths come from the standard enumeration, where the
+/// inner preservation never crosses another head exactly because
+/// nothing nests inside it.
+///
+/// The crossing is a structural jump, not a semantic one: execution of
+/// the outer path does not step through these blocks at all - reaching
+/// the nested head applies the inner loop's verified summary, the same
+/// abstraction a verified callee already is.  Test-at-top inner loops
+/// exit from the head itself, so the crossed path stays continuous in
+/// the forward graph; an inner loop exiting elsewhere has no non-body
+/// edge at its head, the path dies unextended, and the coverage check
+/// fails the shape honestly exactly as before.
+pub fn enumerate_paths_hierarchical(cfg: &Cfg, nesting: &Nesting) -> Vec<(PathKind, Path)> {
+    let back: Vec<(usize, usize)> = cfg.loops.iter().map(|l| (l.latch, l.head)).collect();
+    let forward: Vec<(usize, usize)> = cfg
+        .edges
+        .iter()
+        .filter(|e| !back.contains(e))
+        .cloned()
+        .collect();
+    let heads: Vec<usize> = cfg.loops.iter().map(|l| l.head).collect();
+    let is_head = |b: usize| heads.contains(&b);
+    let is_exit = |b: usize| cfg.exits.contains(&b);
+    // heads of nested loops, crossed atomically rather than cut at:
+    // everything depth one or deeper.  The body lookup tells which
+    // successors enter the nested body and which leave it.
+    let nested_head = |b: usize| -> Option<usize> {
+        cfg.loops
+            .iter()
+            .position(|l| l.head == b)
+            .filter(|&idx| nesting.depth[idx] > 0)
+    };
+
+    let mut result = Vec::new();
+    let mut work: Vec<Vec<usize>> = vec![vec![0]];
+    // Only depth-zero heads seed paths: the nested loops' own
+    // verification paths are the standard enumeration's business - an
+    // innermost loop has no heads inside it, so nothing there changes -
+    // and a path starting at a nested head here could only cross it
+    // immediately, a spurious shape no obligation consumes.
+    for (idx, lp) in cfg.loops.iter().enumerate() {
+        // the entry block may itself be a loop head - the test-at-top
+        // shape places the first check at offset zero - so seed a head
+        // only when it is not the entry's own seed already
+        if nesting.depth[idx] == 0 && lp.head != 0 {
+            work.push(vec![lp.head]);
+        }
+    }
+    while let Some(path) = work.pop() {
+        let last = *path.last().expect("non-empty path");
+        let nested = nested_head(last);
+        // a nested head mid-path never cuts - the crossing extends it.
+        // Any other head cuts exactly as the flat discipline has it.
+        let at_head_cut = is_head(last) && path.len() > 1 && nested.is_none();
+        let at_exit = is_exit(last);
+        if at_head_cut || at_exit {
+            let first = path[0];
+            let kind = if is_head(first) && at_head_cut {
+                PathKind::Preservation
+            } else if is_head(first) && at_exit {
+                PathKind::LoopExit
+            } else if !is_head(first) && at_head_cut {
+                PathKind::Initialization
+            } else {
+                PathKind::Bypass
+            };
+            result.push((kind, Path { blocks: path }));
+            continue;
+        }
+        let mut extended = false;
+        for &(a, b) in &forward {
+            if a == last && !path.contains(&b) {
+                // at a nested head only edges leaving the inner body
+                // continue the path - the body belongs to the inner
+                // loop's own verification, never to the crossing
+                if let Some(idx) = nested {
+                    if cfg.loops[idx].body.contains(&b) {
+                        continue;
+                    }
+                }
+                let mut next = path.clone();
+                next.push(b);
+                work.push(next);
+                extended = true;
+            }
+        }
+        for &(latch, head) in &back {
+            if latch == last && path[0] == head {
+                let mut next = path.clone();
+                next.push(head);
+                result.push((PathKind::Preservation, Path { blocks: next }));
+                extended = true;
+            }
+        }
+        let _ = extended;
+    }
+    result
+}
+
 /// Endpoint-exact path classification for entries with several loops in
 /// sequence.  `PathKind` is retained for the established single-loop
 /// checker; this richer classification is additive and does not change
@@ -1402,6 +1507,98 @@ mod tests {
         assert_eq!(nesting.parent[outer_idx], None, "the outer loop is top-level");
         assert_eq!(nesting.depth[inner_idx], 1);
         assert_eq!(nesting.depth[outer_idx], 0);
+    }
+
+    /// The hierarchical enumeration over the hand-encoded nest: the
+    /// outer preservation path EXISTS, crossing the inner head
+    /// atomically - the exact structural fact the flat enumeration
+    /// cannot produce.  The path passes through the inner head without
+    /// entering a single inner body block, and it completes at the
+    /// outer head through the outer back edge.
+    #[test]
+    fn hierarchical_enumeration_crosses_the_inner_loop_atomically() {
+        let bytes: Vec<u8> = vec![
+            0x48, 0x85, 0xc9, // 0: test rcx, rcx
+            0x74, 0x14, // 3: jz +20 -> 25 (exit)
+            0xba, 0x02, 0x00, 0x00, 0x00, // 5: mov edx, 2
+            0x48, 0x85, 0xd2, // 10: test rdx, rdx  <- inner head
+            0x74, 0x05, // 13: jz +5 -> 20 (cont)
+            0x48, 0xff, 0xca, // 15: dec rdx
+            0xeb, 0xf6, // 18: jmp -10 -> 10 (inner back edge)
+            0x48, 0xff, 0xc9, // 20: dec rcx
+            0xeb, 0xe7, // 23: jmp -25 -> 0 (outer back edge)
+            0xc3, // 25: ret
+        ];
+        let placed = crate::x86::decode_all(&bytes).unwrap();
+        let cfg = build_cfg(&placed, bytes.len()).expect("nested cfg recovers");
+        let nesting = analyze_nesting(&cfg).unwrap();
+        let paths = enumerate_paths_hierarchical(&cfg, &nesting);
+        let outer_idx = cfg
+            .loops
+            .iter()
+            .position(|l| cfg.blocks[l.head].start == 0)
+            .expect("outer");
+        let inner_idx = cfg
+            .loops
+            .iter()
+            .position(|l| cfg.blocks[l.head].start == 10)
+            .expect("inner");
+        let outer = &cfg.loops[outer_idx];
+        let inner = &cfg.loops[inner_idx];
+        let preservation = paths
+            .iter()
+            .filter(|(_, path)| {
+                path.blocks[0] == outer.head && *path.blocks.last().expect("nonempty") == outer.head
+            })
+            .map(|(_, path)| path)
+            .collect::<Vec<_>>();
+        assert_eq!(preservation.len(), 1, "exactly one outer preservation path");
+        let blocks = &preservation[0].blocks;
+        assert!(
+            blocks.contains(&inner.head),
+            "the crossing passes through the inner head"
+        );
+        for body_block in &inner.body {
+            if *body_block != inner.head {
+                assert!(
+                    !blocks.contains(body_block),
+                    "the crossing never enters the inner body"
+                );
+            }
+        }
+        // the inner head's immediate successor in the path is outside
+        // the inner body - the atomic step forward
+        let at = blocks.iter().position(|b| *b == inner.head).expect("crossing point");
+        assert!(
+            !inner.body.contains(&blocks[at + 1]),
+            "the path leaves the inner loop right at the head"
+        );
+    }
+
+    /// Sequential shapes are exactly unchanged: the flat enumeration
+    /// and the hierarchical one produce the same path endpoints for the
+    /// two-loop sequential composition - nesting-aware machinery is
+    /// additive, never a reinterpretation of what is already proven.
+    #[test]
+    fn hierarchical_enumeration_matches_flat_for_sequential_loops() {
+        let f = crate::coreir::twoloop_example();
+        crate::coreir::type_check(&f).unwrap();
+        let lowered = crate::coreir_x86::lower(&f).unwrap();
+        let placed = crate::x86::decode_all(&lowered.bytes).unwrap();
+        let cfg = build_cfg(&placed, lowered.bytes.len()).expect("sequential cfg");
+        let nesting = analyze_nesting(&cfg).unwrap();
+        assert!(nesting.depth.iter().all(|d| *d == 0), "no nesting in the sequential shape");
+        let flat = enumerate_paths(&cfg);
+        let hier = enumerate_paths_hierarchical(&cfg, &nesting);
+        let endpoints = |paths: &[(PathKind, Path)]| {
+            let mut v: Vec<(usize, usize)> = paths
+                .iter()
+                .map(|(_, p)| (p.blocks[0], *p.blocks.last().expect("nonempty")))
+                .collect();
+            v.sort();
+            v
+        };
+        assert_eq!(endpoints(&flat), endpoints(&hier));
     }
 
     /// The byte-sum fragment - the flat single-loop shape every
