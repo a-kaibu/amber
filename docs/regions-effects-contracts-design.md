@@ -954,3 +954,38 @@ evidence connection:
   discipline already validated every piece of its memory side:
   exit-count instantiation in the sequential transitions, region
   separation in the invalidation, resolution in the byte chains.
+
+  Landing order so far: the nesting analysis (strict containment,
+  parent and depth, flat shapes entirely depth-zero) and the
+  hierarchical path enumeration are in.  The enumeration is the
+  loop-cut DFS with one change - a path reaching a nested head
+  mid-path does not cut but crosses atomically, continuing along
+  the head's edges that leave the inner body - and the pinned
+  fact is that the hand-encoded nest's outer preservation path
+  exists exactly then, passing through the inner head without
+  touching a single inner body block.  Two execution-side design
+  decisions fell out of the enumeration work:
+
+  - The crossing needs no syntactic write-set analysis.  The
+    discipline instead: the inner invariant must pin EVERY
+    register live across the inner loop, outer-carried ones
+    included - pinned as invariant-equal-to-their-entry-values,
+    which is inductive exactly when the inner body leaves them
+    untouched, so a clobber is an evidence failure, never a
+    missed case.  The crossing is then a clean state
+    transformation: pinned registers take the invariant's values
+    at the exit count, everything else is havoc, and no scan of
+    the inner body's instruction semantics is needed.  This is
+    precisely the transition-pinning discipline the sequential
+    loops already use (the first loop pins rsi = n because the
+    length is live through it), generalized one level down.
+  - The exit count is not guessed or havoc'd: instantiate the
+    invariant at a fresh iteration atom, execute the inner head's
+    own test in that state, and take the exit edge - the branch
+    condition pins the atom through the countdown correspondence,
+    exactly the mechanism the flat loop-exit paths already use.
+    Countdown loops then determine the count exactly (the
+    reinitialized start value), which outer cursor arithmetic
+    needs - a row copy advancing the cursor by exactly the row
+    length per outer iteration is the matrix shape's precision
+    requirement.
