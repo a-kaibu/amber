@@ -1056,6 +1056,164 @@ output[0..len] = input"
     }
 }
 
+// ---------------------------------------------------------------------------
+// The twoloop example: two sequential independent countdown loops - the
+// multi-loop shape of the hand-written corpus, in the compiler's own
+// test-at-top form.  Nothing is read and nothing interesting is computed
+// (the result is the constant zero); the point of the example is exactly
+// the orchestration the derivation must demonstrate: two annotated loop
+// heads in one function, each with its own carried countdown, the second
+// reinitialized from the entry length so neither loop depends on the
+// other's results.
+// ---------------------------------------------------------------------------
+
+pub fn twoloop_example() -> Function {
+    let src_in = 0u32;
+    let len_in = 1u32;
+    let zero32 = 2u32;
+    let zero64 = 3u32;
+    let one64 = 4u32;
+    let cd1 = 5u32;
+    let z1 = 6u32;
+    let cd1b = 7u32;
+    let d1 = 8u32;
+    let cd2 = 9u32;
+    let z2 = 10u32;
+    let cd2b = 11u32;
+    let d2 = 12u32;
+    let acc_done = 13u32;
+
+    let mut invariants = std::collections::HashMap::new();
+    // each countdown never exceeds the original length - the ghost range
+    // fact of the countdown shape, stated per loop exactly as sum32 does
+    for (head, cd) in [(1u32, cd1), (4u32, cd2)] {
+        invariants.insert(
+            head,
+            vec![InvFact::Le(
+                AffineExpr::Value(cd),
+                AffineExpr::Value(len_in),
+            )],
+        );
+    }
+    Function {
+        name: "twoloop".into(),
+        result_ty: Ty::I32,
+        mem: vec![MemDecl {
+            obj: MemObj("mem0"),
+            base: RegionTerm::Param(src_in),
+            length: RegionTerm::Param(len_in),
+            readable: true,
+            writable: false,
+            initialized: true,
+        }],
+        invariants,
+        contract: Some(
+            "length 0..=64
+abi input-len
+result u32 = const32(0)"
+                .into(),
+        ),
+        loop_annotations: std::collections::HashMap::from([
+            (
+                1u32,
+                LoopAnnotation {
+                    decreases: cd1,
+                    accumulator: None,
+                    copies: vec![],
+                },
+            ),
+            (
+                4u32,
+                LoopAnnotation {
+                    decreases: cd2,
+                    accumulator: None,
+                    copies: vec![],
+                },
+            ),
+        ]),
+        blocks: vec![
+            // block 0 - entry: hoist constants, enter the first loop with
+            // the full length as its countdown.
+            Block {
+                params: vec![(src_in, Ty::I64), (len_in, Ty::I64)],
+                insts: vec![
+                    Inst {
+                        result: zero32,
+                        op: Op::Const(Ty::I32, 0),
+                    },
+                    Inst {
+                        result: zero64,
+                        op: Op::Const(Ty::I64, 0),
+                    },
+                    Inst {
+                        result: one64,
+                        op: Op::Const(Ty::I64, 1),
+                    },
+                ],
+                term: Terminator::Br(1, vec![len_in]),
+            },
+            // block 1 - the first loop's check.
+            Block {
+                params: vec![(cd1, Ty::I64)],
+                insts: vec![Inst {
+                    result: z1,
+                    op: Op::Eq(Ty::I64, cd1, zero64),
+                }],
+                // exit falls into the second loop's PREHEADER - the
+                // copy-free edge jumps direct; the reinitialization copy
+                // happens in the preheader's own unconditional branch,
+                // never on a conditional edge, so no trampoline exists
+                // anywhere in the emitted machine code
+                term: Terminator::Cbr(z1, 3, vec![], 2, vec![cd1]),
+            },
+            // block 2 - the first loop's body.
+            Block {
+                params: vec![(cd1b, Ty::I64)],
+                insts: vec![Inst {
+                    result: d1,
+                    op: Op::Sub(Ty::I64, cd1b, one64),
+                }],
+                term: Terminator::Br(1, vec![d1]),
+            },
+            // block 3 - the preheader of the second loop: the standard
+            // structured-shape answer to a loop entered from a
+            // conditional branch.  The unconditional branch carries the
+            // reinitialization copy inline - conditional edges never
+            // carry copies into multi-predecessor loop heads, which is
+            // exactly what keeps the emitted control flow reducible.
+            Block {
+                params: vec![],
+                insts: vec![],
+                term: Terminator::Br(4, vec![len_in]),
+            },
+            // block 4 - the second loop's check.
+            Block {
+                params: vec![(cd2, Ty::I64)],
+                insts: vec![Inst {
+                    result: z2,
+                    op: Op::Eq(Ty::I64, cd2, zero64),
+                }],
+                term: Terminator::Cbr(z2, 6, vec![zero32], 5, vec![cd2]),
+            },
+            // block 5 - the second loop's body.
+            Block {
+                params: vec![(cd2b, Ty::I64)],
+                insts: vec![Inst {
+                    result: d2,
+                    op: Op::Sub(Ty::I64, cd2b, one64),
+                }],
+                term: Terminator::Br(4, vec![d2]),
+            },
+            // block 6 - exit.
+            Block {
+                params: vec![(acc_done, Ty::I32)],
+                insts: vec![],
+                term: Terminator::Ret(acc_done),
+            },
+        ],
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

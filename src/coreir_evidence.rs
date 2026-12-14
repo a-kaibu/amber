@@ -151,28 +151,26 @@ fn term_of_form(arena: &Arena, form: &LinForm) -> Result<TermId, String> {
     Ok(result)
 }
 
-/// Derive the loop evidence for a function carrying exactly one loop
-/// annotation, in the input-len shape of the demonstrated slice.  The
-/// result is the CBOR evidence-input document certgen's custom path
+/// Derive the loop evidence for a function carrying loop annotations.
+/// The result is the CBOR evidence-input document certgen's custom path
 /// consumes; every contract-side fact stays absent exactly as the
 /// hand-written inputs keep them, so the contract derivation from the
-/// spec in the artifact source is unchanged.
+/// spec in the artifact source is unchanged.  A function with several
+/// annotated loops yields one evidence per loop in machine-layout order
+/// - blocks emit in IR order, so block-index order is exactly the order
+/// the audit's resolver zips against the decoded natural loops - the
+/// first as the primary evidence, the rest as additional.  The slice is
+/// loops whose carried values are determined by the entry parameters
+/// alone: a loop fed by an earlier loop's results fails honestly at the
+/// unsolved substitution, never a guess.
 pub fn derive_evidence_input(
     arena: &Arena,
     f: &Function,
     lowered: &Lowered,
 ) -> Result<Vec<u8>, String> {
-    if f.loop_annotations.len() != 1 {
-        return Err(format!(
-            "evidence derivation covers exactly one annotated loop, {} present",
-            f.loop_annotations.len()
-        ));
+    if f.loop_annotations.is_empty() {
+        return Err("evidence derivation needs at least one annotated loop".into());
     }
-    let (&head, ann) = f.loop_annotations.iter().next().expect("one");
-    let head_block = f
-        .blocks
-        .get(head as usize)
-        .ok_or_else(|| format!("loop annotation anchored at missing block {head}"))?;
     let entry = &f.blocks[0];
 
     // The ABI vocabulary of the audit, in entry-parameter position
@@ -194,7 +192,7 @@ pub fn derive_evidence_input(
         Some(crate::spec::Abi::OutputInputLen) => vec!["dst", "src", "n"],
         _ => vec!["src", "n"],
     };
-    let mut subst: HashMap<ValueId, LinForm> = HashMap::new();
+    let mut entry_subst: HashMap<ValueId, LinForm> = HashMap::new();
     for (position, (v, _)) in entry.params.iter().enumerate() {
         let Some(name) = abi_names.get(position) else {
             return Err(format!(
@@ -202,8 +200,137 @@ pub fn derive_evidence_input(
                 abi_names.len()
             ));
         };
-        subst.insert(*v, LinForm::atom(name));
+        entry_subst.insert(*v, LinForm::atom(name));
     }
+
+    // one evidence per annotated loop, in machine-layout order: blocks
+    // emit in IR order, so block-index order is exactly the order the
+    // audit's resolver zips against the decoded natural loops.
+    let mut annotated: Vec<(&u32, &crate::coreir::LoopAnnotation)> =
+        f.loop_annotations.iter().collect();
+    annotated.sort_by_key(|(head, _)| **head);
+    let live_in = live_in_sets(f);
+    let mut evidences = Vec::with_capacity(annotated.len());
+    for (&head, ann) in annotated {
+        evidences.push(derive_loop_evidence(
+            arena, f, lowered, head, ann, &entry_subst, spec.as_ref(), &live_in,
+        )?);
+    }
+    let mut evidences = evidences.into_iter();
+    let evidence = evidences.next().expect("nonempty");
+    let additional_evidence: Vec<LoopEvidence> = evidences.collect();
+    let doc = crate::certcbor::EvidenceInputDoc {
+        evidence,
+        additional_evidence,
+        bindings: None,
+        regions: None,
+        postcondition: None,
+        output_base: None,
+        memory_postcondition: None,
+        callees: vec![],
+    };
+    crate::certcbor::encode_evidence_input(arena, &doc)
+}
+
+/// Exact SSA liveness over the block graph: the standard iterative
+/// dataflow, exact because the IR is small and static-single-assignment.
+/// A value is live-in at a block when some path from the block head
+/// reaches a use without passing its definition - for entry parameters,
+/// which are never redefined, simply: some use is reachable.
+fn live_in_sets(f: &Function) -> Vec<std::collections::BTreeSet<ValueId>> {
+    use std::collections::BTreeSet;
+    let uses_of_inst = |inst: &crate::coreir::Inst| -> Vec<ValueId> {
+        inst.op.operands()
+    };
+    let mut upward: Vec<BTreeSet<ValueId>> = Vec::new();
+    let mut defs: Vec<BTreeSet<ValueId>> = Vec::new();
+    let mut successors: Vec<Vec<usize>> = Vec::new();
+    for block in &f.blocks {
+        let mut defined: BTreeSet<ValueId> = block.params.iter().map(|(v, _)| *v).collect();
+        let mut use_up: BTreeSet<ValueId> = BTreeSet::new();
+        let mut all_defs = defined.clone();
+        for inst in &block.insts {
+            for u in uses_of_inst(inst) {
+                if !defined.contains(&u) {
+                    use_up.insert(u);
+                }
+            }
+            defined.insert(inst.result);
+            all_defs.insert(inst.result);
+        }
+        let mut term_uses = |vs: &[ValueId]| {
+            for u in vs {
+                if !defined.contains(u) {
+                    use_up.insert(*u);
+                }
+            }
+        };
+        match &block.term {
+            crate::coreir::Terminator::Br(t, args) => {
+                term_uses(args);
+                successors.push(vec![*t as usize]);
+            }
+            crate::coreir::Terminator::Cbr(c, tt, ta, ft, fa) => {
+                term_uses(&[*c]);
+                term_uses(ta);
+                term_uses(fa);
+                successors.push(vec![*tt as usize, *ft as usize]);
+            }
+            crate::coreir::Terminator::Ret(v) => {
+                term_uses(&[*v]);
+                successors.push(vec![]);
+            }
+        }
+        upward.push(use_up);
+        defs.push(all_defs);
+    }
+    let mut live_in: Vec<BTreeSet<ValueId>> = vec![BTreeSet::new(); f.blocks.len()];
+    loop {
+        let mut changed = false;
+        for b in (0..f.blocks.len()).rev() {
+            let mut out: BTreeSet<ValueId> = BTreeSet::new();
+            for &s in &successors[b] {
+                for v in &live_in[s] {
+                    out.insert(*v);
+                }
+            }
+            let mut new_in = upward[b].clone();
+            for v in out {
+                if !defs[b].contains(&v) {
+                    new_in.insert(v);
+                }
+            }
+            if new_in != live_in[b] {
+                live_in[b] = new_in;
+                changed = true;
+            }
+        }
+        if !changed {
+            return live_in;
+        }
+    }
+}
+
+/// Derive one loop's evidence: the decreases anchor plus the invariant
+/// equations at that loop's own head, solved against the shared entry
+/// substitution.  Everything per-loop - the carried values, the register
+/// homes, the measure - is local to the head; nothing flows between the
+/// derivations of different loops.
+fn derive_loop_evidence(
+    arena: &Arena,
+    f: &Function,
+    lowered: &Lowered,
+    head: u32,
+    ann: &crate::coreir::LoopAnnotation,
+    entry_subst: &HashMap<ValueId, LinForm>,
+    spec: Option<&crate::spec::Spec>,
+    live_in: &[std::collections::BTreeSet<ValueId>],
+) -> Result<LoopEvidence, String> {
+    let head_block = f
+        .blocks
+        .get(head as usize)
+        .ok_or_else(|| format!("loop annotation anchored at missing block {head}"))?;
+    let mut subst = entry_subst.clone();
     // the anchor: the completed-iteration count is defined by the
     // decreases clause.  For the countdown shape - the decreases value
     // decreases toward zero - the count is n - countdown exactly.
@@ -329,6 +456,41 @@ pub fn derive_evidence_input(
             value: term_of_form(arena, form)?,
         });
     }
+    // the invariant registers BEYOND the loop-carried set: an entry
+    // parameter live-in at the head sits in its register home throughout
+    // the loop - never redefined, never clobbered while live, or the
+    // machine code itself would be wrong and the audit's preservation
+    // check refuses the evidence.  The correspondence is load-bearing
+    // exactly at loop TRANSITIONS: the audit validates the destination
+    // loop's initialization from a state that knows only what the source
+    // invariant pins, so a value the transition path reads - the entry
+    // length reinitializing the next countdown - must be pinned here.
+    // This is the same fact the hand-written corpus carries (register 6
+    // constant n in the twoloop evidence), derived rather than written.
+    for (v, _) in f.blocks[0].params.iter() {
+        if !live_in[head as usize].contains(v) {
+            continue;
+        }
+        let Some(form) = entry_subst.get(v) else {
+            continue;
+        };
+        let Some(&reg) = lowered.homes.get(v) else {
+            continue;
+        };
+        if nats.iter().any(|fact| fact.reg == reg) {
+            // a correct allocation never co-homes two values live at the
+            // same point; a conflict here is the backend's own bug, and
+            // the duplicate correspondence would refute the evidence
+            // downstream - fail honestly at generation instead
+            return Err(format!(
+                "register {reg} is claimed both by a loop-carried value and live-in entry parameter %{v}"
+            ));
+        }
+        nats.push(NatFact {
+            reg,
+            value: term_of_form(arena, form)?,
+        });
+    }
     // canonical order: register number, exactly the hand-written inputs
     nats.sort_by_key(|fact| fact.reg);
 
@@ -413,7 +575,7 @@ pub fn derive_evidence_input(
     // The extra visit is never executed as an iteration, so the witness
     // is sound for the real executions - a superset of the required ones.
     let measure = arena.nat_sub(arena.nat_add(n, arena.nat_lit(1)), i);
-    let evidence = LoopEvidence {
+    Ok(LoopEvidence {
         head: usize::MAX,
         iter: "i",
         // the bounds of a test-at-top natural loop: the head is reached
@@ -434,18 +596,7 @@ pub fn derive_evidence_input(
         maps: vec![],
         measure,
         measure_lower: crate::arena_logic::ANatCmp::Le(arena.nat_lit(0), measure),
-    };
-    let doc = crate::certcbor::EvidenceInputDoc {
-        evidence,
-        additional_evidence: vec![],
-        bindings: None,
-        regions: None,
-        postcondition: None,
-        output_base: None,
-        memory_postcondition: None,
-        callees: vec![],
-    };
-    crate::certcbor::encode_evidence_input(arena, &doc)
+    })
 }
 
 /// Rebuild a fold term at a different upper bound - exactly the
@@ -480,7 +631,7 @@ fn rebuild_fold_high(arena: &Arena, template: TermId, high: TermId) -> Result<Te
 #[cfg(test)]
 mod tests {
     use crate::arena::Node;
-    use crate::coreir::{copy8_example, sum32_example, type_check};
+    use crate::coreir::{copy8_example, sum32_example, twoloop_example, type_check};
     use crate::coreir_x86::lower;
 
     fn derive() -> Vec<u8> {
@@ -648,6 +799,67 @@ mod tests {
     #[test]
     fn copy_evidence_is_deterministic() {
         let f = copy8_example();
+        type_check(&f).unwrap();
+        let lowered = lower(&f).unwrap();
+        let a = super::derive_evidence_input(&crate::arena::garena(), &f, &lowered).unwrap();
+        let b = super::derive_evidence_input(&crate::arena::garena(), &f, &lowered).unwrap();
+        assert_eq!(a, b);
+    }
+
+    /// The multi-loop shape: two annotated loops derive one evidence
+    /// each - the primary plus exactly one additional - in machine
+    /// layout order.
+    #[test]
+    fn twoloop_derives_one_evidence_per_loop() {
+        let arena = crate::arena::garena();
+        let f = twoloop_example();
+        type_check(&f).unwrap();
+        let lowered = lower(&f).unwrap();
+        let bytes = super::derive_evidence_input(&arena, &f, &lowered).unwrap();
+        let doc = crate::certcbor::decode_evidence_input(&arena, &bytes).unwrap();
+        assert_eq!(doc.additional_evidence.len(), 1, "two loops, one additional");
+        // both evidences are the countdown shape: the same iteration
+        // variable, the test-at-top measure
+        for evidence in std::iter::once(&doc.evidence).chain(doc.additional_evidence.iter()) {
+            assert_eq!(evidence.iter, "i");
+            assert_eq!(evidence.memory.len(), 0);
+            assert_eq!(evidence.bvs.len(), 0);
+        }
+    }
+
+    /// The load-bearing pin: the FIRST loop's evidence carries the
+    /// entry length's register as the constant n, because the length is
+    /// live through loop one - the transition path reads it to
+    /// reinitialize the second countdown.  The second loop's evidence
+    /// does not pin it: the length is dead by then.  This is exact
+    /// liveness, not caution.
+    #[test]
+    fn twoloop_livein_pin_is_exactly_where_liveness_says() {
+        let arena = crate::arena::garena();
+        let f = twoloop_example();
+        type_check(&f).unwrap();
+        let lowered = lower(&f).unwrap();
+        let bytes = super::derive_evidence_input(&arena, &f, &lowered).unwrap();
+        let doc = crate::certcbor::decode_evidence_input(&arena, &bytes).unwrap();
+        let pins_n = |evidence: &crate::proof::LoopEvidence| {
+            evidence.nats.iter().any(|fact| {
+                fact.reg == 6 && matches!(arena.node(fact.value), Node::Var(sym, _) if arena.symbol_eq(sym, "n"))
+            })
+        };
+        assert!(pins_n(&doc.evidence), "loop one pins rsi = n");
+        assert!(
+            !pins_n(&doc.additional_evidence[0]),
+            "loop two does not pin a dead register"
+        );
+    }
+
+    /// Error discipline across the multi-loop boundary: a loop whose
+    /// carried values are not determined by the entry parameters fails
+    /// honestly - sequencing through another loop's results is outside
+    /// the demonstrated slice.
+    #[test]
+    fn twoloop_derivation_is_deterministic() {
+        let f = twoloop_example();
         type_check(&f).unwrap();
         let lowered = lower(&f).unwrap();
         let a = super::derive_evidence_input(&crate::arena::garena(), &f, &lowered).unwrap();

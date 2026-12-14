@@ -432,6 +432,75 @@ def main():
         f"mutated copy machine code audited against the derived certificate: {audit}"
     )
 
+    # --- The multi-loop inductive capstone: two sequential independent
+    # countdown loops in one function.  The compiler emits one evidence
+    # per loop in machine-layout order; the audit's resolver zips them
+    # against the decoded natural loops and validates the transition
+    # exactly like the hand-written corpus.
+    two_source = out / "twoloop.amber"
+    result = subprocess.run(
+        [str(gen_binary()), "--twoloop", str(two_source)],
+        capture_output=True, text=True, timeout=60,
+    )
+    assert result.returncode == 0, f"coreirgen --twoloop failed: {result.stderr.strip()}"
+    two_evidence = out / "coreir-twoloop-evidence.cbor"
+    result = subprocess.run(
+        [str(gen_binary()), "--twoloop-evidence", str(two_evidence)],
+        capture_output=True, text=True, timeout=60,
+    )
+    assert result.returncode == 0, (
+        f"coreirgen --twoloop-evidence failed: {result.stderr.strip()}"
+    )
+    two_cert = out / "coreir-twoloop-certificate.cbor"
+    two_contract = out / "coreir-twoloop-contract.cbor"
+    result = run_certgen(
+        gen, "custom", "twoloop", str(two_source),
+        str(two_evidence), str(two_cert), str(two_contract),
+    )
+    assert result.returncode == 0, (
+        f"certgen refused the compiler-derived twoloop evidence: {result.stderr.strip()}"
+    )
+    tdoc = certdoc.decode_any(two_evidence.read_bytes())
+    assert len(tdoc["additional_evidence"]) == 1, (
+        "the twoloop evidence must carry one primary plus one additional loop evidence"
+    )
+    two_artifact = out / "twoloop.elf"
+    build = cli(args.tool, "build", two_source, "x86-64-linux", two_artifact)
+    assert build["test"] in ("passed", "not_run"), f"twoloop build failed: {build}"
+    tlayout = json.loads((out / "twoloop.elf.layout.json").read_bytes())
+    tstart, tend = tlayout["entries"]["twoloop"]
+    two_body = out / "coreir-twoloop-body.bin"
+    two_body.write_bytes(two_artifact.read_bytes()[tstart:tend])
+    audit = cli(args.tool, "audit-cert", two_body, two_contract, two_cert)
+    assert audit["proof"] == "verified", (
+        f"compiler-derived twoloop certificate did not audit: {audit}"
+    )
+    print("multi-loop inductive x86-64-linux: verified (compiler-derived evidence)")
+
+    # --- Negative: the live-in pin is LOAD-BEARING, not incidental.
+    # Removing register 6 = n from the first loop's evidence starves the
+    # transition: the audit validates the second loop's initialization
+    # from a state knowing only what the first invariant pins, and the
+    # reinitializing copy reads exactly that register.  The derivation
+    # emits the pin because the length is live through loop one - drop
+    # it and the certificate must never exist.
+    unpinned = copy.deepcopy(tdoc)
+    unpinned["evidence"] = copy.deepcopy(tdoc["evidence"])
+    kept = [(r, v) for (r, v) in unpinned["evidence"]["nats"] if r != 6]
+    assert len(kept) + 1 == len(unpinned["evidence"]["nats"]), (
+        "the first loop's evidence must pin register 6 - derivation regression"
+    )
+    unpinned["evidence"]["nats"] = kept
+    unpinned_file = out / "coreir-twoloop-unpinned-evidence.cbor"
+    unpinned_file.write_bytes(certdoc.encode_evidence_input(unpinned))
+    unpinned_cert = out / "coreir-twoloop-unpinned-certificate.cbor"
+    result = run_certgen(
+        gen, "custom", "twoloop", str(two_source),
+        str(unpinned_file), str(unpinned_cert), out / "coreir-twoloop-unpinned-contract.cbor",
+    )
+    assert result.returncode != 0, "evidence without the transition pin was certified"
+    assert not unpinned_cert.exists(), "certificate emitted for unpinned evidence"
+
     print("core-ir proof-of-concept acceptance: all checks passed")
 
 

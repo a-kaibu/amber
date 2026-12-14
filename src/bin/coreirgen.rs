@@ -36,8 +36,10 @@
 //!    or: coreirgen --bytes OUTPUT.bin       (the backend's flat machine code)
 //!    or: coreirgen --evidence OUTPUT.cbor   (the derived loop evidence)
 //!    or: coreirgen --copy-evidence OUTPUT.cbor   (the copy loop evidence)
+//!    or: coreirgen --twoloop OUTPUT.amber      (the multi-loop package)
+//!    or: coreirgen --twoloop-evidence OUTPUT.cbor   (the multi-loop evidence)
 
-use amber_machine_poc::coreir::{copy8_example, sum32_example, type_check, type_check_program};
+use amber_machine_poc::coreir::{copy8_example, sum32_example, twoloop_example, type_check, type_check_program};
 use amber_machine_poc::coreir_compose::{
     check_calls, copy_wrapper_example, inline_program, wrapper_example,
 };
@@ -126,7 +128,9 @@ fn main() -> Result<(), String> {
         .map_err(|e| format!("internal: the example itself must type check: {e}"))?;
     let lowered = lower(&function)?;
     match args.as_slice() {
-        [_, flag, output] if flag == "--evidence" || flag == "--copy-evidence" => {
+        [_, flag, output]
+            if flag == "--evidence" || flag == "--copy-evidence" || flag == "--twoloop-evidence" =>
+        {
             // the capstone shape: the compiler as the evidence's author.
             // The ghost annotations and the backend placement table
             // derive the loop evidence in machine vocabulary - the
@@ -134,8 +138,10 @@ fn main() -> Result<(), String> {
             // hand-written inputs, never seeing this derivation
             let example = if flag == "--evidence" {
                 sum32_example()
-            } else {
+            } else if flag == "--copy-evidence" {
                 copy8_example()
+            } else {
+                twoloop_example()
             };
             type_check(&example)
                 .map_err(|e| format!("internal: the example itself must type check: {e}"))?;
@@ -221,6 +227,26 @@ fn main() -> Result<(), String> {
                 &lowered_copy,
             )?;
         }
+        [_, flag, output] if flag == "--twoloop" => {
+            // the multi-loop artifact: two sequential independent
+            // countdown loops - the shape whose evidence is one document
+            // per loop, ordered exactly as the machine layout orders the
+            // heads
+            let two = twoloop_example();
+            type_check(&two)
+                .map_err(|e| format!("internal: the twoloop example must type check: {e}"))?;
+            let lowered_two = lower(&two)?;
+            emit_contract_package(
+                output,
+                "amber-coreir-twoloop",
+                "twoloop",
+                "twoloop.zero.v1",
+                two.contract
+                    .as_deref()
+                    .expect("the twoloop example carries its contract"),
+                &lowered_two,
+            )?;
+        }
         [_, output] => {
             emit_contract_package(
                 output,
@@ -236,7 +262,7 @@ fn main() -> Result<(), String> {
         }
         _ => {
             return Err(
-                "usage: coreirgen OUTPUT.amber | coreirgen --compose OUTPUT.amber | coreirgen --copy OUTPUT.amber | coreirgen --compose-copy OUTPUT.amber | coreirgen --bytes OUTPUT.bin | coreirgen --evidence OUTPUT.cbor | coreirgen --copy-evidence OUTPUT.cbor"
+                "usage: coreirgen OUTPUT.amber | coreirgen --compose OUTPUT.amber | coreirgen --copy OUTPUT.amber | coreirgen --compose-copy OUTPUT.amber | coreirgen --twoloop OUTPUT.amber | coreirgen --bytes OUTPUT.bin | coreirgen --evidence OUTPUT.cbor | coreirgen --copy-evidence OUTPUT.cbor | coreirgen --twoloop-evidence OUTPUT.cbor"
                     .into(),
             );
         }

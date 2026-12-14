@@ -668,9 +668,37 @@ evidence connection:
   discipline exactly, since different edges bind their parameters
   differently.
 
-  What this does not yet do: the slice is one loop per function, the
-  input-len and output-input-len abi shapes, affine countdown/cursor
-  invariants plus one accumulator fold or the copy facts.  Nested
-  loops, multi-loop functions, the composition of certified callees
-  and the pointwise map facts are future increments of the same
-  translation, not new architecture.
+  Extended since to multi-loop functions: several annotated loops in
+  one function derive one evidence each, emitted in machine-layout
+  order - blocks emit in IR order, so block-index order is exactly the
+  order the audit's resolver zips against the decoded natural loops.
+  The derivation is per-loop local (each head solves its own affine
+  equations against the shared entry substitution) except for one
+  cross-loop fact that turned out load-bearing: an entry parameter
+  live-in at a loop head is pinned in that loop's invariant as its
+  unchanging register correspondence.  The fact is the same one the
+  hand-written corpus carries (register 6 constant n in the twoloop
+  evidence), and its necessity is structural, not incidental: the
+  audit validates a loop TRANSITION's initialization from a state
+  that knows only what the source invariant pins, so the
+  reinitializing copy's source register must be pinned in the source
+  loop's evidence.  The derivation pins exactly what exact SSA
+  liveness dictates - the first loop pins the length, the second does
+  not, because the length is dead by then - and the harness's
+  negative demonstrates the pin is load-bearing: dropped, the
+  certificate never exists.  The example itself needed the standard
+  structured shape of a loop entered from a conditional branch: a
+  PREHEADER block, so the reinitialization copy rides an unconditional
+  branch (copies always inline) rather than a conditional edge into a
+  multi-predecessor head (which would trampoline - and a trampoline at
+  the emission tail jumps backward to a non-dominating head, the
+  irreducible shape the audit rightly refuses).
+
+  What this does not yet do: the loops of one function must be
+  independent in the slice - a loop fed by an earlier loop's results
+  fails honestly at the unsolved substitution, never a guess.  The
+  abi shapes remain input-len and output-input-len, the invariant
+  fragment affine countdown/cursor plus one accumulator fold or the
+  copy facts.  Nested loops, sequentially-dependent loops, the
+  composition of certified callees and the pointwise map facts are
+  future increments of the same translation, not new architecture.
