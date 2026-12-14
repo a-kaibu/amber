@@ -795,5 +795,24 @@ evidence connection:
   every artifact's semantics after the change, the two-input
   shape's own verification included.
 
+  Scoping note for the sequentially-dependent increment, from a
+  reading of the audit's memory-fact discipline: the copy-fact
+  extension rule reads the expected value through state.memory -
+  the write chain of the WHOLE function, not the loop's own writes
+  alone - so a copy fact in a later loop whose read region was
+  written by an earlier loop resolves through the earlier writes
+  by construction.  Memory-mediated dependence is therefore
+  structurally an audit-side non-event: the work is entirely
+  generation-side, and it is small - the copy annotation already
+  names memory objects rather than entry inputs, so a (write,
+  read) pair whose read object is the earlier loop's output needs
+  no new derivation machinery, only the example and the pinning.
+  Value-mediated dependence (an SSA value of one loop feeding
+  another) is the genuinely wider increment: the affine
+  substitution solves against entry parameters, and a value
+  produced mid-function has no entry-parameter form - the honest
+  failure today, and the substitution's widening is the design
+  question when that increment comes.
+
   Nested loops and sequentially-dependent loops are future
   increments of the same translation, not new architecture.
