@@ -2574,8 +2574,15 @@ mod tests {
     /// non-strict bounds and head-visit measures, and the crossing
     /// needs no final-pass adjoining because the exit head arrival
     /// executes no body at all.
-    #[test]
-    fn pipeline_verifies_the_compiler_matcopy_hierarchically() {
+    /// The compiler matcopy case: the lowered bytes plus the
+    /// hand-written test-at-top evidence placed against the allocator's
+    /// actual homes - the oracle the derivation vocabulary increment
+    /// must reproduce mechanically.
+    fn compiler_matcopy_case() -> (
+        Vec<u8>,
+        crate::proof::LoopEvidence,
+        crate::proof::LoopEvidence,
+    ) {
         use crate::coreir::matcopy_example;
         let f = matcopy_example();
         crate::coreir::type_check(&f).expect("the matcopy example type checks");
@@ -2601,7 +2608,6 @@ mod tests {
         let one = crate::arena::gnat_lit(1);
         let zero = crate::arena::gnat_lit(0);
         let two_i = crate::arena::gnat_add(i.clone(), i.clone());
-        let two_m = crate::arena::gnat_add(m.clone(), m.clone());
 
         // the test-at-top outer evidence: non-strict range bounds, the
         // head-visit measure (m + 1) - i, the completed-rows prefix
@@ -2688,11 +2694,23 @@ mod tests {
             measure_lower: crate::arena_logic::ANatCmp::Le(zero.clone(), inner_measure),
         };
 
-        // the compiler ABI pinning: dst in rdi, src in rsi, rows in rdx -
-        // the positional SysV order the backend's entry copies shuffle
-        // away from immediately
+        (lowered.bytes, outer, inner)
+    }
+
+    /// Audit the compiler matcopy case: the compiler ABI pinning - dst
+    /// in rdi, src in rsi, rows in rdx, the positional SysV order the
+    /// backend's entry copies shuffle away from immediately.
+    fn compiler_matcopy_audit(
+        bytes: Vec<u8>,
+        outer: crate::proof::LoopEvidence,
+        inner: crate::proof::LoopEvidence,
+    ) -> AuditReport {
         use crate::region::{Permissions, Region};
         let arena = crate::arena::garena();
+        let m = crate::arena::gvar("m", Sort::Nat);
+        let src = crate::arena::gvar("src", Sort::Nat);
+        let dst = crate::arena::gvar("dst", Sort::Nat);
+        let two_m = crate::arena::gnat_add(m.clone(), m.clone());
         let regions = vec![
             Region::new(
                 &arena,
@@ -2713,10 +2731,10 @@ mod tests {
             )
             .expect("output region"),
         ];
-        let report = audit(
+        audit(
             &arena,
             &EntryAudit {
-                bytes: lowered.bytes,
+                bytes,
                 evidence: outer,
                 additional_evidence: vec![inner],
                 length_domain: None,
@@ -2740,12 +2758,38 @@ mod tests {
                 map_postcondition: Vec::new(),
                 register_postcondition: Vec::new(),
             },
-        );
+        )
+    }
+
+    #[test]
+    fn pipeline_verifies_the_compiler_matcopy_hierarchically() {
+        let (bytes, outer, inner) = compiler_matcopy_case();
+        let report = compiler_matcopy_audit(bytes, outer, inner);
         assert_eq!(
             report.verdict,
             Verdict::Verified,
             "the compiler-lowered matrix copy must verify hierarchically: {}",
             report.detail
+        );
+    }
+
+    /// The evidence is validated, never trusted: the identical case
+    /// with the inner memory fact lengthened by one byte - the row copy
+    /// claiming one more byte than the two-byte row holds - must refute
+    /// at the crossing initialization obligation, where the machine
+    /// re-entering the inner loop cannot establish the exaggerated fact
+    /// at iteration zero.
+    #[test]
+    fn compiler_matcopy_rejects_an_exaggerated_inner_fact() {
+        let (bytes, outer, mut inner) = compiler_matcopy_case();
+        let j = crate::arena::gvar("j", Sort::Nat);
+        let one = crate::arena::gnat_lit(1);
+        inner.memory[0].len = crate::arena::gnat_add(j, one);
+        let report = compiler_matcopy_audit(bytes, outer, inner);
+        assert_ne!(
+            report.verdict,
+            Verdict::Verified,
+            "an exaggerated inner memory fact must not verify"
         );
     }
 

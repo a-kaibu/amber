@@ -1088,12 +1088,50 @@ evidence connection:
   refutes at the crossing initialization obligation.
 
   Remaining for the nested increment: the derivation
-  vocabulary (the compiler increment proper) - the inner
-  loop's correspondences are affine in TWO iteration counts,
-  where the evidence solver currently anchors a single count,
-  and the copy annotation language names whole memory objects
-  where the inner fact is row-relative; then the spec shape,
-  harness regression, and eventually inner loops whose memory
-  facts are affine rather than literally the iteration
+  vocabulary (the compiler increment proper), then the spec
+  shape, harness regression, and eventually inner loops whose
+  memory facts are affine rather than literally the iteration
   variable - the containment arithmetic generalizes, the
-  monotonicity argument needs care.
+  monotonicity argument needs care.  The derivation design,
+  from reading the flat solver against the validated
+  hand-written nested evidence (which is exactly the oracle
+  the derivation's output must reproduce):
+
+  - Iteration atoms are depth-indexed: the outer count is i,
+    the inner count j.  The inner derivation treats i as a
+    PARAMETER atom of its solving - the inner invariant is
+    quantified over it universally - exactly as the
+    hand-written evidence already does.
+  - Frame seeding: the inner substitution opens with the
+    outer loop's solved correspondences keyed by the outer
+    head parameters.  The inner head parameters are different
+    SSA values, so the inner invariant annotations must carry
+    the frame equations explicitly - oc3 = oc, true exactly
+    because the machine passes the outer countdown through the
+    inner loop untouched.  The equations are generation-side
+    ghost arithmetic, never trusted: the audit validates the
+    pinned correspondences against the actual machine at every
+    crossing, so a frame equation the machine does not honor
+    simply refutes the certificate.  With the seeds and the
+    equations the EXISTING equation solver picks the frame
+    correspondences up unchanged.
+  - The copy fact base is uniform, no annotation vocabulary
+    extension needed: base = write-cursor correspondence MINUS
+    the iteration count.  Flat: (dst + i) - i = dst, the whole
+    object.  Nested: (dst + 2i + j) - j = dst + 2i, the row at
+    the outer position.  The write cursor itself is
+    identifiable mechanically - the loop body's store to the
+    annotated object addresses it, and the address chain
+    solves back to the head parameter through the same
+    invariant equations.
+  - Nesting discovery is a natural-loop analysis over the IR
+    block graph - backedge plus domination, the same
+    discipline the audit's CFG recovery applies to machine
+    code; the IR type checker already computes dominance.
+    The derivation orders outer-before-inner and threads the
+    seeds by it.
+  - The inner bounds carry the outer position's strictness
+    (i < m during any inner execution, since the inner loop
+    runs only inside outer iterations) - structural, so the
+    derivation emits it mechanically for nested loops; the
+    audit validates it holds like every other bound.
