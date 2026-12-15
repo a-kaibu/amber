@@ -2859,7 +2859,6 @@ mod tests {
                     iter,
                     trip,
                     outer_strict,
-                    body: ir_loop.body,
                     seeds,
                 };
                 crate::coreir_evidence::derive_loop_evidence(

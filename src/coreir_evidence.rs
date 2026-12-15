@@ -52,6 +52,34 @@ impl LinForm {
         self.constant += other.constant;
         self.coeffs.retain(|_, c| *c != 0);
     }
+    pub(crate) fn sub(&mut self, other: &LinForm) {
+        for (atom, coeff) in &other.coeffs {
+            *self.coeffs.entry(atom).or_insert(0) -= coeff;
+        }
+        self.constant -= other.constant;
+        self.coeffs.retain(|_, c| *c != 0);
+    }
+    /// Substitute one atom by a whole form: the exit-count instantiation
+    /// of the value-mediated resolution, where a producer loop's solved
+    /// correspondence (in its iteration atom) becomes the final value
+    /// (in the trip count's atoms) exactly.  Linear composition, exact
+    /// by construction.
+    pub(crate) fn substitute(&self, atom: &str, replacement: &LinForm) -> LinForm {
+        let mut out = LinForm::constant(self.constant);
+        for (&name, &coeff) in &self.coeffs {
+            let mut piece = if name == atom {
+                replacement.clone()
+            } else {
+                LinForm::atom(name)
+            };
+            piece.constant *= coeff;
+            for c in piece.coeffs.values_mut() {
+                *c *= coeff;
+            }
+            out.add(&piece);
+        }
+        out
+    }
 }
 
 /// A linear form over SSA values - the invariant arithmetic before
@@ -254,6 +282,12 @@ pub fn derive_evidence_input(
     let live_in = live_in_sets(f);
     let mut by_head: HashMap<u32, LoopEvidence> = HashMap::new();
     let mut carried: Vec<MemoryFact> = Vec::new();
+    // the value-mediated substitution: opens as the entry substitution
+    // and grows with each derived loop's exit forms propagated forward,
+    // so a countdown initializer one loop produces and another consumes
+    // resolves to its mathematical content - never the seed this
+    // increment removes
+    let mut value_subst: HashMap<ValueId, LinForm> = entry_subst.clone();
     // derivation state threaded outer-to-inner: the seed pool of solved
     // correspondences and each loop's iteration atom and trip form
     let mut seeds: HashMap<ValueId, LinForm> = HashMap::new();
@@ -284,7 +318,7 @@ pub fn derive_evidence_input(
             .as_ref()
             .map(|l| l.body.clone())
             .unwrap_or_else(|| std::collections::BTreeSet::from([head]));
-        let trip = resolve_trip_count(f, head, ann, &body, &entry_subst)?;
+        let trip = resolve_trip_count(f, head, ann, &body, &value_subst)?;
         // the strict position facts of every enclosing loop: the outer
         // iteration counts this loop's execution sits strictly inside
         let mut outer_strict: Vec<(&'static str, LinForm)> = Vec::new();
@@ -301,7 +335,6 @@ pub fn derive_evidence_input(
             iter,
             trip: trip.clone(),
             outer_strict,
-            body,
             seeds: seeds.clone(),
         };
         // carried facts are the SEQUENTIAL dependence mechanism: they
@@ -339,6 +372,7 @@ pub fn derive_evidence_input(
                 seeds.insert(v, form.clone());
             }
         }
+        propagate_value_forms(f, head, &body, &solved, &trip, iter, &mut value_subst);
         trips.insert(head, (iter, trip));
         // Facts this loop establishes, in their final form: the copy runs
         // the write object's full declared length - the derivation's
@@ -398,6 +432,141 @@ pub fn derive_evidence_input(
 /// the demonstrated slice; the matrix nest's inner countdown resolves
 /// to the constant two it reinitializes to on every outer iteration,
 /// the flat loops to the entry length parameter.
+/// The value-mediated resolution: after a loop is derived, propagate
+/// the mathematical content of the values it produces forward through
+/// the IR, so a later loop's countdown initializer - a value one loop
+/// PRODUCES and another CONSUMES - resolves to its logical form instead
+/// of the generation-side seed this increment replaces.  The producer's
+/// exit forms are the solved correspondences with the iteration atom
+/// instantiated at the trip count - exact for countdowns, since the
+/// reinitialized start value determines the final count precisely.
+/// Propagation is the additive fragment only: exit-edge bindings, then
+/// a fixed-point sweep of Add/Sub/Const instructions and unconditional
+/// branch bindings.  Everything else simply carries no form - the slice
+/// is documented, and a value the propagation cannot speak for fails
+/// the derivation honestly downstream, never approximately.
+fn propagate_value_forms(
+    f: &Function,
+    head: u32,
+    body: &std::collections::BTreeSet<u32>,
+    solved: &HashMap<ValueId, LinForm>,
+    trip: &LinForm,
+    iter: &'static str,
+    value_subst: &mut HashMap<ValueId, LinForm>,
+) {
+    // the exit forms of the head parameters: the iteration count
+    // instantiated at the trip count, exact for the countdown shape
+    let exit_form =
+        |v: &ValueId| -> Option<LinForm> { solved.get(v).map(|form| form.substitute(iter, trip)) };
+    // bind exit-edge targets: the head's terminator edges leaving the
+    // body pass the head's current values to the exit blocks
+    let head_block = &f.blocks[head as usize];
+    let exit_edges: Vec<(u32, &[ValueId])> = match &head_block.term {
+        crate::coreir::Terminator::Cbr(_, tt, ta, ft, fa) => {
+            let mut v: Vec<(u32, &[ValueId])> = Vec::new();
+            if !body.contains(tt) {
+                v.push((*tt, &ta[..]));
+            }
+            if !body.contains(ft) {
+                v.push((*ft, &fa[..]));
+            }
+            v
+        }
+        crate::coreir::Terminator::Br(t, args) if !body.contains(t) => vec![(*t, &args[..])],
+        _ => Vec::new(),
+    };
+    for (target, args) in exit_edges {
+        for (position, (v, _)) in f.blocks[target as usize].params.iter().enumerate() {
+            let Some(arg) = args.get(position) else {
+                continue;
+            };
+            if let Some(form) = exit_form(arg).or_else(|| value_subst.get(arg).cloned()) {
+                value_subst.insert(*v, form);
+            }
+        }
+    }
+    // fixed-point forward sweep: instructions in the additive fragment
+    // compose forms; unconditional branches bind target parameters.
+    // Bounded by the block count squared - every iteration either adds
+    // a form or the sweep is done
+    for _ in 0..(f.blocks.len() * f.blocks.len() + 1) {
+        let mut progress = false;
+        for (pb, block) in f.blocks.iter().enumerate() {
+            let bidx = pb as u32;
+            if body.contains(&bidx) {
+                continue;
+            }
+            // a block is evaluable once every parameter carries a form
+            if !block
+                .params
+                .iter()
+                .all(|(v, _)| value_subst.contains_key(v))
+            {
+                continue;
+            }
+            let mut local: HashMap<ValueId, LinForm> = HashMap::new();
+            for inst in &block.insts {
+                if local.contains_key(&inst.result) || value_subst.contains_key(&inst.result) {
+                    continue;
+                }
+                let operand = |v: &ValueId| -> Option<LinForm> {
+                    value_subst
+                        .get(v)
+                        .cloned()
+                        .or_else(|| local.get(v).cloned())
+                };
+                let form = match &inst.op {
+                    crate::coreir::Op::Const(_, c) => Some(LinForm::constant(*c as i64)),
+                    crate::coreir::Op::Add(_, x, y) => match (operand(x), operand(y)) {
+                        (Some(mut a), Some(b)) => {
+                            a.add(&b);
+                            Some(a)
+                        }
+                        _ => None,
+                    },
+                    crate::coreir::Op::Sub(_, x, y) => match (operand(x), operand(y)) {
+                        (Some(mut a), Some(b)) => {
+                            a.sub(&b);
+                            Some(a)
+                        }
+                        _ => None,
+                    },
+                    _ => None,
+                };
+                if let Some(form) = form {
+                    local.insert(inst.result, form);
+                }
+            }
+            for (v, form) in local {
+                if let std::collections::hash_map::Entry::Vacant(e) = value_subst.entry(v) {
+                    e.insert(form);
+                    progress = true;
+                }
+            }
+            if let crate::coreir::Terminator::Br(target, args) = &block.term {
+                if body.contains(target) {
+                    continue;
+                }
+                for (position, (v, _)) in f.blocks[*target as usize].params.iter().enumerate() {
+                    let Some(arg) = args.get(position) else {
+                        continue;
+                    };
+                    if value_subst.contains_key(v) {
+                        continue;
+                    }
+                    if let Some(form) = value_subst.get(arg).cloned() {
+                        value_subst.insert(*v, form);
+                        progress = true;
+                    }
+                }
+            }
+        }
+        if !progress {
+            break;
+        }
+    }
+}
+
 pub(crate) fn resolve_trip_count(
     f: &Function,
     head: u32,
@@ -447,19 +616,11 @@ pub(crate) fn resolve_trip_count(
             initializers.len()
         ));
     };
-    match entry_subst.get(initializer) {
-        Some(form) => Ok(form.clone()),
-        // the value-mediated shape: the countdown initializes from an
-        // earlier loop's exit arithmetic - deptwo's second countdown is
-        // the final cursor difference, a subtraction the additive entry
-        // substitution cannot speak for.  Resolution there is the
-        // value-mediated increment's keystone, documented in the design;
-        // until it lands the derivation seeds the entry length exactly
-        // like the original hardcoded anchor did - generation-side
-        // untrusted exactly like everything else, a wrong seed refuting
-        // the certificate downstream, never verifying falsely.
-        None => Ok(LinForm::atom("n")),
-    }
+    entry_subst.get(initializer).cloned().ok_or_else(|| {
+        format!(
+            "countdown initializer %{initializer} has no logical substitution -              the value-mediated propagation covers the additive fragment only"
+        )
+    })
 }
 
 pub(crate) fn live_in_sets(f: &Function) -> Vec<std::collections::BTreeSet<ValueId>> {
@@ -630,7 +791,6 @@ pub(crate) struct NestCtx {
     pub(crate) iter: &'static str,
     pub(crate) trip: LinForm,
     pub(crate) outer_strict: Vec<(&'static str, LinForm)>,
-    pub(crate) body: std::collections::BTreeSet<u32>,
     pub(crate) seeds: HashMap<ValueId, LinForm>,
 }
 
@@ -1287,7 +1447,6 @@ mod tests {
             iter: "i",
             trip: outer_trip.clone(),
             outer_strict: vec![],
-            body: outer_loop.body.clone(),
             seeds: HashMap::new(),
         };
         let (outer_ev, outer_solved) = super::derive_loop_evidence(
@@ -1342,7 +1501,6 @@ mod tests {
             iter: "j",
             trip: inner_trip.clone(),
             outer_strict: vec![("i", outer_trip.clone())],
-            body: inner_loop.body.clone(),
             seeds,
         };
         let (inner_ev, _inner_solved) = super::derive_loop_evidence(
