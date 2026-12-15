@@ -423,7 +423,7 @@ pub fn clobber_of(placed: &[crate::x86::Placed]) -> Vec<u8> {
 /// Invalidate copy-prefix facts overlapping a written extent.
 /// Conservative and sound: a fact survives only when disjointness is
 /// decidable — anything uncertain is dropped, never silently stale.
-fn invalidate_prefixes_overlapping(
+pub fn invalidate_prefixes_overlapping_pub(
     arena: &crate::arena::Arena,
     prefixes: &mut Vec<PrefixCopy>,
     base: TermId,
@@ -1045,7 +1045,7 @@ impl State {
                 });
                 let value = arena.trunc(Sort::Bv8, self.regs[*src8 as usize]);
                 let separation = self.separation.clone();
-                invalidate_prefixes_overlapping(
+                invalidate_prefixes_overlapping_pub(
                     arena,
                     &mut self.prefixes,
                     address,
@@ -1223,7 +1223,7 @@ impl State {
                 //    unsupported rather than unsound.
                 for (base, len) in &extents {
                     let separation = self.separation.clone();
-                    invalidate_prefixes_overlapping(
+                    invalidate_prefixes_overlapping_pub(
                         arena,
                         &mut self.prefixes,
                         *base,
@@ -1648,6 +1648,19 @@ impl State {
         // Shadowed extents are opaque: a read provably inside one (and not
         // resolved above) is genuinely unknown.
         for (base, len) in &self.shadows {
+            // Allocation separation first, exactly as with the prefixes:
+            // a shadow provably inside a different contract region than
+            // the read cannot cover it - distinct regions are disjoint
+            // allocations, and arithmetic alone cannot relate addresses
+            // rooted in different logical bases (a nested loop's output
+            // footprint against a read of the pristine input is exactly
+            // that shape).
+            let shadow_region = self.range_extent_index(arena, *base, *len, hypotheses)?;
+            if let (Some(read), Some(shd)) = (read_region, shadow_region) {
+                if read != shd {
+                    continue;
+                }
+            }
             let inside_low = ANatCmp::Le(*base, address).decide_under(arena, hypotheses)?;
             let end = arena.nat_add(*base, *len);
             let inside_high = ANatCmp::Lt(address, end).decide_under(arena, hypotheses)?;

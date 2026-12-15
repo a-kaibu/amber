@@ -1006,7 +1006,62 @@ evidence connection:
   executes across the inner loop atomically, and corrupting the
   invariant's initialization value (claiming the count starts at
   3 where the machine writes 2) fails the crossing exactly at the
-  re-entry point.  Remaining: the driver integration - nesting-
-  aware evidence zipping and coverage, hierarchical enumeration
-  for outer loops with the crossings map built from the inner
-  loops' verified evidence - then the memory-bearing matrix shape.
+  re-entry point.
+
+  The matrix shape is now verified end to end - a hand-encoded
+  row-by-row copy (outer rows counting down, each row a two-byte
+  inner copy advancing both cursors) verifies hierarchically
+  through the production audit, memory postcondition and all.
+  Three pieces of machinery fell out of it, each exact:
+
+  - Directed decomposition in memory_fact_holds: the goal prefix
+    decomposes into an in-scope prefix starting where it starts
+    plus a recursively-checked remainder, with the one-byte
+    extension rule recursive as well.  The nested shape needs it
+    because the crossing's summary covers all but the final
+    inner iteration - the final pass executes in the outer path
+    and extends the row copy byte-exactly - so the row-into-matrix
+    composition is adjoining OF an extension, composition the
+    flat pair-scan rules never had to perform.  Fuel-bounded for
+    termination; every rule applied is exact byte equality, so
+    no depth ever approximates.
+  - The crossing's memory discipline is the verified-callee
+    discipline verbatim, because the inner loop IS the same
+    atomic abstraction: the footprint - the inner invariant's
+    memory-fact destination ranges at the exit count - drops
+    overlapping write-log entries, invalidates overlapping
+    in-scope prefixes (the accumulated rows-before survive on
+    exact adjacency arithmetic), and becomes an opaque shadow.
+    Reads of the copied rows afterwards resolve EXACTLY through
+    copy-prefix forwarding - the machinery composition already
+    had - so no read-side hole exists and no refusal discipline
+    is needed.  The final iteration's writes are not in the
+    footprint: they execute in the outer path, byte-exact in the
+    write log.
+  - Write containment is the obligation that makes the footprint
+    complete: every write the inner loop performs must land
+    inside the memory facts' destination ranges instantiated one
+    iteration ahead, checked on the inner preservation path (the
+    universal iteration).  Without it a write escaping the facts
+    would be invisible to the outer state - the negative test's
+    escaping store verifies the machine correctly in every other
+    respect and is rejected only here.  The discipline keeping
+    the footprint exact in this increment: the fact length is
+    literally the iteration variable, so iteration ranges grow
+    monotonically into the exit instantiation; anything else is
+    an honest Unsupported, not a hole.
+
+  One latent composition-side bug fell out of the matrix shape:
+  the shadow scan in byte resolution had no allocation-separation
+  skip, so a read rooted in the pristine input could not be
+  distinguished arithmetically from a shadow rooted in the output
+  and resolution failed closed.  The prefix scan had the skip
+  from the start; the shadow scan now has it too, same soundness
+  argument - distinct contract regions are disjoint allocations.
+
+  Remaining for the nested increment: the compiler-side example
+  and evidence derivation (the matrix-copy spec shape), harness
+  regression, and eventually inner loops whose memory facts are
+  affine rather than literally the iteration variable - the
+  containment arithmetic generalizes, the monotonicity argument
+  needs care.

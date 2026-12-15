@@ -776,7 +776,7 @@ pub fn execute_path_crossing(
                     }
                     let nonce = arena.fresh_id();
                     let exit_count = arena.var(&format!("xiter{nonce}"), Sort::Nat);
-                    apply_loop_summary(arena, state, inner, exit_count);
+                    apply_loop_summary(arena, state, inner, exit_count, &accumulated)?;
                     // The invariant bounds hold at every head arrival, the
                     // final one included - the inner loop's own preservation
                     // proof is exactly what establishes them inductively.
@@ -902,11 +902,17 @@ pub fn assume_invariant(
 ///
 /// Memory facts are additive: the inner loop's copy and map prefixes,
 /// instantiated at the exit count, join whatever outer facts are
-/// already in scope.  No invalidation happens here - the register-only
-/// inner slice writes no memory, so nothing in scope can be disturbed,
-/// and the memory-writing inner slice is exactly where the region-aware
-/// invalidation machinery already proven in the sequential increments
-/// applies.  Obligations need no threading either: the inner loop's own
+/// already in scope.  The memory side is exactly the verified-callee
+/// discipline transplanted one level down: the inner loop's writes are
+/// opaque to the outer path, so their footprint - the invariant's memory
+/// facts' destination ranges at the exit count, exactly the ranges the
+/// write-containment obligation covers - shadows reads, invalidates
+/// overlapping write-log entries and in-scope prefixes, and then the
+/// facts themselves join scope.  The final iteration's writes are NOT
+/// opaque: they execute in the outer path after the summary applies and
+/// are tracked byte-exactly in the write log, which is why the
+/// footprint is the fact ranges exactly rather than one byte beyond.
+/// Obligations need no threading either: the inner loop's own
 /// verification discharged its access and arithmetic obligations, so
 /// the crossing records none - the summary subsumes them, exactly as a
 /// verified callee's contract does in compositional execution.
@@ -915,8 +921,68 @@ pub fn apply_loop_summary(
     state: &mut crate::symexec::State,
     evidence: &LoopEvidence,
     iter: TermId,
-) {
+    hypotheses: &[ANatCmp],
+) -> Result<(), String> {
     let iter_sym = arena.intern_symbol(evidence.iter);
+    let extents: Vec<(TermId, TermId)> = evidence
+        .memory
+        .iter()
+        .map(|fact| {
+            (
+                arena.substitute(fact.dst, iter_sym, Sort::Nat, iter),
+                arena.substitute(fact.len, iter_sym, Sort::Nat, iter),
+            )
+        })
+        .collect();
+    if !extents.is_empty() {
+        // Write-log entries the footprint may overlap are stale
+        // forwarding - the inner loop's write is newer and opaque, so
+        // only provably-disjoint entries keep their exact forwarding.
+        // The point-in-range test is the callee discipline exactly:
+        // anything short of provable disjointness shadows.
+        let mut kept = Vec::new();
+        for prior in state.writes.iter() {
+            let mut shadowed = false;
+            for (base, len) in &extents {
+                let inside_low =
+                    ANatCmp::Le(*base, prior.address).decide_under(arena, hypotheses)?;
+                let end = arena.nat_add(*base, *len);
+                let inside_high =
+                    ANatCmp::Lt(prior.address, end).decide_under(arena, hypotheses)?;
+                match (inside_low, inside_high) {
+                    (Decision::False, _) | (_, Decision::False) => {}
+                    _ => shadowed = true,
+                }
+            }
+            if !shadowed {
+                kept.push(prior.clone());
+            }
+        }
+        state.writes = kept;
+        // In-scope prefixes overlapping the footprint must not survive:
+        // the inner loop writes those bytes opaquely, and a stale prefix
+        // is a silent strengthening.  Adjacent-nonoverlapping prefixes -
+        // the matrix shape's accumulated rows before the current one -
+        // survive on exact arithmetic, precisely as byte writes in the
+        // sequential shapes.
+        for (base, len) in &extents {
+            let separation = state.separation.clone();
+            crate::symexec::invalidate_prefixes_overlapping_pub(
+                arena,
+                &mut state.prefixes,
+                *base,
+                *len,
+                hypotheses,
+                &separation,
+            );
+        }
+        // Shadows make the footprint opaque: reads resolving neither in
+        // the write log nor in a prefix are unsupported rather than
+        // unsound.  Reads of the copied rows themselves still resolve
+        // exactly - copy-prefix forwarding precedes the shadow fallback,
+        // the callee discipline verbatim.
+        state.shadows.extend(extents);
+    }
     let nonce = arena.fresh_id();
     static NAMES: [&str; 16] = [
         "rax", "rcx", "rdx", "rbx", "rsp", "rbp", "rsi", "rdi", "r8", "r9", "r10", "r11", "r12",
@@ -959,6 +1025,7 @@ pub fn apply_loop_summary(
             expr: fact.expr,
         });
     }
+    Ok(())
 }
 
 /// Verify that a 64-bit register value is exactly the zero-extension of
@@ -1376,6 +1443,27 @@ pub fn memory_fact_holds(
     len: TermId,
     hypotheses: &[ANatCmp],
 ) -> Result<Decision, String> {
+    // The composition fuel bounds the directed-decomposition recursion:
+    // nested-loop shapes compose a row copy into the accumulated outer
+    // prefix and extend it by the final iteration's writes, a constant
+    // depth of composition for every demonstrated shape.  The fuel is
+    // termination bookkeeping only - every rule the recursion applies
+    // is exact byte equality, so no depth of recursion ever approximates.
+    memory_fact_holds_fueled(arena, state, dst, src, len, hypotheses, 6)
+}
+
+/// The fueled worker behind `memory_fact_holds` - same exact rules,
+/// plus directed decomposition: the goal decomposes into an in-scope
+/// prefix starting where it starts plus a recursively-checked remainder.
+fn memory_fact_holds_fueled(
+    arena: &crate::arena::Arena,
+    state: &State,
+    dst: TermId,
+    src: TermId,
+    len: TermId,
+    hypotheses: &[ANatCmp],
+    fuel: u32,
+) -> Result<Decision, String> {
     // Rule 1: an identical summary is already in scope.
     for prefix in &state.prefixes {
         let same =
@@ -1446,6 +1534,27 @@ pub fn memory_fact_holds(
                     if same {
                         return Ok(Decision::True);
                     }
+                }
+                // The shorter prefix may itself be a composition — the
+                // nested-loop shape extends a row copy that adjoining
+                // composition then unions into the accumulated outer
+                // prefix.  Recursion with the remaining fuel finds it;
+                // the extension step is exact either way.
+                if fuel > 0
+                    && matches!(
+                        memory_fact_holds_fueled(
+                            arena,
+                            state,
+                            dst,
+                            src,
+                            shorter,
+                            hypotheses,
+                            fuel - 1,
+                        )?,
+                        Decision::True
+                    )
+                {
+                    return Ok(Decision::True);
                 }
             }
         }
@@ -1529,6 +1638,60 @@ pub fn memory_fact_holds(
                 arena, lower.src, src, hypotheses,
             );
             if chain {
+                return Ok(Decision::True);
+            }
+        }
+    }
+    // Rule 6: directed decomposition — the goal decomposes into an
+    // in-scope prefix starting where the goal starts plus a remainder
+    // checked recursively.  This is the nested-loop composition shape:
+    // the outer invariant's accumulated prefix of rows-before-i is in
+    // scope, and the remainder - the current row - is itself established
+    // by the crossing's summary extended through the final iteration's
+    // writes, one more recursive step down.  Soundness is exactness as
+    // everywhere here: byte equality over concatenated ranges, the
+    // remainder length is the exact difference (the subtraction is
+    // non-saturating because the guard establishes first.len <= len
+    // before recursing), and the fuel is termination bookkeeping only.
+    if fuel > 0 {
+        for first in &state.prefixes {
+            if !crate::arena_proof::terms_congruent_under_arena(arena, first.dst, dst, hypotheses)
+                || !crate::arena_proof::terms_congruent_under_arena(
+                    arena, first.src, src, hypotheses,
+                )
+            {
+                continue;
+            }
+            // A zero-length first prefix decomposes the goal into itself —
+            // guaranteed non-progress, so skip it when provably empty.
+            if matches!(
+                ANatCmp::Eq(first.len, arena.nat_lit(0)).decide_under(arena, hypotheses),
+                Ok(Decision::True)
+            ) {
+                continue;
+            }
+            let within = matches!(
+                ANatCmp::Le(first.len, len).decide_under(arena, hypotheses),
+                Ok(Decision::True)
+            );
+            if !within {
+                continue;
+            }
+            let rest_len = arena.nat_sub(len, first.len);
+            let rest_dst = arena.nat_add(dst, first.len);
+            let rest_src = arena.nat_add(src, first.len);
+            if matches!(
+                memory_fact_holds_fueled(
+                    arena,
+                    state,
+                    rest_dst,
+                    rest_src,
+                    rest_len,
+                    hypotheses,
+                    fuel - 1,
+                )?,
+                Decision::True
+            ) {
                 return Ok(Decision::True);
             }
         }
@@ -1815,7 +1978,7 @@ mod tests {
             bv: state.regs[0],
             nat: None,
         });
-        apply_loop_summary(arena, &mut state, &evidence, j);
+        apply_loop_summary(arena, &mut state, &evidence, j, &[]).expect("summary applies");
         // pinned natural facts are in scope
         assert!(state.nats[2].is_some(), "countdown register pinned");
         assert!(state.nats[6].is_some(), "cursor register pinned");
@@ -1838,6 +2001,98 @@ mod tests {
         assert_ne!(state.regs[0], before[0], "rax belongs to the invariant");
         // flag provenance is dropped - the head test re-derives it
         assert!(state.zf.is_none(), "zf provenance is cleared");
+    }
+
+    /// The memory discipline of the summary is the verified-callee
+    /// discipline exactly: the inner loop's write footprint - the memory
+    /// facts' destination ranges at the exit count - drops overlapping
+    /// write-log entries, invalidates overlapping in-scope prefixes,
+    /// and becomes an opaque shadow for reads, while provably-adjacent
+    /// prefixes survive on exact arithmetic.  Pinning every arm against
+    /// a concrete two-byte footprint.
+    #[test]
+    fn loop_summary_memory_footprint_shadows_invalidates_and_preserves() {
+        let arena = crate::arena::garena();
+        let arena = arena.as_ref();
+        let mut state = crate::symexec::State::entry(arena, "mem0");
+        let d = crate::arena::gvar("drow", Sort::Nat);
+        let s = crate::arena::gvar("srow", Sort::Nat);
+        let j = crate::arena::gvar("j", Sort::Nat);
+        let evidence = LoopEvidence {
+            head: 0,
+            iter: "j",
+            bounds: vec![],
+            nats: vec![],
+            bvs: vec![],
+            memory: vec![MemoryFact {
+                dst: imp(d.clone()),
+                src: imp(s.clone()),
+                len: imp(j.clone()),
+            }],
+            maps: vec![],
+            measure: imp(j.clone()),
+            measure_lower: natcmp_le(crate::arena::gnat_lit(0), j.clone()),
+        };
+        let one = arena.nat_lit(1);
+        let two = arena.nat_lit(2);
+        let five = arena.nat_lit(5);
+        let byte = arena.load8(state.memory, crate::arena::gnat_lit(0));
+        // Write-log entries: one inside the footprint [d, d+2), one past it.
+        state.writes.push(crate::symexec::Write {
+            address: imp(crate::arena::gnat_add(d.clone(), one)),
+            value: byte,
+            region: None,
+        });
+        state.writes.push(crate::symexec::Write {
+            address: imp(crate::arena::gnat_add(d.clone(), five)),
+            value: byte,
+            region: None,
+        });
+        // Prefixes: one overlapping the footprint, one exactly adjacent after.
+        state.prefixes.push(crate::symexec::PrefixCopy {
+            dst: imp(crate::arena::gnat_add(d.clone(), one)),
+            src: imp(crate::arena::gnat_lit(0)),
+            len: imp(one),
+        });
+        state.prefixes.push(crate::symexec::PrefixCopy {
+            dst: imp(crate::arena::gnat_add(d.clone(), two)),
+            src: imp(crate::arena::gnat_lit(0)),
+            len: imp(one),
+        });
+        // Instantiate at the concrete exit count 2: footprint [d, d+2).
+        apply_loop_summary(arena, &mut state, &evidence, imp(two), &[]).expect("summary applies");
+        assert_eq!(
+            state.writes.len(),
+            1,
+            "the overlapping write-log entry must be dropped"
+        );
+        assert_eq!(
+            state.writes[0].address,
+            imp(crate::arena::gnat_add(d.clone(), five)),
+            "the disjoint entry survives"
+        );
+        assert_eq!(
+            state.prefixes.len(),
+            2,
+            "the overlapping prefix is dropped, the adjacent one survives, and the fact itself joins"
+        );
+        let adjacent_survives = state.prefixes.iter().any(|p| {
+            p.dst == imp(crate::arena::gnat_add(d.clone(), two))
+                && p.len == imp(crate::arena::gnat_lit(1))
+        });
+        assert!(adjacent_survives, "the exactly-adjacent prefix survives");
+        let fact_joined = state.prefixes.iter().any(|p| {
+            p.dst == imp(d.clone())
+                && p.src == imp(crate::arena::gvar("srow", Sort::Nat))
+                && p.len == imp(crate::arena::gnat_lit(2))
+        });
+        assert!(fact_joined, "the fact itself joins scope at the exit count");
+        assert!(
+            state.shadows.iter().any(
+                |(base, len)| *base == imp(d.clone()) && *len == imp(crate::arena::gnat_lit(2))
+            ),
+            "the footprint becomes an opaque shadow"
+        );
     }
 
     /// The crossing hook end to end on the hand-encoded nest: the

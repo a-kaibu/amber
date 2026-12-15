@@ -262,6 +262,19 @@ pub fn audit(arena: &crate::arena::Arena, entry: &EntryAudit) -> AuditReport {
             .unwrap_or(0)
     };
     let use_hier = nesting.depth.iter().any(|d| *d > 0);
+    // Two levels of nesting are the validated shape: the write-
+    // containment obligation covers a loop's directly-executed writes,
+    // and the transitive question - writes two levels down landing in
+    // the outermost footprint through composed facts alone - is exactly
+    // the analysis a third level would need and no demonstrated shape
+    // has forced yet.  Deeper nesting is an honest Unsupported, never a
+    // silent gap.
+    if nesting.depth.iter().any(|d| *d > 1) {
+        return fail(
+            Verdict::Unsupported,
+            "nesting deeper than two levels is not yet validated - transitive write containment is unanalyzed",
+        );
+    }
     let mut crossings: std::collections::BTreeMap<usize, crate::proof::LoopEvidence> =
         std::collections::BTreeMap::new();
     if use_hier {
@@ -472,6 +485,59 @@ pub fn audit(arena: &crate::arena::Arena, entry: &EntryAudit) -> AuditReport {
                         return fail(Verdict::Unproved, "preservation obligation is undecided");
                     }
                     Err(reason) => return fail(Verdict::Unsupported, reason),
+                }
+                // Write containment for memory-writing nested loops: the
+                // crossing's shadow footprint is exactly the invariant's
+                // memory-fact destination ranges at the exit count, so
+                // every write the inner loop performs must land inside
+                // them - a write escaping the facts would be invisible
+                // to the outer state, the silent strengthening the
+                // callee shadows exist to prevent.  The discipline that
+                // keeps the footprint exact in this increment: the fact
+                // length is literally the iteration variable, so the
+                // range at iteration j+1 covers iteration j's writes
+                // exactly and the ranges grow monotonically into the
+                // exit instantiation.  The preservation path is the
+                // universal iteration, so checking its writes covers
+                // every iteration the loop can perform.
+                if depth_of(head) > 0 && !evidence.memory.is_empty() {
+                    let iter_sym = arena.intern_symbol(evidence.iter);
+                    for fact in &evidence.memory {
+                        // The length is literally the iteration variable
+                        // exactly when it is the variable term itself -
+                        // structural identity under hash-consing.
+                        if fact.len != iter {
+                            return fail(
+                                Verdict::Unsupported,
+                                "nested memory facts must be exactly the iteration variable long - the crossing footprint discipline supports no other shape yet",
+                            );
+                        }
+                    }
+                    for access in body.accesses.iter().filter(|a| a.write) {
+                        let mut covered = false;
+                        for fact in &evidence.memory {
+                            let base = arena.substitute(fact.dst, iter_sym, Sort::Nat, next);
+                            let len = arena.substitute(fact.len, iter_sym, Sort::Nat, next);
+                            let low = ANatCmp::Le(base, access.address)
+                                .decide_under(arena, &access.hypotheses);
+                            let end = arena.nat_add(base, len);
+                            let addr_end = arena.nat_add(access.address, access.length);
+                            let high =
+                                ANatCmp::Le(addr_end, end).decide_under(arena, &access.hypotheses);
+                            if matches!(low, Ok(Decision::True))
+                                && matches!(high, Ok(Decision::True))
+                            {
+                                covered = true;
+                                break;
+                            }
+                        }
+                        if !covered {
+                            return fail(
+                                Verdict::Unproved,
+                                "an inner-loop write is not contained in the memory facts it summarizes - the crossing footprint would be incomplete",
+                            );
+                        }
+                    }
                 }
                 all_accesses.extend(body.accesses.clone());
                 all_arith.extend(body.arith.clone());
@@ -2258,6 +2324,286 @@ mod tests {
             report.verdict,
             Verdict::Verified,
             "a wrong initialization value must fail the crossing"
+        );
+    }
+
+    /// The memory-bearing nested shape: a row-by-row matrix copy.  rcx
+    /// counts the rows down from the entry parameter m; each row is a
+    /// two-byte copy chunk the inner loop performs, advancing both
+    /// cursors - rsi and rdi are live ACROSS the inner loop, advanced by
+    /// exactly the row length per outer iteration, so the outer
+    /// invariant's cursor arithmetic is i+i bytes into the matrices
+    /// (the literal chunk length 2 as addition, keeping every term in
+    /// the additive fragment).  The shape is the production rotation
+    /// exactly: outer zero-trip guard in the preheader, test-at-bottom
+    /// countdowns, the inner count reinitialized at every outer
+    /// iteration.
+    fn matcopy_fragment() -> Vec<u8> {
+        vec![
+            0x31, 0xc0, // 0: xor eax, eax  (preheader)
+            0x48, 0x85, 0xc9, // 2: test rcx, rcx  (outer zero-trip guard)
+            0x74, 0x1c, // 5: jz +28 -> 35 (exit)
+            0xba, 0x02, 0x00, 0x00, 0x00, // 7: mov edx, 2  <- OUTER HEAD
+            0x44, 0x0f, 0xb6, 0x06, // 12: movzx r8d, byte [rsi]  <- INNER HEAD
+            0x44, 0x88, 0x07, // 16: mov [rdi], r8b
+            0x48, 0xff, 0xc6, // 19: inc rsi
+            0x48, 0xff, 0xc7, // 22: inc rdi
+            0x48, 0xff, 0xca, // 25: dec rdx
+            0x75, 0xee, // 28: jnz -18 -> 12 (inner back edge)
+            0x48, 0xff, 0xc9, // 30: dec rcx  (outer latch)
+            0x75, 0xe4, // 33: jnz -28 -> 7 (outer back edge)
+            0xc3, // 35: ret
+        ]
+    }
+
+    /// Outer invariant of the matrix copy: the countdown correspondence
+    /// for rcx, both cursors exactly i+i bytes into their matrices, and
+    /// the completed-rows prefix - the first i rows (i+i bytes) of the
+    /// destination already hold the source.  The memory fact is the
+    /// outer-granularity effect: one outer iteration extends it by
+    /// exactly one row, which is the inner loop's whole copy, adjoining.
+    fn matcopy_outer_evidence(head: usize) -> crate::proof::LoopEvidence {
+        let i = crate::arena::gvar("i", Sort::Nat);
+        let m = crate::arena::gvar("m", Sort::Nat);
+        let src = crate::arena::gvar("src", Sort::Nat);
+        let dst = crate::arena::gvar("dst", Sort::Nat);
+        let two_i = crate::arena::gnat_add(i.clone(), i.clone());
+        let measure = crate::arena::gnat_sub(m.clone(), i.clone());
+        crate::proof::LoopEvidence {
+            head,
+            iter: "i",
+            bounds: vec![
+                crate::arena_logic::ANatCmp::Le(crate::arena::gnat_lit(0), i.clone()),
+                crate::arena_logic::ANatCmp::Lt(i.clone(), m.clone()),
+            ],
+            nats: vec![
+                NatFact {
+                    reg: 1,
+                    value: measure.clone(),
+                },
+                NatFact {
+                    reg: 6,
+                    value: crate::arena::gnat_add(src.clone(), two_i.clone()),
+                },
+                NatFact {
+                    reg: 7,
+                    value: crate::arena::gnat_add(dst.clone(), two_i.clone()),
+                },
+            ],
+            bvs: vec![],
+            memory: vec![crate::proof::MemoryFact {
+                dst: dst.clone(),
+                src: src.clone(),
+                len: two_i.clone(),
+            }],
+            maps: vec![],
+            measure: measure.clone(),
+            measure_lower: crate::arena_logic::ANatCmp::Le(crate::arena::gnat_lit(0), measure),
+        }
+    }
+
+    /// Inner invariant of the matrix copy: the countdown for rdx, the
+    /// frame facts pinning rcx and both cursors in the shared logical
+    /// namespace, and the row prefix - j bytes of the current row
+    /// copied.  The bounds carry the outer iteration's facts as well:
+    /// the inner loop's memory obligations are inside the matrices
+    /// exactly because i < m, and the crossing validates every fact at
+    /// row entry, where the outer invariant supplies them - so the
+    /// inner loop's own flat verification may assume them soundly.
+    fn matcopy_inner_evidence(head: usize) -> crate::proof::LoopEvidence {
+        let i = crate::arena::gvar("i", Sort::Nat);
+        let j = crate::arena::gvar("j", Sort::Nat);
+        let m = crate::arena::gvar("m", Sort::Nat);
+        let src = crate::arena::gvar("src", Sort::Nat);
+        let dst = crate::arena::gvar("dst", Sort::Nat);
+        let two = crate::arena::gnat_lit(2);
+        let two_i = crate::arena::gnat_add(i.clone(), i.clone());
+        let measure = crate::arena::gnat_sub(two.clone(), j.clone());
+        crate::proof::LoopEvidence {
+            head,
+            iter: "j",
+            bounds: vec![
+                crate::arena_logic::ANatCmp::Le(crate::arena::gnat_lit(0), j.clone()),
+                crate::arena_logic::ANatCmp::Lt(j.clone(), two),
+                crate::arena_logic::ANatCmp::Le(crate::arena::gnat_lit(0), i.clone()),
+                crate::arena_logic::ANatCmp::Lt(i.clone(), m.clone()),
+            ],
+            nats: vec![
+                NatFact {
+                    reg: 2,
+                    value: measure.clone(),
+                },
+                NatFact {
+                    reg: 1,
+                    value: crate::arena::gnat_sub(m.clone(), i.clone()),
+                },
+                NatFact {
+                    reg: 6,
+                    value: crate::arena::gnat_add(
+                        crate::arena::gnat_add(src.clone(), two_i.clone()),
+                        j.clone(),
+                    ),
+                },
+                NatFact {
+                    reg: 7,
+                    value: crate::arena::gnat_add(
+                        crate::arena::gnat_add(dst.clone(), two_i.clone()),
+                        j.clone(),
+                    ),
+                },
+            ],
+            bvs: vec![],
+            memory: vec![crate::proof::MemoryFact {
+                dst: crate::arena::gnat_add(dst.clone(), two_i.clone()),
+                src: crate::arena::gnat_add(src.clone(), two_i.clone()),
+                len: j.clone(),
+            }],
+            maps: vec![],
+            measure: measure.clone(),
+            measure_lower: crate::arena_logic::ANatCmp::Le(crate::arena::gnat_lit(0), measure),
+        }
+    }
+
+    fn matcopy_audit(
+        bytes: Vec<u8>,
+        outer: crate::proof::LoopEvidence,
+        inner: crate::proof::LoopEvidence,
+    ) -> AuditReport {
+        matcopy_audit_with_slack(bytes, outer, inner, 0)
+    }
+
+    /// The output region length is `2m + slack`: the escaping-write
+    /// negative needs the escaping byte to stay inside the contract
+    /// footprint, or memory safety - not containment - is what fails,
+    /// and the composition machinery masks the discipline the test pins.
+    fn matcopy_audit_with_slack(
+        bytes: Vec<u8>,
+        outer: crate::proof::LoopEvidence,
+        inner: crate::proof::LoopEvidence,
+        out_slack: u64,
+    ) -> AuditReport {
+        use crate::region::{Permissions, Region};
+        let arena = crate::arena::garena();
+        let m = crate::arena::gvar("m", Sort::Nat);
+        let src = crate::arena::gvar("src", Sort::Nat);
+        let dst = crate::arena::gvar("dst", Sort::Nat);
+        let two_m = crate::arena::gnat_add(m.clone(), m.clone());
+        let out_len = if out_slack == 0 {
+            two_m.clone()
+        } else {
+            crate::arena::gnat_add(two_m.clone(), crate::arena::gnat_lit(out_slack))
+        };
+        let regions = vec![
+            Region::new(
+                &arena,
+                "mem0",
+                src.clone(),
+                two_m.clone(),
+                Permissions::READ,
+                true,
+            )
+            .expect("input region"),
+            Region::new(
+                &arena,
+                "mem0",
+                dst.clone(),
+                out_len,
+                Permissions::WRITE,
+                false,
+            )
+            .expect("output region"),
+        ];
+        audit(
+            &arena,
+            &EntryAudit {
+                bytes,
+                evidence: outer,
+                additional_evidence: vec![inner],
+                length_domain: None,
+                bindings: vec![
+                    (1, nest_imp(m.clone())),
+                    (6, nest_imp(src.clone())),
+                    (7, nest_imp(dst.clone())),
+                ],
+                regions,
+                postcondition: None,
+                output_base: dst.clone(),
+                text: None,
+                entry_span: None,
+                callee_spans: Vec::new(),
+                callee_effects: Vec::new(),
+                memory_postcondition: vec![crate::proof::MemoryFact {
+                    dst: dst.clone(),
+                    src: src.clone(),
+                    len: two_m,
+                }],
+                map_postcondition: Vec::new(),
+                register_postcondition: vec![(1, crate::arena::gbv_lit(Sort::Bv32, 0))],
+            },
+        )
+    }
+
+    /// The hierarchical audit over memory: the row copy verifies inner,
+    /// each crossing adds exactly one row to the completed prefix, and
+    /// the adjoining composition the sequential increments validated
+    /// unions the rows into the full matrix copy at the outer exit.
+    #[test]
+    fn pipeline_verifies_the_matrix_copy_hierarchically() {
+        let bytes = matcopy_fragment();
+        let outer = matcopy_outer_evidence(usize::MAX);
+        let inner = matcopy_inner_evidence(usize::MAX);
+        let report = matcopy_audit(bytes, outer, inner);
+        assert_eq!(
+            report.verdict,
+            Verdict::Verified,
+            "the matrix copy must verify hierarchically: {}",
+            report.detail
+        );
+    }
+
+    /// The escaping-write shape: identical to the matrix copy except the
+    /// inner body FIRST stores the byte one past the row cursor and only
+    /// then at the cursor.  The row write stays the newest, so the copy
+    /// fact remains inductive - but the leading store lands outside the
+    /// fact's range at every iteration, invisible to the summary's
+    /// footprint.  The write-containment obligation is exactly what
+    /// stands between this shape and a silent strengthening: without it
+    /// the crossing would shadow only the fact ranges while the machine
+    /// writes beyond them.
+    fn matcopy_escaping_fragment() -> Vec<u8> {
+        vec![
+            0x31, 0xc0, // 0: xor eax, eax  (preheader)
+            0x48, 0x85, 0xc9, // 2: test rcx, rcx  (outer zero-trip guard)
+            0x74, 0x20, // 5: jz +32 -> 39 (exit)
+            0xba, 0x02, 0x00, 0x00, 0x00, // 7: mov edx, 2  <- OUTER HEAD
+            0x44, 0x0f, 0xb6, 0x06, // 12: movzx r8d, byte [rsi]  <- INNER HEAD
+            0x44, 0x88, 0x47, 0x01, // 16: mov [rdi+1], r8b  <- ESCAPING WRITE
+            0x44, 0x88, 0x07, // 20: mov [rdi], r8b  (row write, newest)
+            0x48, 0xff, 0xc6, // 23: inc rsi
+            0x48, 0xff, 0xc7, // 26: inc rdi
+            0x48, 0xff, 0xca, // 29: dec rdx
+            0x75, 0xea, // 32: jnz -22 -> 12 (inner back edge)
+            0x48, 0xff, 0xc9, // 34: dec rcx  (outer latch)
+            0x75, 0xe0, // 37: jnz -32 -> 7 (outer back edge)
+            0xc3, // 39: ret
+        ]
+    }
+
+    #[test]
+    fn nested_audit_rejects_an_inner_write_escaping_the_facts() {
+        let bytes = matcopy_escaping_fragment();
+        let outer = matcopy_outer_evidence(usize::MAX);
+        let inner = matcopy_inner_evidence(usize::MAX);
+        let report = matcopy_audit_with_slack(bytes, outer, inner, 2);
+        assert_ne!(
+            report.verdict,
+            Verdict::Verified,
+            "a write escaping the summarized facts must never verify"
+        );
+        assert!(
+            report.detail.contains("not contained"),
+            "the containment obligation must be the one that fires: {}",
+            report.detail
         );
     }
 

@@ -39,7 +39,16 @@ use std::sync::{Mutex, OnceLock};
 /// normalization, and zero/preserve output rules convert into byte
 /// obligations.  Certificates issued against the v2 meanings of any of
 /// these are not re-checkable under v3 and must be regenerated.
-pub const MODEL_ID: &str = "amber-x86-64-restricted-v3";
+///
+/// v4: hierarchical nested-loop verification lands - crossings apply
+/// inner-loop summaries with the verified-callee memory discipline
+/// (footprint shadows, write-log and prefix invalidation), memory-fact
+/// checking gains directed decomposition, byte resolution gains the
+/// shadow scan's allocation-separation skip, and nested loops carry a
+/// write-containment obligation.  Every addition is exact, so v3
+/// certificates re-check identically; the bump is the discipline, not
+/// an incompatibility.
+pub const MODEL_ID: &str = "amber-x86-64-restricted-v4";
 
 /// Intern a string as `&'static str`, deduplicated through a global pool.
 /// Certificates are few and small; the pool bounds memory to the distinct
