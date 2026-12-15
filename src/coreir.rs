@@ -1646,6 +1646,261 @@ pub fn nestprobe_example() -> Function {
     }
 }
 
+// ---------------------------------------------------------------------------
+// The matcopy example: the memory-bearing nested shape in the compiler's
+// own vocabulary - an outer loop counting rows down from the entry
+// parameter, each row a two-byte chunk the inner loop copies, both
+// cursors advancing one byte per inner iteration.  The row width is the
+// literal constant two (as addition, keeping every compile-time term in
+// the additive fragment), so the regions span rows + rows bytes each
+// and no division ever appears - the rows parameter IS the outer
+// countdown's initial value.  This is the shape the hand-encoded audit
+// fixture validates; the example exists to exercise the compiler's own
+// pipeline on it: type checking, the compile-time memory discipline
+// across two nesting levels, and the backend's nested layout with live
+// cursors.  Blocks:
+//   0 entry - hoist constants, enter the outer loop
+//   1 outer head(oc, dcur, scur) - test, exit or body
+//   2 outer body - reinitialize the inner countdown to two
+//   3 inner head(ic, oc, dcur, scur) - test, back to the outer latch or body
+//   4 inner body - copy one byte, advance both cursors, ic decreases
+//   5 outer latch - oc decreases, outer back edge
+//   6 exit(acc) - return
+// ---------------------------------------------------------------------------
+
+pub fn matcopy_example() -> Function {
+    let dst_in = 0u32;
+    let src_in = 1u32;
+    let rows_in = 2u32;
+    let zero32 = 3u32;
+    let zero64 = 4u32;
+    let one64 = 5u32;
+    let two64 = 6u32;
+    let oc = 7u32;
+    let dcur = 8u32;
+    let scur = 9u32;
+    let ocz = 10u32;
+    let oc2 = 11u32;
+    let dcur2 = 12u32;
+    let scur2 = 13u32;
+    let ic = 14u32;
+    let oc3 = 15u32;
+    let dcur3 = 16u32;
+    let scur3 = 17u32;
+    let icz = 18u32;
+    let ic2 = 19u32;
+    let oc4 = 20u32;
+    let dcur4 = 21u32;
+    let scur4 = 22u32;
+    let byte_v = 23u32;
+    let store_tok = 24u32;
+    let dcur5 = 25u32;
+    let scur5 = 26u32;
+    let ic3 = 27u32;
+    let oc5 = 28u32;
+    let dcur6 = 29u32;
+    let scur6 = 30u32;
+    let oc6 = 31u32;
+    let accf = 32u32;
+
+    let twice = |v: u32| {
+        AffineExpr::Add(
+            Box::new(AffineExpr::Value(v)),
+            Box::new(AffineExpr::Value(v)),
+        )
+    };
+    let add = |x: AffineExpr, y: AffineExpr| AffineExpr::Add(Box::new(x), Box::new(y));
+    let rows_total = add(AffineExpr::Value(rows_in), AffineExpr::Value(rows_in));
+
+    let mut invariants = std::collections::HashMap::new();
+    // Outer head: both cursors exactly one row-length per completed row
+    // into their matrices - cursor + oc + oc == base + rows + rows.
+    invariants.insert(
+        1u32,
+        vec![
+            InvFact::Eq(
+                add(AffineExpr::Value(scur), twice(oc)),
+                add(AffineExpr::Value(src_in), rows_total.clone()),
+            ),
+            InvFact::Eq(
+                add(AffineExpr::Value(dcur), twice(oc)),
+                add(AffineExpr::Value(dst_in), rows_total.clone()),
+            ),
+            InvFact::Le(AffineExpr::Value(oc), AffineExpr::Value(rows_in)),
+        ],
+    );
+    // Inner head and body: the cursors gain the inner countdown's
+    // complement - cursor + oc + oc + ic == base + rows + rows + 2,
+    // exactly tight at the final byte of the final row.  The inner
+    // blocks execute only inside outer iterations, so oc is at least
+    // one there - the fact the upper-bound justification needs, true at
+    // every arrival and revalidated by the artifact audit downstream.
+    for (blk, (i_v, o_v, d_v, s_v)) in [
+        (3u32, (ic, oc3, dcur3, scur3)),
+        (4u32, (ic2, oc4, dcur4, scur4)),
+    ] {
+        invariants.insert(
+            blk,
+            vec![
+                InvFact::Eq(
+                    add(
+                        add(AffineExpr::Value(s_v), twice(o_v)),
+                        AffineExpr::Value(i_v),
+                    ),
+                    add(
+                        add(AffineExpr::Value(src_in), rows_total.clone()),
+                        AffineExpr::Const(2),
+                    ),
+                ),
+                InvFact::Eq(
+                    add(
+                        add(AffineExpr::Value(d_v), twice(o_v)),
+                        AffineExpr::Value(i_v),
+                    ),
+                    add(
+                        add(AffineExpr::Value(dst_in), rows_total.clone()),
+                        AffineExpr::Const(2),
+                    ),
+                ),
+                InvFact::Le(AffineExpr::Value(o_v), AffineExpr::Value(rows_in)),
+                InvFact::Le(AffineExpr::Value(i_v), AffineExpr::Const(2)),
+                InvFact::Le(AffineExpr::Const(1), AffineExpr::Value(o_v)),
+            ],
+        );
+    }
+    Function {
+        name: "matcopy".into(),
+        result_ty: Ty::I32,
+        mem: vec![
+            MemDecl {
+                obj: MemObj("mem0"),
+                base: RegionTerm::Param(src_in),
+                length: RegionTerm::Add(
+                    Box::new(RegionTerm::Param(rows_in)),
+                    Box::new(RegionTerm::Param(rows_in)),
+                ),
+                readable: true,
+                writable: false,
+                initialized: true,
+            },
+            MemDecl {
+                obj: MemObj("mem1"),
+                base: RegionTerm::Param(dst_in),
+                length: RegionTerm::Add(
+                    Box::new(RegionTerm::Param(rows_in)),
+                    Box::new(RegionTerm::Param(rows_in)),
+                ),
+                readable: false,
+                writable: true,
+                initialized: false,
+            },
+        ],
+        invariants,
+        contract: None,
+        loop_annotations: std::collections::HashMap::new(),
+        blocks: vec![
+            Block {
+                params: vec![(dst_in, Ty::I64), (src_in, Ty::I64), (rows_in, Ty::I64)],
+                insts: vec![
+                    Inst {
+                        result: zero32,
+                        op: Op::Const(Ty::I32, 0),
+                    },
+                    Inst {
+                        result: zero64,
+                        op: Op::Const(Ty::I64, 0),
+                    },
+                    Inst {
+                        result: one64,
+                        op: Op::Const(Ty::I64, 1),
+                    },
+                    Inst {
+                        result: two64,
+                        op: Op::Const(Ty::I64, 2),
+                    },
+                ],
+                term: Terminator::Br(1, vec![rows_in, dst_in, src_in]),
+            },
+            Block {
+                params: vec![(oc, Ty::I64), (dcur, Ty::I64), (scur, Ty::I64)],
+                insts: vec![Inst {
+                    result: ocz,
+                    op: Op::Eq(Ty::I64, oc, zero64),
+                }],
+                term: Terminator::Cbr(ocz, 6, vec![zero32], 2, vec![oc, dcur, scur]),
+            },
+            Block {
+                params: vec![(oc2, Ty::I64), (dcur2, Ty::I64), (scur2, Ty::I64)],
+                insts: vec![],
+                term: Terminator::Br(3, vec![two64, oc2, dcur2, scur2]),
+            },
+            Block {
+                params: vec![
+                    (ic, Ty::I64),
+                    (oc3, Ty::I64),
+                    (dcur3, Ty::I64),
+                    (scur3, Ty::I64),
+                ],
+                insts: vec![Inst {
+                    result: icz,
+                    op: Op::Eq(Ty::I64, ic, zero64),
+                }],
+                term: Terminator::Cbr(
+                    icz,
+                    5,
+                    vec![oc3, dcur3, scur3],
+                    4,
+                    vec![ic, oc3, dcur3, scur3],
+                ),
+            },
+            Block {
+                params: vec![
+                    (ic2, Ty::I64),
+                    (oc4, Ty::I64),
+                    (dcur4, Ty::I64),
+                    (scur4, Ty::I64),
+                ],
+                insts: vec![
+                    Inst {
+                        result: byte_v,
+                        op: Op::Load8(MemObj("mem0"), scur4),
+                    },
+                    Inst {
+                        result: store_tok,
+                        op: Op::Store8(MemObj("mem1"), dcur4, byte_v),
+                    },
+                    Inst {
+                        result: dcur5,
+                        op: Op::Add(Ty::I64, dcur4, one64),
+                    },
+                    Inst {
+                        result: scur5,
+                        op: Op::Add(Ty::I64, scur4, one64),
+                    },
+                    Inst {
+                        result: ic3,
+                        op: Op::Sub(Ty::I64, ic2, one64),
+                    },
+                ],
+                term: Terminator::Br(3, vec![ic3, oc4, dcur5, scur5]),
+            },
+            Block {
+                params: vec![(oc5, Ty::I64), (dcur6, Ty::I64), (scur6, Ty::I64)],
+                insts: vec![Inst {
+                    result: oc6,
+                    op: Op::Sub(Ty::I64, oc5, one64),
+                }],
+                term: Terminator::Br(1, vec![oc6, dcur6, scur6]),
+            },
+            Block {
+                params: vec![(accf, Ty::I32)],
+                insts: vec![],
+                term: Terminator::Ret(accf),
+            },
+        ],
+    }
+}
+
 // The deptwo example: two sequential DEPENDENT copy loops - the first
 // copies the input into the scratch arena, the second copies the
 // scratch into the output.  Memory-mediated dependence: loop two's read

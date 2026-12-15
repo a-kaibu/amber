@@ -2561,6 +2561,194 @@ mod tests {
         );
     }
 
+    /// The compiler-realistic matrix copy: the Core IR matcopy example
+    /// lowered by the backend itself - register-allocated, shimmed,
+    /// edge-copied machine code in the test-at-top shape the derivation
+    /// pipeline emits, never a hand-encoded fragment.  The evidence is
+    /// hand-written here against the allocator's actual homes (the
+    /// derivation vocabulary for nested loops is the compiler increment
+    /// proper); everything else - the bytes, the loop structure, the
+    /// register placement - is the production compiler output.  The
+    /// shape differs from the hand-encoded fixture exactly where the
+    /// compiler differs from the rotation: test-at-top loops carry
+    /// non-strict bounds and head-visit measures, and the crossing
+    /// needs no final-pass adjoining because the exit head arrival
+    /// executes no body at all.
+    #[test]
+    fn pipeline_verifies_the_compiler_matcopy_hierarchically() {
+        use crate::coreir::matcopy_example;
+        let f = matcopy_example();
+        crate::coreir::type_check(&f).expect("the matcopy example type checks");
+        let lowered = crate::coreir_x86::lower(&f).expect("the matcopy example lowers");
+        let home = |v: u32| -> u8 {
+            *lowered
+                .homes
+                .get(&v)
+                .unwrap_or_else(|| panic!("loop value %{v} must have a register home"))
+        };
+        // the SSA identifiers of matcopy_example's loop-head parameters:
+        // outer head (oc, dcur, scur) and inner head (ic, oc3, dcur3,
+        // scur3) - fixed by the example's construction
+        let (oc, dcur, scur) = (7u32, 8u32, 9u32);
+        let (ic, oc3, dcur3, scur3) = (14u32, 15u32, 16u32, 17u32);
+
+        let i = crate::arena::gvar("i", Sort::Nat);
+        let j = crate::arena::gvar("j", Sort::Nat);
+        let m = crate::arena::gvar("m", Sort::Nat);
+        let src = crate::arena::gvar("src", Sort::Nat);
+        let dst = crate::arena::gvar("dst", Sort::Nat);
+        let two = crate::arena::gnat_lit(2);
+        let one = crate::arena::gnat_lit(1);
+        let zero = crate::arena::gnat_lit(0);
+        let two_i = crate::arena::gnat_add(i.clone(), i.clone());
+        let two_m = crate::arena::gnat_add(m.clone(), m.clone());
+
+        // the test-at-top outer evidence: non-strict range bounds, the
+        // head-visit measure (m + 1) - i, the completed-rows prefix
+        let outer_measure =
+            crate::arena::gnat_sub(crate::arena::gnat_add(m.clone(), one.clone()), i.clone());
+        let outer = crate::proof::LoopEvidence {
+            head: usize::MAX,
+            iter: "i",
+            bounds: vec![
+                crate::arena_logic::ANatCmp::Le(zero.clone(), i.clone()),
+                crate::arena_logic::ANatCmp::Le(i.clone(), m.clone()),
+            ],
+            nats: vec![
+                NatFact {
+                    reg: home(oc),
+                    value: crate::arena::gnat_sub(m.clone(), i.clone()),
+                },
+                NatFact {
+                    reg: home(dcur),
+                    value: crate::arena::gnat_add(dst.clone(), two_i.clone()),
+                },
+                NatFact {
+                    reg: home(scur),
+                    value: crate::arena::gnat_add(src.clone(), two_i.clone()),
+                },
+            ],
+            bvs: vec![],
+            memory: vec![crate::proof::MemoryFact {
+                dst: dst.clone(),
+                src: src.clone(),
+                len: two_i.clone(),
+            }],
+            maps: vec![],
+            measure: outer_measure.clone(),
+            measure_lower: crate::arena_logic::ANatCmp::Le(zero.clone(), outer_measure),
+        };
+
+        // the test-at-top inner evidence: the row prefix in the shared
+        // logical namespace, the outer countdown pinned as the frame
+        // fact, the strict outer bound the row position implies
+        let inner_measure =
+            crate::arena::gnat_sub(crate::arena::gnat_add(two.clone(), one.clone()), j.clone());
+        let inner = crate::proof::LoopEvidence {
+            head: usize::MAX,
+            iter: "j",
+            bounds: vec![
+                crate::arena_logic::ANatCmp::Le(zero.clone(), j.clone()),
+                crate::arena_logic::ANatCmp::Le(j.clone(), two.clone()),
+                crate::arena_logic::ANatCmp::Le(zero.clone(), i.clone()),
+                crate::arena_logic::ANatCmp::Lt(i.clone(), m.clone()),
+            ],
+            nats: vec![
+                NatFact {
+                    reg: home(ic),
+                    value: crate::arena::gnat_sub(two.clone(), j.clone()),
+                },
+                NatFact {
+                    reg: home(oc3),
+                    value: crate::arena::gnat_sub(m.clone(), i.clone()),
+                },
+                NatFact {
+                    reg: home(dcur3),
+                    value: crate::arena::gnat_add(
+                        crate::arena::gnat_add(dst.clone(), two_i.clone()),
+                        j.clone(),
+                    ),
+                },
+                NatFact {
+                    reg: home(scur3),
+                    value: crate::arena::gnat_add(
+                        crate::arena::gnat_add(src.clone(), two_i.clone()),
+                        j.clone(),
+                    ),
+                },
+            ],
+            bvs: vec![],
+            memory: vec![crate::proof::MemoryFact {
+                dst: crate::arena::gnat_add(dst.clone(), two_i.clone()),
+                src: crate::arena::gnat_add(src.clone(), two_i.clone()),
+                len: j.clone(),
+            }],
+            maps: vec![],
+            measure: inner_measure.clone(),
+            measure_lower: crate::arena_logic::ANatCmp::Le(zero.clone(), inner_measure),
+        };
+
+        // the compiler ABI pinning: dst in rdi, src in rsi, rows in rdx -
+        // the positional SysV order the backend's entry copies shuffle
+        // away from immediately
+        use crate::region::{Permissions, Region};
+        let arena = crate::arena::garena();
+        let regions = vec![
+            Region::new(
+                &arena,
+                "mem0",
+                src.clone(),
+                two_m.clone(),
+                Permissions::READ,
+                true,
+            )
+            .expect("input region"),
+            Region::new(
+                &arena,
+                "mem0",
+                dst.clone(),
+                two_m.clone(),
+                Permissions::WRITE,
+                false,
+            )
+            .expect("output region"),
+        ];
+        let report = audit(
+            &arena,
+            &EntryAudit {
+                bytes: lowered.bytes,
+                evidence: outer,
+                additional_evidence: vec![inner],
+                length_domain: None,
+                bindings: vec![
+                    (2, nest_imp(m.clone())),
+                    (6, nest_imp(src.clone())),
+                    (7, nest_imp(dst.clone())),
+                ],
+                regions,
+                postcondition: None,
+                output_base: dst.clone(),
+                text: None,
+                entry_span: None,
+                callee_spans: Vec::new(),
+                callee_effects: Vec::new(),
+                memory_postcondition: vec![crate::proof::MemoryFact {
+                    dst: dst.clone(),
+                    src: src.clone(),
+                    len: two_m.clone(),
+                }],
+                map_postcondition: Vec::new(),
+                register_postcondition: Vec::new(),
+            },
+        );
+        assert_eq!(
+            report.verdict,
+            Verdict::Verified,
+            "the compiler-lowered matrix copy must verify hierarchically: {}",
+            report.detail
+        );
+    }
+
     /// The escaping-write shape: identical to the matrix copy except the
     /// inner body FIRST stores the byte one past the row cursor and only
     /// then at the cursor.  The row write stays the newest, so the copy

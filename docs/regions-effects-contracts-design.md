@@ -1059,9 +1059,41 @@ evidence connection:
   from the start; the shadow scan now has it too, same soundness
   argument - distinct contract regions are disjoint allocations.
 
-  Remaining for the nested increment: the compiler-side example
-  and evidence derivation (the matrix-copy spec shape), harness
-  regression, and eventually inner loops whose memory facts are
-  affine rather than literally the iteration variable - the
-  containment arithmetic generalizes, the monotonicity argument
-  needs care.
+  The compiler-realistic shape is now validated end to end.
+  The matcopy Core IR example - the matrix copy in the
+  compiler's own vocabulary, rows the entry parameter and the
+  row width the literal constant two as addition, so no
+  division ever appears and the regions span rows + rows bytes
+  exactly - type checks, passes the compile-time memory
+  discipline across two nesting levels, and lowers to the
+  nested reducible shape.  The invariant discipline that makes
+  it work: the inner cursor equations carry both counters,
+  cursor + oc + oc + ic == base + rows + rows + 2, exactly
+  tight at the final byte of the final row (the justification
+  needs oc at least one inside the inner blocks - true at
+  every arrival since the inner loop runs only inside outer
+  iterations, and never trusted: the artifact audit
+  revalidates everything).  The lowered machine code -
+  register-allocated, shimmed, edge-copied, cursors shuffling
+  homes at every block boundary - verifies hierarchically
+  through the production audit with hand-written evidence
+  placed against the allocator's actual homes.  The
+  test-at-top shape differs from the hand-encoded rotation
+  exactly where predicted: non-strict bounds, head-visit
+  measures, and the crossing needs no final-pass adjoining
+  because the exit head arrival executes no body at all - the
+  exit-count instantiation of the inner memory fact is already
+  the complete row.  The validation is non-vacuous by
+  mutation: lengthening the inner memory fact by one byte
+  refutes at the crossing initialization obligation.
+
+  Remaining for the nested increment: the derivation
+  vocabulary (the compiler increment proper) - the inner
+  loop's correspondences are affine in TWO iteration counts,
+  where the evidence solver currently anchors a single count,
+  and the copy annotation language names whole memory objects
+  where the inner fact is row-relative; then the spec shape,
+  harness regression, and eventually inner loops whose memory
+  facts are affine rather than literally the iteration
+  variable - the containment arithmetic generalizes, the
+  monotonicity argument needs care.
