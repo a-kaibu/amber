@@ -2793,6 +2793,169 @@ mod tests {
         );
     }
 
+    /// The decisive validation of the nested derivation: the evidence
+    /// the derivation emits for the compiler's own matrix copy - never
+    /// hand-written - verifies hierarchically through the production
+    /// audit against the backend's real machine code.  The derivation
+    /// speaks the ABI vocabulary (the rows parameter is n), so the
+    /// bindings and regions name n where the hand-written oracle named
+    /// m; everything else is the same logical shape.
+    #[test]
+    fn pipeline_verifies_the_derived_matcopy_evidence() {
+        use crate::coreir::matcopy_example;
+        use std::collections::HashMap;
+        let f = matcopy_example();
+        crate::coreir::type_check(&f).expect("the matcopy example type checks");
+        let lowered = crate::coreir_x86::lower(&f).expect("the matcopy example lowers");
+        let arena = crate::arena::garena();
+        // replicate the derivation driver: entry substitution, nesting,
+        // outer-then-inner with frame seeds - the driver proper runs
+        // once the contract shape lands; what matters here is the
+        // derivation's output facing the audit
+        let mut entry_subst: HashMap<u32, crate::coreir_evidence::LinForm> = HashMap::new();
+        for (position, (v, _)) in f.blocks[0].params.iter().enumerate() {
+            let name = ["dst", "src", "n"][position];
+            entry_subst.insert(*v, crate::coreir_evidence::LinForm::atom(name));
+        }
+        for (v, form) in crate::coreir_region::analyze(&f) {
+            if entry_subst.contains_key(&v) {
+                continue;
+            }
+            let mut composed = crate::coreir_evidence::LinForm::constant(form.constant as i64);
+            let mut resolvable = true;
+            for (atom, coeff) in &form.coeffs {
+                let Some(base) = entry_subst.get(atom) else {
+                    resolvable = false;
+                    break;
+                };
+                let mut scaled = base.clone();
+                scaled.constant *= *coeff as i64;
+                for c in scaled.coeffs.values_mut() {
+                    *c *= *coeff as i64;
+                }
+                composed.add(&scaled);
+            }
+            if resolvable {
+                entry_subst.insert(v, composed);
+            }
+        }
+        let nesting = crate::coreir::analyze_ir_nesting(&f);
+        let live_in = crate::coreir_evidence::live_in_sets(&f);
+        let derive_one =
+            |head: u32,
+             iter: &'static str,
+             outer_strict: Vec<(&'static str, crate::coreir_evidence::LinForm)>,
+             seeds: HashMap<u32, crate::coreir_evidence::LinForm>| {
+                let ir_loop = nesting.iter().find(|l| l.head == head).unwrap().clone();
+                let trip = crate::coreir_evidence::resolve_trip_count(
+                    &f,
+                    head,
+                    &f.loop_annotations[&head],
+                    &ir_loop.body,
+                    &entry_subst,
+                )
+                .unwrap();
+                let nest = crate::coreir_evidence::NestCtx {
+                    iter,
+                    trip,
+                    outer_strict,
+                    body: ir_loop.body,
+                    seeds,
+                };
+                crate::coreir_evidence::derive_loop_evidence(
+                    &arena,
+                    &f,
+                    &lowered,
+                    head,
+                    &f.loop_annotations[&head],
+                    &entry_subst,
+                    None,
+                    &live_in,
+                    &[],
+                    &nest,
+                )
+                .unwrap()
+            };
+        let (outer, outer_solved) = derive_one(1, "i", vec![], HashMap::new());
+        let mut seeds: HashMap<u32, crate::coreir_evidence::LinForm> = HashMap::new();
+        for (v, _) in f.blocks[1].params.iter() {
+            if let Some(form) = outer_solved.get(v) {
+                seeds.insert(*v, form.clone());
+            }
+        }
+        let outer_trip = crate::coreir_evidence::resolve_trip_count(
+            &f,
+            1,
+            &f.loop_annotations[&1],
+            &nesting.iter().find(|l| l.head == 1).unwrap().body,
+            &entry_subst,
+        )
+        .unwrap();
+        let (inner, _inner_solved) = derive_one(3, "j", vec![("i", outer_trip)], seeds);
+
+        // the audit over the derived evidence: rows is n, regions and
+        // postcondition in the derivation's own vocabulary
+        use crate::region::{Permissions, Region};
+        let n = crate::arena::gvar("n", Sort::Nat);
+        let src = crate::arena::gvar("src", Sort::Nat);
+        let dst = crate::arena::gvar("dst", Sort::Nat);
+        let two_n = crate::arena::gnat_add(n.clone(), n.clone());
+        let regions = vec![
+            Region::new(
+                &arena,
+                "mem0",
+                src.clone(),
+                two_n.clone(),
+                Permissions::READ,
+                true,
+            )
+            .expect("input region"),
+            Region::new(
+                &arena,
+                "mem0",
+                dst.clone(),
+                two_n.clone(),
+                Permissions::WRITE,
+                false,
+            )
+            .expect("output region"),
+        ];
+        let report = audit(
+            &arena,
+            &EntryAudit {
+                bytes: lowered.bytes,
+                evidence: outer,
+                additional_evidence: vec![inner],
+                length_domain: None,
+                bindings: vec![
+                    (2, nest_imp(n.clone())),
+                    (6, nest_imp(src.clone())),
+                    (7, nest_imp(dst.clone())),
+                ],
+                regions,
+                postcondition: None,
+                output_base: dst.clone(),
+                text: None,
+                entry_span: None,
+                callee_spans: Vec::new(),
+                callee_effects: Vec::new(),
+                memory_postcondition: vec![crate::proof::MemoryFact {
+                    dst: dst.clone(),
+                    src: src.clone(),
+                    len: two_n.clone(),
+                }],
+                map_postcondition: Vec::new(),
+                register_postcondition: Vec::new(),
+            },
+        );
+        assert_eq!(
+            report.verdict,
+            Verdict::Verified,
+            "the derived nested evidence must verify hierarchically: {}",
+            report.detail
+        );
+    }
+
     /// The escaping-write shape: identical to the matrix copy except the
     /// inner body FIRST stores the byte one past the row cursor and only
     /// then at the cursor.  The row write stays the newest, so the copy

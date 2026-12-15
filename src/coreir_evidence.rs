@@ -27,25 +27,25 @@ use std::collections::HashMap;
 /// vocabulary (`src`, `dst`, `n`) and the iteration count `i`.
 /// Coefficients are mathematical integers; the form is exact.
 #[derive(Debug, Clone, Default)]
-struct LinForm {
-    coeffs: HashMap<&'static str, i64>,
-    constant: i64,
+pub(crate) struct LinForm {
+    pub(crate) coeffs: HashMap<&'static str, i64>,
+    pub(crate) constant: i64,
 }
 
 impl LinForm {
-    fn atom(name: &'static str) -> LinForm {
+    pub(crate) fn atom(name: &'static str) -> LinForm {
         LinForm {
             coeffs: HashMap::from([(name, 1)]),
             constant: 0,
         }
     }
-    fn constant(value: i64) -> LinForm {
+    pub(crate) fn constant(value: i64) -> LinForm {
         LinForm {
             coeffs: HashMap::new(),
             constant: value,
         }
     }
-    fn add(&mut self, other: &LinForm) {
+    pub(crate) fn add(&mut self, other: &LinForm) {
         for (atom, coeff) in &other.coeffs {
             *self.coeffs.entry(atom).or_insert(0) += coeff;
         }
@@ -393,7 +393,7 @@ pub fn derive_evidence_input(
 /// the demonstrated slice; the matrix nest's inner countdown resolves
 /// to the constant two it reinitializes to on every outer iteration,
 /// the flat loops to the entry length parameter.
-fn resolve_trip_count(
+pub(crate) fn resolve_trip_count(
     f: &Function,
     head: u32,
     ann: &crate::coreir::LoopAnnotation,
@@ -457,7 +457,7 @@ fn resolve_trip_count(
     }
 }
 
-fn live_in_sets(f: &Function) -> Vec<std::collections::BTreeSet<ValueId>> {
+pub(crate) fn live_in_sets(f: &Function) -> Vec<std::collections::BTreeSet<ValueId>> {
     use std::collections::BTreeSet;
     let uses_of_inst = |inst: &crate::coreir::Inst| -> Vec<ValueId> { inst.op.operands() };
     let mut upward: Vec<BTreeSet<ValueId>> = Vec::new();
@@ -600,15 +600,15 @@ fn resolve_logical_region_term(
 /// position facts, the loop's body blocks for the cursor scan, and the
 /// frame seeds - the enclosing loops' solved correspondences keyed by
 /// their head parameters, which the invariant frame equations pick up.
-struct NestCtx {
-    iter: &'static str,
-    trip: LinForm,
-    outer_strict: Vec<(&'static str, LinForm)>,
-    body: std::collections::BTreeSet<u32>,
-    seeds: HashMap<ValueId, LinForm>,
+pub(crate) struct NestCtx {
+    pub(crate) iter: &'static str,
+    pub(crate) trip: LinForm,
+    pub(crate) outer_strict: Vec<(&'static str, LinForm)>,
+    pub(crate) body: std::collections::BTreeSet<u32>,
+    pub(crate) seeds: HashMap<ValueId, LinForm>,
 }
 
-fn derive_loop_evidence(
+pub(crate) fn derive_loop_evidence(
     arena: &Arena,
     f: &Function,
     lowered: &Lowered,
