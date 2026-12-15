@@ -32,6 +32,21 @@ pub enum Index {
     Div(Box<Index>, i64),
 }
 
+/// The len multiplier of a canonical copy range's high index: Len is 1,
+/// Mul(Len, k) with positive k is k, everything else is outside the copy
+/// translation slice.  Shared by the audit contract derivation (which
+/// sizes the memory fact and both regions by it) and the compile-time
+/// contract check (which sizes the required region footprint by it) -
+/// the two consumers must agree byte for byte, so the extraction lives
+/// here beside the grammar rather than in either consumer.
+pub fn copy_high_factor(high: &Index) -> Option<u64> {
+    match high {
+        Index::Len => Some(1),
+        Index::Mul(base, k) if matches!(base.as_ref(), Index::Len) && *k > 0 => Some(*k as u64),
+        _ => None,
+    }
+}
+
 impl Index {
     /// Arithmetic evaluation without the byte-addressability range check.
     /// Fold bounds use this: a length-dependent upper bound may legitimately

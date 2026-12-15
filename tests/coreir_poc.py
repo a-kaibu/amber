@@ -798,6 +798,84 @@ def main():
         f"mutated upfilter machine code audited against the derived certificate: {audit}"
     )
 
+    # --- The hierarchical capstone: the matrix copy - an outer loop
+    # counting rows down and an inner loop copying each row's two bytes,
+    # the first nested machine code the compiler emits.  The evidence
+    # derivation discovers the nesting over the IR block graph, solves
+    # the inner invariant with the outer frame seeded, and emits both
+    # loops' evidence; certgen validates the whole by full audit, and
+    # the independent audit certifies the real machine bytes.
+    mat_source = out / "coreir-matcopy.amber"
+    result = subprocess.run(
+        [str(gen_binary()), "--matcopy", str(mat_source)],
+        capture_output=True, text=True, timeout=60,
+    )
+    assert result.returncode == 0, f"coreirgen --matcopy failed: {result.stderr.strip()}"
+    mat_lock = Path(str(mat_source) + ".contract-set.json")
+    assert mat_lock.exists(), "matcopy mode must emit the contract-set draft"
+
+    mat_artifact = out / "matcopy.elf"
+    report = cli(args.tool, "build", str(mat_source), "x86-64-linux", str(mat_artifact), timeout=60)
+    assert report["proof"] == "unknown", f"matcopy build failed: {report}"
+
+    mat_evidence = out / "coreir-matcopy-evidence.cbor"
+    result = subprocess.run(
+        [str(gen_binary()), "--matcopy-evidence", str(mat_evidence)],
+        capture_output=True, text=True, timeout=60,
+    )
+    assert result.returncode == 0, (
+        f"coreirgen --matcopy-evidence failed: {result.stderr.strip()}"
+    )
+    mat_evidence_again = out / "coreir-matcopy-evidence-again.cbor"
+    result = subprocess.run(
+        [str(gen_binary()), "--matcopy-evidence", str(mat_evidence_again)],
+        capture_output=True, text=True, timeout=60,
+    )
+    assert result.returncode == 0, "second matcopy evidence derivation failed"
+    assert mat_evidence.read_bytes() == mat_evidence_again.read_bytes(), (
+        "nested evidence derivation is not deterministic"
+    )
+
+    mat_cert = out / "coreir-matcopy-certificate.cbor"
+    mat_contract = out / "coreir-matcopy-contract.cbor"
+    result = run_certgen(
+        gen, "custom", "matcopy", str(mat_source),
+        str(mat_evidence), str(mat_cert), str(mat_contract),
+    )
+    assert result.returncode == 0, (
+        f"certgen refused the compiler-derived matcopy evidence: {result.stderr.strip()}"
+    )
+    mdoc = certdoc.decode_any(mat_evidence.read_bytes())
+    assert len(mdoc["evidence"]["memory"]) == 1, (
+        "the matcopy evidence must carry the outer copy fact"
+    )
+    assert len(mdoc["additional_evidence"]) == 1, (
+        "the matcopy evidence must carry one primary plus one additional loop evidence"
+    )
+    assert len(mdoc["additional_evidence"][0]["memory"]) == 1, (
+        "the inner evidence must carry the row copy fact"
+    )
+    mlayout = json.loads(Path(layout_for(out, mat_artifact)).read_bytes())
+    mstart, mend = mlayout["entries"]["matcopy"]
+    mat_body = out / "coreir-matcopy-body.bin"
+    mat_body.write_bytes(mat_artifact.read_bytes()[mstart:mend])
+    audit = cli(args.tool, "audit-cert", mat_body, mat_contract, mat_cert)
+    assert audit["proof"] == "verified", (
+        f"compiler-derived matcopy certificate did not audit: {audit}"
+    )
+    print("hierarchical nested inductive x86-64-linux: verified (compiler-derived evidence)")
+
+    # --- Negative: bytes the certificate is not bound to must never
+    # audit - the digest binding covers the artifact byte for byte.
+    mmut = bytearray(mat_artifact.read_bytes())
+    mmut[mstart + 0x20] ^= 0xff
+    mmut_body = out / "coreir-matcopy-mutated-body.bin"
+    mmut_body.write_bytes(bytes(mmut)[mstart:mend])
+    audit = cli(args.tool, "audit-cert", mmut_body, mat_contract, mat_cert)
+    assert audit["proof"] != "verified", (
+        f"mutated matcopy machine code audited against the derived certificate: {audit}"
+    )
+
     print("core-ir proof-of-concept acceptance: all checks passed")
 
 

@@ -40,8 +40,8 @@
 //!    or: coreirgen --twoloop-evidence OUTPUT.cbor   (the multi-loop evidence)
 
 use amber_machine_poc::coreir::{
-    copy8_example, deptwo_example, mapinc_example, sum32_example, twoloop_example, type_check,
-    type_check_program, upfilter_example,
+    copy8_example, deptwo_example, mapinc_example, matcopy_example, sum32_example, twoloop_example,
+    type_check, type_check_program, upfilter_example,
 };
 use amber_machine_poc::coreir_compose::{
     check_calls, copy_wrapper_example, inline_program, wrapper_example,
@@ -139,7 +139,8 @@ fn main() -> Result<(), String> {
                 || flag == "--compose-copy-evidence"
                 || flag == "--mapinc-evidence"
                 || flag == "--upfilter-evidence"
-                || flag == "--deptwo-evidence" =>
+                || flag == "--deptwo-evidence"
+                || flag == "--matcopy-evidence" =>
         {
             // the capstone shape: the compiler as the evidence's author.
             // The ghost annotations and the backend placement table
@@ -180,6 +181,8 @@ fn main() -> Result<(), String> {
                 upfilter_example()
             } else if flag == "--deptwo-evidence" {
                 deptwo_example()
+            } else if flag == "--matcopy-evidence" {
+                matcopy_example()
             } else {
                 twoloop_example()
             };
@@ -265,6 +268,30 @@ fn main() -> Result<(), String> {
                     .as_deref()
                     .expect("the copy example carries its contract"),
                 &lowered_copy,
+            )?;
+        }
+        [_, flag, output] if flag == "--matcopy" => {
+            // the nested artifact: the matrix copy - an outer loop
+            // counting rows down, an inner loop copying each row's two
+            // bytes - the first hierarchical machine code the Core IR
+            // pipeline emits.  The contract is the rows-parameterized
+            // copy shape output[0..len*2] = input; the audit validates
+            // it exactly like every other artifact, never seeing the
+            // nesting analysis or the derivation
+            let matcopy = matcopy_example();
+            type_check(&matcopy)
+                .map_err(|e| format!("internal: the matcopy example must type check: {e}"))?;
+            let lowered_matcopy = lower(&matcopy)?;
+            emit_contract_package(
+                output,
+                "amber-coreir-matcopy",
+                "matcopy",
+                "matcopy.bytes.v1",
+                matcopy
+                    .contract
+                    .as_deref()
+                    .expect("the matcopy example carries its contract"),
+                &lowered_matcopy,
             )?;
         }
         [_, flag, output] if flag == "--mapinc" => {

@@ -48,7 +48,14 @@ use std::sync::{Mutex, OnceLock};
 /// write-containment obligation.  Every addition is exact, so v3
 /// certificates re-check identically; the bump is the discipline, not
 /// an incompatibility.
-pub const MODEL_ID: &str = "amber-x86-64-restricted-v4";
+///
+/// v5: the spec-to-contract translation generalizes the copy shape to
+/// output[0..len*k] = input - the memory postcondition length, the
+/// output region length, and the input region sizing all follow the
+/// copy extent.  For k = 1 every derivation is byte-identical to v4, so
+/// v4 certificates re-check identically; the bump is the discipline,
+/// not an incompatibility.
+pub const MODEL_ID: &str = "amber-x86-64-restricted-v5";
 
 /// Intern a string as `&'static str`, deduplicated through a global pool.
 /// Certificates are few and small; the pool bounds memory to the distinct

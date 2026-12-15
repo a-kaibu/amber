@@ -1174,20 +1174,23 @@ evidence connection:
     parent's final-form fact is false at every inner head
     arrival.
 
-  What remains for the compiler increment proper is the spec
-  shape, and its scoping is now precise.  The surface
-  language already parses the matrix copy: output[0..len*2]
-  is an index arithmetic expression the grammar admits.
-  Three translations must generalize to meet it, in order:
-  the audit contract derivation's copy shape (canonical
-  output[0..len] today, the memory postcondition length and
-  output region length hardcoded at n); the INPUT region
-  length, which the spec sizes at len plus slack independent
-  of what the copy reads - the matrix input is len*2 bytes,
-  so input sizing must follow the copy's high index, a real
-  memory-safety surface not a formality; and the compile-time
-  check_contract's exact-Param region matching, which must
-  become affine footprint coverage.  Then coreirgen emits
-  --matcopy-evidence, certgen validates it by full audit
-  exactly like every other shape, and the harness regression
-  closes the increment.
+  The spec shape is now IMPLEMENTED, exactly along those
+  lines: copy_high_factor extracts the positive constant row
+  width beside the grammar so the audit translation and the
+  compile-time check agree byte for byte; the audit contract
+  derivation sizes the memory postcondition, the output
+  region, AND the input region by the copy extent - the
+  input sizing is a memory-safety surface, not a formality -
+  and for k = 1 every derivation is byte-identical to what
+  the canonical shape always produced, so no existing spec
+  moves; the compile-time check compares affine footprints
+  exactly, normalized as sorted parameter multisets, so the
+  rows+rows the IR declares and the len*2 the spec requires
+  meet in the middle.  coreirgen emits --matcopy and
+  --matcopy-evidence; certgen validates the derived nested
+  evidence by full audit and writes the certificate; the
+  independent audit-cert verifies it against the real
+  machine bytes.  What remains is the harness regression
+  leg in coreir_poc.py - the mechanical replication of that
+  manual flow - plus the mutation negatives the harness
+  pins for every other shape.

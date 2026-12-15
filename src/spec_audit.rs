@@ -61,6 +61,18 @@ fn prev(arena: &crate::arena::Arena) -> TermId {
 
 /// Natural addition that drops zero literals: the canonical contract shape
 /// writes `src` rather than `src + 0` for a fold whose lower bound is zero.
+/// len scaled by the copy factor, as repeated addition - the additive
+/// fragment the audit speaks, exactly like the row width in the nested
+/// evidence.  k is always positive here (the extraction rejects zero and
+/// negative widths), so the term is never empty.
+fn scaled_len(arena: &crate::arena::Arena, k: u64) -> TermId {
+    let mut term = n(arena);
+    for _ in 1..k {
+        term = nat_add(arena, term, n(arena));
+    }
+    term
+}
+
 fn nat_add(arena: &crate::arena::Arena, left: TermId, right: TermId) -> TermId {
     use crate::arena::Node;
     match (arena.node(left), arena.node(right)) {
@@ -641,21 +653,29 @@ fn map_shape(spec: &Spec) -> Result<Option<(String, Expr)>, String> {
 /// Explicit-copy detection only: the translation never promotes per-byte
 /// enumerations into symbolic-length copies, so no write-prefix argument
 /// is needed here.
-fn copy_shape(spec: &Spec) -> Result<bool, String> {
+fn copy_shape(spec: &Spec) -> Result<Option<u64>, String> {
     let mut copy_rules = 0usize;
     let mut expr_rules = 0usize;
     let mut zero_preserve = 0usize;
+    let mut factor = 1u64;
     for rule in spec.output_rules() {
         match rule {
             OutputRule::Copy(low, high) => {
                 copy_rules += 1;
-                let canonical = matches!(low, Index::Const(0)) && matches!(high, Index::Len);
+                let canonical = matches!(low, Index::Const(0));
+                let Some(k) = crate::spec::copy_high_factor(high) else {
+                    return Err(
+                        "only output[0..len*k] = input copy shapes with a positive constant                         row width translate to the audit contract in this slice"
+                            .into(),
+                    );
+                };
                 if !canonical {
                     return Err(
                         "only output[0..len] = input copy shapes translate to the audit                          contract in this slice"
                             .into(),
                     );
                 }
+                factor = k;
             }
             OutputRule::Expr(..) => expr_rules += 1,
             // Zero fill and preservation are neutral for copy-shape
@@ -667,7 +687,7 @@ fn copy_shape(spec: &Spec) -> Result<bool, String> {
                 // Map rules are the map_shape detection's business and are
                 // mutually exclusive with copy shapes; their presence here
                 // means the contract is not copy-shaped.
-                return Ok(false);
+                return Ok(None);
             }
         }
     }
@@ -685,7 +705,7 @@ fn copy_shape(spec: &Spec) -> Result<bool, String> {
                 "zero fill and preservation do not mix with copy ranges in this                      translation slice: the copy-prefix contract cannot represent them".into(),
             );
         }
-        return Ok(true);
+        return Ok(Some(factor));
     }
     // No implicit copy detection: a contiguous enumeration of per-byte
     // equations `output[k] = trunc8(input(k))` is NOT silently rewritten
@@ -695,7 +715,7 @@ fn copy_shape(spec: &Spec) -> Result<bool, String> {
     // length coincidence the translation would have to invent.  Specs
     // that mean a copy say so explicitly with `output[0..len] = input`;
     // per-byte equations translate as per-byte obligations.
-    Ok(false)
+    Ok(None)
 }
 
 /// The length-independent write prefix: one past the highest byte any
@@ -798,15 +818,24 @@ pub fn derive(arena: &crate::arena::Arena, spec: &Spec) -> Result<DerivedContrac
             ]
         }
     };
-    let input_length = if spec.input_slack == 0 {
-        n(arena)
-    } else {
-        nat_add(arena, n(arena), arena.nat_lit(spec.input_slack as u64))
-    };
     let prefix = write_prefix(spec)?;
     let map = map_shape(spec)?;
     let copy = copy_shape(spec)?;
-    let output_length = if copy || map.is_some() {
+    // The input region must cover what the copy READS, not merely len:
+    // output[0..len*k] = input consumes len*k input bytes, so input
+    // sizing follows the copy extent exactly, plus whatever slack the
+    // spec declares.  For the canonical shape k is 1 and this is the
+    // len-plus-slack the slice always derived - no existing spec moves.
+    let copy_extent = copy.map(|k| scaled_len(arena, k));
+    let base_input = copy_extent.clone().unwrap_or_else(|| n(arena));
+    let input_length = if spec.input_slack == 0 {
+        base_input
+    } else {
+        nat_add(arena, base_input, arena.nat_lit(spec.input_slack as u64))
+    };
+    let output_length = if let Some(extent) = copy_extent.clone() {
+        extent
+    } else if map.is_some() {
         n(arena)
     } else {
         arena.nat_lit(prefix)
@@ -935,13 +964,13 @@ pub fn derive(arena: &crate::arena::Arena, spec: &Spec) -> Result<DerivedContrac
             map_postcondition: vec![fact],
             register_postcondition,
         });
-    } else if copy {
+    } else if let Some(k) = copy {
         (
             None,
             vec![MemoryFact {
                 dst: dst(arena),
                 src: src(arena),
-                len: n(arena),
+                len: scaled_len(arena, k),
             }],
         )
     } else {

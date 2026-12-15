@@ -660,6 +660,66 @@ fn check_branch_args(
 /// regions the memory discipline enforces.  What it does not prove:
 /// that the machine code meets the specification - that judgment belongs
 /// to the audit alone, and nothing here pretends otherwise.
+/// Normalize an addition-only region term to its affine coordinates:
+/// the sorted multiset of parameter values plus the constant part.
+/// Anything outside the additive fragment is a precise error - the
+/// footprint comparison never approximates.  Region lengths in the
+/// demonstrated slice carry no constants, but the normalization is
+/// complete for the grammar so the comparison is total.
+fn affine_coords(term: &RegionTerm) -> Result<(Vec<ValueId>, u64), String> {
+    fn go(term: &RegionTerm, params: &mut Vec<ValueId>, constant: &mut u64) -> Result<(), String> {
+        match term {
+            RegionTerm::Param(v) => params.push(*v),
+            RegionTerm::Const(c) => *constant += c,
+            RegionTerm::Add(l, r) => {
+                go(l, params, constant)?;
+                go(r, params, constant)?;
+            }
+        }
+        Ok(())
+    }
+    let mut params = Vec::new();
+    let mut constant = 0u64;
+    go(term, &mut params, &mut constant)?;
+    params.sort();
+    Ok((params, constant))
+}
+
+/// The length term a copy-shaped contract requires of its input and
+/// output regions: len repeated the row-width factor times, as the
+/// additive chain the IR regions speak.  Non-copy shapes keep the
+/// canonical len footprint the slice has always required.
+fn required_footprint(spec: &crate::spec::Spec, len: ValueId) -> RegionTerm {
+    let factor = spec.output_rules().iter().find_map(|rule| match rule {
+        crate::spec::OutputRule::Copy(low, high) if matches!(low, crate::spec::Index::Const(0)) => {
+            crate::spec::copy_high_factor(high)
+        }
+        _ => None,
+    });
+    let mut term = RegionTerm::Param(len);
+    for _ in 1..factor.unwrap_or(1) {
+        term = RegionTerm::Add(Box::new(term), Box::new(RegionTerm::Param(len)));
+    }
+    term
+}
+
+/// The region discipline generalizes from exact parameter equality to
+/// affine footprint equality: the declared length must be exactly the
+/// contract-required footprint as an affine form.  Exactness is the
+/// honest slice - a region larger than the footprint is safe for the
+/// machine but hides spec/implementation disagreement about row widths,
+/// and a smaller one is unsound; both surface as contract mismatches
+/// here rather than as audit mysteries downstream.
+fn region_matches(decl: &MemDecl, base: ValueId, required_len: &RegionTerm) -> bool {
+    if decl.base != RegionTerm::Param(base) {
+        return false;
+    }
+    match (affine_coords(&decl.length), affine_coords(required_len)) {
+        (Ok(d), Ok(r)) => d == r,
+        _ => false,
+    }
+}
+
 pub fn check_contract(f: &Function) -> Result<(), String> {
     let Some(text) = &f.contract else {
         return Ok(());
@@ -717,23 +777,24 @@ pub fn check_contract(f: &Function) -> Result<(), String> {
                 ));
             }
             let (output, input, len) = (param_id(0)?, param_id(1)?, param_id(2)?);
+            let footprint = required_footprint(&spec, len);
             if !f
                 .mem
                 .iter()
-                .any(|d| d.readable && d.initialized && region_is(d, input, len))
+                .any(|d| d.readable && d.initialized && region_matches(d, input, &footprint))
             {
                 return Err(format!(
-                    "function {}: abi output-input-len assumes a readable initialized input                      region over (input, len) - no declaration provides it",
+                    "function {}: abi output-input-len assumes a readable initialized input                      region over (input, len) covering the contract footprint - no declaration provides it",
                     f.name
                 ));
             }
             if !f
                 .mem
                 .iter()
-                .any(|d| d.writable && region_is(d, output, len))
+                .any(|d| d.writable && region_matches(d, output, &footprint))
             {
                 return Err(format!(
-                    "function {}: abi output-input-len assumes a writable output region                      over (output, len) - no declaration provides it",
+                    "function {}: abi output-input-len assumes a writable output region                      over (output, len) covering the contract footprint - no declaration provides it",
                     f.name
                 ));
             }
@@ -1940,7 +2001,13 @@ pub fn matcopy_example() -> Function {
             },
         ],
         invariants,
-        contract: None,
+        contract: Some(
+            "length 0..=64
+abi output-input-len
+output[0..len*2] = input
+"
+            .to_string(),
+        ),
         loop_annotations: std::collections::HashMap::from([
             (
                 1u32,

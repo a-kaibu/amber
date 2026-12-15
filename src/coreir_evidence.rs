@@ -99,12 +99,17 @@ fn term_of_form(arena: &Arena, form: &LinForm) -> Result<TermId, String> {
     // input parameters first (src before n), the iteration count last -
     // the addition chains then read src + i rather than i + src, the
     // syntactic shape the certificate corpus pins throughout
-    atoms.sort_by_key(|(name, _)| match **name {
-        "i" => 2,
-        "j" => 3,
-        "k" => 4,
-        "n" => 1,
-        _ => 0,
+    atoms.sort_by_key(|(name, _)| {
+        (
+            match **name {
+                "i" => 2,
+                "j" => 3,
+                "k" => 4,
+                "n" => 1,
+                _ => 0,
+            },
+            **name,
+        )
     });
     for (name, coeff) in atoms {
         let atom_term = arena.var(name, Sort::Nat);
@@ -534,8 +539,8 @@ pub(crate) fn live_in_sets(f: &Function) -> Vec<std::collections::BTreeSet<Value
 /// or region arithmetic over them - the scratch arena base src+len is a
 /// sum of two logical atoms, and the audit's natural arithmetic decides
 /// the correspondence exactly.  The term is built by folding the form;
-/// coefficients beyond one are honest failures, the slice demonstrates
-/// positive unit linear forms.
+/// positive coefficients render as repeated addition, negative ones are
+/// honest failures - a length in the additive fragment never subtracts.
 fn resolve_logical_region_term(
     arena: &Arena,
     subst: &HashMap<ValueId, LinForm>,
@@ -574,17 +579,38 @@ fn resolve_logical_region_term(
     } else {
         None
     };
-    for (&name, &coeff) in form.coeffs.iter() {
-        if coeff != 1 {
+    // positive coefficients render as repeated addition - the row width
+    // in the matrix copy's region lengths is exactly n+n - negative
+    // coefficients stay outside the slice: a region length in the
+    // additive fragment never subtracts.  The iteration order is the
+    // canonical one term_of_form pins - evidence bytes are deterministic
+    // across runs, never at the mercy of a hash map
+    let mut ordered: Vec<(&&'static str, &i64)> = form.coeffs.iter().collect();
+    ordered.sort_by_key(|(name, _)| {
+        (
+            match **name {
+                "i" => 2,
+                "j" => 3,
+                "k" => 4,
+                "n" => 1,
+                _ => 0,
+            },
+            **name,
+        )
+    });
+    for (&name, &coeff) in ordered {
+        if coeff < 0 {
             return Err(format!(
-                "{what} carries coefficient {coeff} - outside the derivation slice"
+                "{what} carries negative coefficient {coeff} - outside the derivation slice"
             ));
         }
         let atom = arena.var(name, Sort::Nat);
-        out = Some(match out {
-            None => atom,
-            Some(acc) => arena.nat_add(acc, atom),
-        });
+        for _ in 0..coeff {
+            out = Some(match out {
+                None => atom.clone(),
+                Some(acc) => arena.nat_add(acc, atom.clone()),
+            });
+        }
     }
     out.ok_or_else(|| format!("{what} resolves to the empty form"))
 }
@@ -1184,6 +1210,20 @@ mod tests {
                     && matches!(base, Node::NatLit(1))),
             "the minuend is exactly n + 1"
         );
+    }
+
+    /// The end-to-end driver: the matrix copy carries its contract, so
+    /// derive_evidence_input runs the full pipeline unassisted - ABI
+    /// names from the contract, nested ordering, frame seeds - and emits
+    /// evidence bytes.
+    #[test]
+    fn derive_evidence_input_runs_the_matrix_copy_end_to_end() {
+        let f = crate::coreir::matcopy_example();
+        crate::coreir::type_check(&f).expect("matcopy type checks");
+        let lowered = crate::coreir_x86::lower(&f).expect("matcopy lowers with its contract");
+        let bytes = super::derive_evidence_input(&crate::arena::garena(), &f, &lowered)
+            .expect("the driver derives nested evidence end to end");
+        assert!(!bytes.is_empty(), "evidence bytes emitted");
     }
 
     /// The nested derivation validates against the audit-verified
