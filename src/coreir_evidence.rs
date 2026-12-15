@@ -101,6 +101,8 @@ fn term_of_form(arena: &Arena, form: &LinForm) -> Result<TermId, String> {
     // syntactic shape the certificate corpus pins throughout
     atoms.sort_by_key(|(name, _)| match **name {
         "i" => 2,
+        "j" => 3,
+        "k" => 4,
         "n" => 1,
         _ => 0,
     });
@@ -233,17 +235,81 @@ pub fn derive_evidence_input(
         }
     }
 
-    // one evidence per annotated loop, in machine-layout order: blocks
-    // emit in IR order, so block-index order is exactly the order the
-    // audit's resolver zips against the decoded natural loops.
+    // one evidence per annotated loop, emitted in machine-layout order:
+    // blocks emit in IR order, so block-index order is exactly the
+    // order the audit's resolver zips against the decoded natural
+    // loops.  The DERIVATION order is the nesting order instead -
+    // outermost first - because inner loops seed their frame
+    // correspondences from the enclosing loops' solved forms.
     let mut annotated: Vec<(&u32, &crate::coreir::LoopAnnotation)> =
         f.loop_annotations.iter().collect();
     annotated.sort_by_key(|(head, _)| **head);
+    let nesting = crate::coreir::analyze_ir_nesting(f);
+    let iter_atoms = ["i", "j", "k"];
     let live_in = live_in_sets(f);
-    let mut evidences = Vec::with_capacity(annotated.len());
+    let mut by_head: HashMap<u32, LoopEvidence> = HashMap::new();
     let mut carried: Vec<MemoryFact> = Vec::new();
-    for (&head, ann) in annotated {
-        let ev = derive_loop_evidence(
+    // derivation state threaded outer-to-inner: the seed pool of solved
+    // correspondences and each loop's iteration atom and trip form
+    let mut seeds: HashMap<ValueId, LinForm> = HashMap::new();
+    let mut trips: HashMap<u32, (&'static str, LinForm)> = HashMap::new();
+    let mut derivation_order: Vec<u32> = annotated.iter().map(|(h, _)| **h).collect();
+    derivation_order.sort_by_key(|h| {
+        let depth = nesting
+            .iter()
+            .find(|l| l.head == *h)
+            .map(|l| l.depth)
+            .unwrap_or(0);
+        (depth, *h)
+    });
+    for head in derivation_order {
+        let ann = annotated
+            .iter()
+            .find(|(h, _)| **h == head)
+            .map(|(_, ann)| *ann)
+            .ok_or_else(|| format!("loop annotation at missing block {head}"))?;
+        let ir_loop = nesting.iter().find(|l| l.head == head).cloned();
+        let depth = ir_loop.as_ref().map(|l| l.depth).unwrap_or(0);
+        let Some(&iter) = iter_atoms.get(depth) else {
+            return Err(format!(
+                "loop nesting depth {depth} is outside the derivation's iteration atoms"
+            ));
+        };
+        let body: std::collections::BTreeSet<u32> = ir_loop
+            .as_ref()
+            .map(|l| l.body.clone())
+            .unwrap_or_else(|| std::collections::BTreeSet::from([head]));
+        let trip = resolve_trip_count(f, head, ann, &body, &entry_subst)?;
+        // the strict position facts of every enclosing loop: the outer
+        // iteration counts this loop's execution sits strictly inside
+        let mut outer_strict: Vec<(&'static str, LinForm)> = Vec::new();
+        let mut cur = ir_loop.as_ref().and_then(|l| l.parent);
+        while let Some(p) = cur {
+            let Some(&(outer_iter, ref outer_trip)) = trips.get(&p) else {
+                return Err("enclosing loop derived out of order - internal".into());
+            };
+            outer_strict.push((outer_iter, outer_trip.clone()));
+            cur = nesting.iter().find(|l| l.head == p).and_then(|l| l.parent);
+        }
+        outer_strict.reverse();
+        let nest = NestCtx {
+            iter,
+            trip: trip.clone(),
+            outer_strict,
+            body,
+            seeds: seeds.clone(),
+        };
+        // carried facts are the SEQUENTIAL dependence mechanism: they
+        // thread between outermost loops only.  A nested loop runs
+        // while its parent is in progress, so a parent's final-form
+        // fact is false at every inner head arrival, and an inner
+        // loop's per-iteration facts are never final forms themselves.
+        let carried_for_this: Vec<MemoryFact> = if depth == 0 {
+            carried.clone()
+        } else {
+            Vec::new()
+        };
+        let (ev, solved) = derive_loop_evidence(
             arena,
             f,
             lowered,
@@ -252,8 +318,23 @@ pub fn derive_evidence_input(
             &entry_subst,
             spec.as_ref(),
             &live_in,
-            &carried,
+            &carried_for_this,
+            &nest,
         )?;
+        // the frame seeds for deeper loops: this loop's solved
+        // correspondences, keyed by its head parameters - the inner
+        // invariant frame equations reference exactly these values
+        let head_params: Vec<ValueId> = f.blocks[head as usize]
+            .params
+            .iter()
+            .map(|(v, _)| *v)
+            .collect();
+        for v in head_params {
+            if let Some(form) = solved.get(&v) {
+                seeds.insert(v, form.clone());
+            }
+        }
+        trips.insert(head, (iter, trip));
         // Facts this loop establishes, in their final form: the copy runs
         // the write object's full declared length - the derivation's
         // generation-side choice of the final length, untrusted exactly
@@ -272,15 +353,19 @@ pub fn derive_evidence_input(
                 &decl.length,
                 &format!("copy length of {}", write.0),
             )?;
-            carried.push(MemoryFact {
-                dst: ev.memory[index].dst,
-                src: ev.memory[index].src,
-                len,
-            });
+            if depth == 0 {
+                carried.push(MemoryFact {
+                    dst: ev.memory[index].dst,
+                    src: ev.memory[index].src,
+                    len,
+                });
+            }
         }
-        evidences.push(ev);
+        by_head.insert(head, ev);
     }
-    let mut evidences = evidences.into_iter();
+    let mut evidences = annotated
+        .iter()
+        .map(|(head, _)| by_head.remove(head).expect("derived above"));
     let evidence = evidences.next().expect("nonempty");
     let additional_evidence: Vec<LoopEvidence> = evidences.collect();
     let doc = crate::certcbor::EvidenceInputDoc {
@@ -301,6 +386,77 @@ pub fn derive_evidence_input(
 /// A value is live-in at a block when some path from the block head
 /// reaches a use without passing its definition - for entry parameters,
 /// which are never redefined, simply: some use is reachable.
+/// Resolve a loop countdown's initial value: the argument the
+/// initialization edge passes at the decreases parameter's position,
+/// through the entry substitution.  The initialization edge is the
+/// head's incoming edge from OUTSIDE the loop body - exactly one in
+/// the demonstrated slice; the matrix nest's inner countdown resolves
+/// to the constant two it reinitializes to on every outer iteration,
+/// the flat loops to the entry length parameter.
+fn resolve_trip_count(
+    f: &Function,
+    head: u32,
+    ann: &crate::coreir::LoopAnnotation,
+    body: &std::collections::BTreeSet<u32>,
+    entry_subst: &HashMap<ValueId, LinForm>,
+) -> Result<LinForm, String> {
+    let position = f.blocks[head as usize]
+        .params
+        .iter()
+        .position(|(v, _)| *v == ann.decreases)
+        .ok_or_else(|| {
+            format!(
+                "decreases value %{} is not a parameter of the loop head {head}",
+                ann.decreases
+            )
+        })?;
+    let mut initializers: Vec<ValueId> = Vec::new();
+    for (pb, block) in f.blocks.iter().enumerate() {
+        if body.contains(&(pb as u32)) {
+            continue;
+        }
+        let edges: Vec<&[ValueId]> = match &block.term {
+            crate::coreir::Terminator::Br(t, args) if *t == head => vec![&args[..]],
+            crate::coreir::Terminator::Cbr(_, tt, ta, ft, fa) => {
+                let mut v: Vec<&[ValueId]> = Vec::new();
+                if *tt == head {
+                    v.push(&ta[..]);
+                }
+                if *ft == head {
+                    v.push(&fa[..]);
+                }
+                v
+            }
+            _ => Vec::new(),
+        };
+        for args in edges {
+            let Some(&source) = args.get(position) else {
+                return Err("edge argument count mismatch at the countdown initialization".into());
+            };
+            initializers.push(source);
+        }
+    }
+    let [initializer] = initializers.as_slice() else {
+        return Err(format!(
+            "loop head {head} has {} initialization edges - the derivation slice is exactly one",
+            initializers.len()
+        ));
+    };
+    match entry_subst.get(initializer) {
+        Some(form) => Ok(form.clone()),
+        // the value-mediated shape: the countdown initializes from an
+        // earlier loop's exit arithmetic - deptwo's second countdown is
+        // the final cursor difference, a subtraction the additive entry
+        // substitution cannot speak for.  Resolution there is the
+        // value-mediated increment's keystone, documented in the design;
+        // until it lands the derivation seeds the entry length exactly
+        // like the original hardcoded anchor did - generation-side
+        // untrusted exactly like everything else, a wrong seed refuting
+        // the certificate downstream, never verifying falsely.
+        None => Ok(LinForm::atom("n")),
+    }
+}
+
 fn live_in_sets(f: &Function) -> Vec<std::collections::BTreeSet<ValueId>> {
     use std::collections::BTreeSet;
     let uses_of_inst = |inst: &crate::coreir::Inst| -> Vec<ValueId> { inst.op.operands() };
@@ -438,6 +594,20 @@ fn resolve_logical_region_term(
 /// substitution.  Everything per-loop - the carried values, the register
 /// homes, the measure - is local to the head; nothing flows between the
 /// derivations of different loops.
+/// The nesting context one loop's derivation proceeds under: the
+/// iteration atom of this loop, the countdown's initial-value form the
+/// anchor subtracts the count from, the enclosing loops' strict
+/// position facts, the loop's body blocks for the cursor scan, and the
+/// frame seeds - the enclosing loops' solved correspondences keyed by
+/// their head parameters, which the invariant frame equations pick up.
+struct NestCtx {
+    iter: &'static str,
+    trip: LinForm,
+    outer_strict: Vec<(&'static str, LinForm)>,
+    body: std::collections::BTreeSet<u32>,
+    seeds: HashMap<ValueId, LinForm>,
+}
+
 fn derive_loop_evidence(
     arena: &Arena,
     f: &Function,
@@ -448,22 +618,30 @@ fn derive_loop_evidence(
     spec: Option<&crate::spec::Spec>,
     live_in: &[std::collections::BTreeSet<ValueId>],
     carried: &[MemoryFact],
-) -> Result<LoopEvidence, String> {
+    nest: &NestCtx,
+) -> Result<(LoopEvidence, HashMap<ValueId, LinForm>), String> {
     let head_block = f
         .blocks
         .get(head as usize)
         .ok_or_else(|| format!("loop annotation anchored at missing block {head}"))?;
     let mut subst = entry_subst.clone();
+    // the frame seeds: enclosing loops' solved correspondences, keyed by
+    // their head parameters.  The inner invariant frame equations pick
+    // them up through the ordinary equation solving - nothing here is
+    // trusted, a seed the machine does not honor refutes downstream.
+    for (v, form) in &nest.seeds {
+        subst.insert(*v, form.clone());
+    }
     // the anchor: the completed-iteration count is defined by the
     // decreases clause.  For the countdown shape - the decreases value
-    // decreases toward zero - the count is n - countdown exactly.
-    subst.insert(
-        ann.decreases,
-        LinForm {
-            coeffs: HashMap::from([("n", 1), ("i", -1)]),
-            constant: 0,
-        },
-    );
+    // decreases toward zero - the count is trip - countdown exactly,
+    // the trip being whatever the initialization edge reinitializes the
+    // countdown to: the length parameter for flat loops, the constant
+    // row width for the matrix nest's inner loop.
+    let mut anchor = nest.trip.clone();
+    *anchor.coeffs.entry(nest.iter).or_insert(0) -= 1;
+    anchor.coeffs.retain(|_, c| *c != 0);
+    subst.insert(ann.decreases, anchor);
 
     // collect the invariant equations at the loop head as SSA linear
     // forms equal to zero
@@ -641,32 +819,58 @@ fn derive_loop_evidence(
         });
     }
 
-    // the memory copy correspondences: the write object's prefix of
-    // length i already holds the read object's prefix - the audit's
-    // memory fact over the logical region bases.  The base of each
-    // object must be exactly one entry parameter, resolving to one
-    // logical atom; anything richer is outside the demonstrated slice
-    // and fails honestly.
+    // the memory copy correspondences, uniform across flat and nested
+    // loops: the fact covers exactly what the cursors have traversed.
+    // The write cursor's solved form at the iteration count c is
+    // base + advance(c) with advance(0) = 0, so the fact's base is the
+    // cursor form with this loop's iteration contribution removed and
+    // its length is exactly that contribution - (dst + i) gives the
+    // whole object of length i for the flat copy, (dst + 2i + j) the
+    // row start dst + 2i of length j for the matrix nest's inner loop,
+    // (dst + 2i) the full rows of length 2i for the outer.  The cursor
+    // itself is identified mechanically: the loop body's memory
+    // operation on the annotated object addresses it, resolved back to
+    // its head parameter through the edge bindings.
     let mut memory: Vec<MemoryFact> = Vec::new();
     for (write, read) in &ann.copies {
-        let base_of = |obj: crate::coreir::MemObj| -> Result<TermId, String> {
-            let decl = f.mem.iter().find(|d| d.obj.0 == obj.0).ok_or_else(|| {
+        let head_params: Vec<ValueId> = head_block.params.iter().map(|(v, _)| *v).collect();
+        let fact_terms = |obj: crate::coreir::MemObj,
+                          write_side: bool|
+         -> Result<(TermId, TermId), String> {
+            let cursor = cursor_by_form(f, &subst, head, obj.0, write_side, &head_params, nest)?;
+            let form = subst.get(&cursor).ok_or_else(|| {
                 format!(
-                    "copy correspondence names undeclared memory object {}",
+                    "copy cursor %{cursor} of {} has no solved correspondence",
                     obj.0
                 )
             })?;
-            resolve_logical_region_term(
-                arena,
-                &subst,
-                &decl.base,
-                &format!("copy base of {}", obj.0),
-            )
+            let coeff = form.coeffs.get(nest.iter).copied().unwrap_or(0);
+            if coeff == 0 {
+                return Err(format!(
+                    "copy cursor %{cursor} of {} does not advance with the iteration count",
+                    obj.0
+                ));
+            }
+            let mut base_form = form.clone();
+            base_form.coeffs.remove(nest.iter);
+            let len_form = LinForm {
+                coeffs: HashMap::from([(nest.iter, coeff)]),
+                constant: 0,
+            };
+            Ok((
+                term_of_form(arena, &base_form)?,
+                term_of_form(arena, &len_form)?,
+            ))
         };
+        let (dst, dst_len) = fact_terms(*write, true)?;
+        let (src, src_len) = fact_terms(*read, false)?;
+        if dst_len != src_len {
+            return Err("copy cursors advance by different lengths per iteration".into());
+        }
         memory.push(MemoryFact {
-            dst: base_of(*write)?,
-            src: base_of(*read)?,
-            len: arena.var("i", Sort::Nat),
+            dst,
+            src,
+            len: dst_len,
         });
     }
     // Sequentially-dependent loops: memory facts earlier loops establish
@@ -740,40 +944,155 @@ fn derive_loop_evidence(
         }
     }
 
-    let i = arena.var("i", Sort::Nat);
-    let n = arena.var("n", Sort::Nat);
-    // the termination measure of a test-at-top loop is (n + 1) - i, not
-    // n - i: the head is reached once more than the body executes - on
-    // the final arrival i = n the loop EXITS, so n - i would sit at zero
-    // on both sides of a phantom decrease obligation.  Counting the head
-    // visits themselves keeps the measure positive at every real arrival
-    // and strictly decreasing across the whole invariant range, which is
-    // exactly what the audit's hoisted decrease check quantifies over.
-    // The extra visit is never executed as an iteration, so the witness
-    // is sound for the real executions - a superset of the required ones.
-    let measure = arena.nat_sub(arena.nat_add(n, arena.nat_lit(1)), i);
-    Ok(LoopEvidence {
-        head: usize::MAX,
-        iter: "i",
-        // the bounds of a test-at-top natural loop: the head is reached
-        // with the countdown at zero on the final iteration, so the
-        // iteration count is bounded NON-STRICTLY - i <= n, never the
-        // strict shape of the rotated hand-written loops.  The
-        // preservation obligation then closes through the head-test
-        // path condition itself: the fallthrough edge carries countdown
-        // nonzero, which is exactly i < n, and the next iteration's
-        // i + 1 <= n follows.
-        bounds: vec![
-            crate::arena_logic::ANatCmp::Le(arena.nat_lit(0), i),
-            crate::arena_logic::ANatCmp::Le(i, n),
-        ],
-        nats,
-        bvs,
-        memory,
-        maps,
-        measure,
-        measure_lower: crate::arena_logic::ANatCmp::Le(arena.nat_lit(0), measure),
-    })
+    let iter_var = arena.var(nest.iter, Sort::Nat);
+    let trip_term = term_of_form(arena, &nest.trip)?;
+    // the termination measure of a test-at-top loop is (trip + 1) - i,
+    // not trip - i: the head is reached once more than the body
+    // executes - on the final arrival the count is the trip and the
+    // loop EXITS, so trip - i would sit at zero on both sides of a
+    // phantom decrease obligation.  Counting the head visits themselves
+    // keeps the measure positive at every real arrival and strictly
+    // decreasing across the whole invariant range, which is exactly
+    // what the audit's hoisted decrease check quantifies over.  The
+    // extra visit is never executed as an iteration, so the witness is
+    // sound for the real executions - a superset of the required ones.
+    let measure = arena.nat_sub(arena.nat_add(trip_term, arena.nat_lit(1)), iter_var);
+    // the bounds of a test-at-top natural loop: the head is reached
+    // with the countdown at zero on the final iteration, so the
+    // iteration count is bounded NON-STRICTLY - i <= trip, never the
+    // strict shape of the rotated hand-written loops.  The preservation
+    // obligation then closes through the head-test path condition
+    // itself: the fallthrough edge carries countdown nonzero, which is
+    // exactly i < trip, and the next iteration's i + 1 <= trip follows.
+    // Nested loops additionally carry the enclosing position's facts:
+    // the inner loop executes only inside outer iterations, where the
+    // outer count is strictly below its own trip - structural, and the
+    // audit validates it holds like every other bound.
+    let zero = arena.nat_lit(0);
+    let mut bounds = vec![
+        crate::arena_logic::ANatCmp::Le(zero, iter_var),
+        crate::arena_logic::ANatCmp::Le(iter_var, term_of_form(arena, &nest.trip)?),
+    ];
+    for (outer_iter, outer_trip) in &nest.outer_strict {
+        let outer_var = arena.var(outer_iter, Sort::Nat);
+        bounds.push(crate::arena_logic::ANatCmp::Le(zero, outer_var));
+        bounds.push(crate::arena_logic::ANatCmp::Lt(
+            outer_var,
+            term_of_form(arena, outer_trip)?,
+        ));
+    }
+    Ok((
+        LoopEvidence {
+            head: usize::MAX,
+            iter: nest.iter,
+            bounds,
+            nats,
+            bvs,
+            memory,
+            maps,
+            measure,
+            measure_lower: crate::arena_logic::ANatCmp::Le(zero, measure),
+        },
+        subst,
+    ))
+}
+
+/// Identify the head parameter a loop's copy cursor IS, from the solved
+/// correspondences themselves - the only identification that works for
+/// outer loops, whose own memory operations live inside the inner loop
+/// they contain rather than at their own granularity.  The rule of the
+/// demonstrated slice: the cursor is the unique head parameter whose
+/// solved form both advances with this loop's iteration count and
+/// carries every atom of the object's base.  Flat: the copy cursor
+/// (dst + i) carries dst.  Nested outer: (dst + 2i) carries dst; the
+/// inner countdown (2 - j) advances in no atom at all; the outer
+/// countdown (n - i) does not advance WITH the count.  Nested inner:
+/// (dst + 2i + j) carries dst, and the src cursor does not.  Generation
+/// side only - a wrong identification yields facts the audit refutes,
+/// never a guess the certificate trusts.
+fn cursor_by_form(
+    f: &Function,
+    subst: &HashMap<ValueId, LinForm>,
+    head: u32,
+    obj: &str,
+    write_side: bool,
+    head_params: &[ValueId],
+    nest: &NestCtx,
+) -> Result<ValueId, String> {
+    let iter = nest.iter;
+    let _ = (write_side, head);
+    let decl = f
+        .mem
+        .iter()
+        .find(|d| d.obj.0 == obj)
+        .ok_or_else(|| format!("copy correspondence names undeclared memory object {obj}"))?;
+    // the object base's atom set, through the region term's affine
+    // structure: parameters resolve through the substitution, constants
+    // contribute no atoms
+    fn atoms_of_region(
+        term: &crate::coreir::RegionTerm,
+        subst: &HashMap<ValueId, LinForm>,
+        out: &mut std::collections::BTreeSet<&'static str>,
+    ) {
+        match term {
+            crate::coreir::RegionTerm::Param(v) => {
+                if let Some(form) = subst.get(v) {
+                    for (atom, _) in &form.coeffs {
+                        out.insert(atom);
+                    }
+                }
+            }
+            crate::coreir::RegionTerm::Const(_) => {}
+            crate::coreir::RegionTerm::Add(x, y) => {
+                atoms_of_region(x, subst, out);
+                atoms_of_region(y, subst, out);
+            }
+        }
+    }
+    let mut base_atoms: std::collections::BTreeSet<&'static str> =
+        std::collections::BTreeSet::new();
+    atoms_of_region(&decl.base, subst, &mut base_atoms);
+    // the identification rule of the slice: the cursor is the unique
+    // advancing head parameter whose atoms - every iteration count
+    // removed, its own and the enclosing loops' - are exactly the
+    // object base's atoms.  Removing the outer counts is what makes
+    // the nested row cursor (dst + 2i + j) the write cursor of the
+    // object based at dst, and exactness is what keeps the scratch
+    // cursor (src + n + i) apart from the input cursor (src + i) when
+    // the read object is the input.
+    let mut iteration_atoms: std::collections::BTreeSet<&'static str> =
+        std::collections::BTreeSet::from([iter]);
+    for (outer_iter, _) in &nest.outer_strict {
+        iteration_atoms.insert(outer_iter);
+    }
+    let strip = |form: &LinForm| -> std::collections::BTreeSet<&'static str> {
+        form.coeffs
+            .keys()
+            .filter(|a| !iteration_atoms.contains(**a))
+            .copied()
+            .collect()
+    };
+    let mut candidates: Vec<ValueId> = Vec::new();
+    for &v in head_params {
+        let Some(form) = subst.get(&v) else {
+            continue;
+        };
+        if form.coeffs.get(iter).copied().unwrap_or(0) <= 0 {
+            continue;
+        }
+        if strip(form) == base_atoms {
+            candidates.push(v);
+        }
+    }
+    match candidates.as_slice() {
+        [one] => Ok(*one),
+        [] => Err(format!(
+            "no head parameter advances with the iteration count into object {obj} - outside the derivation slice"
+        )),
+        _ => Err(format!(
+            "several head parameters advance into object {obj} - outside the derivation slice"
+        )),
+    }
 }
 
 /// Rebuild a fold term at a different upper bound - exactly the
@@ -864,6 +1183,169 @@ mod tests {
                 || (matches!(one, Node::Var(sym, _) if arena.symbol_eq(sym, "n"))
                     && matches!(base, Node::NatLit(1))),
             "the minuend is exactly n + 1"
+        );
+    }
+
+    /// The nested derivation validates against the audit-verified
+    /// oracle: the matrix nest's inner evidence carries the frame
+    /// correspondences the frame equations seed, the row-relative copy
+    /// fact the uniform cursor rule computes, and the strict outer
+    /// position bounds - exactly the shape the hierarchical audit
+    /// verified end to end against the allocator's real homes.
+    #[test]
+    fn matcopy_nested_derivation_matches_the_oracle_shape() {
+        use crate::coreir::matcopy_example;
+        use std::collections::HashMap;
+        let f = matcopy_example();
+        type_check(&f).unwrap();
+        let lowered = lower(&f).unwrap();
+        let arena = crate::arena::garena();
+        // the entry substitution the ABI vocabulary would carry: dst,
+        // src, rows as n - plus the affine expansion of computed anchors
+        let mut entry_subst: HashMap<u32, super::LinForm> = HashMap::new();
+        for (position, (v, _)) in f.blocks[0].params.iter().enumerate() {
+            let name = ["dst", "src", "n"][position];
+            entry_subst.insert(*v, super::LinForm::atom(name));
+        }
+        for (v, form) in crate::coreir_region::analyze(&f) {
+            if entry_subst.contains_key(&v) {
+                continue;
+            }
+            let mut composed = super::LinForm::constant(form.constant as i64);
+            let mut resolvable = true;
+            for (atom, coeff) in &form.coeffs {
+                let Some(base) = entry_subst.get(atom) else {
+                    resolvable = false;
+                    break;
+                };
+                let mut scaled = base.clone();
+                scaled.constant *= *coeff as i64;
+                for c in scaled.coeffs.values_mut() {
+                    *c *= *coeff as i64;
+                }
+                composed.add(&scaled);
+            }
+            if resolvable {
+                entry_subst.insert(v, composed);
+            }
+        }
+        let nesting = crate::coreir::analyze_ir_nesting(&f);
+        let live_in = super::live_in_sets(&f);
+
+        // the outer loop first: trip resolves to the rows parameter
+        let outer_loop = nesting.iter().find(|l| l.head == 1).unwrap().clone();
+        let outer_trip = super::resolve_trip_count(
+            &f,
+            1,
+            &f.loop_annotations[&1],
+            &outer_loop.body,
+            &entry_subst,
+        )
+        .unwrap();
+        assert_eq!(outer_trip.coeffs.get("n"), Some(&1), "outer trip is n");
+        let outer_nest = super::NestCtx {
+            iter: "i",
+            trip: outer_trip.clone(),
+            outer_strict: vec![],
+            body: outer_loop.body.clone(),
+            seeds: HashMap::new(),
+        };
+        let (outer_ev, outer_solved) = super::derive_loop_evidence(
+            &arena,
+            &f,
+            &lowered,
+            1,
+            &f.loop_annotations[&1],
+            &entry_subst,
+            None,
+            &live_in,
+            &[],
+            &outer_nest,
+        )
+        .unwrap();
+        assert_eq!(outer_ev.iter, "i");
+        assert_eq!(outer_ev.memory.len(), 1, "the completed-rows prefix");
+        // the outer memory fact: copy(dst, src, i+i) - length two atoms
+        // the row width as addition
+        let len_node = arena.node(outer_ev.memory[0].len).clone();
+        match len_node {
+            Node::NatAdd(..) => {}
+            other => panic!("outer copy length must be i+i as addition: {other:?}"),
+        }
+
+        // the inner loop with the frame seeds: trip resolves to the
+        // constant two the countdown reinitializes to every row
+        let inner_loop = nesting.iter().find(|l| l.head == 3).unwrap().clone();
+        let inner_trip = super::resolve_trip_count(
+            &f,
+            3,
+            &f.loop_annotations[&3],
+            &inner_loop.body,
+            &entry_subst,
+        )
+        .unwrap();
+        assert_eq!(
+            inner_trip.constant, 2,
+            "inner trip is the constant row width"
+        );
+        assert!(
+            inner_trip.coeffs.is_empty(),
+            "no atoms in the constant trip"
+        );
+        let mut seeds: HashMap<u32, super::LinForm> = HashMap::new();
+        for (v, _) in f.blocks[1].params.iter() {
+            if let Some(form) = outer_solved.get(v) {
+                seeds.insert(*v, form.clone());
+            }
+        }
+        let inner_nest = super::NestCtx {
+            iter: "j",
+            trip: inner_trip.clone(),
+            outer_strict: vec![("i", outer_trip.clone())],
+            body: inner_loop.body.clone(),
+            seeds,
+        };
+        let (inner_ev, _inner_solved) = super::derive_loop_evidence(
+            &arena,
+            &f,
+            &lowered,
+            3,
+            &f.loop_annotations[&3],
+            &entry_subst,
+            None,
+            &live_in,
+            &[],
+            &inner_nest,
+        )
+        .unwrap();
+        assert_eq!(inner_ev.iter, "j");
+        assert_eq!(inner_ev.memory.len(), 1, "the row copy fact");
+        // the row fact: length exactly j, the iteration count itself -
+        // the containment discipline the audit's write-containment
+        // obligation quantifies over
+        assert!(
+            matches!(arena.node(inner_ev.memory[0].len), Node::Var(sym, _) if arena.symbol_eq(sym, "j")),
+            "the row copy length must be the inner iteration count itself"
+        );
+        // the strict outer position bounds accompany the inner range
+        assert_eq!(
+            inner_ev.bounds.len(),
+            4,
+            "two own bounds plus the outer position"
+        );
+        assert!(
+            inner_ev
+                .bounds
+                .iter()
+                .any(|b| matches!(b, crate::arena_logic::ANatCmp::Lt(..))),
+            "the strict outer-position bound is present"
+        );
+        // the frame correspondence: the outer countdown pinned at the
+        // inner head, solved through the frame equation and the seeds
+        let oc3_home = lowered.homes[&15];
+        assert!(
+            inner_ev.nats.iter().any(|fact| fact.reg == oc3_home),
+            "the outer countdown carries a correspondence at the inner head"
         );
     }
 
