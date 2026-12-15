@@ -1135,3 +1135,59 @@ evidence connection:
     runs only inside outer iterations) - structural, so the
     derivation emits it mechanically for nested loops; the
     audit validates it holds like every other bound.
+
+  The derivation is now IMPLEMENTED and validated end to end:
+  every flat shape reproduces byte-exactly, and the matrix
+  nest's derived evidence verifies hierarchically through the
+  production audit against the backend's real machine code -
+  never hand-written.  Refinements the implementation
+  discovered beyond the sketch above:
+
+  - The copy fact base is the cursor form with this loop's
+    iteration contribution removed and the length is exactly
+    that contribution - not merely "cursor minus the count":
+    the outer loop's cursor advances TWO bytes per iteration,
+    so its fact length is i+i, and only the inner fact length
+    is the iteration variable itself (the containment
+    discipline the write-containment obligation needs).
+  - Cursor identification is by the solved forms, never by
+    scanning memory operations: an outer loop's memory
+    operations live inside the inner loop it contains, so no
+    scan at its own granularity exists.  The rule of the
+    slice: the unique advancing head parameter whose atoms,
+    every iteration count removed, are exactly the object
+    base's atoms - exactness is what keeps deptwo's scratch
+    cursor (src + n + i) apart from its input cursor (src +
+    i) when the read object is the input.
+  - The countdown anchor resolves the trip count mechanically
+    from the initialization edge: the constant row width for
+    the inner loop.  deptwo exposed the boundary exactly
+    where predicted: its second countdown is a final-cursor
+    DIFFERENCE, the value-mediated shape - the additive entry
+    substitution cannot speak for it, so the derivation keeps
+    the generation-side length seed the original hardcoded
+    anchor carried, honest because a wrong seed refutes
+    downstream.  Resolving it properly is the value-mediated
+    increment's keystone, unchanged.
+  - Carried facts thread between outermost loops only: a
+    nested loop runs while its parent is in progress, so a
+    parent's final-form fact is false at every inner head
+    arrival.
+
+  What remains for the compiler increment proper is the spec
+  shape, and its scoping is now precise.  The surface
+  language already parses the matrix copy: output[0..len*2]
+  is an index arithmetic expression the grammar admits.
+  Three translations must generalize to meet it, in order:
+  the audit contract derivation's copy shape (canonical
+  output[0..len] today, the memory postcondition length and
+  output region length hardcoded at n); the INPUT region
+  length, which the spec sizes at len plus slack independent
+  of what the copy reads - the matrix input is len*2 bytes,
+  so input sizing must follow the copy's high index, a real
+  memory-safety surface not a formality; and the compile-time
+  check_contract's exact-Param region matching, which must
+  become affine footprint coverage.  Then coreirgen emits
+  --matcopy-evidence, certgen validates it by full audit
+  exactly like every other shape, and the harness regression
+  closes the increment.
