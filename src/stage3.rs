@@ -2972,6 +2972,27 @@ mod tests {
         );
     }
 
+    /// An inner trip count of three writes one byte beyond the row the
+    /// middle fact covers: the final-pass write lands exactly at the
+    /// fact length's end, and the containment obligation - direct or
+    /// transitive - must refuse it.  This is the depth-three sharpening
+    /// of the escaping-write discipline: nothing about the machine is
+    /// wrong except the escape.
+    #[test]
+    fn cube_copy_escaping_write_mutation_is_rejected() {
+        let mut bytes = cubecopy_fragment();
+        bytes[14] = 0x03; // mov r9d, 3 - one byte beyond the row
+        let outer = cubecopy_outer_evidence(usize::MAX);
+        let middle = cubecopy_middle_evidence(usize::MAX);
+        let inner = cubecopy_inner_evidence(usize::MAX);
+        let report = cubecopy_audit(bytes, outer, middle, inner);
+        assert_ne!(
+            report.verdict,
+            Verdict::Verified,
+            "a write escaping the facts must not verify"
+        );
+    }
+
     /// The hierarchical audit over memory: the row copy verifies inner,
     /// each crossing adds exactly one row to the completed prefix, and
     /// the adjoining composition the sequential increments validated
