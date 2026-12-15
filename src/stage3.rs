@@ -136,6 +136,64 @@ fn fail(verdict: Verdict, detail: impl Into<String>) -> AuditReport {
 
 /// Run the complete audit.  Every obligation class of the design is
 /// discharged or the verdict says exactly which class failed.
+/// The monotone-affine footprint discipline for nested memory facts,
+/// extracted for direct structural testing: the length must be an
+/// addition chain in which the iteration variable occurs as a bare leaf
+/// at least once - the positive coefficient by repetition - no
+/// subtraction occurs at all, and the base never mentions the variable.
+/// Then len(c) is monotone nondecreasing in the count and the ranges
+/// nest, so the exit instantiation covers every iteration's writes.
+/// Anything outside the fragment is the honest Unsupported, never an
+/// approximation.
+fn nested_fact_footprint_shape(
+    arena: &crate::arena::Arena,
+    fact: &crate::proof::MemoryFact,
+    iter: crate::arena::TermId,
+    iter_sym: crate::arena::SymbolId,
+) -> Result<(), String> {
+    let mentions_iter = |term: crate::arena::TermId| -> bool {
+        let probe = arena.nat_lit(u64::MAX);
+        arena.substitute(term, iter_sym, Sort::Nat, probe) != term
+    };
+    if mentions_iter(fact.dst) {
+        return Err(
+            "nested memory fact bases must be constant in the iteration variable - the crossing ranges would shift"
+                .into(),
+        );
+    }
+    fn bare_iter_leaves(
+        arena: &crate::arena::Arena,
+        term: crate::arena::TermId,
+        iter: crate::arena::TermId,
+        mentions: &dyn Fn(crate::arena::TermId) -> bool,
+    ) -> Result<u32, String> {
+        if term == iter {
+            return Ok(1);
+        }
+        match arena.node(term) {
+            crate::arena::Node::NatAdd(l, r) => Ok(bare_iter_leaves(arena, l, iter, mentions)?
+                + bare_iter_leaves(arena, r, iter, mentions)?),
+            crate::arena::Node::NatSub(..) => Err(
+                "nested memory fact lengths must not subtract - outside the monotone-affine slice"
+                    .into(),
+            ),
+            _ if mentions(term) => Err(
+                "the iteration variable occurs inside a constructor in the memory fact length - outside the monotone-affine slice"
+                    .into(),
+            ),
+            _ => Ok(0),
+        }
+    }
+    match bare_iter_leaves(arena, fact.len, iter, &mentions_iter) {
+        Ok(c) if c >= 1 => Ok(()),
+        Ok(_) => Err(
+            "nested memory fact lengths must grow with the iteration variable - the exit footprint would not cover the writes"
+                .into(),
+        ),
+        Err(reason) => Err(reason),
+    }
+}
+
 pub fn audit(arena: &crate::arena::Arena, entry: &EntryAudit) -> AuditReport {
     // Whole-text decode: leaf entries decode their body as the whole
     // text; entries with calls require the linked text and their span
@@ -264,15 +322,19 @@ pub fn audit(arena: &crate::arena::Arena, entry: &EntryAudit) -> AuditReport {
     let use_hier = nesting.depth.iter().any(|d| *d > 0);
     // Two levels of nesting are the validated shape: the write-
     // containment obligation covers a loop's directly-executed writes,
-    // and the transitive question - writes two levels down landing in
-    // the outermost footprint through composed facts alone - is exactly
-    // the analysis a third level would need and no demonstrated shape
-    // has forced yet.  Deeper nesting is an honest Unsupported, never a
-    // silent gap.
+    // Depth remains bounded at two, and the reason is now precise: the
+    // transitive write-containment obligation is implemented (each loop
+    // accounts for the crossing footprints of the loops nested inside
+    // it), but a crossed multi-block loop never executes its latch, so
+    // nothing pins its exit count - the final-pass composition that the
+    // single-block test-at-bottom shape gets by executing the head block
+    // does not lift, because the final pass of a deeper loop itself
+    // contains the next inner loop.  Deeper nesting is the honest
+    // Unsupported until that composition is designed.
     if nesting.depth.iter().any(|d| *d > 1) {
         return fail(
             Verdict::Unsupported,
-            "nesting deeper than two levels is not yet validated - transitive write containment is unanalyzed",
+            "nesting deeper than two levels is not yet validated - the multi-block final-pass composition is undesigned",
         );
     }
     let mut crossings: std::collections::BTreeMap<usize, crate::proof::LoopEvidence> =
@@ -301,6 +363,11 @@ pub fn audit(arena: &crate::arena::Arena, entry: &EntryAudit) -> AuditReport {
             if start == end && path.blocks.len() > 1 && depth_of(start) > 0 {
                 classified.push((classify_sequential_path(&cfg, path), path.clone()));
             }
+        }
+        // nested loops with deeper loops inside them: the crossing-aware
+        // preservation the flat enumeration can never produce
+        for path in crate::proof::nested_preservation_paths(&cfg, &nesting) {
+            classified.push((classify_sequential_path(&cfg, &path), path));
         }
     }
 
@@ -478,7 +545,9 @@ pub fn audit(arena: &crate::arena::Arena, entry: &EntryAudit) -> AuditReport {
                     Ok(Decision::False) => {
                         return fail(
                             Verdict::InvariantNotInductive,
-                            "the invariant is not preserved across one iteration",
+                            format!(
+                                "the invariant is not preserved across one iteration (head {head})"
+                            ),
                         );
                     }
                     Ok(Decision::Unknown) => {
@@ -500,17 +569,15 @@ pub fn audit(arena: &crate::arena::Arena, entry: &EntryAudit) -> AuditReport {
                 // exit instantiation.  The preservation path is the
                 // universal iteration, so checking its writes covers
                 // every iteration the loop can perform.
-                if depth_of(head) > 0 && !evidence.memory.is_empty() {
+                let writes_in_iteration =
+                    body.accesses.iter().any(|a| a.write) || !body.crossing_footprints.is_empty();
+                if depth_of(head) > 0 && writes_in_iteration {
                     let iter_sym = arena.intern_symbol(evidence.iter);
                     for fact in &evidence.memory {
-                        // The length is literally the iteration variable
-                        // exactly when it is the variable term itself -
-                        // structural identity under hash-consing.
-                        if fact.len != iter {
-                            return fail(
-                                Verdict::Unsupported,
-                                "nested memory facts must be exactly the iteration variable long - the crossing footprint discipline supports no other shape yet",
-                            );
+                        if let Err(reason) =
+                            nested_fact_footprint_shape(arena, fact, iter, iter_sym)
+                        {
+                            return fail(Verdict::Unsupported, reason);
                         }
                     }
                     for access in body.accesses.iter().filter(|a| a.write) {
@@ -535,6 +602,36 @@ pub fn audit(arena: &crate::arena::Arena, entry: &EntryAudit) -> AuditReport {
                             return fail(
                                 Verdict::Unproved,
                                 "an inner-loop write is not contained in the memory facts it summarizes - the crossing footprint would be incomplete",
+                            );
+                        }
+                    }
+                    // Transitive containment: writes performed inside a
+                    // crossed nested loop are bounded by that crossing's
+                    // footprint, so the footprint landing inside this
+                    // loop's facts is exactly what keeps this loop's own
+                    // crossing shadow complete.  The arithmetic is the
+                    // direct-write obligation verbatim, over the
+                    // footprint ranges rather than single accesses.
+                    for (fbase, flen, fhypotheses) in &body.crossing_footprints {
+                        let mut covered = false;
+                        for fact in &evidence.memory {
+                            let base = arena.substitute(fact.dst, iter_sym, Sort::Nat, next);
+                            let len = arena.substitute(fact.len, iter_sym, Sort::Nat, next);
+                            let low = ANatCmp::Le(base, *fbase).decide_under(arena, fhypotheses);
+                            let end = arena.nat_add(base, len);
+                            let fend = arena.nat_add(*fbase, *flen);
+                            let high = ANatCmp::Le(fend, end).decide_under(arena, fhypotheses);
+                            if matches!(low, Ok(Decision::True))
+                                && matches!(high, Ok(Decision::True))
+                            {
+                                covered = true;
+                                break;
+                            }
+                        }
+                        if !covered {
+                            return fail(
+                                Verdict::Unproved,
+                                "a nested crossing footprint is not contained in this loop's memory facts - writes two levels down would escape the outer crossing shadow",
                             );
                         }
                     }
@@ -2543,6 +2640,292 @@ mod tests {
         )
     }
 
+    /// The three-level cube copy: m planes of 2 rows of 2 bytes, cursors
+    /// advancing continuously.  The middle fact length is j+j - affine
+    /// coefficient two - and the inner crossing footprint must compose
+    /// into it: the transitive write-containment obligation end to end.
+    fn cubecopy_fragment() -> Vec<u8> {
+        vec![
+            0x31, 0xc0, // 0: xor eax, eax  (preheader)
+            0x48, 0x85, 0xc9, // 2: test rcx, rcx  (outer zero-trip guard)
+            0x74, 0x27, // 5: jz +39 -> 46 (exit)
+            0xba, 0x02, 0x00, 0x00, 0x00, // 7: mov edx, 2  <- OUTER HEAD
+            0x41, 0xb9, 0x02, 0x00, 0x00, 0x00, // 12: mov r9d, 2  <- MIDDLE HEAD
+            0x44, 0x0f, 0xb6, 0x06, // 18: movzx r8d, byte [rsi]  <- INNER HEAD
+            0x44, 0x88, 0x07, // 22: mov [rdi], r8b
+            0x48, 0xff, 0xc6, // 25: inc rsi
+            0x48, 0xff, 0xc7, // 28: inc rdi
+            0x49, 0xff, 0xc9, // 31: dec r9
+            0x75, 0xee, // 34: jnz -18 -> 18 (inner back edge)
+            0x48, 0xff, 0xca, // 36: dec rdx
+            0x75, 0xe3, // 39: jnz -29 -> 12 (middle back edge)
+            0x48, 0xff, 0xc9, // 41: dec rcx
+            0x75, 0xd9, // 44: jnz -39 -> 7 (outer back edge)
+            0xc3, // 46: ret
+        ]
+    }
+
+    fn cube_four(x: crate::arena::TermId) -> crate::arena::TermId {
+        crate::arena::gnat_add(
+            crate::arena::gnat_add(x.clone(), x.clone()),
+            crate::arena::gnat_add(x.clone(), x),
+        )
+    }
+
+    fn cube_terms() -> (
+        crate::arena::TermId,
+        crate::arena::TermId,
+        crate::arena::TermId,
+        crate::arena::TermId,
+        crate::arena::TermId,
+        crate::arena::TermId,
+    ) {
+        let i = crate::arena::gvar("i", Sort::Nat);
+        let j = crate::arena::gvar("j", Sort::Nat);
+        let k = crate::arena::gvar("k", Sort::Nat);
+        let m = crate::arena::gvar("m", Sort::Nat);
+        let src = crate::arena::gvar("src", Sort::Nat);
+        let dst = crate::arena::gvar("dst", Sort::Nat);
+        (i, j, k, m, src, dst)
+    }
+
+    fn cubecopy_outer_evidence(head: usize) -> crate::proof::LoopEvidence {
+        let (i, _j, _k, m, src, dst) = cube_terms();
+        let four_i = cube_four(i.clone());
+        let measure = crate::arena::gnat_sub(m.clone(), i.clone());
+        crate::proof::LoopEvidence {
+            head,
+            iter: "i",
+            bounds: vec![
+                crate::arena_logic::ANatCmp::Le(crate::arena::gnat_lit(0), i.clone()),
+                crate::arena_logic::ANatCmp::Lt(i.clone(), m.clone()),
+            ],
+            nats: vec![
+                NatFact {
+                    reg: 1,
+                    value: measure.clone(),
+                },
+                NatFact {
+                    reg: 6,
+                    value: crate::arena::gnat_add(src.clone(), four_i.clone()),
+                },
+                NatFact {
+                    reg: 7,
+                    value: crate::arena::gnat_add(dst.clone(), four_i.clone()),
+                },
+            ],
+            bvs: vec![],
+            memory: vec![crate::proof::MemoryFact {
+                dst: dst.clone(),
+                src: src.clone(),
+                len: four_i.clone(),
+            }],
+            maps: vec![],
+            measure: measure.clone(),
+            measure_lower: crate::arena_logic::ANatCmp::Le(crate::arena::gnat_lit(0), measure),
+        }
+    }
+
+    fn cubecopy_middle_evidence(head: usize) -> crate::proof::LoopEvidence {
+        let (i, j, _k, m, src, dst) = cube_terms();
+        let two = crate::arena::gnat_lit(2);
+        let four_i = cube_four(i.clone());
+        let two_j = crate::arena::gnat_add(j.clone(), j.clone());
+        let measure = crate::arena::gnat_sub(two.clone(), j.clone());
+        crate::proof::LoopEvidence {
+            head,
+            iter: "j",
+            bounds: vec![
+                crate::arena_logic::ANatCmp::Le(crate::arena::gnat_lit(0), j.clone()),
+                crate::arena_logic::ANatCmp::Lt(j.clone(), two),
+                crate::arena_logic::ANatCmp::Le(crate::arena::gnat_lit(0), i.clone()),
+                crate::arena_logic::ANatCmp::Lt(i.clone(), m.clone()),
+            ],
+            nats: vec![
+                NatFact {
+                    reg: 2,
+                    value: measure.clone(),
+                },
+                NatFact {
+                    reg: 1,
+                    value: crate::arena::gnat_sub(m.clone(), i.clone()),
+                },
+                NatFact {
+                    reg: 6,
+                    value: crate::arena::gnat_add(
+                        crate::arena::gnat_add(src.clone(), four_i.clone()),
+                        two_j.clone(),
+                    ),
+                },
+                NatFact {
+                    reg: 7,
+                    value: crate::arena::gnat_add(
+                        crate::arena::gnat_add(dst.clone(), four_i.clone()),
+                        two_j.clone(),
+                    ),
+                },
+            ],
+            bvs: vec![],
+            memory: vec![crate::proof::MemoryFact {
+                dst: crate::arena::gnat_add(dst.clone(), four_i.clone()),
+                src: crate::arena::gnat_add(src.clone(), four_i.clone()),
+                len: two_j.clone(),
+            }],
+            maps: vec![],
+            measure: measure.clone(),
+            measure_lower: crate::arena_logic::ANatCmp::Le(crate::arena::gnat_lit(0), measure),
+        }
+    }
+
+    fn cubecopy_inner_evidence(head: usize) -> crate::proof::LoopEvidence {
+        let (i, j, k, m, src, dst) = cube_terms();
+        let two = crate::arena::gnat_lit(2);
+        let four_i = cube_four(i.clone());
+        let two_j = crate::arena::gnat_add(j.clone(), j.clone());
+        let measure = crate::arena::gnat_sub(two.clone(), k.clone());
+        let row_start_src = crate::arena::gnat_add(
+            crate::arena::gnat_add(src.clone(), four_i.clone()),
+            two_j.clone(),
+        );
+        let row_start_dst = crate::arena::gnat_add(
+            crate::arena::gnat_add(dst.clone(), four_i.clone()),
+            two_j.clone(),
+        );
+        crate::proof::LoopEvidence {
+            head,
+            iter: "k",
+            bounds: vec![
+                crate::arena_logic::ANatCmp::Le(crate::arena::gnat_lit(0), k.clone()),
+                crate::arena_logic::ANatCmp::Lt(k.clone(), two),
+                crate::arena_logic::ANatCmp::Le(crate::arena::gnat_lit(0), j.clone()),
+                crate::arena_logic::ANatCmp::Lt(j.clone(), crate::arena::gnat_lit(2)),
+                crate::arena_logic::ANatCmp::Le(crate::arena::gnat_lit(0), i.clone()),
+                crate::arena_logic::ANatCmp::Lt(i.clone(), m.clone()),
+            ],
+            nats: vec![
+                NatFact {
+                    reg: 9,
+                    value: measure.clone(),
+                },
+                NatFact {
+                    reg: 2,
+                    value: crate::arena::gnat_sub(crate::arena::gnat_lit(2), j.clone()),
+                },
+                NatFact {
+                    reg: 1,
+                    value: crate::arena::gnat_sub(m.clone(), i.clone()),
+                },
+                NatFact {
+                    reg: 6,
+                    value: crate::arena::gnat_add(row_start_src.clone(), k.clone()),
+                },
+                NatFact {
+                    reg: 7,
+                    value: crate::arena::gnat_add(row_start_dst.clone(), k.clone()),
+                },
+            ],
+            bvs: vec![],
+            memory: vec![crate::proof::MemoryFact {
+                dst: row_start_dst.clone(),
+                src: row_start_src.clone(),
+                len: k.clone(),
+            }],
+            maps: vec![],
+            measure: measure.clone(),
+            measure_lower: crate::arena_logic::ANatCmp::Le(crate::arena::gnat_lit(0), measure),
+        }
+    }
+
+    fn cubecopy_audit(
+        bytes: Vec<u8>,
+        outer: crate::proof::LoopEvidence,
+        middle: crate::proof::LoopEvidence,
+        inner: crate::proof::LoopEvidence,
+    ) -> AuditReport {
+        use crate::region::{Permissions, Region};
+        let arena = crate::arena::garena();
+        let m = crate::arena::gvar("m", Sort::Nat);
+        let src = crate::arena::gvar("src", Sort::Nat);
+        let dst = crate::arena::gvar("dst", Sort::Nat);
+        let four_m = cube_four(m.clone());
+        let regions = vec![
+            Region::new(
+                &arena,
+                "mem0",
+                src.clone(),
+                four_m.clone(),
+                Permissions::READ,
+                true,
+            )
+            .expect("input region"),
+            Region::new(
+                &arena,
+                "mem0",
+                dst.clone(),
+                four_m.clone(),
+                Permissions::WRITE,
+                false,
+            )
+            .expect("output region"),
+        ];
+        audit(
+            &arena,
+            &EntryAudit {
+                bytes,
+                evidence: outer,
+                additional_evidence: vec![middle, inner],
+                length_domain: None,
+                bindings: vec![
+                    (1, nest_imp(m.clone())),
+                    (6, nest_imp(src.clone())),
+                    (7, nest_imp(dst.clone())),
+                ],
+                regions,
+                postcondition: None,
+                output_base: dst.clone(),
+                text: None,
+                entry_span: None,
+                callee_spans: Vec::new(),
+                callee_effects: Vec::new(),
+                memory_postcondition: vec![crate::proof::MemoryFact {
+                    dst: dst.clone(),
+                    src: src.clone(),
+                    len: four_m,
+                }],
+                map_postcondition: Vec::new(),
+                register_postcondition: vec![(1, crate::arena::gbv_lit(Sort::Bv32, 0))],
+            },
+        )
+    }
+
+    /// The three-level cube copy pins the depth boundary exactly: the
+    /// artifact and its evidence are correct in every fact - the byte
+    /// copy composes innermost, the affine middle fact j+j composes the
+    /// row pairs, and the transitive containment obligation is what the
+    /// middle level needs - yet the audit is the honest Unsupported,
+    /// because a crossed multi-block loop never executes its latch and
+    /// nothing pins its exit count.  When the final-pass composition is
+    /// designed this test flips to Verified unchanged.
+    #[test]
+    fn cube_copy_is_the_honest_unsupported_at_depth_three() {
+        let bytes = cubecopy_fragment();
+        let outer = cubecopy_outer_evidence(usize::MAX);
+        let middle = cubecopy_middle_evidence(usize::MAX);
+        let inner = cubecopy_inner_evidence(usize::MAX);
+        let report = cubecopy_audit(bytes, outer, middle, inner);
+        assert_eq!(
+            report.verdict,
+            Verdict::Unsupported,
+            "depth three is the honest Unsupported: {}",
+            report.detail
+        );
+        assert!(
+            report.detail.contains("deeper than two levels"),
+            "the depth boundary must be the precise reason: {}",
+            report.detail
+        );
+    }
+
     /// The hierarchical audit over memory: the row copy verifies inner,
     /// each crossing adds exactly one row to the completed prefix, and
     /// the adjoining composition the sequential increments validated
@@ -2998,6 +3381,124 @@ mod tests {
             report.detail.contains("not contained"),
             "the containment obligation must be the one that fires: {}",
             report.detail
+        );
+    }
+
+    /// The monotone-affine discipline admits coefficient two: a length
+    /// of j+j passes the structural footprint check - and the invariant
+    /// is then simply FALSE for the one-byte-per-iteration machine, so
+    /// preservation refutes.  The discipline is permissive exactly
+    /// where it should be and the semantic machinery carries the truth.
+    #[test]
+    fn nested_audit_affine_length_admitted_and_false_fact_refutes() {
+        let bytes = matcopy_fragment();
+        let outer = matcopy_outer_evidence(usize::MAX);
+        let mut inner = matcopy_inner_evidence(usize::MAX);
+        let j = crate::arena::gvar("j", Sort::Nat);
+        inner.memory[0].len = crate::arena::gnat_add(j.clone(), j.clone());
+        let report = matcopy_audit(bytes, outer, inner);
+        assert_ne!(
+            report.verdict,
+            Verdict::Verified,
+            "a doubled length the machine does not write must never verify"
+        );
+        assert!(
+            !report.detail.contains("outside the monotone-affine slice")
+                && !report.detail.contains("must grow with the iteration"),
+            "the affine length must pass the structural discipline, failing semantically instead: {}",
+            report.detail
+        );
+    }
+
+    /// The footprint discipline's structural boundary, pinned directly:
+    /// the literal length passes, coefficient two passes, a constant
+    /// length, a subtracting length, a constructor-nested occurrence,
+    /// and an iter-dependent base are each the precise honest error.
+    /// End-to-end these shapes never verify regardless - the invariant
+    /// they state is false for any machine the slice generates - but
+    /// the discipline boundary itself is what this pins.
+    #[test]
+    fn nested_fact_footprint_shape_boundary() {
+        let arena = crate::arena::garena();
+        let j = crate::arena::gvar("j", Sort::Nat);
+        let i = crate::arena::gvar("i", Sort::Nat);
+        let dst = crate::arena::gvar("dst", Sort::Nat);
+        let src = crate::arena::gvar("src", Sort::Nat);
+        let iter_sym = arena.intern_symbol("j");
+        let fact =
+            |len: crate::arena::TermId, base: crate::arena::TermId| crate::proof::MemoryFact {
+                dst: base,
+                src: src.clone(),
+                len,
+            };
+        let shape = |f: &crate::proof::MemoryFact| {
+            nested_fact_footprint_shape(&arena, f, j.clone(), iter_sym)
+        };
+        // the literal length passes - the coefficient-one case
+        assert!(shape(&fact(j.clone(), dst.clone())).is_ok());
+        // coefficient two passes - the monotone-affine generalization
+        assert!(
+            shape(&fact(
+                crate::arena::gnat_add(j.clone(), j.clone()),
+                dst.clone()
+            ))
+            .is_ok()
+        );
+        // a length with iter-independent positive terms passes: len is
+        // still monotone in the count
+        assert!(
+            shape(&fact(
+                crate::arena::gnat_add(
+                    j.clone(),
+                    crate::arena::gnat_add(i.clone(), crate::arena::gnat_lit(3))
+                ),
+                dst.clone()
+            ))
+            .is_ok()
+        );
+        // a constant length never covers the writes at exit
+        let err = shape(&fact(crate::arena::gnat_lit(2), dst.clone())).unwrap_err();
+        assert!(
+            err.contains("must grow with the iteration variable"),
+            "{err}"
+        );
+        // subtraction is outside the monotone fragment
+        let err = shape(&fact(
+            crate::arena::gnat_add(
+                j.clone(),
+                crate::arena::gnat_sub(crate::arena::gnat_lit(4), crate::arena::gnat_lit(2)),
+            ),
+            dst.clone(),
+        ))
+        .unwrap_err();
+        assert!(err.contains("must not subtract"), "{err}");
+        // subtraction even as the whole length
+        let err = shape(&fact(
+            crate::arena::gnat_sub(j.clone(), crate::arena::gnat_lit(0)),
+            dst.clone(),
+        ))
+        .unwrap_err();
+        assert!(err.contains("must not subtract"), "{err}");
+        // a constructor-nested occurrence is outside the fragment:
+        // nat2bv(j) mentions j without being a bare leaf
+        let err = shape(&fact(
+            crate::arena::gnat_add(
+                j.clone(),
+                arena.bv_to_nat(arena.nat_to_bv(Sort::Bv64, j.clone())),
+            ),
+            dst.clone(),
+        ))
+        .unwrap_err();
+        assert!(err.contains("inside a constructor"), "{err}");
+        // an iter-dependent base breaks the range nesting
+        let err = shape(&fact(
+            j.clone(),
+            crate::arena::gnat_add(dst.clone(), j.clone()),
+        ))
+        .unwrap_err();
+        assert!(
+            err.contains("must be constant in the iteration variable"),
+            "{err}"
         );
     }
 

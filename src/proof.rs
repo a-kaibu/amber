@@ -577,16 +577,34 @@ pub fn enumerate_paths_hierarchical(cfg: &Cfg, nesting: &Nesting) -> Vec<(PathKi
             continue;
         }
         let mut extended = false;
-        for &(a, b) in &forward {
-            if a == last && !path.contains(&b) {
-                // at a nested head only edges leaving the inner body
-                // continue the path - the body belongs to the inner
-                // loop's own verification, never to the crossing
-                if let Some(idx) = nested {
-                    if cfg.loops[idx].body.contains(&b) {
-                        continue;
-                    }
-                }
+        // The continuation edges out of the current position: ordinary
+        // forward edges, except at a crossed nested head, where the
+        // crossing treats the whole inner loop as one super-node - the
+        // continuations are the loop's exit edges, edges leaving its
+        // body from any block inside it.  A multi-block nested loop
+        // exits from its latch, never its head, so head-local edges
+        // alone would dead-end the crossing exactly when nesting goes
+        // three deep.
+        let continuations: Vec<usize> = match nested {
+            Some(idx) => {
+                let body = &cfg.loops[idx].body;
+                let mut outs: Vec<usize> = forward
+                    .iter()
+                    .filter(|(a, b)| body.contains(a) && !body.contains(b))
+                    .map(|(_, b)| *b)
+                    .collect();
+                outs.sort_unstable();
+                outs.dedup();
+                outs
+            }
+            None => forward
+                .iter()
+                .filter(|(a, _)| *a == last)
+                .map(|(_, b)| *b)
+                .collect(),
+        };
+        for b in continuations {
+            if !path.contains(&b) {
                 let mut next = path.clone();
                 next.push(b);
                 work.push(next);
@@ -602,6 +620,103 @@ pub fn enumerate_paths_hierarchical(cfg: &Cfg, nesting: &Nesting) -> Vec<(PathKi
             }
         }
         let _ = extended;
+    }
+    result
+}
+
+/// Preservation paths of nested loops whose bodies contain deeper
+/// loops: paths H -> H that cross the deeper heads atomically rather
+/// than cutting at them.  The flat enumeration cuts at every head and
+/// can never produce these shapes; the hierarchical enumeration seeds
+/// only depth-zero heads, because a seed at a nested head would also
+/// generate the exit-continuation shapes no obligation consumes.  What
+/// the deeper hierarchy needs is exactly one shape per such head - the
+/// induction step - so it is enumerated directly: start at the head,
+/// follow forward edges, cross deeper nested heads (never entering
+/// their bodies), and finish exactly when the path reaches the seed's
+/// back edge.
+pub fn nested_preservation_paths(cfg: &Cfg, nesting: &Nesting) -> Vec<Path> {
+    let back: Vec<(usize, usize)> = cfg.loops.iter().map(|l| (l.latch, l.head)).collect();
+    let forward: Vec<(usize, usize)> = cfg
+        .edges
+        .iter()
+        .filter(|e| !back.contains(e))
+        .cloned()
+        .collect();
+    let loop_of_head = |b: usize| -> Option<usize> { cfg.loops.iter().position(|l| l.head == b) };
+    let mut result = Vec::new();
+    for (hidx, lp) in cfg.loops.iter().enumerate() {
+        if nesting.depth[hidx] == 0 {
+            continue;
+        }
+        // does this loop's body contain a deeper head?  Without one the
+        // flat enumeration already produces the preservation path.
+        let has_deeper = cfg.loops.iter().enumerate().any(|(didx, inner)| {
+            nesting.depth[didx] > nesting.depth[hidx]
+                && inner.head != lp.head
+                && lp.body.contains(&inner.head)
+        });
+        if !has_deeper {
+            continue;
+        }
+        let seed = lp.head;
+        let seed_depth = nesting.depth[hidx];
+        let mut work: Vec<Vec<usize>> = vec![vec![seed]];
+        while let Some(path) = work.pop() {
+            let last = *path.last().expect("non-empty path");
+            // back edge into the seed completes the preservation
+            let mut finished = false;
+            for &(latch, head) in &back {
+                if latch == last && head == seed && path.len() > 1 {
+                    let mut next = path.clone();
+                    next.push(seed);
+                    result.push(Path { blocks: next });
+                    finished = true;
+                }
+            }
+            if finished {
+                continue;
+            }
+            // standing at a nested head strictly deeper than the seed:
+            // the crossing is atomic - the whole inner loop is one
+            // super-node and the continuations are its exit edges,
+            // exactly the hierarchical enumeration's discipline
+            let crossing = loop_of_head(last).filter(|&idx| nesting.depth[idx] > seed_depth);
+            let continuations: Vec<usize> = match crossing {
+                Some(idx) => {
+                    let body = &cfg.loops[idx].body;
+                    let mut outs: Vec<usize> = forward
+                        .iter()
+                        .filter(|(a, b)| body.contains(a) && !body.contains(b))
+                        .map(|(_, b)| *b)
+                        .collect();
+                    outs.sort_unstable();
+                    outs.dedup();
+                    outs
+                }
+                None => forward
+                    .iter()
+                    .filter(|(a, _)| *a == last)
+                    .map(|(_, b)| *b)
+                    .collect(),
+            };
+            for b in continuations {
+                if path.contains(&b) {
+                    continue;
+                }
+                // a nested head at the seed's depth or shallower inside
+                // the seed body is not a shape reducible nesting
+                // produces - never continue into one
+                if let Some(idx) = loop_of_head(b) {
+                    if nesting.depth[idx] <= seed_depth && b != seed {
+                        continue;
+                    }
+                }
+                let mut next = path.clone();
+                next.push(b);
+                work.push(next);
+            }
+        }
     }
     result
 }
@@ -980,7 +1095,15 @@ pub fn apply_loop_summary(
         // the write log nor in a prefix are unsupported rather than
         // unsound.  Reads of the copied rows themselves still resolve
         // exactly - copy-prefix forwarding precedes the shadow fallback,
-        // the callee discipline verbatim.
+        // the callee discipline verbatim.  The extents are recorded for
+        // the transitive write-containment obligation first: writes the
+        // crossed loop performs are bounded exactly by them, and an
+        // enclosing loop's own containment must account for them.
+        for (base, len) in &extents {
+            state
+                .crossing_footprints
+                .push((*base, *len, hypotheses.to_vec()));
+        }
         state.shadows.extend(extents);
     }
     let nonce = arena.fresh_id();

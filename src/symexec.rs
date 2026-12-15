@@ -511,6 +511,14 @@ pub struct State {
     /// resolvable through copy-prefix facts — falling through to the
     /// initial memory would be unsound.
     pub shadows: Vec<(TermId, TermId)>,
+    /// Crossing footprints: each loop summary application records its
+    /// instantiated memory-fact extents here together with the
+    /// hypotheses in scope at the crossing.  The transitive write-
+    /// containment obligation reads them: writes a nested loop performs
+    /// inside a crossed inner loop are bounded by the inner footprint,
+    /// and that footprint must land in the outer loop's own facts or
+    /// the outer crossing's shadow silently loses those writes.
+    pub crossing_footprints: Vec<(TermId, TermId, Vec<crate::arena_logic::ANatCmp>)>,
     /// Callee contracts by call target (text coordinate), installed by
     /// the driver before execution.
     pub calls: std::collections::BTreeMap<usize, CallContract>,
@@ -585,6 +593,7 @@ impl State {
             accesses: Vec::new(),
             arith: Vec::new(),
             shadows: Vec::new(),
+            crossing_footprints: Vec::new(),
             calls: std::collections::BTreeMap::new(),
             memory,
             separation: Vec::new(),

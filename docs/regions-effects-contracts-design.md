@@ -1163,12 +1163,15 @@ evidence connection:
     from the initialization edge: the constant row width for
     the inner loop.  deptwo exposed the boundary exactly
     where predicted: its second countdown is a final-cursor
-    DIFFERENCE, the value-mediated shape - the additive entry
-    substitution cannot speak for it, so the derivation keeps
-    the generation-side length seed the original hardcoded
-    anchor carried, honest because a wrong seed refutes
-    downstream.  Resolving it properly is the value-mediated
-    increment's keystone, unchanged.
+    DIFFERENCE, the value-mediated shape - and the
+    value-mediated increment is now IMPLEMENTED to close it:
+    affine SSA values propagate through loop-exit summaries,
+    the producer loop's solved final head-parameter forms
+    instantiate the downstream arithmetic, and subtraction
+    forms are exact because the linear form carries negative
+    coefficients.  len2r resolves to exactly n and the
+    generation-side seed is removed outright - the fallback
+    did not survive contact with the implemented propagation.
   - Carried facts thread between outermost loops only: a
     nested loop runs while its parent is in progress, so a
     parent's final-form fact is false at every inner head
@@ -1190,7 +1193,51 @@ evidence connection:
   --matcopy-evidence; certgen validates the derived nested
   evidence by full audit and writes the certificate; the
   independent audit-cert verifies it against the real
-  machine bytes.  What remains is the harness regression
-  leg in coreir_poc.py - the mechanical replication of that
-  manual flow - plus the mutation negatives the harness
-  pins for every other shape.
+  machine bytes.  The harness regression leg in
+  coreir_poc.py replicates the flow mechanically, mutation
+  negatives included.
+
+  The affine inner memory-fact increment is now IMPLEMENTED
+  at the audit: the monotone-affine footprint discipline.
+  A nested memory fact length must be an addition chain in
+  which the iteration variable occurs as a bare leaf at
+  least once - the positive coefficient by repetition -
+  with no subtraction anywhere (saturation would break the
+  monotonicity the argument needs), and the base must never
+  mention the iteration variable (the ranges would shift,
+  and length growth alone does not nest them).  Then len(c)
+  is monotone nondecreasing in the count, the ranges nest,
+  and the exit instantiation covers every iteration's
+  writes exactly as the literal-length discipline argued -
+  len == iter is the coefficient-one case it always was.
+  The structural boundary is pinned directly: coefficient
+  two passes, iter-independent positive terms pass, and a
+  constant length, a subtracting length, a constructor-
+  nested occurrence, and an iter-dependent base are each
+  the precise honest error.  End-to-end the semantic
+  machinery carries the truth: a doubled length the machine
+  does not write passes the structural discipline and
+  refutes at the invariant, exactly where it should.
+
+  Depth three is ANALYZED to its exact blocker and remains
+  the honest Unsupported, with the analysis now precise
+  where the guard always said it was not.  The transitive
+  write-containment obligation is implemented - each loop
+  accounts for the crossing footprints of the loops nested
+  inside it, the footprint ranges checked against the
+  enclosing facts with the direct-write arithmetic verbatim
+  - and the path machinery for deeper hierarchies exists
+  (crossing-aware nested preservation paths, and the
+  super-node continuation that treats a crossed loop as one
+  atomic unit, since a multi-block nested loop exits from
+  its latch rather than its head).  The blocker is the
+  final-pass composition: a crossed multi-block loop never
+  executes its latch, so nothing pins its exit count, and
+  the single-block test-at-bottom shape's discipline -
+  execute the head block once more, byte-exact - cannot
+  lift, because the final pass of a deeper loop itself
+  contains the next inner loop.  The three-level cube copy
+  in the test suite pins the boundary exactly: correct
+  artifact, correct evidence at all three levels, honest
+  Unsupported - and the test flips to Verified unchanged
+  when the composition is designed.
