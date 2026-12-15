@@ -1362,7 +1362,8 @@ pub fn parse_spec(text: &str) -> Result<Spec, String> {
     }
     if scratch.is_some() && !matches!(abi, Abi::InputLen | Abi::OutputInputLen) {
         return Err(
-            "scratch arena declarations are currently supported for input-carrying abi entries".into(),
+            "scratch arena declarations are currently supported for input-carrying abi entries"
+                .into(),
         );
     }
     Ok(Spec {

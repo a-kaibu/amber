@@ -15,8 +15,9 @@ use crate::arena_logic::ANatCmp;
 use crate::logic::{Decision, Sort};
 use crate::proof::{
     BvFact, LoopEvidence, MemoryFact, NatFact, PathKind, SequentialPathKind, Verdict,
-    assume_invariant, classify_sequential_path, enumerate_paths, execute_path,
-    hypotheses_infeasible, invariant_holds, resolve_loop_evidences,
+    analyze_nesting, assume_invariant, classify_sequential_path, enumerate_paths,
+    enumerate_paths_hierarchical, execute_path, execute_path_crossing, hypotheses_infeasible,
+    invariant_holds, resolve_loop_evidences,
 };
 use crate::region::{Access, Permissions, Region, RegionSet};
 use crate::symexec::State;
@@ -135,8 +136,7 @@ fn fail(verdict: Verdict, detail: impl Into<String>) -> AuditReport {
 
 /// Run the complete audit.  Every obligation class of the design is
 /// discharged or the verdict says exactly which class failed.
-pub fn audit(
-    arena: &crate::arena::Arena,entry: &EntryAudit) -> AuditReport {
+pub fn audit(arena: &crate::arena::Arena, entry: &EntryAudit) -> AuditReport {
     // Whole-text decode: leaf entries decode their body as the whole
     // text; entries with calls require the linked text and their span
     // because call displacements are layout-fixed.
@@ -237,11 +237,59 @@ pub fn audit(
         Ok(evidences) => evidences,
         Err(reason) => return fail(Verdict::InvalidEvidence, reason),
     };
-    let paths = enumerate_paths(&cfg);
-    let classified: Vec<_> = paths
+    // Nesting-aware enumeration.  Flat shapes keep the exact discipline
+    // they have always had - hierarchical enumeration is selected only
+    // when a loop body strictly contains another loop, and an empty
+    // crossings map makes execute_path_crossing the flat execution
+    // exactly.  With nesting present the hierarchical enumeration
+    // covers the depth-zero obligations (outer initialization,
+    // preservation crossing the inner loops atomically, exits), while
+    // the nested loops' own preservation obligations come from the flat
+    // enumeration - an innermost body has no heads inside it, so the
+    // flat discipline validates it exactly.  Their initialization is
+    // discharged at the crossings themselves, once per outer iteration
+    // by induction, and their exits are subsumed into the crossing
+    // tails - neither is a standalone obligation.
+    let nesting = match analyze_nesting(&cfg) {
+        Ok(nesting) => nesting,
+        Err(reason) => return fail(Verdict::Unsupported, reason),
+    };
+    let depth_of = |head: usize| -> usize {
+        cfg.loops
+            .iter()
+            .position(|l| l.head == head)
+            .map(|idx| nesting.depth[idx])
+            .unwrap_or(0)
+    };
+    let use_hier = nesting.depth.iter().any(|d| *d > 0);
+    let mut crossings: std::collections::BTreeMap<usize, crate::proof::LoopEvidence> =
+        std::collections::BTreeMap::new();
+    if use_hier {
+        for (head, evidence) in &evidences {
+            if depth_of(*head) > 0 {
+                crossings.insert(*head, evidence.clone());
+            }
+        }
+    }
+    let crossings_ref = Some(&crossings);
+    let paths = if use_hier {
+        enumerate_paths_hierarchical(&cfg, &nesting)
+    } else {
+        enumerate_paths(&cfg)
+    };
+    let mut classified: Vec<_> = paths
         .iter()
         .map(|(_, path)| (classify_sequential_path(&cfg, path), path.clone()))
         .collect();
+    if use_hier {
+        for (_, path) in enumerate_paths(&cfg).iter() {
+            let start = path.blocks[0];
+            let end = *path.blocks.last().expect("non-empty path");
+            if start == end && path.blocks.len() > 1 && depth_of(start) > 0 {
+                classified.push((classify_sequential_path(&cfg, path), path.clone()));
+            }
+        }
+    }
 
     for &head in evidences.keys() {
         let preservation = classified
@@ -257,7 +305,12 @@ pub fn audit(
             SequentialPathKind::Transition { from, .. } => *from == head,
             _ => false,
         });
-        if !preservation || !incoming || !outgoing {
+        let covered = if depth_of(head) > 0 {
+            preservation
+        } else {
+            preservation && incoming && outgoing
+        };
+        if !covered {
             return fail(
                 Verdict::Unsupported,
                 format!(
@@ -324,7 +377,14 @@ pub fn audit(
             SequentialPathKind::Initialization { head } => {
                 let evidence = &evidences[&head];
                 let mut state = fresh_entry_state(entry);
-                let arrival = match execute_path(arena, &cfg, path, &mut state, &base_hypotheses) {
+                let arrival = match execute_path_crossing(
+                    arena,
+                    &cfg,
+                    path,
+                    &mut state,
+                    &base_hypotheses,
+                    crossings_ref,
+                ) {
                     Ok(h) => h,
                     Err(reason) => {
                         return fail(
@@ -344,7 +404,8 @@ pub fn audit(
                         value: *value,
                     })
                     .collect();
-                match invariant_holds(arena, 
+                match invariant_holds(
+                    arena,
                     &state,
                     evidence,
                     arena.nat_lit(0),
@@ -379,7 +440,14 @@ pub fn audit(
                 body.calls = loop_contracts.clone();
                 body.strict_provenance = loop_strict;
                 body.separation = separation_extents(entry);
-                let arrival = match execute_path(arena, &cfg, path, &mut body, &hypotheses) {
+                let arrival = match execute_path_crossing(
+                    arena,
+                    &cfg,
+                    path,
+                    &mut body,
+                    &hypotheses,
+                    crossings_ref,
+                ) {
                     Ok(h) => h,
                     Err(reason) => {
                         return fail(
@@ -418,7 +486,14 @@ pub fn audit(
                 state.calls = loop_contracts.clone();
                 state.strict_provenance = loop_strict;
                 state.separation = separation_extents(entry);
-                let arrival = match execute_path(arena, &cfg, path, &mut state, &hypotheses) {
+                let arrival = match execute_path_crossing(
+                    arena,
+                    &cfg,
+                    path,
+                    &mut state,
+                    &hypotheses,
+                    crossings_ref,
+                ) {
                     Ok(h) => h,
                     Err(reason) => {
                         return fail(
@@ -431,7 +506,8 @@ pub fn audit(
                     continue;
                 }
                 let bridge_nats = source.instantiate_nats(arena, iter);
-                match invariant_holds(arena, 
+                match invariant_holds(
+                    arena,
                     &state,
                     destination,
                     arena.nat_lit(0),
@@ -465,7 +541,14 @@ pub fn audit(
                 tail.separation = separation_extents(entry);
                 tail.calls = loop_contracts.clone();
                 tail.strict_provenance = loop_strict;
-                let arrival = match execute_path(arena, &cfg, path, &mut tail, &hypotheses) {
+                let arrival = match execute_path_crossing(
+                    arena,
+                    &cfg,
+                    path,
+                    &mut tail,
+                    &hypotheses,
+                    crossings_ref,
+                ) {
                     Ok(h) => h,
                     Err(reason) => {
                         return fail(Verdict::Unsupported, format!("exit execution: {reason}"));
@@ -480,7 +563,14 @@ pub fn audit(
             }
             SequentialPathKind::Bypass => {
                 let mut state = fresh_entry_state(entry);
-                let arrival = match execute_path(arena, &cfg, path, &mut state, &base_hypotheses) {
+                let arrival = match execute_path_crossing(
+                    arena,
+                    &cfg,
+                    path,
+                    &mut state,
+                    &base_hypotheses,
+                    crossings_ref,
+                ) {
                     Ok(h) => h,
                     Err(reason) => {
                         return fail(Verdict::Unsupported, format!("bypass execution: {reason}"));
@@ -657,7 +747,10 @@ fn check_exit_goals(
                 crate::symexec::ByteResolution::Initial => {
                     // Exactly the initial contents - the miss proofs are
                     // part of the resolution, not an assumption.
-                    let base_plus = crate::arena_simplify::simplify_arena(arena, arena.nat_add(output_base, arena.nat_lit(*offset)));
+                    let base_plus = crate::arena_simplify::simplify_arena(
+                        arena,
+                        arena.nat_add(output_base, arena.nat_lit(*offset)),
+                    );
                     arena.load8("mem0", base_plus)
                 }
                 crate::symexec::ByteResolution::Shadowed => {
@@ -698,7 +791,9 @@ fn check_exit_goals(
             let expected = crate::arena_proof::rewrite_with_equalities(arena, expected, arrival);
             let expected = crate::arena_proof::collapse_trunc_zext(arena, expected);
             let expected = crate::proof::rewrite_head_leaf_bridges(arena, expected, bridge_nats);
-            if !crate::arena_proof::terms_congruent_within_fixed_hypotheses_arena(arena, value, expected, arrival) {
+            if !crate::arena_proof::terms_congruent_within_fixed_hypotheses_arena(
+                arena, value, expected, arrival,
+            ) {
                 return Some(fail(
                     Verdict::Unproved,
                     format!("output byte {offset}: stored value does not match the postcondition"),
@@ -708,10 +803,49 @@ fn check_exit_goals(
     }
     for (reg, expected) in &entry.register_postcondition {
         let expected = *expected;
-        let actual = crate::arena_simplify::simplify_arena(arena, arena.trunc(crate::logic::Sort::Bv32, state.regs[*reg as usize]));
+        let actual = crate::arena_simplify::simplify_arena(
+            arena,
+            arena.trunc(crate::logic::Sort::Bv32, state.regs[*reg as usize]),
+        );
         let rewritten = crate::proof::rewrite_readbacks(arena, actual, &state.nats, &state.regs);
+        // Hypothesis-equality rewriting joins the exit arithmetic before
+        // structural comparison, exactly the output-byte discipline: the
+        // exit-edge zero test pins the countdown's natural reading, and
+        // only that equality joins the nat2bv positions against the
+        // postcondition constant.  Sound - the equality holds on this
+        // path.
+        let rewritten = crate::arena_proof::rewrite_with_equalities(arena, rewritten, arrival);
+        // Entry-leaf bridging, exactly the output-byte discipline: a
+        // bypassing path never writes the register, whose value is then
+        // the entry variable itself - the seed correspondences pin the
+        // natural reading, and the bridge rewrites the leaf into the
+        // nat2bv form the equality rewriting can join.
+        let rewritten = crate::proof::rewrite_head_leaf_bridges(arena, rewritten, bridge_nats);
+        let rewritten = crate::arena_proof::rewrite_with_equalities(arena, rewritten, arrival);
         let simplified = crate::arena_simplify::simplify_arena(arena, rewritten);
-        if !crate::arena_proof::terms_congruent_under_arena(arena, simplified, crate::arena_simplify::simplify_arena(arena, expected), arrival) {
+        if !crate::arena_proof::terms_congruent_under_arena(
+            arena,
+            simplified,
+            crate::arena_simplify::simplify_arena(arena, expected),
+            arrival,
+        ) {
+            if std::env::var("AMBER_DEBUG_PROOF").is_ok() {
+                eprintln!(
+                    "regpost actual: {}",
+                    crate::arena_logic::display_render(arena, simplified)
+                );
+                eprintln!(
+                    "regpost raw: {}",
+                    crate::arena_logic::display_render(arena, state.regs[*reg as usize])
+                );
+                eprintln!(
+                    "regpost nat: {:?}",
+                    state.nats[*reg as usize].map(|t| crate::arena_logic::display_render(arena, t))
+                );
+                for h in arrival {
+                    eprintln!("regpost hyp: {:?}", h);
+                }
+            }
             return Some(fail(
                 Verdict::Unproved,
                 format!("register result r{reg}: value does not match the postcondition"),
@@ -720,7 +854,35 @@ fn check_exit_goals(
         // The caller instantiates this result as a full zero-extended
         // 64-bit register — sound only if the callee's actual upper half
         // is zero, which the trunc comparison above never inspects.
-        if !crate::proof::upper32_zero_holds(arena, state.regs[*reg as usize], arrival) {
+        // The bitvector-level check is joined by the natural reading
+        // when one is in scope: the no-wrap obligations discharged along
+        // this path make BvToNat exact, and a 64-bit value whose exact
+        // natural reading fits in 32 bits is definitionally zero in the
+        // upper half.  The bypass of a countdown is exactly this shape -
+        // the register is never written, its reading is the bound length,
+        // and the zero-trip hypothesis pins the length to zero.
+        let upper_zero =
+            crate::proof::upper32_zero_holds(arena, state.regs[*reg as usize], arrival)
+                || match &state.nats[*reg as usize] {
+                    Some(nat) => matches!(
+                        crate::arena_logic::ANatCmp::Le(*nat, arena.nat_lit(u32::MAX as u64))
+                            .decide_under(arena, arrival),
+                        Ok(Decision::True)
+                    ),
+                    None => false,
+                };
+        if !upper_zero {
+            if std::env::var("AMBER_DEBUG_PROOF").is_ok() {
+                eprintln!(
+                    "upper32 reg raw: {}",
+                    crate::arena_logic::display_render(arena, state.regs[*reg as usize])
+                );
+                eprintln!(
+                    "upper32 nat: {:?}",
+                    state.nats[*reg as usize].map(|t| crate::arena_logic::display_render(arena, t))
+                );
+                eprintln!("upper32 hyps: {:?}", arrival);
+            }
             return Some(fail(
                 Verdict::Unproved,
                 format!(
@@ -800,7 +962,8 @@ fn check_exit_goals(
 /// The byte_sum evidence — entry-specific data, exactly what a certificate
 /// would carry.  Parameterized by the logical variables n, src, dst.
 pub fn byte_sum_evidence(
-    arena: &crate::arena::Arena,) -> (
+    arena: &crate::arena::Arena,
+) -> (
     LoopEvidence,
     Vec<(u8, TermId)>,
     Vec<Region>,
@@ -813,10 +976,7 @@ pub fn byte_sum_evidence(
     let dst = arena.var("dst", Sort::Nat);
     let step = arena.bv_add(
         arena.var("acc", Sort::Bv32),
-        arena.zext(
-            Sort::Bv32,
-            arena.load8("mem0", arena.var("j", Sort::Nat)),
-        ),
+        arena.zext(Sort::Bv32, arena.load8("mem0", arena.var("j", Sort::Nat))),
     );
     let fold = |high: TermId| {
         arena.fold(
@@ -855,10 +1015,7 @@ pub fn byte_sum_evidence(
         memory: vec![],
         maps: vec![],
         measure: arena.nat_sub(n, i),
-        measure_lower: crate::arena_logic::ANatCmp::Le(
-            arena.nat_lit(0),
-            arena.nat_sub(n, i),
-        ),
+        measure_lower: crate::arena_logic::ANatCmp::Le(arena.nat_lit(0), arena.nat_sub(n, i)),
     };
     let bindings = vec![
         (2u8, arena.var("n", Sort::Nat)),
@@ -867,7 +1024,8 @@ pub fn byte_sum_evidence(
     ];
     let regions = vec![
         Region::new(
-            arena,             "mem0",
+            arena,
+            "mem0",
             arena.var("src", Sort::Nat),
             arena.var("n", Sort::Nat),
             Permissions::READ,
@@ -875,7 +1033,8 @@ pub fn byte_sum_evidence(
         )
         .expect("region"),
         Region::new(
-            arena,             "mem0",
+            arena,
+            "mem0",
             arena.var("dst", Sort::Nat),
             arena.nat_lit(4),
             Permissions::WRITE,
@@ -910,8 +1069,7 @@ pub fn byte_sum_evidence(
 
 /// The range postcondition of a copy: the full input extent is copied
 /// to the output at exit.  Zero-length is vacuous on the bypass.
-pub fn copy_memory_postcondition(
-    arena: &crate::arena::Arena,) -> Vec<MemoryFact> {
+pub fn copy_memory_postcondition(arena: &crate::arena::Arena) -> Vec<MemoryFact> {
     vec![MemoryFact {
         dst: arena.var("dst", Sort::Nat),
         src: arena.var("src", Sort::Nat),
@@ -921,7 +1079,8 @@ pub fn copy_memory_postcondition(
 
 /// The copy_disjoint evidence.
 pub fn copy_evidence(
-    arena: &crate::arena::Arena,) -> (LoopEvidence, Vec<(u8, TermId)>, Vec<Region>) {
+    arena: &crate::arena::Arena,
+) -> (LoopEvidence, Vec<(u8, TermId)>, Vec<Region>) {
     let i = arena.var("i", Sort::Nat);
     let n = arena.var("n", Sort::Nat);
     let src = arena.var("src", Sort::Nat);
@@ -955,10 +1114,7 @@ pub fn copy_evidence(
         }],
         maps: vec![],
         measure: arena.nat_sub(n, i),
-        measure_lower: crate::arena_logic::ANatCmp::Le(
-            arena.nat_lit(0),
-            arena.nat_sub(n, i),
-        ),
+        measure_lower: crate::arena_logic::ANatCmp::Le(arena.nat_lit(0), arena.nat_sub(n, i)),
     };
     let bindings = vec![
         (2u8, arena.var("n", Sort::Nat)),
@@ -967,7 +1123,8 @@ pub fn copy_evidence(
     ];
     let regions = vec![
         Region::new(
-            arena,             "mem0",
+            arena,
+            "mem0",
             arena.var("src", Sort::Nat),
             arena.var("n", Sort::Nat),
             Permissions::READ,
@@ -975,7 +1132,8 @@ pub fn copy_evidence(
         )
         .expect("region"),
         Region::new(
-            arena,             "mem0",
+            arena,
+            "mem0",
             arena.var("dst", Sort::Nat),
             arena.var("n", Sort::Nat),
             Permissions::WRITE,
@@ -1484,7 +1642,10 @@ mod tests {
 
     #[test]
     fn audit_composes_two_sequential_loop_invariants() {
-        let report = audit(&crate::arena::garena(), &two_loop_audit(vec![countdown_evidence("j", 1, "m")]));
+        let report = audit(
+            &crate::arena::garena(),
+            &two_loop_audit(vec![countdown_evidence("j", 1, "m")]),
+        );
         assert_eq!(
             report.verdict,
             Verdict::Verified,
@@ -1495,7 +1656,10 @@ mod tests {
         // If the destination invariant is about the wrong parameter, the
         // transition must fail: composition is value-exact, not a check
         // that merely some invariant-shaped evidence exists.
-        let report = audit(&crate::arena::garena(), &two_loop_audit(vec![countdown_evidence("j", 1, "n")]));
+        let report = audit(
+            &crate::arena::garena(),
+            &two_loop_audit(vec![countdown_evidence("j", 1, "n")]),
+        );
         assert!(
             !matches!(report.verdict, Verdict::Verified),
             "a wrong destination invariant must not compose: {:?}: {}",
@@ -1519,24 +1683,28 @@ mod tests {
 
     #[test]
     fn audit_rejects_byte_sum_without_output_writes() {
-        let (evidence, bindings, regions, postcondition, dst) = byte_sum_evidence(&crate::arena::garena(), );
-        let report = audit(&crate::arena::garena(), &EntryAudit {
-            bytes: byte_sum_without_stores(),
-            evidence,
-            additional_evidence: Vec::new(),
-            length_domain: None,
-            bindings,
-            regions,
-            postcondition: Some(postcondition),
-            output_base: dst,
-            text: None,
-            entry_span: None,
-            callee_spans: Vec::new(),
-            callee_effects: Vec::new(),
-            memory_postcondition: Vec::new(),
-            map_postcondition: Vec::new(),
-            register_postcondition: Vec::new(),
-        });
+        let (evidence, bindings, regions, postcondition, dst) =
+            byte_sum_evidence(&crate::arena::garena());
+        let report = audit(
+            &crate::arena::garena(),
+            &EntryAudit {
+                bytes: byte_sum_without_stores(),
+                evidence,
+                additional_evidence: Vec::new(),
+                length_domain: None,
+                bindings,
+                regions,
+                postcondition: Some(postcondition),
+                output_base: dst,
+                text: None,
+                entry_span: None,
+                callee_spans: Vec::new(),
+                callee_effects: Vec::new(),
+                memory_postcondition: Vec::new(),
+                map_postcondition: Vec::new(),
+                register_postcondition: Vec::new(),
+            },
+        );
         assert!(
             !matches!(report.verdict, Verdict::Verified),
             "missing output writes must not verify, got {:?}: {}",
@@ -1549,28 +1717,32 @@ mod tests {
     fn audit_rejects_false_invariant_bound() {
         // Adding the false bound 1 <= 0 must not verify — bounds are
         // proof obligations, not free assumptions.  (Review reproduction.)
-        let (mut evidence, bindings, regions, postcondition, dst) = byte_sum_evidence(&crate::arena::garena(), );
+        let (mut evidence, bindings, regions, postcondition, dst) =
+            byte_sum_evidence(&crate::arena::garena());
         evidence.bounds.push(crate::arena_logic::ANatCmp::Le(
             crate::arena::gnat_lit(1),
             crate::arena::gnat_lit(0),
         ));
-        let report = audit(&crate::arena::garena(), &EntryAudit {
-            bytes: byte_sum_fragment(),
-            evidence,
-            additional_evidence: Vec::new(),
-            length_domain: None,
-            bindings,
-            regions,
-            postcondition: Some(postcondition),
-            output_base: dst,
-            text: None,
-            entry_span: None,
-            callee_spans: Vec::new(),
-            callee_effects: Vec::new(),
-            memory_postcondition: Vec::new(),
-            map_postcondition: Vec::new(),
-            register_postcondition: Vec::new(),
-        });
+        let report = audit(
+            &crate::arena::garena(),
+            &EntryAudit {
+                bytes: byte_sum_fragment(),
+                evidence,
+                additional_evidence: Vec::new(),
+                length_domain: None,
+                bindings,
+                regions,
+                postcondition: Some(postcondition),
+                output_base: dst,
+                text: None,
+                entry_span: None,
+                callee_spans: Vec::new(),
+                callee_effects: Vec::new(),
+                memory_postcondition: Vec::new(),
+                map_postcondition: Vec::new(),
+                register_postcondition: Vec::new(),
+            },
+        );
         assert!(
             !matches!(report.verdict, Verdict::Verified),
             "a false invariant bound must not verify, got {:?}: {}",
@@ -1587,28 +1759,32 @@ mod tests {
         // while a measure that is itself negative fails regardless of
         // what the field claims (covered by
         // pipeline_rejects_non_natural_measure).
-        let (mut evidence, bindings, regions, postcondition, dst) = byte_sum_evidence(&crate::arena::garena(), );
+        let (mut evidence, bindings, regions, postcondition, dst) =
+            byte_sum_evidence(&crate::arena::garena());
         evidence.measure_lower = crate::arena_logic::ANatCmp::Le(
             crate::arena::gnat_lit(1_000_000),
             crate::arena::gnat_lit(0),
         );
-        let report = audit(&crate::arena::garena(), &EntryAudit {
-            bytes: byte_sum_fragment(),
-            evidence,
-            additional_evidence: Vec::new(),
-            length_domain: None,
-            bindings,
-            regions,
-            postcondition: Some(postcondition),
-            output_base: dst,
-            text: None,
-            entry_span: None,
-            callee_spans: Vec::new(),
-            callee_effects: Vec::new(),
-            memory_postcondition: Vec::new(),
-            map_postcondition: Vec::new(),
-            register_postcondition: Vec::new(),
-        });
+        let report = audit(
+            &crate::arena::garena(),
+            &EntryAudit {
+                bytes: byte_sum_fragment(),
+                evidence,
+                additional_evidence: Vec::new(),
+                length_domain: None,
+                bindings,
+                regions,
+                postcondition: Some(postcondition),
+                output_base: dst,
+                text: None,
+                entry_span: None,
+                callee_spans: Vec::new(),
+                callee_effects: Vec::new(),
+                memory_postcondition: Vec::new(),
+                map_postcondition: Vec::new(),
+                register_postcondition: Vec::new(),
+            },
+        );
         assert_eq!(
             report.verdict,
             Verdict::Verified,
@@ -1626,24 +1802,27 @@ mod tests {
         let mut inverted = copy_fragment();
         assert_eq!(inverted[21], 0x75, "layout assumption");
         inverted[21] = 0x74;
-        let (evidence, bindings, regions) = copy_evidence(&crate::arena::garena(), );
-        let report = audit(&crate::arena::garena(), &EntryAudit {
-            bytes: inverted,
-            evidence,
-            additional_evidence: Vec::new(),
-            length_domain: None,
-            bindings,
-            regions,
-            postcondition: None,
-            output_base: crate::arena::gvar("dst", Sort::Nat),
-            text: None,
-            entry_span: None,
-            callee_spans: Vec::new(),
-            callee_effects: Vec::new(),
-            memory_postcondition: copy_memory_postcondition(&crate::arena::garena(), ),
-            map_postcondition: Vec::new(),
-            register_postcondition: Vec::new(),
-        });
+        let (evidence, bindings, regions) = copy_evidence(&crate::arena::garena());
+        let report = audit(
+            &crate::arena::garena(),
+            &EntryAudit {
+                bytes: inverted,
+                evidence,
+                additional_evidence: Vec::new(),
+                length_domain: None,
+                bindings,
+                regions,
+                postcondition: None,
+                output_base: crate::arena::gvar("dst", Sort::Nat),
+                text: None,
+                entry_span: None,
+                callee_spans: Vec::new(),
+                callee_effects: Vec::new(),
+                memory_postcondition: copy_memory_postcondition(&crate::arena::garena()),
+                map_postcondition: Vec::new(),
+                register_postcondition: Vec::new(),
+            },
+        );
         assert!(
             !matches!(report.verdict, Verdict::Verified),
             "an inverted loop copying one byte must not verify, got {:?}: {}",
@@ -1657,24 +1836,27 @@ mod tests {
         // A single ret satisfies nothing, yet a loop-free path must still
         // answer the contract's byte-level requirements.  (Review
         // reproduction: ret-only body under the byte-sum output contract.)
-        let (evidence, bindings, regions) = copy_evidence(&crate::arena::garena(), );
-        let report = audit(&crate::arena::garena(), &EntryAudit {
-            bytes: vec![0xc3],
-            evidence,
-            additional_evidence: Vec::new(),
-            length_domain: None,
-            bindings,
-            regions,
-            postcondition: Some(vec![(0, crate::arena::gnat_lit(7))]),
-            output_base: crate::arena::gvar("dst", Sort::Nat),
-            text: None,
-            entry_span: None,
-            callee_spans: Vec::new(),
-            callee_effects: Vec::new(),
-            memory_postcondition: Vec::new(),
-            map_postcondition: Vec::new(),
-            register_postcondition: Vec::new(),
-        });
+        let (evidence, bindings, regions) = copy_evidence(&crate::arena::garena());
+        let report = audit(
+            &crate::arena::garena(),
+            &EntryAudit {
+                bytes: vec![0xc3],
+                evidence,
+                additional_evidence: Vec::new(),
+                length_domain: None,
+                bindings,
+                regions,
+                postcondition: Some(vec![(0, crate::arena::gnat_lit(7))]),
+                output_base: crate::arena::gvar("dst", Sort::Nat),
+                text: None,
+                entry_span: None,
+                callee_spans: Vec::new(),
+                callee_effects: Vec::new(),
+                memory_postcondition: Vec::new(),
+                map_postcondition: Vec::new(),
+                register_postcondition: Vec::new(),
+            },
+        );
         assert!(
             !matches!(report.verdict, Verdict::Verified),
             "a ret-only body must not verify byte postconditions, got {:?}: {}",
@@ -1789,7 +1971,7 @@ mod tests {
         let (_, _, _, template) = copy2_audit();
         let entry = EntryAudit {
             bytes: text[caller_span.0..caller_span.1].to_vec(),
-            evidence: copy_evidence(&crate::arena::garena(), ).0,
+            evidence: copy_evidence(&crate::arena::garena()).0,
             additional_evidence: Vec::new(),
             length_domain: None,
             bindings: vec![(7, dst.clone()), (6, src.clone()), (2, n.clone())],
@@ -1835,24 +2017,27 @@ mod tests {
         let ret = extended.pop().expect("ret");
         extended.extend([0x88, 0x07]); // mov [rdi], al — one past the end
         extended.push(ret);
-        let (evidence, bindings, regions) = copy_evidence(&crate::arena::garena(), );
-        let report = audit(&crate::arena::garena(), &EntryAudit {
-            bytes: extended,
-            evidence,
-            additional_evidence: Vec::new(),
-            length_domain: None,
-            bindings,
-            regions,
-            postcondition: None,
-            output_base: crate::arena::gvar("dst", Sort::Nat),
-            text: None,
-            entry_span: None,
-            callee_spans: Vec::new(),
-            callee_effects: Vec::new(),
-            memory_postcondition: copy_memory_postcondition(&crate::arena::garena(), ),
-            map_postcondition: Vec::new(),
-            register_postcondition: Vec::new(),
-        });
+        let (evidence, bindings, regions) = copy_evidence(&crate::arena::garena());
+        let report = audit(
+            &crate::arena::garena(),
+            &EntryAudit {
+                bytes: extended,
+                evidence,
+                additional_evidence: Vec::new(),
+                length_domain: None,
+                bindings,
+                regions,
+                postcondition: None,
+                output_base: crate::arena::gvar("dst", Sort::Nat),
+                text: None,
+                entry_span: None,
+                callee_spans: Vec::new(),
+                callee_effects: Vec::new(),
+                memory_postcondition: copy_memory_postcondition(&crate::arena::garena()),
+                map_postcondition: Vec::new(),
+                register_postcondition: Vec::new(),
+            },
+        );
         assert!(
             matches!(
                 report.verdict,
@@ -1869,24 +2054,28 @@ mod tests {
         // No byte-level postcondition and no memory prefixes: there is
         // nothing to verify against the contract — Verified is impossible
         // by construction.  (Review item: goals must not be omittable.)
-        let (evidence, bindings, regions, _postcondition, dst) = byte_sum_evidence(&crate::arena::garena(), );
-        let report = audit(&crate::arena::garena(), &EntryAudit {
-            bytes: byte_sum_fragment(),
-            evidence,
-            additional_evidence: Vec::new(),
-            length_domain: None,
-            bindings,
-            regions,
-            postcondition: None,
-            output_base: dst,
-            text: None,
-            entry_span: None,
-            callee_spans: Vec::new(),
-            callee_effects: Vec::new(),
-            memory_postcondition: Vec::new(),
-            map_postcondition: Vec::new(),
-            register_postcondition: Vec::new(),
-        });
+        let (evidence, bindings, regions, _postcondition, dst) =
+            byte_sum_evidence(&crate::arena::garena());
+        let report = audit(
+            &crate::arena::garena(),
+            &EntryAudit {
+                bytes: byte_sum_fragment(),
+                evidence,
+                additional_evidence: Vec::new(),
+                length_domain: None,
+                bindings,
+                regions,
+                postcondition: None,
+                output_base: dst,
+                text: None,
+                entry_span: None,
+                callee_spans: Vec::new(),
+                callee_effects: Vec::new(),
+                memory_postcondition: Vec::new(),
+                map_postcondition: Vec::new(),
+                register_postcondition: Vec::new(),
+            },
+        );
         assert!(
             matches!(report.verdict, Verdict::InvalidEvidence | Verdict::Unproved),
             "empty output requirements must not verify, got {:?}: {}",
@@ -1895,26 +2084,207 @@ mod tests {
         );
     }
 
+    /// The hand-encoded two-level countdown nest, now WITH a preheader
+    /// so the outer head is not the entry block: the exact shape the
+    /// hierarchical driver integration is built for.  rcx counts the
+    /// outer iterations down from the entry parameter m; each outer
+    /// iteration reinitializes rdx to 2 and counts it down inside.
+    /// The shape is the production loop rotation exactly: a zero-trip
+    /// guard in the preheader, then test-at-bottom countdowns whose
+    /// continue conditions are post-decrement - the hypothesis shape
+    /// that pins the strict invariant bounds, byte_sum's discipline.
+    fn nest_fragment() -> Vec<u8> {
+        vec![
+            0x31, 0xc0, // 0: xor eax, eax  (preheader)
+            0x48, 0x85, 0xc9, // 2: test rcx, rcx  (outer zero-trip guard)
+            0x74, 0x0f, // 5: jz +15 -> 22 (exit)
+            0xba, 0x02, 0x00, 0x00, 0x00, // 7: mov edx, 2  <- OUTER HEAD
+            0x48, 0xff, 0xca, // 12: dec rdx  <- INNER HEAD
+            0x75, 0xfb, // 15: jnz -5 -> 12 (inner back edge)
+            0x48, 0xff, 0xc9, // 17: dec rcx  (outer latch)
+            0x75, 0xf1, // 20: jnz -15 -> 7 (outer back edge)
+            0xc3, // 22: ret
+        ]
+    }
+
+    /// Outer invariant: rcx = m - i, the countdown correspondence, with
+    /// nothing else live across iterations (rdx is reinitialized every
+    /// iteration, rax is never read).
+    fn nest_outer_evidence(head: usize) -> crate::proof::LoopEvidence {
+        let i = crate::arena::gvar("i", Sort::Nat);
+        let m = crate::arena::gvar("m", Sort::Nat);
+        let measure = crate::arena::gnat_sub(m.clone(), i.clone());
+        crate::proof::LoopEvidence {
+            head,
+            iter: "i",
+            bounds: vec![
+                crate::arena_logic::ANatCmp::Le(crate::arena::gnat_lit(0), i.clone()),
+                crate::arena_logic::ANatCmp::Lt(i.clone(), m.clone()),
+            ],
+            nats: vec![NatFact {
+                reg: 1,
+                value: measure.clone(),
+            }],
+            bvs: vec![],
+            memory: vec![],
+            maps: vec![],
+            measure: measure.clone(),
+            measure_lower: crate::arena_logic::ANatCmp::Le(crate::arena::gnat_lit(0), measure),
+        }
+    }
+
+    /// Inner invariant: rdx = 2 - j, plus the frame fact the crossing
+    /// discipline requires - rcx is live across the inner loop, pinned
+    /// at its outer-iteration value m - i.  The shared logical
+    /// namespace is what makes the frame exact: m and i are the same
+    /// atoms the outer invariant speaks in, universal constants during
+    /// the inner loop's own verification, reconnected to the live outer
+    /// state at the crossing.
+    fn nest_inner_evidence(head: usize) -> crate::proof::LoopEvidence {
+        let i = crate::arena::gvar("i", Sort::Nat);
+        let j = crate::arena::gvar("j", Sort::Nat);
+        let m = crate::arena::gvar("m", Sort::Nat);
+        let two = crate::arena::gnat_lit(2);
+        let measure = crate::arena::gnat_sub(two.clone(), j.clone());
+        crate::proof::LoopEvidence {
+            head,
+            iter: "j",
+            bounds: vec![
+                crate::arena_logic::ANatCmp::Le(crate::arena::gnat_lit(0), j.clone()),
+                crate::arena_logic::ANatCmp::Lt(j.clone(), two),
+            ],
+            nats: vec![
+                NatFact {
+                    reg: 2,
+                    value: measure.clone(),
+                },
+                NatFact {
+                    reg: 1,
+                    value: crate::arena::gnat_sub(m, i),
+                },
+            ],
+            bvs: vec![],
+            memory: vec![],
+            maps: vec![],
+            measure: measure.clone(),
+            measure_lower: crate::arena_logic::ANatCmp::Le(crate::arena::gnat_lit(0), measure),
+        }
+    }
+
+    fn nest_imp<T: std::borrow::Borrow<crate::arena::TermId>>(t: T) -> crate::arena::TermId {
+        *t.borrow()
+    }
+
+    fn nest_audit(
+        bytes: Vec<u8>,
+        outer: crate::proof::LoopEvidence,
+        inner: crate::proof::LoopEvidence,
+    ) -> AuditReport {
+        let m = crate::arena::gvar("m", Sort::Nat);
+        audit(
+            &crate::arena::garena(),
+            &EntryAudit {
+                bytes,
+                evidence: outer,
+                additional_evidence: vec![inner],
+                length_domain: None,
+                bindings: vec![(1, nest_imp(m))],
+                regions: Vec::new(),
+                postcondition: None,
+                output_base: crate::arena::gvar("dst", Sort::Nat),
+                text: None,
+                entry_span: None,
+                callee_spans: Vec::new(),
+                callee_effects: Vec::new(),
+                memory_postcondition: Vec::new(),
+                map_postcondition: Vec::new(),
+                register_postcondition: vec![(1, crate::arena::gbv_lit(Sort::Bv32, 0))],
+            },
+        )
+    }
+
+    /// The hierarchical audit end to end: the nested countdown verifies
+    /// through the production pipeline - inner preservation from the
+    /// flat enumeration, outer preservation crossing the inner loop
+    /// atomically, initialization discharged at the crossings, and the
+    /// register postcondition (rcx ends at zero) checked at the exit.
+    #[test]
+    fn pipeline_verifies_the_nested_countdown_hierarchically() {
+        let bytes = nest_fragment();
+        let outer = nest_outer_evidence(usize::MAX);
+        let inner = nest_inner_evidence(usize::MAX);
+        let report = nest_audit(bytes, outer, inner);
+        assert_eq!(
+            report.verdict,
+            Verdict::Verified,
+            "the nested countdown must verify hierarchically: {}",
+            report.detail
+        );
+    }
+
+    /// The frame fact is load-bearing: an inner invariant that does not
+    /// pin rcx leaves it havoc'd across the crossing, and the outer
+    /// preservation obligation - rcx must count down exactly - can no
+    /// longer be established.
+    #[test]
+    fn nested_audit_rejects_an_inner_invariant_without_the_frame() {
+        let bytes = nest_fragment();
+        let outer = nest_outer_evidence(usize::MAX);
+        let mut inner = nest_inner_evidence(usize::MAX);
+        inner.nats.retain(|fact| fact.reg != 1);
+        let report = nest_audit(bytes, outer, inner);
+        assert_ne!(
+            report.verdict,
+            Verdict::Verified,
+            "without the frame fact the crossing loses rcx - verification must fail"
+        );
+    }
+
+    /// The initialization discipline is load-bearing: an inner
+    /// invariant claiming the countdown starts at 3 where the machine
+    /// writes 2 fails at the crossing, exactly where the machine
+    /// re-enters the inner loop.
+    #[test]
+    fn nested_audit_rejects_a_wrong_inner_initialization() {
+        let bytes = nest_fragment();
+        let outer = nest_outer_evidence(usize::MAX);
+        let mut inner = nest_inner_evidence(usize::MAX);
+        let j = crate::arena::gvar("j", Sort::Nat);
+        let three = crate::arena::gnat_lit(3);
+        inner.nats[0].value = crate::arena::gnat_sub(three.clone(), j.clone());
+        inner.measure = crate::arena::gnat_sub(three.clone(), j.clone());
+        let report = nest_audit(bytes, outer, inner);
+        assert_ne!(
+            report.verdict,
+            Verdict::Verified,
+            "a wrong initialization value must fail the crossing"
+        );
+    }
+
     #[test]
     fn pipeline_verifies_byte_sum() {
-        let (evidence, bindings, regions, postcondition, dst) = byte_sum_evidence(&crate::arena::garena(), );
-        let report = audit(&crate::arena::garena(), &EntryAudit {
-            bytes: byte_sum_fragment(),
-            evidence,
-            additional_evidence: Vec::new(),
-            length_domain: None,
-            bindings,
-            regions,
-            postcondition: Some(postcondition),
-            output_base: dst,
-            text: None,
-            entry_span: None,
-            callee_spans: Vec::new(),
-            callee_effects: Vec::new(),
-            memory_postcondition: Vec::new(),
-            map_postcondition: Vec::new(),
-            register_postcondition: Vec::new(),
-        });
+        let (evidence, bindings, regions, postcondition, dst) =
+            byte_sum_evidence(&crate::arena::garena());
+        let report = audit(
+            &crate::arena::garena(),
+            &EntryAudit {
+                bytes: byte_sum_fragment(),
+                evidence,
+                additional_evidence: Vec::new(),
+                length_domain: None,
+                bindings,
+                regions,
+                postcondition: Some(postcondition),
+                output_base: dst,
+                text: None,
+                entry_span: None,
+                callee_spans: Vec::new(),
+                callee_effects: Vec::new(),
+                memory_postcondition: Vec::new(),
+                map_postcondition: Vec::new(),
+                register_postcondition: Vec::new(),
+            },
+        );
         assert_eq!(
             report.verdict,
             Verdict::Verified,
@@ -1925,24 +2295,27 @@ mod tests {
 
     #[test]
     fn pipeline_verifies_copy() {
-        let (evidence, bindings, regions) = copy_evidence(&crate::arena::garena(), );
-        let report = audit(&crate::arena::garena(), &EntryAudit {
-            bytes: copy_fragment(),
-            evidence,
-            additional_evidence: Vec::new(),
-            length_domain: None,
-            bindings,
-            regions,
-            postcondition: None,
-            output_base: crate::arena::gvar("dst", Sort::Nat),
-            text: None,
-            entry_span: None,
-            callee_spans: Vec::new(),
-            callee_effects: Vec::new(),
-            memory_postcondition: copy_memory_postcondition(&crate::arena::garena(), ),
-            map_postcondition: Vec::new(),
-            register_postcondition: Vec::new(),
-        });
+        let (evidence, bindings, regions) = copy_evidence(&crate::arena::garena());
+        let report = audit(
+            &crate::arena::garena(),
+            &EntryAudit {
+                bytes: copy_fragment(),
+                evidence,
+                additional_evidence: Vec::new(),
+                length_domain: None,
+                bindings,
+                regions,
+                postcondition: None,
+                output_base: crate::arena::gvar("dst", Sort::Nat),
+                text: None,
+                entry_span: None,
+                callee_spans: Vec::new(),
+                callee_effects: Vec::new(),
+                memory_postcondition: copy_memory_postcondition(&crate::arena::garena()),
+                map_postcondition: Vec::new(),
+                register_postcondition: Vec::new(),
+            },
+        );
         assert_eq!(
             report.verdict,
             Verdict::Verified,
@@ -2054,28 +2427,31 @@ mod tests {
         let (evidence, bindings, regions) = up_evidence();
         let n = crate::arena::gvar("n", Sort::Nat);
         let dst = crate::arena::gvar("dst", Sort::Nat);
-        let report = audit(&crate::arena::garena(), &EntryAudit {
-            bytes: up_fragment(),
-            evidence,
-            additional_evidence: Vec::new(),
-            length_domain: None,
-            bindings,
-            regions,
-            postcondition: None,
-            output_base: dst.clone(),
-            text: None,
-            entry_span: None,
-            callee_spans: Vec::new(),
-            callee_effects: Vec::new(),
-            memory_postcondition: Vec::new(),
-            map_postcondition: vec![crate::proof::MapFact {
-                dst: dst.clone(),
-                len: n.clone(),
-                var: "k",
-                expr: up_expr(),
-            }],
-            register_postcondition: Vec::new(),
-        });
+        let report = audit(
+            &crate::arena::garena(),
+            &EntryAudit {
+                bytes: up_fragment(),
+                evidence,
+                additional_evidence: Vec::new(),
+                length_domain: None,
+                bindings,
+                regions,
+                postcondition: None,
+                output_base: dst.clone(),
+                text: None,
+                entry_span: None,
+                callee_spans: Vec::new(),
+                callee_effects: Vec::new(),
+                memory_postcondition: Vec::new(),
+                map_postcondition: vec![crate::proof::MapFact {
+                    dst: dst.clone(),
+                    len: n.clone(),
+                    var: "k",
+                    expr: up_expr(),
+                }],
+                register_postcondition: Vec::new(),
+            },
+        );
         assert_eq!(
             report.verdict,
             Verdict::Verified,
@@ -2105,28 +2481,31 @@ mod tests {
         }
         let n = crate::arena::gvar("n", Sort::Nat);
         let dst = crate::arena::gvar("dst", Sort::Nat);
-        let report = audit(&crate::arena::garena(), &EntryAudit {
-            bytes: up_fragment(),
-            evidence,
-            additional_evidence: Vec::new(),
-            length_domain: None,
-            bindings,
-            regions,
-            postcondition: None,
-            output_base: dst.clone(),
-            text: None,
-            entry_span: None,
-            callee_spans: Vec::new(),
-            callee_effects: Vec::new(),
-            memory_postcondition: Vec::new(),
-            map_postcondition: vec![crate::proof::MapFact {
-                dst: dst.clone(),
-                len: n.clone(),
-                var: "k",
-                expr: wrong,
-            }],
-            register_postcondition: Vec::new(),
-        });
+        let report = audit(
+            &crate::arena::garena(),
+            &EntryAudit {
+                bytes: up_fragment(),
+                evidence,
+                additional_evidence: Vec::new(),
+                length_domain: None,
+                bindings,
+                regions,
+                postcondition: None,
+                output_base: dst.clone(),
+                text: None,
+                entry_span: None,
+                callee_spans: Vec::new(),
+                callee_effects: Vec::new(),
+                memory_postcondition: Vec::new(),
+                map_postcondition: vec![crate::proof::MapFact {
+                    dst: dst.clone(),
+                    len: n.clone(),
+                    var: "k",
+                    expr: wrong,
+                }],
+                register_postcondition: Vec::new(),
+            },
+        );
         assert!(
             !matches!(report.verdict, Verdict::Verified),
             "the subtraction map must not verify for an additive loop"
@@ -2137,25 +2516,29 @@ mod tests {
     fn pipeline_rejects_truncated_evidence_and_bad_measures() {
         // Missing the accumulator fact: preservation of the bv fact can no
         // longer be checked — the audit must not verify.
-        let (mut evidence, bindings, regions, postcondition, dst) = byte_sum_evidence(&crate::arena::garena(), );
+        let (mut evidence, bindings, regions, postcondition, dst) =
+            byte_sum_evidence(&crate::arena::garena());
         evidence.bvs.clear();
-        let report = audit(&crate::arena::garena(), &EntryAudit {
-            bytes: byte_sum_fragment(),
-            evidence,
-            additional_evidence: Vec::new(),
-            length_domain: None,
-            bindings,
-            regions,
-            postcondition: Some(postcondition),
-            output_base: dst,
-            text: None,
-            entry_span: None,
-            callee_spans: Vec::new(),
-            callee_effects: Vec::new(),
-            memory_postcondition: copy_memory_postcondition(&crate::arena::garena(), ),
-            map_postcondition: Vec::new(),
-            register_postcondition: Vec::new(),
-        });
+        let report = audit(
+            &crate::arena::garena(),
+            &EntryAudit {
+                bytes: byte_sum_fragment(),
+                evidence,
+                additional_evidence: Vec::new(),
+                length_domain: None,
+                bindings,
+                regions,
+                postcondition: Some(postcondition),
+                output_base: dst,
+                text: None,
+                entry_span: None,
+                callee_spans: Vec::new(),
+                callee_effects: Vec::new(),
+                memory_postcondition: copy_memory_postcondition(&crate::arena::garena()),
+                map_postcondition: Vec::new(),
+                register_postcondition: Vec::new(),
+            },
+        );
         assert_ne!(
             report.verdict,
             Verdict::Verified,
@@ -2192,24 +2575,28 @@ mod tests {
                     .join(" ")
             );
         }
-        let (evidence, bindings, regions, postcondition, dst) = byte_sum_evidence(&crate::arena::garena(), );
-        let report = audit(&crate::arena::garena(), &EntryAudit {
-            bytes: body,
-            evidence,
-            additional_evidence: Vec::new(),
-            length_domain: None,
-            bindings,
-            regions,
-            postcondition: Some(postcondition),
-            output_base: dst,
-            text: None,
-            entry_span: None,
-            callee_spans: Vec::new(),
-            callee_effects: Vec::new(),
-            memory_postcondition: Vec::new(),
-            map_postcondition: Vec::new(),
-            register_postcondition: Vec::new(),
-        });
+        let (evidence, bindings, regions, postcondition, dst) =
+            byte_sum_evidence(&crate::arena::garena());
+        let report = audit(
+            &crate::arena::garena(),
+            &EntryAudit {
+                bytes: body,
+                evidence,
+                additional_evidence: Vec::new(),
+                length_domain: None,
+                bindings,
+                regions,
+                postcondition: Some(postcondition),
+                output_base: dst,
+                text: None,
+                entry_span: None,
+                callee_spans: Vec::new(),
+                callee_effects: Vec::new(),
+                memory_postcondition: Vec::new(),
+                map_postcondition: Vec::new(),
+                register_postcondition: Vec::new(),
+            },
+        );
         assert_eq!(
             report.verdict,
             Verdict::Verified,
@@ -2222,25 +2609,29 @@ mod tests {
     fn pipeline_rejects_nondecreasing_measure() {
         // Mutate the measure to the iteration count itself: it increases
         // each iteration, so the decrease obligation must fail.
-        let (mut evidence, bindings, regions, postcondition, dst) = byte_sum_evidence(&crate::arena::garena(), );
+        let (mut evidence, bindings, regions, postcondition, dst) =
+            byte_sum_evidence(&crate::arena::garena());
         evidence.measure = crate::arena::gvar("i", Sort::Nat);
-        let report = audit(&crate::arena::garena(), &EntryAudit {
-            bytes: byte_sum_fragment(),
-            evidence,
-            additional_evidence: Vec::new(),
-            length_domain: None,
-            bindings,
-            regions,
-            postcondition: Some(postcondition),
-            output_base: dst,
-            text: None,
-            entry_span: None,
-            callee_spans: Vec::new(),
-            callee_effects: Vec::new(),
-            memory_postcondition: Vec::new(),
-            map_postcondition: Vec::new(),
-            register_postcondition: Vec::new(),
-        });
+        let report = audit(
+            &crate::arena::garena(),
+            &EntryAudit {
+                bytes: byte_sum_fragment(),
+                evidence,
+                additional_evidence: Vec::new(),
+                length_domain: None,
+                bindings,
+                regions,
+                postcondition: Some(postcondition),
+                output_base: dst,
+                text: None,
+                entry_span: None,
+                callee_spans: Vec::new(),
+                callee_effects: Vec::new(),
+                memory_postcondition: Vec::new(),
+                map_postcondition: Vec::new(),
+                register_postcondition: Vec::new(),
+            },
+        );
         assert_eq!(
             report.verdict,
             Verdict::Unproved,
@@ -2263,30 +2654,34 @@ mod tests {
         // checker now generates the non-negativity obligation itself:
         // 0 <= 0 - i is unprovable, so the evidence must fail regardless
         // of what the vestigial measure_lower field claims.
-        let (mut evidence, bindings, regions, postcondition, dst) = byte_sum_evidence(&crate::arena::garena(), );
+        let (mut evidence, bindings, regions, postcondition, dst) =
+            byte_sum_evidence(&crate::arena::garena());
         evidence.measure = crate::arena::gnat_sub(
             crate::arena::gnat_lit(0),
             crate::arena::gvar("i", Sort::Nat),
         );
         evidence.measure_lower =
             crate::arena_logic::ANatCmp::Le(crate::arena::gnat_lit(0), crate::arena::gnat_lit(0));
-        let report = audit(&crate::arena::garena(), &EntryAudit {
-            bytes: byte_sum_fragment(),
-            evidence,
-            additional_evidence: Vec::new(),
-            length_domain: None,
-            bindings,
-            regions,
-            postcondition: Some(postcondition),
-            output_base: dst,
-            text: None,
-            entry_span: None,
-            callee_spans: Vec::new(),
-            callee_effects: Vec::new(),
-            memory_postcondition: Vec::new(),
-            map_postcondition: Vec::new(),
-            register_postcondition: Vec::new(),
-        });
+        let report = audit(
+            &crate::arena::garena(),
+            &EntryAudit {
+                bytes: byte_sum_fragment(),
+                evidence,
+                additional_evidence: Vec::new(),
+                length_domain: None,
+                bindings,
+                regions,
+                postcondition: Some(postcondition),
+                output_base: dst,
+                text: None,
+                entry_span: None,
+                callee_spans: Vec::new(),
+                callee_effects: Vec::new(),
+                memory_postcondition: Vec::new(),
+                map_postcondition: Vec::new(),
+                register_postcondition: Vec::new(),
+            },
+        );
         assert!(
             !matches!(report.verdict, Verdict::Verified),
             "a negative measure must not verify whatever lower bound the certificate claims)), got {:?}: {}",
@@ -2300,7 +2695,8 @@ mod tests {
         // The artifact writes four output bytes; shrink the contracted
         // output region to three.  The fourth store is then outside the
         // footprint — a one-byte memory overrun the audit must catch.
-        let (evidence, bindings, mut regions, postcondition, dst) = byte_sum_evidence(&crate::arena::garena(), );
+        let (evidence, bindings, mut regions, postcondition, dst) =
+            byte_sum_evidence(&crate::arena::garena());
         regions[1] = Region::new_global(
             "mem0",
             crate::arena::gvar("dst", Sort::Nat),
@@ -2309,23 +2705,26 @@ mod tests {
             false,
         )
         .expect("region");
-        let report = audit(&crate::arena::garena(), &EntryAudit {
-            bytes: byte_sum_fragment(),
-            evidence,
-            additional_evidence: Vec::new(),
-            length_domain: None,
-            bindings,
-            regions,
-            postcondition: Some(postcondition),
-            output_base: dst,
-            text: None,
-            entry_span: None,
-            callee_spans: Vec::new(),
-            callee_effects: Vec::new(),
-            memory_postcondition: Vec::new(),
-            map_postcondition: Vec::new(),
-            register_postcondition: Vec::new(),
-        });
+        let report = audit(
+            &crate::arena::garena(),
+            &EntryAudit {
+                bytes: byte_sum_fragment(),
+                evidence,
+                additional_evidence: Vec::new(),
+                length_domain: None,
+                bindings,
+                regions,
+                postcondition: Some(postcondition),
+                output_base: dst,
+                text: None,
+                entry_span: None,
+                callee_spans: Vec::new(),
+                callee_effects: Vec::new(),
+                memory_postcondition: Vec::new(),
+                map_postcondition: Vec::new(),
+                register_postcondition: Vec::new(),
+            },
+        );
         assert!(
             matches!(report.verdict, Verdict::Refuted | Verdict::Unproved),
             "a one-byte overrun must not verify, got {:?}: {}",
@@ -2339,7 +2738,8 @@ mod tests {
         // A wrong invariant — the accumulator starts at one instead of
         // zero — cannot be established by the preheader, so initialization
         // must fail.
-        let (mut evidence, bindings, regions, postcondition, dst) = byte_sum_evidence(&crate::arena::garena(), );
+        let (mut evidence, bindings, regions, postcondition, dst) =
+            byte_sum_evidence(&crate::arena::garena());
         if let Some(fact) = evidence.bvs.first_mut() {
             // The fold is arena-side now; the corruption rebuilds it
             // with a wrong initial value directly from the node fields.
@@ -2366,23 +2766,26 @@ mod tests {
                 );
             }
         }
-        let report = audit(&crate::arena::garena(), &EntryAudit {
-            bytes: byte_sum_fragment(),
-            evidence,
-            additional_evidence: Vec::new(),
-            length_domain: None,
-            bindings,
-            regions,
-            postcondition: Some(postcondition),
-            output_base: dst,
-            text: None,
-            entry_span: None,
-            callee_spans: Vec::new(),
-            callee_effects: Vec::new(),
-            memory_postcondition: Vec::new(),
-            map_postcondition: Vec::new(),
-            register_postcondition: Vec::new(),
-        });
+        let report = audit(
+            &crate::arena::garena(),
+            &EntryAudit {
+                bytes: byte_sum_fragment(),
+                evidence,
+                additional_evidence: Vec::new(),
+                length_domain: None,
+                bindings,
+                regions,
+                postcondition: Some(postcondition),
+                output_base: dst,
+                text: None,
+                entry_span: None,
+                callee_spans: Vec::new(),
+                callee_effects: Vec::new(),
+                memory_postcondition: Vec::new(),
+                map_postcondition: Vec::new(),
+                register_postcondition: Vec::new(),
+            },
+        );
         assert!(
             matches!(
                 report.verdict,
@@ -2463,7 +2866,7 @@ mod tests {
         ];
         let audit = EntryAudit {
             bytes: text[caller_span.0..caller_span.1].to_vec(),
-            evidence: copy_evidence(&crate::arena::garena(), ).0,
+            evidence: copy_evidence(&crate::arena::garena()).0,
             additional_evidence: Vec::new(),
             length_domain: None,
             bindings: vec![(7, dst.clone()), (6, src.clone()), (2, n.clone())],
@@ -2568,7 +2971,7 @@ mod tests {
         let doubled = crate::arena::gbv_add(fold.clone(), fold.clone());
         EntryAudit {
             bytes: text[caller_span.0..caller_span.1].to_vec(),
-            evidence: copy_evidence(&crate::arena::garena(), ).0,
+            evidence: copy_evidence(&crate::arena::garena()).0,
             additional_evidence: Vec::new(),
             length_domain: None,
             bindings: vec![(6, n.clone()), (7, src.clone())],
@@ -2694,7 +3097,7 @@ mod tests {
         };
         EntryAudit {
             bytes: text[caller_span.0..caller_span.1].to_vec(),
-            evidence: copy_evidence(&crate::arena::garena(), ).0,
+            evidence: copy_evidence(&crate::arena::garena()).0,
             additional_evidence: Vec::new(),
             length_domain: None,
             bindings: vec![(7, arena.clone()), (6, n.clone())],
@@ -2847,7 +3250,7 @@ mod tests {
         let input_end = crate::arena::gnat_add(input.clone(), n.clone());
         EntryAudit {
             bytes: text[caller_span.0..caller_span.1].to_vec(),
-            evidence: copy_evidence(&crate::arena::garena(), ).0,
+            evidence: copy_evidence(&crate::arena::garena()).0,
             additional_evidence: Vec::new(),
             length_domain: None,
             bindings: vec![(7, arena.clone()), (6, n.clone())],
@@ -3363,26 +3766,29 @@ mod tests {
     #[test]
     fn mismatched_body_span_bytes_are_invalid_evidence() {
         let (text, caller_span, callee_span) = copy2_text();
-        let (evidence, bindings, regions) = copy_evidence(&crate::arena::garena(), );
+        let (evidence, bindings, regions) = copy_evidence(&crate::arena::garena());
         let mut wrong_body = text[caller_span.0..caller_span.1].to_vec();
         wrong_body[0] ^= 1; // body disagrees with the text at the span
-        let report = audit(&crate::arena::garena(), &EntryAudit {
-            bytes: wrong_body,
-            evidence,
-            additional_evidence: Vec::new(),
-            length_domain: None,
-            bindings,
-            regions,
-            postcondition: None,
-            output_base: crate::arena::gvar("dst", Sort::Nat),
-            text: Some(text),
-            entry_span: Some(caller_span),
-            callee_spans: vec![callee_span],
-            callee_effects: Vec::new(),
-            memory_postcondition: copy_memory_postcondition(&crate::arena::garena(), ),
-            map_postcondition: Vec::new(),
-            register_postcondition: Vec::new(),
-        });
+        let report = audit(
+            &crate::arena::garena(),
+            &EntryAudit {
+                bytes: wrong_body,
+                evidence,
+                additional_evidence: Vec::new(),
+                length_domain: None,
+                bindings,
+                regions,
+                postcondition: None,
+                output_base: crate::arena::gvar("dst", Sort::Nat),
+                text: Some(text),
+                entry_span: Some(caller_span),
+                callee_spans: vec![callee_span],
+                callee_effects: Vec::new(),
+                memory_postcondition: copy_memory_postcondition(&crate::arena::garena()),
+                map_postcondition: Vec::new(),
+                register_postcondition: Vec::new(),
+            },
+        );
         assert!(
             matches!(report.verdict, Verdict::InvalidEvidence),
             "body/span mismatch is invalid evidence, got {:?}: {}",
@@ -3395,48 +3801,54 @@ mod tests {
     fn pipeline_rejects_copy_without_memory_evidence() {
         // Removing the backedge memory fact (the copy-prefix evidence)
         // leaves preservation of the memory invariant unprovable.
-        let (mut evidence, bindings, regions) = copy_evidence(&crate::arena::garena(), );
+        let (mut evidence, bindings, regions) = copy_evidence(&crate::arena::garena());
         evidence.memory.clear();
-        let report = audit(&crate::arena::garena(), &EntryAudit {
-            bytes: copy_fragment(),
-            evidence,
-            additional_evidence: Vec::new(),
-            length_domain: None,
-            bindings,
-            regions,
-            postcondition: None,
-            output_base: crate::arena::gvar("dst", Sort::Nat),
-            text: None,
-            entry_span: None,
-            callee_spans: Vec::new(),
-            callee_effects: Vec::new(),
-            memory_postcondition: copy_memory_postcondition(&crate::arena::garena(), ),
-            map_postcondition: Vec::new(),
-            register_postcondition: Vec::new(),
-        });
+        let report = audit(
+            &crate::arena::garena(),
+            &EntryAudit {
+                bytes: copy_fragment(),
+                evidence,
+                additional_evidence: Vec::new(),
+                length_domain: None,
+                bindings,
+                regions,
+                postcondition: None,
+                output_base: crate::arena::gvar("dst", Sort::Nat),
+                text: None,
+                entry_span: None,
+                callee_spans: Vec::new(),
+                callee_effects: Vec::new(),
+                memory_postcondition: copy_memory_postcondition(&crate::arena::garena()),
+                map_postcondition: Vec::new(),
+                register_postcondition: Vec::new(),
+            },
+        );
         // With no memory facts there is nothing left to disprove — but the
         // frame/termination obligations still verify, so this shape verifies
         // trivially.  The meaningful negative is the nat facts removed:
         // without the pointer correspondences, memory safety is undecided.
-        let (mut evidence2, bindings2, regions2) = copy_evidence(&crate::arena::garena(), );
+        let (mut evidence2, bindings2, regions2) = copy_evidence(&crate::arena::garena());
         evidence2.nats.clear();
-        let report2 = audit(&crate::arena::garena(), &EntryAudit {
-            bytes: copy_fragment(),
-            evidence: evidence2,
-            additional_evidence: Vec::new(),
-            length_domain: None,
-            bindings: bindings2,
-            regions: regions2,
-            postcondition: None,
-            output_base: crate::arena::gvar("dst", Sort::Nat),
-            text: None,
-            entry_span: None,
-            callee_spans: Vec::new(),
-            callee_effects: Vec::new(),
-            memory_postcondition: copy_memory_postcondition(&crate::arena::garena(), ),
-            map_postcondition: Vec::new(),
-            register_postcondition: Vec::new(),
-        });
+        let report2 = audit(
+            &crate::arena::garena(),
+            &EntryAudit {
+                bytes: copy_fragment(),
+                evidence: evidence2,
+                additional_evidence: Vec::new(),
+                length_domain: None,
+                bindings: bindings2,
+                regions: regions2,
+                postcondition: None,
+                output_base: crate::arena::gvar("dst", Sort::Nat),
+                text: None,
+                entry_span: None,
+                callee_spans: Vec::new(),
+                callee_effects: Vec::new(),
+                memory_postcondition: copy_memory_postcondition(&crate::arena::garena()),
+                map_postcondition: Vec::new(),
+                register_postcondition: Vec::new(),
+            },
+        );
         assert_ne!(
             report2.verdict,
             Verdict::Verified,
@@ -3472,24 +3884,27 @@ mod tests {
                     .join(" ")
             );
         }
-        let (evidence, bindings, regions) = copy_evidence(&crate::arena::garena(), );
-        let report = audit(&crate::arena::garena(), &EntryAudit {
-            bytes: body,
-            evidence,
-            additional_evidence: Vec::new(),
-            length_domain: None,
-            bindings,
-            regions,
-            postcondition: None,
-            output_base: crate::arena::gvar("dst", Sort::Nat),
-            text: None,
-            entry_span: None,
-            callee_spans: Vec::new(),
-            callee_effects: Vec::new(),
-            memory_postcondition: copy_memory_postcondition(&crate::arena::garena(), ),
-            map_postcondition: Vec::new(),
-            register_postcondition: Vec::new(),
-        });
+        let (evidence, bindings, regions) = copy_evidence(&crate::arena::garena());
+        let report = audit(
+            &crate::arena::garena(),
+            &EntryAudit {
+                bytes: body,
+                evidence,
+                additional_evidence: Vec::new(),
+                length_domain: None,
+                bindings,
+                regions,
+                postcondition: None,
+                output_base: crate::arena::gvar("dst", Sort::Nat),
+                text: None,
+                entry_span: None,
+                callee_spans: Vec::new(),
+                callee_effects: Vec::new(),
+                memory_postcondition: copy_memory_postcondition(&crate::arena::garena()),
+                map_postcondition: Vec::new(),
+                register_postcondition: Vec::new(),
+            },
+        );
         assert_eq!(
             report.verdict,
             Verdict::Verified,
@@ -3505,24 +3920,28 @@ mod tests {
         // restore it, so the artifact is outside the checkable ABI.
         let mut bytes = byte_sum_fragment();
         bytes[1] = 0xdb;
-        let (evidence, bindings, regions, postcondition, dst) = byte_sum_evidence(&crate::arena::garena(), );
-        let report = audit(&crate::arena::garena(), &EntryAudit {
-            bytes,
-            evidence,
-            additional_evidence: Vec::new(),
-            length_domain: None,
-            bindings,
-            regions,
-            postcondition: Some(postcondition),
-            output_base: dst,
-            text: None,
-            entry_span: None,
-            callee_spans: Vec::new(),
-            callee_effects: Vec::new(),
-            memory_postcondition: copy_memory_postcondition(&crate::arena::garena(), ),
-            map_postcondition: Vec::new(),
-            register_postcondition: Vec::new(),
-        });
+        let (evidence, bindings, regions, postcondition, dst) =
+            byte_sum_evidence(&crate::arena::garena());
+        let report = audit(
+            &crate::arena::garena(),
+            &EntryAudit {
+                bytes,
+                evidence,
+                additional_evidence: Vec::new(),
+                length_domain: None,
+                bindings,
+                regions,
+                postcondition: Some(postcondition),
+                output_base: dst,
+                text: None,
+                entry_span: None,
+                callee_spans: Vec::new(),
+                callee_effects: Vec::new(),
+                memory_postcondition: copy_memory_postcondition(&crate::arena::garena()),
+                map_postcondition: Vec::new(),
+                register_postcondition: Vec::new(),
+            },
+        );
         assert_eq!(
             report.verdict,
             Verdict::Unsupported,
@@ -3535,24 +3954,27 @@ mod tests {
 
     #[test]
     fn pipeline_classifies_out_of_vocabulary() {
-        let (evidence, bindings, regions) = copy_evidence(&crate::arena::garena(), );
-        let report = audit(&crate::arena::garena(), &EntryAudit {
-            bytes: vec![0xcc], // int3 — outside the vocabulary
-            evidence,
-            additional_evidence: Vec::new(),
-            length_domain: None,
-            bindings,
-            regions,
-            postcondition: None,
-            output_base: crate::arena::gvar("dst", Sort::Nat),
-            text: None,
-            entry_span: None,
-            callee_spans: Vec::new(),
-            callee_effects: Vec::new(),
-            memory_postcondition: copy_memory_postcondition(&crate::arena::garena(), ),
-            map_postcondition: Vec::new(),
-            register_postcondition: Vec::new(),
-        });
+        let (evidence, bindings, regions) = copy_evidence(&crate::arena::garena());
+        let report = audit(
+            &crate::arena::garena(),
+            &EntryAudit {
+                bytes: vec![0xcc], // int3 — outside the vocabulary
+                evidence,
+                additional_evidence: Vec::new(),
+                length_domain: None,
+                bindings,
+                regions,
+                postcondition: None,
+                output_base: crate::arena::gvar("dst", Sort::Nat),
+                text: None,
+                entry_span: None,
+                callee_spans: Vec::new(),
+                callee_effects: Vec::new(),
+                memory_postcondition: copy_memory_postcondition(&crate::arena::garena()),
+                map_postcondition: Vec::new(),
+                register_postcondition: Vec::new(),
+            },
+        );
         assert_eq!(report.verdict, Verdict::Unsupported);
     }
 

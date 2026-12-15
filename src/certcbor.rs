@@ -483,10 +483,7 @@ impl Tables {
     /// the table never lives inside `Tables` there is no hidden state
     /// that could carry one arena's ids into another arena's decode
     /// (R10): the arena affinity of the translation is its ownership.
-    pub fn reconstruct_all(
-        &self,
-        arena: &crate::arena::Arena,
-    ) -> Result<Reconstruction, String> {
+    pub fn reconstruct_all(&self, arena: &crate::arena::Arena) -> Result<Reconstruction, String> {
         let mut built: Vec<Option<crate::arena::TermId>> = vec![None; self.nodes.len()];
         for index in 0..self.nodes.len() {
             let node = &self.nodes[index];
@@ -590,7 +587,6 @@ impl Assembler {
     pub fn intern_global(&mut self, root: crate::arena::TermId) -> u64 {
         crate::arena::with_global(|arena| self.intern(arena, root))
     }
-
 }
 
 /// The sort of every node, computed bottom-up over the topological
@@ -826,15 +822,17 @@ fn digest_bytes(value: &Value, what: &str) -> Result<[u8; 32], String> {
 // ---- loop evidence ----
 
 fn intern_memory_fact(
-    arena: &crate::arena::Arena,assembly: &mut Assembler, fact: &MemoryFact) -> Value {
+    arena: &crate::arena::Arena,
+    assembly: &mut Assembler,
+    fact: &MemoryFact,
+) -> Value {
     let dst = assembly.intern(arena, fact.dst);
     let src = assembly.intern(arena, fact.src);
     let len = assembly.intern(arena, fact.len);
     Value::Array(vec![Value::Uint(dst), Value::Uint(src), Value::Uint(len)])
 }
 
-fn intern_map_fact(
-    arena: &crate::arena::Arena,assembly: &mut Assembler, fact: &MapFact) -> Value {
+fn intern_map_fact(arena: &crate::arena::Arena, assembly: &mut Assembler, fact: &MapFact) -> Value {
     let dst = assembly.intern(arena, fact.dst);
     let len = assembly.intern(arena, fact.len);
     let var = assembly.intern_symbol(fact.var);
@@ -848,7 +846,10 @@ fn intern_map_fact(
 }
 
 fn intern_evidence(
-    arena: &crate::arena::Arena,assembly: &mut Assembler, evidence: &LoopEvidence) -> Value {
+    arena: &crate::arena::Arena,
+    assembly: &mut Assembler,
+    evidence: &LoopEvidence,
+) -> Value {
     let iter = assembly.intern_symbol(evidence.iter);
     let bounds: Vec<Value> = evidence
         .bounds
@@ -1108,7 +1109,10 @@ fn reconstruct_evidence(
 // ---- shared structural helpers for regions and fact lists ----
 
 fn encode_region(
-    arena: &crate::arena::Arena,assembly: &mut Assembler, region: &RegionDoc) -> Value {
+    arena: &crate::arena::Arena,
+    assembly: &mut Assembler,
+    region: &RegionDoc,
+) -> Value {
     let memory = assembly.intern_symbol(&region.memory);
     let base = assembly.intern(arena, region.base);
     let length = assembly.intern(arena, region.length);
@@ -1242,7 +1246,9 @@ fn parse_span(value: &Value, what: &str) -> Result<(usize, usize), String> {
 }
 
 pub fn encode_certificate(
-    arena: &crate::arena::Arena,doc: &CertificateDoc) -> Result<Vec<u8>, String> {
+    arena: &crate::arena::Arena,
+    doc: &CertificateDoc,
+) -> Result<Vec<u8>, String> {
     let mut assembly = Assembler::new();
     let entry = assembly.intern_symbol(&doc.entry);
     let evidence = intern_evidence(arena, &mut assembly, &doc.evidence);
@@ -1287,7 +1293,9 @@ pub fn encode_certificate(
 }
 
 pub fn decode_certificate(
-    arena: &crate::arena::Arena,bytes: &[u8]) -> Result<CertificateDoc, String> {
+    arena: &crate::arena::Arena,
+    bytes: &[u8],
+) -> Result<CertificateDoc, String> {
     let value = crate::cbor::decode(bytes)
         .map_err(|e| format!("certificate is not canonical CBOR: {e}"))?;
     let version = uint_at(
@@ -1416,7 +1424,10 @@ pub struct LengthDomainDoc {
 }
 
 fn encode_reg_term_list(
-    arena: &crate::arena::Arena,assembly: &mut Assembler, items: &[(u8, crate::arena::TermId)]) -> Value {
+    arena: &crate::arena::Arena,
+    assembly: &mut Assembler,
+    items: &[(u8, crate::arena::TermId)],
+) -> Value {
     Value::Array(
         items
             .iter()
@@ -1445,7 +1456,10 @@ fn encode_offset_term_list(
 }
 
 fn intern_memory_fact_doc(
-    arena: &crate::arena::Arena,assembly: &mut Assembler, fact: &MemoryFactDoc) -> Value {
+    arena: &crate::arena::Arena,
+    assembly: &mut Assembler,
+    fact: &MemoryFactDoc,
+) -> Value {
     let dst = assembly.intern(arena, fact.dst);
     let src = assembly.intern(arena, fact.src);
     let len = assembly.intern(arena, fact.len);
@@ -1453,7 +1467,10 @@ fn intern_memory_fact_doc(
 }
 
 fn intern_map_fact_doc(
-    arena: &crate::arena::Arena,assembly: &mut Assembler, fact: &MapFactDoc) -> Value {
+    arena: &crate::arena::Arena,
+    assembly: &mut Assembler,
+    fact: &MapFactDoc,
+) -> Value {
     let dst = assembly.intern(arena, fact.dst);
     let len = assembly.intern(arena, fact.len);
     let var = assembly.intern_symbol(&fact.var);
@@ -1466,8 +1483,7 @@ fn intern_map_fact_doc(
     ])
 }
 
-pub fn encode_contract(
-    arena: &crate::arena::Arena,doc: &ContractDoc) -> Result<Vec<u8>, String> {
+pub fn encode_contract(arena: &crate::arena::Arena, doc: &ContractDoc) -> Result<Vec<u8>, String> {
     let mut assembly = Assembler::new();
     let entry = assembly.intern_symbol(&doc.entry);
     let abi = encode_reg_term_list(arena, &mut assembly, &doc.abi);
@@ -1510,7 +1526,11 @@ pub fn encode_contract(
     let register_results = if doc.register_results.is_empty() {
         None
     } else {
-        Some(encode_reg_term_list(arena, &mut assembly, &doc.register_results))
+        Some(encode_reg_term_list(
+            arena,
+            &mut assembly,
+            &doc.register_results,
+        ))
     };
     let mut entries = vec![
         (Value::Uint(1), Value::Uint(CONTRACT_FORMAT_VERSION)),
@@ -1554,8 +1574,7 @@ fn parse_reg_term_list_idx(value: &Value, what: &str) -> Result<Vec<(u64, u64)>,
     Ok(out)
 }
 
-pub fn decode_contract(
-    arena: &crate::arena::Arena,bytes: &[u8]) -> Result<ContractDoc, String> {
+pub fn decode_contract(arena: &crate::arena::Arena, bytes: &[u8]) -> Result<ContractDoc, String> {
     let value =
         crate::cbor::decode(bytes).map_err(|e| format!("contract is not canonical CBOR: {e}"))?;
     let version = uint_at(
@@ -1748,7 +1767,9 @@ pub struct EvidenceInputDoc {
 }
 
 pub fn encode_evidence_input(
-    arena: &crate::arena::Arena,doc: &EvidenceInputDoc) -> Result<Vec<u8>, String> {
+    arena: &crate::arena::Arena,
+    doc: &EvidenceInputDoc,
+) -> Result<Vec<u8>, String> {
     let mut assembly = Assembler::new();
     let evidence = intern_evidence(arena, &mut assembly, &doc.evidence);
     let additional: Vec<Value> = doc
@@ -1831,7 +1852,9 @@ pub fn encode_evidence_input(
 }
 
 pub fn decode_evidence_input(
-    arena: &crate::arena::Arena,bytes: &[u8]) -> Result<EvidenceInputDoc, String> {
+    arena: &crate::arena::Arena,
+    bytes: &[u8],
+) -> Result<EvidenceInputDoc, String> {
     let value = crate::cbor::decode(bytes)
         .map_err(|e| format!("evidence input is not canonical CBOR: {e}"))?;
     let version = uint_at(

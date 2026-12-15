@@ -120,10 +120,11 @@ pub struct EntryBindings {
 /// the invariant's correspondences rather than live register state because
 /// transition execution may have since modified the live register.
 pub fn rewrite_head_leaf_bridges(
-    arena: &crate::arena::Arena,term: TermId, nats: &[NatFact]) -> TermId {
-    use crate::arena::{
-        Node,
-    };
+    arena: &crate::arena::Arena,
+    term: TermId,
+    nats: &[NatFact],
+) -> TermId {
+    use crate::arena::Node;
     match arena.node(term) {
         Node::Trunc(Sort::Bv32, inner) => {
             if let Node::Var(name, Sort::Bv64) = arena.node(inner) {
@@ -153,7 +154,9 @@ pub fn rewrite_head_leaf_bridges(
         }
         Node::Trunc(srt, inner) => arena.trunc(srt, rewrite_head_leaf_bridges(arena, inner, nats)),
         Node::Zext(srt, inner) => arena.zext(srt, rewrite_head_leaf_bridges(arena, inner, nats)),
-        Node::NatToBv(srt, inner) => arena.nat_to_bv(srt, rewrite_head_leaf_bridges(arena, inner, nats)),
+        Node::NatToBv(srt, inner) => {
+            arena.nat_to_bv(srt, rewrite_head_leaf_bridges(arena, inner, nats))
+        }
         Node::BvToNat(inner) => arena.bv_to_nat(rewrite_head_leaf_bridges(arena, inner, nats)),
         Node::BvAdd(a, b) => arena.bv_add(
             rewrite_head_leaf_bridges(arena, a, nats),
@@ -193,7 +196,9 @@ pub fn rewrite_head_leaf_bridges(
             rewrite_head_leaf_bridges(arena, a, nats),
             rewrite_head_leaf_bridges(arena, b, nats),
         ),
-        Node::NatScale(k, inner) => arena.nat_scale(k, rewrite_head_leaf_bridges(arena, inner, nats)),
+        Node::NatScale(k, inner) => {
+            arena.nat_scale(k, rewrite_head_leaf_bridges(arena, inner, nats))
+        }
         Node::NatDiv(k, inner) => arena.nat_div(k, rewrite_head_leaf_bridges(arena, inner, nats)),
         Node::Load8(memory, address) => {
             let address = rewrite_head_leaf_bridges(arena, address, nats);
@@ -209,10 +214,12 @@ pub fn rewrite_head_leaf_bridges(
 /// where machine integers and mathematical integers meet, and it is exact
 /// because the correspondence itself is exact.
 pub fn rewrite_readbacks(
-    arena: &crate::arena::Arena,term: TermId, nats: &[Option<TermId>; 16], regs: &[TermId; 16]) -> TermId {
-    use crate::arena::{
-        Node,
-    };
+    arena: &crate::arena::Arena,
+    term: TermId,
+    nats: &[Option<TermId>; 16],
+    regs: &[TermId; 16],
+) -> TermId {
+    use crate::arena::Node;
     match arena.node(term) {
         Node::BvToNat(inner) => {
             // Is the inner term exactly some register's current value?
@@ -269,7 +276,9 @@ pub fn rewrite_readbacks(
             rewrite_readbacks(arena, t, nats, regs),
             rewrite_readbacks(arena, e, nats, regs),
         ),
-        Node::BvShr(inner, amount) => arena.bv_shr(rewrite_readbacks(arena, inner, nats, regs), amount),
+        Node::BvShr(inner, amount) => {
+            arena.bv_shr(rewrite_readbacks(arena, inner, nats, regs), amount)
+        }
         Node::Load8(memory, index) => {
             let index = rewrite_readbacks(arena, index, nats, regs);
             arena.intern(Node::Load8(memory, index))
@@ -281,8 +290,11 @@ pub fn rewrite_readbacks(
 /// Instantiate invariant evidence at a specific iteration count: substitute
 /// the concrete iteration term for the iteration variable everywhere.
 impl LoopEvidence {
-    pub fn instantiate_nats(&self,
-    arena: &crate::arena::Arena, iter_value: TermId) -> Vec<NatFact> {
+    pub fn instantiate_nats(
+        &self,
+        arena: &crate::arena::Arena,
+        iter_value: TermId,
+    ) -> Vec<NatFact> {
         // Evidence stays legacy at decode; every term crosses the
         // boundary exactly once here.  The shallow clone shares the
         // evidence's child structure, so the recursive import memoizes
@@ -298,8 +310,7 @@ impl LoopEvidence {
             .collect()
     }
 
-    pub fn instantiate_bvs(&self,
-    arena: &crate::arena::Arena, iter_value: TermId) -> Vec<BvFact> {
+    pub fn instantiate_bvs(&self, arena: &crate::arena::Arena, iter_value: TermId) -> Vec<BvFact> {
         let iter_sym = arena.intern_symbol(self.iter);
         self.bvs
             .iter()
@@ -311,15 +322,13 @@ impl LoopEvidence {
     }
 
     /// The bounds as hypotheses at a given iteration.
-    pub fn hypotheses(&self,
-    arena: &crate::arena::Arena, iter_value: TermId) -> Vec<ANatCmp> {
+    pub fn hypotheses(&self, arena: &crate::arena::Arena, iter_value: TermId) -> Vec<ANatCmp> {
         let iter_sym = arena.intern_symbol(self.iter);
         self.bounds
             .iter()
             .map(|bound| {
-                let conv = |t: crate::arena::TermId| {
-                    arena.substitute(t, iter_sym, Sort::Nat, iter_value)
-                };
+                let conv =
+                    |t: crate::arena::TermId| arena.substitute(t, iter_sym, Sort::Nat, iter_value);
                 match *bound {
                     ANatCmp::Le(a, b) => ANatCmp::Le(conv(a), conv(b)),
                     ANatCmp::Lt(a, b) => ANatCmp::Lt(conv(a), conv(b)),
@@ -748,19 +757,36 @@ pub fn execute_path_crossing(
             path.blocks.len() > 1 && position + 1 == path.blocks.len() && heads.contains(&block);
         let instructions = &cfg.blocks[block].instructions;
         if !is_trailing_head {
-            if let Some(inner) = crossings.and_then(|c| c.get(&block)) {
-                let zero = arena.nat_lit(0);
-                match invariant_holds(arena, state, inner, zero, &accumulated, &[])? {
-                    Decision::True => {}
-                    other => {
-                        return Err(format!(
-                            "inner-loop invariant not established at the crossing head {block}: {other:?}"
-                        ))
+            // The crossing fires only when the path REACHES a nested
+            // head mid-execution.  A path that STARTS at the nested head
+            // - the inner loop's own preservation obligation - already
+            // begins in the assumed-invariant state: applying the
+            // summary there would re-instantiate what the assumption
+            // established and fail the initialization check spuriously.
+            if position > 0 {
+                if let Some(inner) = crossings.and_then(|c| c.get(&block)) {
+                    let zero = arena.nat_lit(0);
+                    match invariant_holds(arena, state, inner, zero, &accumulated, &[])? {
+                        Decision::True => {}
+                        other => {
+                            return Err(format!(
+                                "inner-loop invariant not established at the crossing head {block}: {other:?}"
+                            ));
+                        }
                     }
+                    let nonce = arena.fresh_id();
+                    let exit_count = arena.var(&format!("xiter{nonce}"), Sort::Nat);
+                    apply_loop_summary(arena, state, inner, exit_count);
+                    // The invariant bounds hold at every head arrival, the
+                    // final one included - the inner loop's own preservation
+                    // proof is exactly what establishes them inductively.
+                    // They are established facts about the exit count for
+                    // everything downstream: the head's own arithmetic
+                    // (the decrement's no-wrap needs the count positive,
+                    // which the strict upper bound at the exit count pins)
+                    // and the outer path's continuation alike.
+                    accumulated.extend(inner.hypotheses(arena, exit_count));
                 }
-                let nonce = arena.fresh_id();
-                let exit_count = arena.var(&format!("xiter{nonce}"), Sort::Nat);
-                apply_loop_summary(arena, state, inner, exit_count);
             }
             let debug = std::env::var("AMBER_DEBUG_PROOF").is_ok();
             let mut count = 0usize;
@@ -893,8 +919,8 @@ pub fn apply_loop_summary(
     let iter_sym = arena.intern_symbol(evidence.iter);
     let nonce = arena.fresh_id();
     static NAMES: [&str; 16] = [
-        "rax", "rcx", "rdx", "rbx", "rsp", "rbp", "rsi", "rdi", "r8", "r9", "r10", "r11",
-        "r12", "r13", "r14", "r15",
+        "rax", "rcx", "rdx", "rbx", "rsp", "rbp", "rsi", "rdi", "r8", "r9", "r10", "r11", "r12",
+        "r13", "r14", "r15",
     ];
     for (idx, name) in NAMES.iter().enumerate() {
         state.regs[idx] = arena.var(&format!("cross{nonce}_{name}"), Sort::Bv64);
@@ -905,6 +931,15 @@ pub fn apply_loop_summary(
     state.cf_clear = None;
     for fact in evidence.instantiate_nats(arena, iter) {
         state.nats[fact.reg as usize] = Some(fact.value);
+        // The bitvector value is the correspondence made literal: the
+        // invariant pins the register's natural reading exactly, and the
+        // inner loop's own verification discharged the no-wrap
+        // obligations that keep the reading inside the machine word, so
+        // the value IS the natural's 64-bit image.  Unlike the flat
+        // seed - where the entry-variable leaves let the bridge rewrite
+        // at comparison time - a havoc'd crossing state carries no leaf
+        // the bridge can fire on; the literal representation is the join.
+        state.regs[fact.reg as usize] = arena.nat_to_bv(Sort::Bv64, fact.value);
     }
     for fact in evidence.instantiate_bvs(arena, iter) {
         state.regs[fact.reg as usize] = arena.zext(Sort::Bv64, fact.value);
@@ -937,8 +972,11 @@ pub fn apply_loop_summary(
 /// structurally the original term, and the congruence exits at the first
 /// comparison — the common case is nearly free.
 pub fn upper32_zero_holds(
-    arena: &crate::arena::Arena,actual: TermId, hypotheses: &[ANatCmp]) -> bool {
-    use crate::arena::{Node};
+    arena: &crate::arena::Arena,
+    actual: TermId,
+    hypotheses: &[ANatCmp],
+) -> bool {
+    use crate::arena::Node;
     if arena.sort(actual) != Sort::Bv64 {
         // Width-32 terms have no upper half to worry about; anything else
         // is outside the architectural register shape.
@@ -963,8 +1001,7 @@ pub fn upper32_zero_holds(
     // nested borrow panics.  This is the reentrancy discipline of the
     // shared arena - ids in, engine inside, nothing else.
     let truncated = arena.trunc(Sort::Bv32, actual);
-    let low =
-        crate::arena_proof::collapse_trunc_zext(arena, truncated);
+    let low = crate::arena_proof::collapse_trunc_zext(arena, truncated);
     let low = match arena.node(low) {
         Node::Trunc(sort, inner) if sort == arena.sort(inner) => inner,
         _ => low,
@@ -1016,15 +1053,18 @@ pub fn invariant_holds(
     for fact in evidence.instantiate_bvs(arena, iter) {
         // Compare low32 of the actual register with the fact value, after
         // readback rewriting and simplification.
-        let actual = crate::arena_simplify::simplify_arena(arena, arena.trunc(
-            Sort::Bv32,
-            state.regs[fact.reg as usize],
-        ));
+        let actual = crate::arena_simplify::simplify_arena(
+            arena,
+            arena.trunc(Sort::Bv32, state.regs[fact.reg as usize]),
+        );
         let rewritten = rewrite_readbacks(arena, actual, &state.nats, &state.regs);
         let bridged = rewrite_head_leaf_bridges(arena, rewritten, bridge_nats);
         let simplified = crate::arena_simplify::simplify_arena(arena, bridged);
         let target_nats = evidence.instantiate_nats(arena, iter);
-        let expected = crate::arena_simplify::simplify_arena(arena, rewrite_head_leaf_bridges(arena, fact.value, &target_nats));
+        let expected = crate::arena_simplify::simplify_arena(
+            arena,
+            rewrite_head_leaf_bridges(arena, fact.value, &target_nats),
+        );
         let debug = std::env::var("AMBER_DEBUG_PROOF").is_ok();
         if std::env::var("AMBER_DUMP_CHAINS").is_ok() && fact.reg == 11 {
             eprintln!("CHAIN-ACTUAL-BEGIN");
@@ -1041,7 +1081,9 @@ pub fn invariant_holds(
         // through the exit-edge measure equation ((n-41)-c-1 = 0 pins
         // c = n-42).  The hypotheses are the path conditions in scope for
         // this validation - using them is exact, not a weakening.
-        let raw_congruent = crate::arena_proof::terms_congruent_under_arena(arena, simplified, expected, hypotheses);
+        let raw_congruent = crate::arena_proof::terms_congruent_under_arena(
+            arena, simplified, expected, hypotheses,
+        );
         if debug {
             eprintln!("bv fact reg{}: raw congruence => {raw_congruent}", fact.reg);
         }
@@ -1124,7 +1166,24 @@ pub fn invariant_holds(
     for bound in evidence.hypotheses(arena, iter) {
         let decision = bound.decide_under(arena, hypotheses)?;
         if std::env::var("AMBER_DEBUG_PROOF").is_ok() {
-            eprintln!("bound {bound:?} => {decision:?} under {hypotheses:?}");
+            eprintln!("bound {bound:?} => {decision:?}");
+            if std::env::var("AMBER_DEBUG_TERMS").is_ok() {
+                let show = |c: &crate::arena_logic::ANatCmp| -> String {
+                    match c {
+                        crate::arena_logic::ANatCmp::Le(a, b)
+                        | crate::arena_logic::ANatCmp::Lt(a, b)
+                        | crate::arena_logic::ANatCmp::Eq(a, b) => format!(
+                            "{} ? {}",
+                            crate::arena_logic::display_render(arena, *a),
+                            crate::arena_logic::display_render(arena, *b)
+                        ),
+                    }
+                };
+                eprintln!("  goal: {}", show(&bound));
+                for h in hypotheses {
+                    eprintln!("  hyp: {}", show(h));
+                }
+            }
         }
         match decision {
             Decision::True => {}
@@ -1203,7 +1262,12 @@ fn extension_chain_holds(
     let expected_value = arena.substitute(expr, arena.intern_symbol(var), Sort::Nat, last_index);
     let stored = crate::arena_simplify::simplify_arena(arena, write.value);
     let expected_simplified = crate::arena_simplify::simplify_arena(arena, expected_value);
-    if !crate::arena_proof::terms_congruent_under_arena(arena, stored, expected_simplified, hypotheses) {
+    if !crate::arena_proof::terms_congruent_under_arena(
+        arena,
+        stored,
+        expected_simplified,
+        hypotheses,
+    ) {
         return Ok(Decision::Unknown);
     }
     let shorter = arena.nat_sub(len, arena.nat_lit(1));
@@ -1221,13 +1285,19 @@ pub fn map_fact_holds(
 ) -> Result<Decision, String> {
     // Rule 1: an identical summary is already in scope.
     for prefix in &state.map_prefixes {
-        let same = crate::arena_proof::terms_congruent_under_arena(arena, prefix.dst, dst, hypotheses)
-            && matches!(
-                ANatCmp::Eq(prefix.len, len).decide_under(arena, hypotheses),
-                Ok(Decision::True)
-            )
-            && prefix.var == var
-            && crate::arena_proof::terms_congruent_under_arena(arena, prefix.expr, expr, hypotheses);
+        let same =
+            crate::arena_proof::terms_congruent_under_arena(arena, prefix.dst, dst, hypotheses)
+                && matches!(
+                    ANatCmp::Eq(prefix.len, len).decide_under(arena, hypotheses),
+                    Ok(Decision::True)
+                )
+                && prefix.var == var
+                && crate::arena_proof::terms_congruent_under_arena(
+                    arena,
+                    prefix.expr,
+                    expr,
+                    hypotheses,
+                );
         if same {
             return Ok(Decision::True);
         }
@@ -1243,19 +1313,30 @@ pub fn map_fact_holds(
             Ok(Decision::True)
         );
         if index_matches {
-            let expected_value = arena.substitute(expr, arena.intern_symbol(var), Sort::Nat, last_index);
+            let expected_value =
+                arena.substitute(expr, arena.intern_symbol(var), Sort::Nat, last_index);
             let stored = crate::arena_simplify::simplify_arena(arena, write.value);
             let expected_simplified = crate::arena_simplify::simplify_arena(arena, expected_value);
-            if crate::arena_proof::terms_congruent_under_arena(arena, stored, expected_simplified, hypotheses) {
+            if crate::arena_proof::terms_congruent_under_arena(
+                arena,
+                stored,
+                expected_simplified,
+                hypotheses,
+            ) {
                 let shorter = arena.nat_sub(len, arena.nat_lit(1));
                 for prefix in &state.map_prefixes {
-                    let same = crate::arena_proof::terms_congruent_under_arena(arena, prefix.dst, dst, hypotheses)
-                        && matches!(
-                            ANatCmp::Eq(prefix.len, shorter).decide_under(arena, hypotheses),
-                            Ok(Decision::True)
-                        )
-                        && prefix.var == var
-                        && crate::arena_proof::terms_congruent_under_arena(arena, prefix.expr, expr, hypotheses);
+                    let same = crate::arena_proof::terms_congruent_under_arena(
+                        arena, prefix.dst, dst, hypotheses,
+                    ) && matches!(
+                        ANatCmp::Eq(prefix.len, shorter).decide_under(arena, hypotheses),
+                        Ok(Decision::True)
+                    ) && prefix.var == var
+                        && crate::arena_proof::terms_congruent_under_arena(
+                            arena,
+                            prefix.expr,
+                            expr,
+                            hypotheses,
+                        );
                     if same {
                         return Ok(Decision::True);
                     }
@@ -1297,12 +1378,15 @@ pub fn memory_fact_holds(
 ) -> Result<Decision, String> {
     // Rule 1: an identical summary is already in scope.
     for prefix in &state.prefixes {
-        let same = crate::arena_proof::terms_congruent_under_arena(arena, prefix.dst, dst, hypotheses)
-            && crate::arena_proof::terms_congruent_under_arena(arena, prefix.src, src, hypotheses)
-            && matches!(
-                ANatCmp::Eq(prefix.len, len).decide_under(arena, hypotheses),
-                Ok(Decision::True)
-            );
+        let same =
+            crate::arena_proof::terms_congruent_under_arena(arena, prefix.dst, dst, hypotheses)
+                && crate::arena_proof::terms_congruent_under_arena(
+                    arena, prefix.src, src, hypotheses,
+                )
+                && matches!(
+                    ANatCmp::Eq(prefix.len, len).decide_under(arena, hypotheses),
+                    Ok(Decision::True)
+                );
         if same {
             return Ok(Decision::True);
         }
@@ -1337,20 +1421,28 @@ pub fn memory_fact_holds(
             };
             let resolvable = !matches!(
                 resolved,
-                crate::symexec::ByteResolution::Shadowed | crate::symexec::ByteResolution::Unresolvable
+                crate::symexec::ByteResolution::Shadowed
+                    | crate::symexec::ByteResolution::Unresolvable
             );
             let stored = crate::arena_simplify::simplify_arena(arena, write.value);
             if resolvable
-                && crate::arena_proof::terms_congruent_under_arena(arena, stored, expected_value, hypotheses)
+                && crate::arena_proof::terms_congruent_under_arena(
+                    arena,
+                    stored,
+                    expected_value,
+                    hypotheses,
+                )
             {
                 let shorter = arena.nat_sub(len, arena.nat_lit(1));
                 for prefix in &state.prefixes {
-                    let same = crate::arena_proof::terms_congruent_under_arena(arena, prefix.dst, dst, hypotheses)
-                        && crate::arena_proof::terms_congruent_under_arena(arena, prefix.src, src, hypotheses)
-                        && matches!(
-                            ANatCmp::Eq(prefix.len, shorter).decide_under(arena, hypotheses),
-                            Ok(Decision::True)
-                        );
+                    let same = crate::arena_proof::terms_congruent_under_arena(
+                        arena, prefix.dst, dst, hypotheses,
+                    ) && crate::arena_proof::terms_congruent_under_arena(
+                        arena, prefix.src, src, hypotheses,
+                    ) && matches!(
+                        ANatCmp::Eq(prefix.len, shorter).decide_under(arena, hypotheses),
+                        Ok(Decision::True)
+                    );
                     if same {
                         return Ok(Decision::True);
                     }
@@ -1381,13 +1473,17 @@ pub fn memory_fact_holds(
             if !adjoined_dst || !adjoined_src {
                 continue;
             }
-            let total = crate::arena_simplify::simplify_arena(arena, arena.nat_add(first.len, second.len));
-            let same = crate::arena_proof::terms_congruent_under_arena(arena, first.dst, dst, hypotheses)
-                && crate::arena_proof::terms_congruent_under_arena(arena, first.src, src, hypotheses)
-                && matches!(
-                    ANatCmp::Eq(total, len).decide_under(arena, hypotheses),
-                    Ok(Decision::True)
-                );
+            let total =
+                crate::arena_simplify::simplify_arena(arena, arena.nat_add(first.len, second.len));
+            let same =
+                crate::arena_proof::terms_congruent_under_arena(arena, first.dst, dst, hypotheses)
+                    && crate::arena_proof::terms_congruent_under_arena(
+                        arena, first.src, src, hypotheses,
+                    )
+                    && matches!(
+                        ANatCmp::Eq(total, len).decide_under(arena, hypotheses),
+                        Ok(Decision::True)
+                    );
             if same {
                 return Ok(Decision::True);
             }
@@ -1427,8 +1523,11 @@ pub fn memory_fact_holds(
             if !lower_len_matches {
                 continue;
             }
-            let chain = crate::arena_proof::terms_congruent_under_arena(arena, upper.src, lower.dst, hypotheses)
-                && crate::arena_proof::terms_congruent_under_arena(arena, lower.src, src, hypotheses);
+            let chain = crate::arena_proof::terms_congruent_under_arena(
+                arena, upper.src, lower.dst, hypotheses,
+            ) && crate::arena_proof::terms_congruent_under_arena(
+                arena, lower.src, src, hypotheses,
+            );
             if chain {
                 return Ok(Decision::True);
             }
@@ -1455,8 +1554,12 @@ fn fact_is_vacuous_zero(_term: TermId) -> bool {
 /// never guessed: positions that are neither structurally identical nor
 /// linearly decidable are not congruent.
 pub fn fold_congruent(
-    arena: &crate::arena::Arena,actual: TermId, expected: TermId, hypotheses: &[ANatCmp]) -> bool {
-    use crate::arena::{Node};
+    arena: &crate::arena::Arena,
+    actual: TermId,
+    expected: TermId,
+    hypotheses: &[ANatCmp],
+) -> bool {
+    use crate::arena::Node;
     if let Node::Fold { low, high, .. } = arena.node(expected) {
         // The one-step expansion fold(low..high) = step[high-1](fold(low..high-1))
         // is the recurrence identity ONLY for a non-empty range: at
@@ -1475,7 +1578,9 @@ pub fn fold_congruent(
         }
         let unfolded = crate::arena_proof::unfold_step_once_arena(arena, expected);
         if let Some((_prefix, unfolded)) = unfolded {
-            return crate::arena_proof::terms_congruent_under_arena(arena, actual, unfolded, hypotheses);
+            return crate::arena_proof::terms_congruent_under_arena(
+                arena, actual, unfolded, hypotheses,
+            );
         }
     }
     false
@@ -1610,8 +1715,15 @@ mod tests {
             .iter()
             .position(|l| cfg.blocks[l.head].start == 10)
             .expect("inner");
-        assert_eq!(nesting.parent[inner_idx], Some(outer_idx), "the inner loop nests in the outer");
-        assert_eq!(nesting.parent[outer_idx], None, "the outer loop is top-level");
+        assert_eq!(
+            nesting.parent[inner_idx],
+            Some(outer_idx),
+            "the inner loop nests in the outer"
+        );
+        assert_eq!(
+            nesting.parent[outer_idx], None,
+            "the outer loop is top-level"
+        );
         assert_eq!(nesting.depth[inner_idx], 1);
         assert_eq!(nesting.depth[outer_idx], 0);
     }
@@ -1675,7 +1787,10 @@ mod tests {
         }
         // the inner head's immediate successor in the path is outside
         // the inner body - the atomic step forward
-        let at = blocks.iter().position(|b| *b == inner.head).expect("crossing point");
+        let at = blocks
+            .iter()
+            .position(|b| *b == inner.head)
+            .expect("crossing point");
         assert!(
             !inner.body.contains(&blocks[at + 1]),
             "the path leaves the inner loop right at the head"
@@ -1771,7 +1886,9 @@ mod tests {
         let paths = enumerate_paths_hierarchical(cfg, nesting);
         paths
             .iter()
-            .find(|(_, p)| p.blocks[0] == 0 && *p.blocks.last().expect("nonempty") == 0 && p.blocks.len() > 2)
+            .find(|(_, p)| {
+                p.blocks[0] == 0 && *p.blocks.last().expect("nonempty") == 0 && p.blocks.len() > 2
+            })
             .map(|(_, p)| p.clone())
             .expect("the outer preservation path exists")
     }
@@ -1796,14 +1913,7 @@ mod tests {
         let mut state = crate::symexec::State::entry(&arena, "mem0");
         let outer = arena.var("outercount", Sort::Nat);
         state.nats[1] = Some(outer);
-        let result = execute_path_crossing(
-            &arena,
-            &cfg,
-            &path,
-            &mut state,
-            &[],
-            Some(&crossings),
-        );
+        let result = execute_path_crossing(&arena, &cfg, &path, &mut state, &[], Some(&crossings));
         assert!(
             result.is_ok(),
             "the crossing execution completes: {:?}",
@@ -1837,14 +1947,7 @@ mod tests {
         let path = outer_preservation_path(&cfg, &nesting);
         let arena = crate::arena::garena();
         let mut state = crate::symexec::State::entry(&arena, "mem0");
-        let result = execute_path_crossing(
-            &arena,
-            &cfg,
-            &path,
-            &mut state,
-            &[],
-            Some(&crossings),
-        );
+        let result = execute_path_crossing(&arena, &cfg, &path, &mut state, &[], Some(&crossings));
         assert!(
             result.is_err(),
             "a wrong initialization value fails the crossing"
@@ -1863,7 +1966,10 @@ mod tests {
         let placed = crate::x86::decode_all(&lowered.bytes).unwrap();
         let cfg = build_cfg(&placed, lowered.bytes.len()).expect("sequential cfg");
         let nesting = analyze_nesting(&cfg).unwrap();
-        assert!(nesting.depth.iter().all(|d| *d == 0), "no nesting in the sequential shape");
+        assert!(
+            nesting.depth.iter().all(|d| *d == 0),
+            "no nesting in the sequential shape"
+        );
         let flat = enumerate_paths(&cfg);
         let hier = enumerate_paths_hierarchical(&cfg, &nesting);
         let endpoints = |paths: &[(PathKind, Path)]| {
@@ -1927,7 +2033,11 @@ mod tests {
         );
         // zext64 of a width-32 value: zero in the upper half by construction.
         let zexted = crate::arena::gzext(Sort::Bv64, payload.clone());
-        assert!(upper32_zero_holds(&crate::arena::garena(), imp(&zexted), &[]));
+        assert!(upper32_zero_holds(
+            &crate::arena::garena(),
+            imp(&zexted),
+            &[]
+        ));
         // The same payload at full width with no extension discipline:
         // nothing constrains the upper half.
         let wide = crate::arena::gzext(Sort::Bv64, payload.clone());
@@ -1937,19 +2047,26 @@ mod tests {
             "a 64-bit addition can carry into or above bit 32"
         );
         // A bare 64-bit variable: arbitrary upper bits.
-        assert!(!upper32_zero_holds(&crate::arena::garena(), 
+        assert!(!upper32_zero_holds(
+            &crate::arena::garena(),
             imp(crate::arena::gvar("r", Sort::Bv64)),
             &[]
         ));
         // Width-32 terms trivially have no upper half.
-        assert!(upper32_zero_holds(&crate::arena::garena(), imp(&payload), &[]));
+        assert!(upper32_zero_holds(
+            &crate::arena::garena(),
+            imp(&payload),
+            &[]
+        ));
         // Literals within the low half are provably zero-extended.
-        assert!(upper32_zero_holds(&crate::arena::garena(), 
+        assert!(upper32_zero_holds(
+            &crate::arena::garena(),
             imp(crate::arena::gbv_lit(Sort::Bv64, 42)),
             &[]
         ));
         // Literals with upper bits set must not pass.
-        assert!(!upper32_zero_holds(&crate::arena::garena(), 
+        assert!(!upper32_zero_holds(
+            &crate::arena::garena(),
             imp(crate::arena::gbv_lit(Sort::Bv64, 1 << 32)),
             &[]
         ));
@@ -1993,7 +2110,8 @@ mod tests {
         };
         // Positive: three writes in order establish the length-3 prefix.
         let state = make_state(3, None);
-        let decision = map_fact_holds(&crate::arena::garena(), 
+        let decision = map_fact_holds(
+            &crate::arena::garena(),
             &state,
             imp(&dst),
             imp(crate::arena::gnat_lit(3)),
@@ -2008,7 +2126,8 @@ mod tests {
             "three chained writes prove length 3"
         );
         // Shorter facts chain through a prefix of the writes too.
-        let decision2 = map_fact_holds(&crate::arena::garena(), 
+        let decision2 = map_fact_holds(
+            &crate::arena::garena(),
             &state,
             imp(&dst),
             imp(crate::arena::gnat_lit(2)),
@@ -2026,7 +2145,8 @@ mod tests {
         );
         // Negative: one corrupted byte anywhere breaks the chain exactly.
         let corrupted = make_state(3, Some(1));
-        let decision3 = map_fact_holds(&crate::arena::garena(), 
+        let decision3 = map_fact_holds(
+            &crate::arena::garena(),
             &corrupted,
             imp(&dst),
             imp(crate::arena::gnat_lit(3)),
@@ -2296,7 +2416,8 @@ mod tests {
             crate::arena::gvar("i", Sort::Nat),
         )));
         let readback = crate::arena::gbv_to_nat(state.regs[6]);
-        let rewritten = rewrite_readbacks(&crate::arena::garena(), readback, &state.nats, &state.regs);
+        let rewritten =
+            rewrite_readbacks(&crate::arena::garena(), readback, &state.nats, &state.regs);
         assert_eq!(
             rewritten,
             imp(crate::arena::gnat_add(
@@ -2346,12 +2467,21 @@ mod tests {
                 ),
             ),
         };
-        let state = assume_invariant(&crate::arena::garena(), "mem0", &evidence, imp(crate::arena::gvar("i", Sort::Nat)));
-        let decision = invariant_holds(&crate::arena::garena(), 
+        let state = assume_invariant(
+            &crate::arena::garena(),
+            "mem0",
+            &evidence,
+            imp(crate::arena::gvar("i", Sort::Nat)),
+        );
+        let decision = invariant_holds(
+            &crate::arena::garena(),
             &state,
             &evidence,
             imp(crate::arena::gvar("i", Sort::Nat)),
-            &evidence.hypotheses(&crate::arena::garena(), imp(crate::arena::gvar("i", Sort::Nat))),
+            &evidence.hypotheses(
+                &crate::arena::garena(),
+                imp(crate::arena::gvar("i", Sort::Nat)),
+            ),
             &[],
         )
         .expect("decision");
@@ -2801,10 +2931,24 @@ mod tests {
         let i = crate::arena::gvar("i", Sort::Nat);
         let mut state = assume_invariant(&crate::arena::garena(), "mem0", &evidence, imp(&i));
         let hypotheses = evidence.hypotheses(&crate::arena::garena(), imp(&i));
-        let arrival = execute_path(&crate::arena::garena(), &cfg, preservation, &mut state, &hypotheses).expect("execution");
+        let arrival = execute_path(
+            &crate::arena::garena(),
+            &cfg,
+            preservation,
+            &mut state,
+            &hypotheses,
+        )
+        .expect("execution");
         let next = crate::arena::gnat_add(i.clone(), crate::arena::gnat_lit(1));
-        let decision =
-            invariant_holds(&crate::arena::garena(), &state, &evidence, imp(&next), &arrival, &[]).expect("decision");
+        let decision = invariant_holds(
+            &crate::arena::garena(),
+            &state,
+            &evidence,
+            imp(&next),
+            &arrival,
+            &[],
+        )
+        .expect("decision");
         assert_eq!(
             decision,
             Decision::True,
@@ -2912,9 +3056,11 @@ mod tests {
         entry.nats[2] = Some(imp(n.clone()));
         entry.nats[6] = Some(imp(src.clone()));
         entry.nats[7] = Some(imp(dst.clone()));
-        let init_arrival = execute_path(&crate::arena::garena(), &cfg, init_path, &mut entry, &[]).expect("init exec");
+        let init_arrival = execute_path(&crate::arena::garena(), &cfg, init_path, &mut entry, &[])
+            .expect("init exec");
         assert_eq!(
-            invariant_holds(&crate::arena::garena(), 
+            invariant_holds(
+                &crate::arena::garena(),
                 &entry,
                 &evidence,
                 imp(crate::arena::gnat_lit(0)),
@@ -2945,11 +3091,25 @@ mod tests {
             (imp(dst.clone()), imp(n.clone())),
         ];
         let hypotheses = evidence.hypotheses(&crate::arena::garena(), imp(&i));
-        let body_arrival =
-            execute_path(&crate::arena::garena(), &cfg, preservation, &mut body, &hypotheses).expect("body exec");
+        let body_arrival = execute_path(
+            &crate::arena::garena(),
+            &cfg,
+            preservation,
+            &mut body,
+            &hypotheses,
+        )
+        .expect("body exec");
         let next = crate::arena::gnat_add(i.clone(), crate::arena::gnat_lit(1));
         assert_eq!(
-            invariant_holds(&crate::arena::garena(), &body, &evidence, imp(&next), &body_arrival, &[]).unwrap(),
+            invariant_holds(
+                &crate::arena::garena(),
+                &body,
+                &evidence,
+                imp(&next),
+                &body_arrival,
+                &[]
+            )
+            .unwrap(),
             Decision::True,
             "preservation must extend the copy prefix exactly"
         );
@@ -3073,11 +3233,18 @@ mod tests {
         entry.nats[2] = Some(imp(n.clone()));
         entry.nats[6] = Some(imp(src.clone()));
         entry.nats[7] = Some(imp(dst.clone()));
-        let init_arrival =
-            execute_path(&crate::arena::garena(), &cfg, init_path, &mut entry, &[]).expect("initialization execution");
+        let init_arrival = execute_path(&crate::arena::garena(), &cfg, init_path, &mut entry, &[])
+            .expect("initialization execution");
         let zero = crate::arena::gnat_lit(0);
-        let decision = invariant_holds(&crate::arena::garena(), &entry, &evidence, imp(&zero), &init_arrival, &[])
-            .expect("init decision");
+        let decision = invariant_holds(
+            &crate::arena::garena(),
+            &entry,
+            &evidence,
+            imp(&zero),
+            &init_arrival,
+            &[],
+        )
+        .expect("init decision");
         assert_eq!(
             decision,
             Decision::True,
@@ -3091,11 +3258,25 @@ mod tests {
             .expect("preservation path");
         let mut body = assume_invariant(&crate::arena::garena(), "mem0", &evidence, imp(&i));
         let hypotheses = evidence.hypotheses(&crate::arena::garena(), imp(&i));
-        let body_arrival =
-            execute_path(&crate::arena::garena(), &cfg, preservation, &mut body, &hypotheses).expect("body execution");
+        let body_arrival = execute_path(
+            &crate::arena::garena(),
+            &cfg,
+            preservation,
+            &mut body,
+            &hypotheses,
+        )
+        .expect("body execution");
         let next = crate::arena::gnat_add(i.clone(), crate::arena::gnat_lit(1));
         assert_eq!(
-            invariant_holds(&crate::arena::garena(), &body, &evidence, imp(&next), &body_arrival, &[]).unwrap(),
+            invariant_holds(
+                &crate::arena::garena(),
+                &body,
+                &evidence,
+                imp(&next),
+                &body_arrival,
+                &[]
+            )
+            .unwrap(),
             Decision::True
         );
 
@@ -3133,8 +3314,14 @@ mod tests {
             .find(|(k, _)| *k == PathKind::LoopExit)
             .expect("exit path");
         let mut tail = assume_invariant(&crate::arena::garena(), "mem0", &evidence, imp(&i));
-        let exit_hypotheses =
-            execute_path(&crate::arena::garena(), &cfg, exit_path, &mut tail, &hypotheses).expect("exit execution");
+        let exit_hypotheses = execute_path(
+            &crate::arena::garena(),
+            &cfg,
+            exit_path,
+            &mut tail,
+            &hypotheses,
+        )
+        .expect("exit execution");
         // The exit hypothesis must pin n = i + 1.
         assert!(
             exit_hypotheses.iter().any(|h| matches!(h, ANatCmp::Eq(..))),
@@ -3207,7 +3394,8 @@ mod tests {
         zero_entry.nats[2] = Some(imp(n.clone()));
         zero_entry.nats[6] = Some(imp(src.clone()));
         zero_entry.nats[7] = Some(imp(dst.clone()));
-        execute_path(&crate::arena::garena(), &cfg, bypass, &mut zero_entry, &[]).expect("bypass execution");
+        execute_path(&crate::arena::garena(), &cfg, bypass, &mut zero_entry, &[])
+            .expect("bypass execution");
         // The bypass writes the same four output bytes of the empty sum.
         assert_eq!(zero_entry.writes.len(), 4, "bypass stores four bytes");
     }
@@ -3271,11 +3459,25 @@ mod tests {
         let i = crate::arena::gvar("i", Sort::Nat);
         let mut state = assume_invariant(&crate::arena::garena(), "mem0", &evidence, imp(&i));
         let hypotheses = evidence.hypotheses(&crate::arena::garena(), imp(&i));
-        let arrival = execute_path(&crate::arena::garena(), &cfg, preservation, &mut state, &hypotheses).expect("execution");
+        let arrival = execute_path(
+            &crate::arena::garena(),
+            &cfg,
+            preservation,
+            &mut state,
+            &hypotheses,
+        )
+        .expect("execution");
         // After one iteration the invariant must hold at i+1.
         let next = crate::arena::gnat_add(i.clone(), crate::arena::gnat_lit(1));
-        let decision =
-            invariant_holds(&crate::arena::garena(), &state, &evidence, imp(&next), &arrival, &[]).expect("decision");
+        let decision = invariant_holds(
+            &crate::arena::garena(),
+            &state,
+            &evidence,
+            imp(&next),
+            &arrival,
+            &[],
+        )
+        .expect("decision");
         assert_eq!(
             decision,
             Decision::True,

@@ -244,7 +244,15 @@ pub fn derive_evidence_input(
     let mut carried: Vec<MemoryFact> = Vec::new();
     for (&head, ann) in annotated {
         let ev = derive_loop_evidence(
-            arena, f, lowered, head, ann, &entry_subst, spec.as_ref(), &live_in, &carried,
+            arena,
+            f,
+            lowered,
+            head,
+            ann,
+            &entry_subst,
+            spec.as_ref(),
+            &live_in,
+            &carried,
         )?;
         // Facts this loop establishes, in their final form: the copy runs
         // the write object's full declared length - the derivation's
@@ -252,11 +260,12 @@ pub fn derive_evidence_input(
         // like everything else here.  A loop that does not actually
         // complete the region yields evidence the audit rejects.
         for (index, (write, _read)) in ann.copies.iter().enumerate() {
-            let decl = f
-                .mem
-                .iter()
-                .find(|d| d.obj.0 == write.0)
-                .ok_or_else(|| format!("copy correspondence names undeclared memory object {}", write.0))?;
+            let decl = f.mem.iter().find(|d| d.obj.0 == write.0).ok_or_else(|| {
+                format!(
+                    "copy correspondence names undeclared memory object {}",
+                    write.0
+                )
+            })?;
             let len = resolve_logical_region_term(
                 arena,
                 &entry_subst,
@@ -294,9 +303,7 @@ pub fn derive_evidence_input(
 /// which are never redefined, simply: some use is reachable.
 fn live_in_sets(f: &Function) -> Vec<std::collections::BTreeSet<ValueId>> {
     use std::collections::BTreeSet;
-    let uses_of_inst = |inst: &crate::coreir::Inst| -> Vec<ValueId> {
-        inst.op.operands()
-    };
+    let uses_of_inst = |inst: &crate::coreir::Inst| -> Vec<ValueId> { inst.op.operands() };
     let mut upward: Vec<BTreeSet<ValueId>> = Vec::new();
     let mut defs: Vec<BTreeSet<ValueId>> = Vec::new();
     let mut successors: Vec<Vec<usize>> = Vec::new();
@@ -401,7 +408,9 @@ fn resolve_logical_region_term(
             acc
         }
         crate::coreir::RegionTerm::Const(_) => {
-            return Err(format!("{what} is a constant - outside the derivation slice"))
+            return Err(format!(
+                "{what} is a constant - outside the derivation slice"
+            ));
         }
     };
     let mut out: Option<TermId> = if form.constant != 0 {
@@ -641,11 +650,12 @@ fn derive_loop_evidence(
     let mut memory: Vec<MemoryFact> = Vec::new();
     for (write, read) in &ann.copies {
         let base_of = |obj: crate::coreir::MemObj| -> Result<TermId, String> {
-            let decl = f
-                .mem
-                .iter()
-                .find(|d| d.obj.0 == obj.0)
-                .ok_or_else(|| format!("copy correspondence names undeclared memory object {}", obj.0))?;
+            let decl = f.mem.iter().find(|d| d.obj.0 == obj.0).ok_or_else(|| {
+                format!(
+                    "copy correspondence names undeclared memory object {}",
+                    obj.0
+                )
+            })?;
             resolve_logical_region_term(
                 arena,
                 &subst,
@@ -693,11 +703,12 @@ fn derive_loop_evidence(
         }
         let fact = &derived.map_postcondition[0];
         for obj in &ann.maps {
-            let decl = f
-                .mem
-                .iter()
-                .find(|d| d.obj.0 == obj.0)
-                .ok_or_else(|| format!("map correspondence names undeclared memory object {}", obj.0))?;
+            let decl = f.mem.iter().find(|d| d.obj.0 == obj.0).ok_or_else(|| {
+                format!(
+                    "map correspondence names undeclared memory object {}",
+                    obj.0
+                )
+            })?;
             let crate::coreir::RegionTerm::Param(v) = decl.base else {
                 return Err(format!(
                     "map correspondence base of {} is not an entry parameter - outside the derivation slice",
@@ -797,7 +808,9 @@ fn rebuild_fold_high(arena: &Arena, template: TermId, high: TermId) -> Result<Te
 #[cfg(test)]
 mod tests {
     use crate::arena::Node;
-    use crate::coreir::{copy8_example, sum32_example, deptwo_example, twoloop_example, type_check};
+    use crate::coreir::{
+        copy8_example, deptwo_example, sum32_example, twoloop_example, type_check,
+    };
     use crate::coreir_x86::lower;
 
     fn derive() -> Vec<u8> {
@@ -983,7 +996,11 @@ mod tests {
         let lowered = lower(&f).unwrap();
         let bytes = super::derive_evidence_input(&arena, &f, &lowered).unwrap();
         let doc = crate::certcbor::decode_evidence_input(&arena, &bytes).unwrap();
-        assert_eq!(doc.additional_evidence.len(), 1, "two loops, one additional");
+        assert_eq!(
+            doc.additional_evidence.len(),
+            1,
+            "two loops, one additional"
+        );
         // both evidences are the countdown shape: the same iteration
         // variable, the test-at-top measure
         for evidence in std::iter::once(&doc.evidence).chain(doc.additional_evidence.iter()) {
@@ -1041,9 +1058,9 @@ mod tests {
             "the map length is the completed-iteration count"
         );
         // the expression is the contract's own, derived independently
-        let spec = crate::spec::parse_spec(
-            crate::coreir::mapinc_example().contract.as_deref().unwrap()
-        ).unwrap();
+        let spec =
+            crate::spec::parse_spec(crate::coreir::mapinc_example().contract.as_deref().unwrap())
+                .unwrap();
         let derived = crate::spec_audit::derive(&arena, &spec).unwrap();
         assert_eq!(derived.map_postcondition.len(), 1);
         assert_eq!(
@@ -1051,7 +1068,10 @@ mod tests {
             "the invariant expression is the contract's own map expression, never a paraphrase"
         );
         // copy facts do not appear: the shapes are structurally separate
-        assert!(doc.evidence.memory.is_empty(), "no copy facts in a map loop");
+        assert!(
+            doc.evidence.memory.is_empty(),
+            "no copy facts in a map loop"
+        );
     }
 
     /// The two-input map shape: the PNG up filter's loop derives its
@@ -1070,8 +1090,12 @@ mod tests {
         assert_eq!(doc.evidence.maps.len(), 1, "exactly one map fact derives");
         let fact = &doc.evidence.maps[0];
         let spec = crate::spec::parse_spec(
-            crate::coreir::upfilter_example().contract.as_deref().unwrap()
-        ).unwrap();
+            crate::coreir::upfilter_example()
+                .contract
+                .as_deref()
+                .unwrap(),
+        )
+        .unwrap();
         let derived = crate::spec_audit::derive(&arena, &spec).unwrap();
         assert_eq!(
             fact.expr, derived.map_postcondition[0].expr,
@@ -1138,7 +1162,11 @@ mod tests {
         let lowered = lower(&inlined).unwrap();
         let bytes = super::derive_evidence_input(&arena, &inlined, &lowered).unwrap();
         let doc = crate::certcbor::decode_evidence_input(&arena, &bytes).unwrap();
-        assert_eq!(doc.evidence.memory.len(), 1, "the copy fact derives through inlining");
+        assert_eq!(
+            doc.evidence.memory.len(),
+            1,
+            "the copy fact derives through inlining"
+        );
     }
 
     /// Error discipline across the multi-loop boundary: a loop whose
@@ -1171,18 +1199,37 @@ mod tests {
         let lowered = lower(&f).unwrap();
         let bytes = super::derive_evidence_input(&arena, &f, &lowered).unwrap();
         let doc = crate::certcbor::decode_evidence_input(&arena, &bytes).unwrap();
-        assert_eq!(doc.additional_evidence.len(), 1, "two loops, one additional");
-        assert_eq!(doc.evidence.memory.len(), 1, "loop one carries its own fact only");
+        assert_eq!(
+            doc.additional_evidence.len(),
+            1,
+            "two loops, one additional"
+        );
+        assert_eq!(
+            doc.evidence.memory.len(),
+            1,
+            "loop one carries its own fact only"
+        );
         let second = &doc.additional_evidence[0];
-        assert_eq!(second.memory.len(), 2, "loop two carries its own fact plus the first");
+        assert_eq!(
+            second.memory.len(),
+            2,
+            "loop two carries its own fact plus the first"
+        );
         let carried = &second.memory[1];
         // the carried fact is the scratch-input copy at the full length:
         // no iteration variable anywhere in it - it is the first loop's
         // FINAL state, not a loop-carried quantity of the second
         let render = |t: crate::arena::TermId| crate::arena_logic::display_render(&arena, t);
-        for (what, t) in [("dst", carried.dst), ("src", carried.src), ("len", carried.len)] {
+        for (what, t) in [
+            ("dst", carried.dst),
+            ("src", carried.src),
+            ("len", carried.len),
+        ] {
             let r = render(t);
-            assert!(!r.contains('i'), "carried {what} is iteration-independent: {r}");
+            assert!(
+                !r.contains('i'),
+                "carried {what} is iteration-independent: {r}"
+            );
         }
     }
 
@@ -1200,8 +1247,14 @@ mod tests {
         let carried = &doc.additional_evidence[0].memory[1];
         let render = |t: crate::arena::TermId| crate::arena_logic::display_render(&arena, t);
         let len = render(carried.len);
-        assert!(len.contains('n'), "the final length is the entry length: {len}");
-        assert!(!len.contains('i'), "the final length is not the iteration count: {len}");
+        assert!(
+            len.contains('n'),
+            "the final length is the entry length: {len}"
+        );
+        assert!(
+            !len.contains('i'),
+            "the final length is not the iteration count: {len}"
+        );
     }
 
     /// The initialization discipline: the scratch arena is honestly
@@ -1211,8 +1264,15 @@ mod tests {
     #[test]
     fn deptwo_scratch_is_uninitialized_yet_type_checks() {
         let f = deptwo_example();
-        let scratch = f.mem.iter().find(|d| d.writable && d.readable).expect("scratch decl");
-        assert!(!scratch.initialized, "scratch is honestly uninitialized at entry");
+        let scratch = f
+            .mem
+            .iter()
+            .find(|d| d.writable && d.readable)
+            .expect("scratch decl");
+        assert!(
+            !scratch.initialized,
+            "scratch is honestly uninitialized at entry"
+        );
         crate::coreir_region::check_memory(&f).unwrap();
     }
 }

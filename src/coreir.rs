@@ -1571,11 +1571,26 @@ pub fn nestprobe_example() -> Function {
             Block {
                 params: vec![(n_in, Ty::I64)],
                 insts: vec![
-                    Inst { result: z64, op: Op::Const(Ty::I64, 0) },
-                    Inst { result: o64, op: Op::Const(Ty::I64, 1) },
-                    Inst { result: t64, op: Op::Const(Ty::I64, 2) },
-                    Inst { result: z32, op: Op::Const(Ty::I32, 0) },
-                    Inst { result: o32, op: Op::Const(Ty::I32, 1) },
+                    Inst {
+                        result: z64,
+                        op: Op::Const(Ty::I64, 0),
+                    },
+                    Inst {
+                        result: o64,
+                        op: Op::Const(Ty::I64, 1),
+                    },
+                    Inst {
+                        result: t64,
+                        op: Op::Const(Ty::I64, 2),
+                    },
+                    Inst {
+                        result: z32,
+                        op: Op::Const(Ty::I32, 0),
+                    },
+                    Inst {
+                        result: o32,
+                        op: Op::Const(Ty::I32, 1),
+                    },
                 ],
                 term: Terminator::Br(1, vec![n_in, z32]),
             },
@@ -1745,9 +1760,18 @@ pub fn deptwo_example() -> Function {
         );
     }
     let consts = vec![
-        Inst { result: zero32, op: Op::Const(Ty::I32, 0) },
-        Inst { result: zero64, op: Op::Const(Ty::I64, 0) },
-        Inst { result: one64, op: Op::Const(Ty::I64, 1) },
+        Inst {
+            result: zero32,
+            op: Op::Const(Ty::I32, 0),
+        },
+        Inst {
+            result: zero64,
+            op: Op::Const(Ty::I64, 0),
+        },
+        Inst {
+            result: one64,
+            op: Op::Const(Ty::I64, 1),
+        },
     ];
     Function {
         name: "deptwo".into(),
@@ -1816,11 +1840,7 @@ output[0..len] = input"
             // block 0 - entry: hoist constants, compute the scratch base,
             // enter loop one with the scratch cursor at the arena base
             Block {
-                params: vec![
-                    (dst_in, Ty::I64),
-                    (src_in, Ty::I64),
-                    (len_in, Ty::I64),
-                ],
+                params: vec![(dst_in, Ty::I64), (src_in, Ty::I64), (len_in, Ty::I64)],
                 insts: {
                     let mut v = consts.clone();
                     v.push(Inst {
@@ -1847,12 +1867,26 @@ output[0..len] = input"
             Block {
                 params: vec![(d1b, Ty::I64), (s1b, Ty::I64), (l1b, Ty::I64)],
                 insts: vec![
-                    Inst { result: byte1, op: Op::Load8(MemObj("mem0"), s1b) },
-                    Inst { result: st1, op: Op::Store8(MemObj("mem2"), d1b, byte1) },
-                 
-                    Inst { result: d1n, op: Op::Add(Ty::I64, d1b, one64) },
-                    Inst { result: s1n, op: Op::Add(Ty::I64, s1b, one64) },
-                    Inst { result: l1n, op: Op::Sub(Ty::I64, l1b, one64) },
+                    Inst {
+                        result: byte1,
+                        op: Op::Load8(MemObj("mem0"), s1b),
+                    },
+                    Inst {
+                        result: st1,
+                        op: Op::Store8(MemObj("mem2"), d1b, byte1),
+                    },
+                    Inst {
+                        result: d1n,
+                        op: Op::Add(Ty::I64, d1b, one64),
+                    },
+                    Inst {
+                        result: s1n,
+                        op: Op::Add(Ty::I64, s1b, one64),
+                    },
+                    Inst {
+                        result: l1n,
+                        op: Op::Sub(Ty::I64, l1b, one64),
+                    },
                 ],
                 term: Terminator::Br(1, vec![d1n, s1n, l1n]),
             },
@@ -1880,11 +1914,26 @@ output[0..len] = input"
             Block {
                 params: vec![(d2b, Ty::I64), (s2b, Ty::I64), (l2b, Ty::I64)],
                 insts: vec![
-                    Inst { result: byte2, op: Op::Load8(MemObj("mem2"), s2b) },
-                    Inst { result: st2, op: Op::Store8(MemObj("mem1"), d2b, byte2) },
-                    Inst { result: d2n, op: Op::Add(Ty::I64, d2b, one64) },
-                    Inst { result: s2n, op: Op::Add(Ty::I64, s2b, one64) },
-                    Inst { result: l2n, op: Op::Sub(Ty::I64, l2b, one64) },
+                    Inst {
+                        result: byte2,
+                        op: Op::Load8(MemObj("mem2"), s2b),
+                    },
+                    Inst {
+                        result: st2,
+                        op: Op::Store8(MemObj("mem1"), d2b, byte2),
+                    },
+                    Inst {
+                        result: d2n,
+                        op: Op::Add(Ty::I64, d2b, one64),
+                    },
+                    Inst {
+                        result: s2n,
+                        op: Op::Add(Ty::I64, s2b, one64),
+                    },
+                    Inst {
+                        result: l2n,
+                        op: Op::Sub(Ty::I64, l2b, one64),
+                    },
                 ],
                 term: Terminator::Br(4, vec![d2n, s2n, l2n]),
             },

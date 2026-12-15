@@ -836,8 +836,7 @@ impl Arena {
                         if free.iter().any(|(v, s)| *v == binder && *s == binder_sort) {
                             let base = self.symbol_text(binder).to_string();
                             let fresh = loop {
-                                let candidate =
-                                    format!("{}$f{}", base, self.fresh_id());
+                                let candidate = format!("{}$f{}", base, self.fresh_id());
                                 let sym = self.intern_symbol(&candidate);
                                 // The exclusion set is conservative: free
                                 // variables of the value AND the step body,
@@ -852,10 +851,7 @@ impl Arena {
                                 // the body as it actually stands.
                                 let taken = sym == step_binder_sorts[0].0
                                     || sym == step_binder_sorts[1].0
-                                    || free
-                                        .iter()
-                                        .chain(step_free.iter())
-                                        .any(|(v, _)| *v == sym);
+                                    || free.iter().chain(step_free.iter()).any(|(v, _)| *v == sym);
                                 if !taken {
                                     break sym;
                                 }

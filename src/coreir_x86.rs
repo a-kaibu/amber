@@ -658,7 +658,7 @@ fn lower_inst(e: &mut Emit, f: &Function, alloc: &Allocation, inst: &Inst) -> Re
             // the byte stays outside the slice honestly.
             if *target != Ty::I8 {
                 return Err(
-                    "trunc to widths other than byte is outside the initial backend".into()
+                    "trunc to widths other than byte is outside the initial backend".into(),
                 );
             }
             let result = alloc.map[&inst.result];
@@ -1135,7 +1135,10 @@ mod tests {
         );
         // the sunk copies execute at the body block's head, before any
         // of the body's own instructions
-        let at = text.iter().position(|t| *t == "block3").expect("body label");
+        let at = text
+            .iter()
+            .position(|t| *t == "block3")
+            .expect("body label");
         assert_eq!(
             &text[at + 1..at + 4],
             ["mov r11, rsi", "mov rsi, r10", "mov r10, r11"],

@@ -637,6 +637,20 @@ impl ANatCmp {
     /// it serves production).
     pub fn decide_under(&self, arena: &Arena, hypotheses: &[ANatCmp]) -> Result<Decision, String> {
         let (lo, hi) = self.operands();
+        // Reflexivity is exact regardless of the natural-subtraction
+        // semantics: a term equals itself (and is less-or-equal itself,
+        // never strictly less) even when the term contains saturating
+        // subtractions whose guards are undecidable in scope.  The
+        // guard preprocessing below must not block these - nested-loop
+        // frame facts revalidate invariant equalities whose outer
+        // iteration variables carry no constraints in the inner loop's
+        // standalone context.
+        if lo == hi {
+            return Ok(match self {
+                ANatCmp::Eq(..) | ANatCmp::Le(..) => Decision::True,
+                ANatCmp::Lt(..) => Decision::False,
+            });
+        }
         let mut subtractions = Vec::new();
         collect_nat_subtractions_arena(arena, lo, &mut subtractions);
         collect_nat_subtractions_arena(arena, hi, &mut subtractions);

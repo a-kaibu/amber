@@ -39,7 +39,10 @@
 //!    or: coreirgen --twoloop OUTPUT.amber      (the multi-loop package)
 //!    or: coreirgen --twoloop-evidence OUTPUT.cbor   (the multi-loop evidence)
 
-use amber_machine_poc::coreir::{copy8_example, deptwo_example, mapinc_example, sum32_example, twoloop_example, upfilter_example, type_check, type_check_program};
+use amber_machine_poc::coreir::{
+    copy8_example, deptwo_example, mapinc_example, sum32_example, twoloop_example, type_check,
+    type_check_program, upfilter_example,
+};
 use amber_machine_poc::coreir_compose::{
     check_calls, copy_wrapper_example, inline_program, wrapper_example,
 };

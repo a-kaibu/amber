@@ -249,6 +249,18 @@ fn simplify_local(arena: &Arena, id: TermId) -> TermId {
                     return arena.nat_sub(x, diff);
                 }
             }
+            // (x+a)-a = x exactly: the sum is never smaller than either
+            // addend, so the subtraction never saturates.  Either addend
+            // position - addition is commutative in the semantics even
+            // where the hash-consed spelling picks one order.
+            if let Node::NatAdd(x, y) = arena.node(a).clone() {
+                if y == b {
+                    return x;
+                }
+                if x == b {
+                    return y;
+                }
+            }
             id
         }
         Node::NatScale(k, inner) => {
@@ -358,6 +370,10 @@ fn simplify_local(arena: &Arena, id: TermId) -> TermId {
             // natural addition is exact always, over subtraction exact
             // whenever the subtraction is meaningful.
             let width = sort.bv_width().unwrap_or(64);
+            // A constant natural folds to its machine image exactly.
+            if let Node::NatLit(k) = arena.node(inner).clone() {
+                return arena.bv_lit(sort, k & width_mask(width));
+            }
             if let Node::NatSub(x, d) = arena.node(inner).clone() {
                 if let Node::NatLit(k) = arena.node(d).clone() {
                     let base = arena.nat_to_bv(sort, x);

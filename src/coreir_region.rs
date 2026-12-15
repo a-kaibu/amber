@@ -287,7 +287,8 @@ pub(crate) fn facts_for(f: &Function, b: usize) -> Vec<Inequality> {
                     hypotheses.push(ya.sub(&xa));
                 }
                 InvFact::Le(x, y) => {
-                    hypotheses.push(inv_form_expanded(y, &forms).sub(&inv_form_expanded(x, &forms)));
+                    hypotheses
+                        .push(inv_form_expanded(y, &forms).sub(&inv_form_expanded(x, &forms)));
                 }
             }
         }
