@@ -783,6 +783,138 @@ pub fn check_contract(f: &Function) -> Result<(), String> {
     Ok(())
 }
 
+// ---------------------------------------------------------------------------
+// Nesting structure of the IR's natural loops, for the evidence
+// derivation's hierarchical ordering.  The analysis is the same
+// discipline the audit's CFG recovery applies to machine code: an edge
+// whose target dominates its source is a backedge, the target is the
+// loop head, and the body is reverse-reachability from the latch back
+// to the head.  A loop is nested inside another when its head lies in
+// the other's body; the parent is the innermost container, the depth
+// the chain length.  Reducible control flow only - type checking
+// already rejects the irreducible shapes the dominance computation
+// cannot describe, and the demonstrated slice is single-latch loops.
+// ---------------------------------------------------------------------------
+
+/// One natural loop of the IR control flow, with its nesting position.
+#[derive(Debug, Clone)]
+pub struct IrLoop {
+    /// The loop head block - the backedge target.
+    pub head: BlockId,
+    /// The loop body including the head.
+    pub body: std::collections::BTreeSet<BlockId>,
+    /// The innermost loop whose body contains this head, if any.
+    pub parent: Option<BlockId>,
+    /// The nesting depth: zero for outermost loops.
+    pub depth: usize,
+}
+
+/// Analyze the natural-loop nesting of a function's block graph.
+/// Loops are returned sorted by depth then head - outermost first,
+/// exactly the derivation's processing order.
+pub fn analyze_ir_nesting(f: &Function) -> Vec<IrLoop> {
+    let n = f.blocks.len();
+    let preds = predecessors(f);
+    let succs: Vec<Vec<usize>> = f
+        .blocks
+        .iter()
+        .map(|block| match &block.term {
+            Terminator::Br(t, _) => vec![*t as usize],
+            Terminator::Cbr(_, tt, _, ft, _) => vec![*tt as usize, *ft as usize],
+            Terminator::Ret(_) => Vec::new(),
+        })
+        .collect();
+    // dominance: entry dominates itself, everything else starts as the
+    // full set and intersects down - the same iteration type checking
+    // performs
+    let mut dom: Vec<std::collections::HashSet<usize>> = (0..n)
+        .map(|i| {
+            if i == 0 {
+                std::collections::HashSet::from([0])
+            } else {
+                (0..n).collect()
+            }
+        })
+        .collect();
+    loop {
+        let mut changed = false;
+        for b in 1..n {
+            if preds[b].is_empty() {
+                continue;
+            }
+            let mut new = dom[preds[b][0]].clone();
+            for &p in &preds[b][1..] {
+                new = new.intersection(&dom[p]).copied().collect();
+            }
+            new.insert(b);
+            if new != dom[b] {
+                dom[b] = std::mem::take(&mut new);
+                changed = true;
+            }
+        }
+        if !changed {
+            break;
+        }
+    }
+    // backedges and loop bodies: reverse reachability from each latch,
+    // never passing through the head
+    let mut loops: std::collections::BTreeMap<BlockId, std::collections::BTreeSet<BlockId>> =
+        std::collections::BTreeMap::new();
+    for (b, targets) in succs.iter().enumerate() {
+        for &t in targets {
+            if t < n && dom[b].contains(&t) {
+                let head = t as BlockId;
+                let body = loops.entry(head).or_default();
+                body.insert(head);
+                let mut stack = vec![b as BlockId];
+                while let Some(x) = stack.pop() {
+                    if x == head || !body.insert(x) {
+                        continue;
+                    }
+                    for &p in &preds[x as usize] {
+                        stack.push(p as BlockId);
+                    }
+                }
+            }
+        }
+    }
+    // nesting: containment of the head in another body; the parent is
+    // the innermost container
+    let heads: Vec<BlockId> = loops.keys().copied().collect();
+    let mut out: Vec<IrLoop> = Vec::new();
+    for &head in &heads {
+        let body = loops[&head].clone();
+        let mut parent = None;
+        let mut parent_size = usize::MAX;
+        for &other in &heads {
+            if other != head && loops[&other].contains(&head) && loops[&other].len() < parent_size {
+                parent = Some(other);
+                parent_size = loops[&other].len();
+            }
+        }
+        out.push(IrLoop {
+            head,
+            body,
+            parent,
+            depth: 0,
+        });
+    }
+    // depths from the parent chain
+    let parents: std::collections::HashMap<BlockId, Option<BlockId>> =
+        out.iter().map(|l| (l.head, l.parent)).collect();
+    for l in &mut out {
+        let mut depth = 0;
+        let mut cur = l.parent;
+        while let Some(p) = cur {
+            depth += 1;
+            cur = parents[&p];
+        }
+        l.depth = depth;
+    }
+    out.sort_by_key(|l| (l.depth, l.head));
+    out
+}
+
 pub fn sum32_example() -> Function {
     // Sequential value numbering in construction order.  Blocks:
     //   0 entry(%0 ptr:i64, %1 len:i64) - hoist constants, enter the loop
@@ -1768,6 +1900,18 @@ pub fn matcopy_example() -> Function {
             ],
         );
     }
+    // the frame equation at the inner head: the outer countdown passes
+    // through the inner loop untouched, so the inner head's oc IS the
+    // outer head's.  Generation-side ghost arithmetic the evidence
+    // derivation solves the frame correspondence through - never
+    // trusted, the artifact audit validates the pinned correspondence
+    // against the actual machine at every crossing.  The cursors need
+    // no such equation: they ADVANCE through the inner loop, and their
+    // correspondences solve from the cursor equations directly.
+    match invariants.get_mut(&3u32) {
+        Some(facts) => facts.push(InvFact::Eq(AffineExpr::Value(oc3), AffineExpr::Value(oc))),
+        None => unreachable!("the inner head invariants are inserted above"),
+    }
     Function {
         name: "matcopy".into(),
         result_ty: Ty::I32,
@@ -1797,7 +1941,26 @@ pub fn matcopy_example() -> Function {
         ],
         invariants,
         contract: None,
-        loop_annotations: std::collections::HashMap::new(),
+        loop_annotations: std::collections::HashMap::from([
+            (
+                1u32,
+                LoopAnnotation {
+                    decreases: oc,
+                    accumulator: None,
+                    copies: vec![(MemObj("mem1"), MemObj("mem0"))],
+                    maps: vec![],
+                },
+            ),
+            (
+                3u32,
+                LoopAnnotation {
+                    decreases: ic,
+                    accumulator: None,
+                    copies: vec![(MemObj("mem1"), MemObj("mem0"))],
+                    maps: vec![],
+                },
+            ),
+        ]),
         blocks: vec![
             Block {
                 params: vec![(dst_in, Ty::I64), (src_in, Ty::I64), (rows_in, Ty::I64)],
@@ -2371,6 +2534,41 @@ mod tests {
     fn contract_examples_are_consistent() {
         check_contract(&sum32_example()).unwrap();
         check_contract(&copy8_example()).unwrap();
+    }
+
+    /// The nesting analysis recovers the matrix copy's structure: the
+    /// inner loop inside the outer body, depths zero and one.
+    #[test]
+    fn nesting_analysis_recovers_the_matcopy_structure() {
+        let loops = analyze_ir_nesting(&matcopy_example());
+        assert_eq!(loops.len(), 2, "two natural loops in the matrix nest");
+        let outer = loops.iter().find(|l| l.head == 1).expect("outer loop");
+        let inner = loops.iter().find(|l| l.head == 3).expect("inner loop");
+        assert_eq!(outer.depth, 0, "the outer loop is outermost");
+        assert_eq!(inner.depth, 1, "the inner loop nests one deep");
+        assert_eq!(inner.parent, Some(1), "the inner parent is the outer head");
+        assert!(
+            outer.body.contains(&3) && outer.body.contains(&4),
+            "the inner loop is entirely inside the outer body"
+        );
+        assert!(
+            !inner.body.contains(&1),
+            "nesting, not interleaving: the outer head is outside the inner body"
+        );
+    }
+
+    /// Sequential loops do not nest: deptwo's two loops are both depth
+    /// zero, and the single-loop shapes are one depth-zero loop.
+    #[test]
+    fn nesting_analysis_is_flat_for_sequential_and_single_loops() {
+        let dep = analyze_ir_nesting(&deptwo_example());
+        assert_eq!(dep.len(), 2);
+        assert!(dep.iter().all(|l| l.depth == 0 && l.parent.is_none()));
+        for example in [copy8_example(), sum32_example()] {
+            let loops = analyze_ir_nesting(&example);
+            assert_eq!(loops.len(), 1);
+            assert_eq!(loops[0].depth, 0);
+        }
     }
 
     #[test]
