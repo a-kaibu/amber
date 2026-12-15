@@ -331,12 +331,10 @@ pub fn audit(arena: &crate::arena::Arena, entry: &EntryAudit) -> AuditReport {
     // does not lift, because the final pass of a deeper loop itself
     // contains the next inner loop.  Deeper nesting is the honest
     // Unsupported until that composition is designed.
-    if nesting.depth.iter().any(|d| *d > 1) {
-        return fail(
-            Verdict::Unsupported,
-            "nesting deeper than two levels is not yet validated - the multi-block final-pass composition is undesigned",
-        );
-    }
+    // Depth is unbounded: write containment is transitive and the
+    // final-pass discipline threads a crossed loop's body exactly once,
+    // the concrete pass covering the last iteration while the summary
+    // covers every one before it.
     let mut crossings: std::collections::BTreeMap<usize, crate::proof::LoopEvidence> =
         std::collections::BTreeMap::new();
     if use_hier {
@@ -612,15 +610,21 @@ pub fn audit(arena: &crate::arena::Arena, entry: &EntryAudit) -> AuditReport {
                     // crossing shadow complete.  The arithmetic is the
                     // direct-write obligation verbatim, over the
                     // footprint ranges rather than single accesses.
-                    for (fbase, flen, fhypotheses) in &body.crossing_footprints {
+                    // The arrival hypotheses decide the arithmetic: path
+                    // constraints characterize the whole execution, not
+                    // the moment they were recorded - the latch's exit
+                    // test pinning the inner exit count is exactly the
+                    // fact the containment needs, and it lands only at
+                    // the end of the pass.
+                    for (fbase, flen, _fhypotheses) in &body.crossing_footprints {
                         let mut covered = false;
                         for fact in &evidence.memory {
                             let base = arena.substitute(fact.dst, iter_sym, Sort::Nat, next);
                             let len = arena.substitute(fact.len, iter_sym, Sort::Nat, next);
-                            let low = ANatCmp::Le(base, *fbase).decide_under(arena, fhypotheses);
+                            let low = ANatCmp::Le(base, *fbase).decide_under(arena, &arrival);
                             let end = arena.nat_add(base, len);
                             let fend = arena.nat_add(*fbase, *flen);
-                            let high = ANatCmp::Le(fend, end).decide_under(arena, fhypotheses);
+                            let high = ANatCmp::Le(fend, end).decide_under(arena, &arrival);
                             if matches!(low, Ok(Decision::True))
                                 && matches!(high, Ok(Decision::True))
                             {
@@ -2898,16 +2902,15 @@ mod tests {
         )
     }
 
-    /// The three-level cube copy pins the depth boundary exactly: the
-    /// artifact and its evidence are correct in every fact - the byte
-    /// copy composes innermost, the affine middle fact j+j composes the
-    /// row pairs, and the transitive containment obligation is what the
-    /// middle level needs - yet the audit is the honest Unsupported,
-    /// because a crossed multi-block loop never executes its latch and
-    /// nothing pins its exit count.  When the final-pass composition is
-    /// designed this test flips to Verified unchanged.
+    /// The hierarchical audit at depth three: the byte copy verifies
+    /// innermost, the affine middle fact j+j composes the row pairs, the
+    /// transitive containment obligation keeps the inner crossing
+    /// footprint inside the middle fact, and the final-pass discipline
+    /// threads the crossed middle loop's body exactly once - the latch
+    /// executes, the exit count pins, and the outer exit is the whole
+    /// cube exactly.  Depth is no longer bounded.
     #[test]
-    fn cube_copy_is_the_honest_unsupported_at_depth_three() {
+    fn pipeline_verifies_the_cube_copy_hierarchically() {
         let bytes = cubecopy_fragment();
         let outer = cubecopy_outer_evidence(usize::MAX);
         let middle = cubecopy_middle_evidence(usize::MAX);
@@ -2915,14 +2918,57 @@ mod tests {
         let report = cubecopy_audit(bytes, outer, middle, inner);
         assert_eq!(
             report.verdict,
-            Verdict::Unsupported,
-            "depth three is the honest Unsupported: {}",
+            Verdict::Verified,
+            "the cube copy must verify hierarchically: {}",
             report.detail
         );
-        assert!(
-            report.detail.contains("deeper than two levels"),
-            "the depth boundary must be the precise reason: {}",
-            report.detail
+    }
+
+    /// Non-vacuity at depth three: an inner trip count of one copies
+    /// half the cube - the byte content is exactly what the machine
+    /// writes, so the middle invariant's row-pair composition cannot be
+    /// inductive and the audit must refuse.  A vacuous discipline would
+    /// verify this mutation unchanged.
+    #[test]
+    fn cube_copy_half_copy_mutation_is_rejected() {
+        let mut bytes = cubecopy_fragment();
+        bytes[14] = 0x01; // mov r9d, 1 - the inner loop copies one byte, not two
+        let outer = cubecopy_outer_evidence(usize::MAX);
+        let middle = cubecopy_middle_evidence(usize::MAX);
+        let inner = cubecopy_inner_evidence(usize::MAX);
+        let report = cubecopy_audit(bytes, outer, middle, inner);
+        assert_ne!(
+            report.verdict,
+            Verdict::Verified,
+            "copying half the cube must not verify"
+        );
+    }
+
+    /// The inner memory fact's length mutated one byte longer than the
+    /// machine writes is the depth-three sharpening of the pinned
+    /// depth-two negative: the evidence itself is false, and the audit
+    /// must refuse it wherever the falsehood first surfaces.
+    #[test]
+    fn cube_copy_inner_len_mutation_is_rejected() {
+        let bytes = cubecopy_fragment();
+        let outer = cubecopy_outer_evidence(usize::MAX);
+        let middle = cubecopy_middle_evidence(usize::MAX);
+        let mut inner = cubecopy_inner_evidence(usize::MAX);
+        let one = crate::arena::gnat_lit(1);
+        inner.memory = inner
+            .memory
+            .iter()
+            .map(|fact| crate::proof::MemoryFact {
+                dst: fact.dst,
+                src: fact.src,
+                len: crate::arena::gnat_add(fact.len, one.clone()),
+            })
+            .collect();
+        let report = cubecopy_audit(bytes, outer, middle, inner);
+        assert_ne!(
+            report.verdict,
+            Verdict::Verified,
+            "a len the machine never writes must not verify"
         );
     }
 

@@ -577,34 +577,16 @@ pub fn enumerate_paths_hierarchical(cfg: &Cfg, nesting: &Nesting) -> Vec<(PathKi
             continue;
         }
         let mut extended = false;
-        // The continuation edges out of the current position: ordinary
-        // forward edges, except at a crossed nested head, where the
-        // crossing treats the whole inner loop as one super-node - the
-        // continuations are the loop's exit edges, edges leaving its
-        // body from any block inside it.  A multi-block nested loop
-        // exits from its latch, never its head, so head-local edges
-        // alone would dead-end the crossing exactly when nesting goes
-        // three deep.
-        let continuations: Vec<usize> = match nested {
-            Some(idx) => {
-                let body = &cfg.loops[idx].body;
-                let mut outs: Vec<usize> = forward
-                    .iter()
-                    .filter(|(a, b)| body.contains(a) && !body.contains(b))
-                    .map(|(_, b)| *b)
-                    .collect();
-                outs.sort_unstable();
-                outs.dedup();
-                outs
-            }
-            None => forward
-                .iter()
-                .filter(|(a, _)| *a == last)
-                .map(|(_, b)| *b)
-                .collect(),
-        };
-        for b in continuations {
-            if !path.contains(&b) {
+        // Forward edges, unfiltered: the final-pass discipline threads
+        // the crossed loop's body exactly once - the summary covers
+        // every iteration but the last, the concrete pass covers the
+        // last, and the latch's exit test pins the exit count.  This is
+        // the single-block shape's discipline (the head block executes
+        // once after the crossing) generalized verbatim; back edges are
+        // excluded from the forward set, so the pass cannot iterate.
+        let _ = nested;
+        for &(a, b) in &forward {
+            if a == last && !path.contains(&b) {
                 let mut next = path.clone();
                 next.push(b);
                 work.push(next);
@@ -677,31 +659,10 @@ pub fn nested_preservation_paths(cfg: &Cfg, nesting: &Nesting) -> Vec<Path> {
             if finished {
                 continue;
             }
-            // standing at a nested head strictly deeper than the seed:
-            // the crossing is atomic - the whole inner loop is one
-            // super-node and the continuations are its exit edges,
-            // exactly the hierarchical enumeration's discipline
-            let crossing = loop_of_head(last).filter(|&idx| nesting.depth[idx] > seed_depth);
-            let continuations: Vec<usize> = match crossing {
-                Some(idx) => {
-                    let body = &cfg.loops[idx].body;
-                    let mut outs: Vec<usize> = forward
-                        .iter()
-                        .filter(|(a, b)| body.contains(a) && !body.contains(b))
-                        .map(|(_, b)| *b)
-                        .collect();
-                    outs.sort_unstable();
-                    outs.dedup();
-                    outs
-                }
-                None => forward
-                    .iter()
-                    .filter(|(a, _)| *a == last)
-                    .map(|(_, b)| *b)
-                    .collect(),
-            };
-            for b in continuations {
-                if path.contains(&b) {
+            // forward edges, unfiltered - the final-pass discipline of
+            // the main enumeration, verbatim
+            for &(a, b) in &forward {
+                if a != last || path.contains(&b) {
                     continue;
                 }
                 // a nested head at the seed's depth or shallower inside
@@ -843,6 +804,61 @@ pub fn execute_path(
 /// the flat loop-exit discipline has it.  Everything else about path
 /// execution - edges, hypotheses, obligations - is unchanged, because
 /// the crossing IS the execution of an atomic verified step.
+/// Substitute enclosing loops' iteration variables by their exit-count
+/// instantiations throughout a nested loop's evidence.  The final-pass
+/// discipline needs exactly this: after a loop is crossed at exit count
+/// xiter, the concrete pass that follows IS iteration xiter, so every
+/// reference to the crossed loop's variable in a deeper invariant reads
+/// the exit count - the frame fact 2 - j is 2 - xiter, the row base
+/// dst + 4i + 2j is dst + 4i + 2*xiter.  Variables never quantified by
+/// a summary in the current path are simply absent from the list and
+/// stay live, which is the depth-two discipline verbatim.
+pub fn substitute_evidence(
+    arena: &crate::arena::Arena,
+    evidence: &LoopEvidence,
+    substs: &[(crate::arena::SymbolId, crate::arena::TermId)],
+) -> LoopEvidence {
+    if substs.is_empty() {
+        return evidence.clone();
+    }
+    let sub = |t: crate::arena::TermId| -> crate::arena::TermId {
+        let mut out = t;
+        for (sym, replacement) in substs {
+            out = arena.substitute(out, *sym, Sort::Nat, *replacement);
+        }
+        out
+    };
+    let cmp = |c: &ANatCmp| -> ANatCmp {
+        match c {
+            ANatCmp::Le(a, b) => ANatCmp::Le(sub(*a), sub(*b)),
+            ANatCmp::Lt(a, b) => ANatCmp::Lt(sub(*a), sub(*b)),
+            ANatCmp::Eq(a, b) => ANatCmp::Eq(sub(*a), sub(*b)),
+        }
+    };
+    let mut out = evidence.clone();
+    out.bounds = evidence.bounds.iter().map(cmp).collect();
+    out.nats = evidence
+        .nats
+        .iter()
+        .map(|fact| crate::proof::NatFact {
+            reg: fact.reg,
+            value: sub(fact.value),
+        })
+        .collect();
+    out.memory = evidence
+        .memory
+        .iter()
+        .map(|fact| crate::proof::MemoryFact {
+            dst: sub(fact.dst),
+            src: sub(fact.src),
+            len: sub(fact.len),
+        })
+        .collect();
+    out.measure = sub(evidence.measure);
+    out.measure_lower = cmp(&evidence.measure_lower);
+    out
+}
+
 pub fn execute_path_crossing(
     arena: &crate::arena::Arena,
     cfg: &Cfg,
@@ -865,6 +881,11 @@ pub fn execute_path_crossing(
     // edge the path takes contributes its exact zero-test condition, in
     // scope for everything downstream.
     let mut accumulated: Vec<ANatCmp> = hypotheses.to_vec();
+    // Enclosing loops' iteration variables already crossed in this path,
+    // mapped to their exit-count instantiations: the final pass of a
+    // crossed loop IS its last iteration, so a deeper invariant's
+    // references to the crossed variable read the exit count.
+    let mut parent_substs: Vec<(crate::arena::SymbolId, crate::arena::TermId)> = Vec::new();
     let started = std::time::Instant::now();
     for position in 0..path.blocks.len() {
         let block = path.blocks[position];
@@ -880,8 +901,9 @@ pub fn execute_path_crossing(
             // established and fail the initialization check spuriously.
             if position > 0 {
                 if let Some(inner) = crossings.and_then(|c| c.get(&block)) {
+                    let inner = substitute_evidence(arena, inner, &parent_substs);
                     let zero = arena.nat_lit(0);
-                    match invariant_holds(arena, state, inner, zero, &accumulated, &[])? {
+                    match invariant_holds(arena, state, &inner, zero, &accumulated, &[])? {
                         Decision::True => {}
                         other => {
                             return Err(format!(
@@ -891,7 +913,7 @@ pub fn execute_path_crossing(
                     }
                     let nonce = arena.fresh_id();
                     let exit_count = arena.var(&format!("xiter{nonce}"), Sort::Nat);
-                    apply_loop_summary(arena, state, inner, exit_count, &accumulated)?;
+                    apply_loop_summary(arena, state, &inner, exit_count, &accumulated)?;
                     // The invariant bounds hold at every head arrival, the
                     // final one included - the inner loop's own preservation
                     // proof is exactly what establishes them inductively.
@@ -901,6 +923,10 @@ pub fn execute_path_crossing(
                     // which the strict upper bound at the exit count pins)
                     // and the outer path's continuation alike.
                     accumulated.extend(inner.hypotheses(arena, exit_count));
+                    // The concrete pass of this loop that the path now
+                    // executes IS the iteration at the exit count: deeper
+                    // invariants read the crossed variable as exactly it.
+                    parent_substs.push((arena.intern_symbol(inner.iter), exit_count));
                 }
             }
             let debug = std::env::var("AMBER_DEBUG_PROOF").is_ok();

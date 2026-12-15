@@ -55,7 +55,7 @@ use std::sync::{Mutex, OnceLock};
 /// copy extent.  For k = 1 every derivation is byte-identical to v4, so
 /// v4 certificates re-check identically; the bump is the discipline,
 /// not an incompatibility.
-pub const MODEL_ID: &str = "amber-x86-64-restricted-v6";
+pub const MODEL_ID: &str = "amber-x86-64-restricted-v7";
 
 /// Intern a string as `&'static str`, deduplicated through a global pool.
 /// Certificates are few and small; the pool bounds memory to the distinct

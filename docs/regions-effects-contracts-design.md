@@ -1219,25 +1219,46 @@ evidence connection:
   does not write passes the structural discipline and
   refutes at the invariant, exactly where it should.
 
-  Depth three is ANALYZED to its exact blocker and remains
-  the honest Unsupported, with the analysis now precise
-  where the guard always said it was not.  The transitive
-  write-containment obligation is implemented - each loop
-  accounts for the crossing footprints of the loops nested
-  inside it, the footprint ranges checked against the
-  enclosing facts with the direct-write arithmetic verbatim
-  - and the path machinery for deeper hierarchies exists
-  (crossing-aware nested preservation paths, and the
-  super-node continuation that treats a crossed loop as one
-  atomic unit, since a multi-block nested loop exits from
-  its latch rather than its head).  The blocker is the
-  final-pass composition: a crossed multi-block loop never
-  executes its latch, so nothing pins its exit count, and
-  the single-block test-at-bottom shape's discipline -
-  execute the head block once more, byte-exact - cannot
-  lift, because the final pass of a deeper loop itself
-  contains the next inner loop.  The three-level cube copy
-  in the test suite pins the boundary exactly: correct
-  artifact, correct evidence at all three levels, honest
-  Unsupported - and the test flips to Verified unchanged
-  when the composition is designed.
+  Depth is now UNBOUNDED - the final-pass composition is
+  designed, implemented, and verified on the three-level
+  cube copy.  The composition is the single-block
+  discipline generalized verbatim and it rests on three
+  mechanisms:
+
+  - The path enumeration threads a crossed loop's body
+    exactly once (the body-skip filter is removed entirely
+    - it was always a no-op for single-block loops, and for
+    multi-block loops it dead-ended exactly where nesting
+    went three deep).  The summary covers every iteration
+    but the last; the concrete pass covers the last; the
+    latch executes, and its exit test pins the exit count.
+    Back edges are excluded from the forward set, so the
+    pass cannot iterate - termination is structural.
+
+  - The parent-variable substitution: after a loop is
+    crossed at exit count xiter, the concrete pass IS
+    iteration xiter, so every reference to the crossed
+    loop's variable in a deeper invariant reads the exit
+    count - the frame fact 2 - j is 2 - xiter, the row
+    base dst + 4i + 2j is dst + 4i + 2*xiter.  The
+    substitution list accumulates down the nesting;
+    variables never quantified by a summary in the current
+    path stay live, which is the depth-two discipline
+    verbatim.
+
+  - The transitive write-containment obligation decides
+    its arithmetic under the ARRIVAL hypotheses rather
+    than the crossing-time ones: path constraints
+    characterize the whole execution, and the latch's exit
+    test pinning the inner exit count - exactly the fact
+    the containment needs - lands only at the end of the
+    pass.
+
+  The three-level cube copy verifies hierarchically:
+  correct artifact, correct evidence at all three levels,
+  the affine middle fact j+j composing the row pairs, the
+  inner footprint contained in the middle fact
+  transitively.  Non-vacuity is pinned by mutation: an
+  inner trip count of one copies half the cube and is
+  rejected, and the inner memory fact's length one byte
+  longer than the machine writes is rejected.
