@@ -758,6 +758,26 @@ impl Value {
     ) -> Result<Self, &'static str> {
         match self {
             Self::Pointer(write, offset) => {
+                if let Self::Pointer(read, other) = rhs {
+                    // Pointer subtraction: two cursors into the one region
+                    // differ by their offset distance exactly - the hardware
+                    // subtracts full addresses, and same-region bases cancel.
+                    // Cross-region differences carry no meaning the model
+                    // can validate, and pointer addition is meaningless
+                    // either way; both are refused rather than mismodelled.
+                    if !subtract {
+                        return Err(
+                            "addition of two abstract pointers is meaningless: unsupported",
+                        );
+                    }
+                    if read != write {
+                        return Err(
+                            "pointer subtraction across regions is meaningless: unsupported",
+                        );
+                    }
+                    let difference = (*offset as u64).wrapping_sub(*other as u64);
+                    return Ok(Self::Word(Word::literal(difference & mask)));
+                }
                 if mask != u64::MAX && !narrow_pointer {
                     // A 32-bit operation zeroes the upper half of the full
                     // runtime address, after which the value no longer
@@ -5595,6 +5615,95 @@ output[0] = trunc8(const32(0))
             native_steps(role, &write_input, args, 4).is_err(),
             "writes into the input region must stay rejected"
         );
+    }
+
+    #[test]
+    fn pointer_subtraction_yields_the_same_region_distance() {
+        use native::Op::*;
+        // Same-region pointer difference: the value-mediated countdown shape
+        // - two cursors into one bank subtract to their exact distance.
+        // rdi = cursor, rsi = cursor, rdx = output: the difference's low
+        // byte lands in output[0], observable in the final memory exactly.
+        let subtract = [
+            (0, Sub64(Reg::D, Reg::S), 1),
+            (1, Mov(Reg::A, Reg::D), 2),
+            (2, Mov(Reg::D, Reg::N), 3),
+            (3, Store, 4),
+            (4, Ret, 4),
+        ];
+        let outcome = run_repro_as(
+            &subtract,
+            vec![
+                Value::Pointer(Region::Input, 19),
+                Value::Pointer(Region::Input, 3),
+                Value::Pointer(Region::Output, 0),
+            ],
+            exec_fixture_role(),
+        );
+        let value = outcome.unwrap_or_else(|error| {
+            panic!(
+                "same-region pointer subtraction must execute: {}",
+                error.message
+            )
+        });
+        assert_eq!(
+            value.memory.output[0].concrete(),
+            Some(16),
+            "the difference is exactly the cursor distance"
+        );
+        // Wrapping is exact modular arithmetic when the second cursor is
+        // further in - matching the hardware's full-width subtraction.
+        let backwards = run_repro_as(
+            &subtract,
+            vec![
+                Value::Pointer(Region::Input, 3),
+                Value::Pointer(Region::Input, 19),
+                Value::Pointer(Region::Output, 0),
+            ],
+            exec_fixture_role(),
+        );
+        let value = backwards.expect("wrapping pointer subtraction is exact");
+        assert_eq!(
+            value.memory.output[0].concrete(),
+            Some((3u8).wrapping_sub(19)),
+            "the wrapped difference matches modular arithmetic in the low byte"
+        );
+        // Cross-region subtraction is meaningless and refused.
+        let crossed = run_repro_as(
+            &subtract,
+            vec![
+                Value::Pointer(Region::Input, 19),
+                Value::Pointer(Region::Output, 3),
+                Value::Pointer(Region::Output, 0),
+            ],
+            exec_fixture_role(),
+        );
+        let error = crossed
+            .err()
+            .expect("cross-region pointer subtraction must fault");
+        assert!(
+            error.message.contains("across regions"),
+            "unexpected diagnostic: {}",
+            error.message
+        );
+        // Pointer addition is meaningless and refused.
+        let add = [
+            (0, Add64(Reg::D, Reg::S), 1),
+            (1, Mov(Reg::A, Reg::D), 2),
+            (2, Mov(Reg::D, Reg::N), 3),
+            (3, Store, 4),
+            (4, Ret, 4),
+        ];
+        let outcome = run_repro_as(
+            &add,
+            vec![
+                Value::Pointer(Region::Input, 19),
+                Value::Pointer(Region::Input, 3),
+                Value::Pointer(Region::Output, 0),
+            ],
+            exec_fixture_role(),
+        );
+        assert!(outcome.is_err(), "addition of two pointers must fault");
     }
 
     #[test]

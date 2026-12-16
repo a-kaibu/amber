@@ -912,8 +912,24 @@ evidence connection:
   read-before-write faulting, input writes rejected with scratch
   present, scratch-range writes rejected without the
   declaration, and input/scratch reads coexisting through one
-  region in a single execution.  Value-mediated dependence (an
-  SSA value of one loop feeding another) landed separately as
+  region in a single execution.
+
+  Executing deptwo end to end surfaced one further arithmetic
+  gap the audit's symbolic execution had already been modeling:
+  the second countdown forms by SUBTRACTING the two final
+  cursors - the value-mediated shape in concrete form.  The
+  machine learned same-region pointer subtraction exactly as
+  the hardware means it: same-bank bases cancel, the difference
+  is the cursor distance, and wrapping is exact modular
+  arithmetic; cross-region differences and pointer addition
+  are meaningless and refused rather than mismodelled.  With
+  both pieces in place the compiled deptwo artifact executes
+  concretely in the bounded machine - input into scratch,
+  scratch into output, the countdown by pointer difference -
+  and the harness pins the bounded leg: output is exactly the
+  input copied through the scratch arena with the preserved
+  tail untouched.  Value-mediated dependence (an SSA value of
+  one loop feeding another) had already landed separately as
   its own derivation-increment.
 
   One semantic invariant future increments must know: copy

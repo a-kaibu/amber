@@ -516,15 +516,6 @@ def main():
         capture_output=True, text=True, timeout=60,
     )
     assert result.returncode == 0, f"coreirgen --deptwo failed: {result.stderr.strip()}"
-    # NOTE - no bounded leg here: the bounded machine's region model is
-    # input/output only - a writable scratch arena inside one function
-    # is outside its approval vocabulary, exactly because every prior
-    # scratch use was compositional (the intermediate was the callee's
-    # OUTPUT region).  Extending the bounded machine is an independent
-    # infrastructure increment.  The inductive audit below is the
-    # complete validation for this shape: memory safety, the copy
-    # semantics, and the exit chain are all discharged solver-less
-    # against the exact bytes.
     dep_evidence = out / "coreir-deptwo-evidence.cbor"
     result = subprocess.run(
         [str(gen_binary()), "--deptwo-evidence", str(dep_evidence)],
@@ -558,6 +549,35 @@ def main():
         f"compiler-derived deptwo certificate did not audit: {audit}"
     )
     print("dependent-loops inductive x86-64-linux: verified (compiler-derived evidence)")
+
+    # --- The bounded leg: the machine executes the compiled deptwo
+    # artifact concretely.  Loop one writes the scratch arena through
+    # input-bank pointer arithmetic past len (the reclassification the
+    # machine learned for exactly this shape), loop two reads it back,
+    # and the second countdown forms by POINTER SUBTRACTION between the
+    # two final cursors - the value-mediated shape executing for real.
+    # The output must be the input copied through the scratch exactly,
+    # with the preserved tail untouched.
+    dep_len = 64
+    dep_source_bytes = [(i * 7 + 3) & 0xFF for i in range(dep_len)]
+    dep_input = out / "deptwo-model-input.json"
+    dep_input.write_text(json.dumps({
+        "input": "custom", "entry": "deptwo", "len": dep_len,
+        "source": dep_source_bytes, "prior_output": [0x93] * 64,
+    }), encoding="utf-8")
+    dep_model = cli(
+        args.tool, "model", str(dep_artifact), str(out / "deptwo.elf.layout.json"),
+        str(out / "deptwo.amber.contract-set.json"), str(dep_input), timeout=120,
+    )["detail"]
+    dep_output = dep_model["output"]
+    assert dep_output[:dep_len] == dep_source_bytes, (
+        f"deptwo output is not the input copied through scratch: "
+        f"{dep_output[:8]} vs {dep_source_bytes[:8]}"
+    )
+    assert all(b == 0x93 for b in dep_output[dep_len:]), (
+        "deptwo disturbed the preserved output tail"
+    )
+    print("dependent-loops bounded execution x86-64-linux: output matches the scratch-mediated copy")
 
     # --- Negative: the carried fact is LOAD-BEARING, not incidental.
     # Dropping the first loop's copy fact from the second loop's
