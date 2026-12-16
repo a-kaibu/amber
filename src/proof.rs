@@ -2310,7 +2310,6 @@ mod tests {
             measure: imp(j.clone()),
             measure_lower: natcmp_le(crate::arena::gnat_lit(0), j.clone()),
         };
-        let one = arena.nat_lit(1);
         let two = arena.nat_lit(2);
         let byte = arena.load8(state.memory, crate::arena::gnat_lit(99));
         // A byte store at d+0 the loop then overwrites through the map.
