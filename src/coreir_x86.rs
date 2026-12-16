@@ -1160,6 +1160,7 @@ mod tests {
         );
     }
 
+    #[test]
     fn matcopy_lowers_to_a_reducible_nested_cfg() {
         let f = crate::coreir::matcopy_example();
         type_check(&f).unwrap();

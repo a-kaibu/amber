@@ -47,6 +47,10 @@ fn atom_name(atom: Atom) -> String {
         Region::Input => "input",
         Region::Previous => "previous",
         Region::Output => "output",
+        // Scratch atoms never arise - scratch memory holds artifact-written
+        // values rather than symbolic region input - but the naming stays
+        // total so the bridge never panics on an unexpected shape.
+        Region::Scratch => "scratch",
     };
     format!("atom_{region}_{}", atom.index)
 }
@@ -156,6 +160,7 @@ impl<'a> BitsBridge<'a> {
                 Region::Input => input,
                 Region::Previous => previous,
                 Region::Output => output,
+                Region::Scratch => continue,
             };
             if let Some(v) = bank.get(atom.index) {
                 out.insert(atom_name(*atom), u64::from(*v));

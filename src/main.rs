@@ -2228,7 +2228,7 @@ extern \"C\" {
 ",
     );
     let mut names: Vec<_> = exports.iter().collect();
-    names.sort_by_key(|(_, symbol)| symbol.clone());
+    names.sort_by(|(_, left), (_, right)| left.cmp(right));
     for (role, symbol) in names {
         let Role::Custom(entry) = role else {
             return Err("built-in role exports use their own hand-written headers".into());

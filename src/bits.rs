@@ -191,6 +191,9 @@ impl BitTerm {
                 Region::Input => input,
                 Region::Previous => previous,
                 Region::Output => output,
+                // Scratch memory is never a symbolic atom bank: its bytes
+                // are artifact-written values, so no concrete bank exists.
+                Region::Scratch => return None,
             };
             value ^= (bank.get(atom.index)? >> atom.bit) & 1 != 0;
         }
@@ -520,6 +523,7 @@ impl BvNode {
                     Region::Input => 0,
                     Region::Previous => 1,
                     Region::Output => 2,
+                    Region::Scratch => 3,
                 },
                 atom.index as u64,
             ],
@@ -559,6 +563,7 @@ impl BvNode {
                     0 => Region::Input,
                     1 => Region::Previous,
                     2 => Region::Output,
+                    3 => Region::Scratch,
                     _ => return Err("bitvector atom has an unknown region".into()),
                 };
                 let index = usize::try_from(*index)
@@ -952,6 +957,7 @@ impl Bv {
                         Region::Input => input,
                         Region::Previous => previous,
                         Region::Output => output,
+                        Region::Scratch => return None,
                     };
                     u64::from(*bank.get(atom.index)?)
                 }
@@ -1542,6 +1548,7 @@ impl Bv {
                         Region::Input => input,
                         Region::Previous => previous,
                         Region::Output => output,
+                        Region::Scratch => return None,
                     };
                     u64::from(*bank.get(atom.index)?)
                 }

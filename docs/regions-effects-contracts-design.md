@@ -884,18 +884,37 @@ evidence connection:
     The harness pins this negatively: evidence without the
     carried fact is refused.
 
-  The one boundary the increment did not cross: the bounded
-  machine's region model is input/output only, and a writable
-  scratch arena inside one function is outside its approval
-  vocabulary - every prior scratch use was compositional, the
-  intermediate being the callee's own output region.  deptwo's
-  validation is the inductive audit alone, which is complete for
-  the shape - memory safety, copy semantics, and the exit chain
-  are all discharged solver-less against the exact bytes.
-  Extending the bounded machine is independent infrastructure
-  work, as is value-mediated dependence (an SSA value of one
-  loop feeding another), which remains the wider increment the
-  earlier note describes.
+  The bounded machine's scratch support has since landed, and
+  the shape it took is worth recording.  The machine does not
+  grow a fourth memory bank the artifact addresses: the spec's
+  placement is existential - the arena sits immediately past the
+  input region - so artifact cursors into it are input-bank
+  pointer arithmetic past len, and provenance never leaves the
+  input bank at all.  The machine reclassifies exactly those
+  accesses: an input-region index in `[len, len+scratch_len)`
+  against a custom entry whose spec declares scratch resolves
+  onto scratch memory, which carries the output region's
+  discipline exactly - writes initialize, reads before
+  initialization fault.  Everything outside the reclassification
+  is untouched: input writes in `[0, len)` stay rejected, the
+  pointer-arithmetic limit extends by exactly the declared
+  scratch size, and entries without the declaration see no
+  change (the reclassification requires a positive evaluated
+  scratch size).  `Region::Scratch` exists only as the internal
+  access classification - atoms never carry it, because scratch
+  bytes are always artifact-written values rather than symbolic
+  region input - so the wire format, the bitvector translation,
+  and the certificate model are all unchanged (no MODEL_ID
+  impact; the certificate pipeline never executes the bounded
+  memory model).  The discipline is pinned by exact unit tests:
+  write-then-read roundtrips through clobbered registers, the
+  final arena byte writable with one-past rejected,
+  read-before-write faulting, input writes rejected with scratch
+  present, scratch-range writes rejected without the
+  declaration, and input/scratch reads coexisting through one
+  region in a single execution.  Value-mediated dependence (an
+  SSA value of one loop feeding another) landed separately as
+  its own derivation-increment.
 
   One semantic invariant future increments must know: copy
   prefixes state byte equality against memory as it stands, and

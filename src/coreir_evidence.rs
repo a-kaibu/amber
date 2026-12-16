@@ -1382,11 +1382,6 @@ mod tests {
         );
     }
 
-    /// The end-to-end driver: the matrix copy carries its contract, so
-    /// derive_evidence_input runs the full pipeline unassisted - ABI
-    /// names from the contract, nested ordering, frame seeds - and emits
-    /// evidence bytes.
-    #[test]
     /// The cube end to end: three nested loops, the affine middle fact
     /// coefficient two, and the frame equations of two enclosing
     /// countdowns at the inner head - the derivation machinery is
@@ -1401,6 +1396,11 @@ mod tests {
         assert!(!bytes.is_empty(), "evidence bytes emitted");
     }
 
+    /// The end-to-end driver: the matrix copy carries its contract, so
+    /// derive_evidence_input runs the full pipeline unassisted - ABI
+    /// names from the contract, nested ordering, frame seeds - and emits
+    /// evidence bytes.
+    #[test]
     fn derive_evidence_input_runs_the_matrix_copy_end_to_end() {
         let f = crate::coreir::matcopy_example();
         crate::coreir::type_check(&f).expect("matcopy type checks");

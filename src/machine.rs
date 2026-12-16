@@ -157,6 +157,12 @@ pub enum Region {
     Input,
     Previous,
     Output,
+    /// Scratch arena memory inside one function execution: read-write,
+    /// uninitialized at entry, never a symbolic atom bank.  The variant
+    /// exists only as a memory-access classification inside the machine -
+    /// atoms never carry it, because scratch bytes are always concrete
+    /// artifact-written values rather than region inputs.
+    Scratch,
 }
 
 #[derive(Debug, Clone, Copy, Eq, PartialEq, Ord, PartialOrd, Hash, Serialize, Deserialize)]
@@ -280,6 +286,7 @@ impl Byte {
                 Region::Input => input,
                 Region::Previous => previous,
                 Region::Output => output,
+                Region::Scratch => return None,
             };
             value = value.wrapping_add(bank.get(atom.index)?.wrapping_mul(coefficient));
         }
@@ -418,8 +425,16 @@ fn pointer_arithmetic_limit(role: Role, len: usize) -> usize {
     } else if let Role::Custom(name) = role {
         crate::registry::entry(name)
             .map(|entry| {
+                // The declared scratch arena sits immediately past the
+                // input region: cursors into it are input-bank pointer
+                // arithmetic, so the approved extent must reach it.
+                let scratch = entry
+                    .spec
+                    .scratch()
+                    .and_then(|index| index.eval(len, &Default::default()).ok())
+                    .unwrap_or(0);
                 len.max(entry.spec.write_prefix(len))
-                    .max(len + entry.spec.input_slack)
+                    .max(len + entry.spec.input_slack + scratch)
             })
             .unwrap_or(len)
     } else {
@@ -897,6 +912,12 @@ struct Memory {
     previous: [Byte; CAP],
     output: [StoredByte; CAP],
     initialized: [bool; CAP],
+    /// Scratch arena storage: one function's read-write workspace past the
+    /// input region, initialized by writes exactly like the output region.
+    /// Content is never symbolic input - reads return what this execution
+    /// wrote, and read-before-write faults.
+    scratch: [StoredByte; CAP],
+    scratch_initialized: [bool; CAP],
     calls: Vec<CallSite>,
     vector_spans: Vec<(usize, usize)>,
     host_events: Vec<(usize, HostEvent)>,
@@ -916,6 +937,8 @@ impl Memory {
                 StoredByte::Affine(Byte::from_region(Region::Output, at))
             }),
             initialized: [false; CAP],
+            scratch: std::array::from_fn(|_| StoredByte::Affine(Byte::literal(0))),
+            scratch_initialized: [false; CAP],
             calls: Vec::new(),
             vector_spans: Vec::new(),
             host_events: Vec::new(),
@@ -949,6 +972,52 @@ impl Memory {
         pc: usize,
     ) -> Run<(Region, usize)> {
         if let Value::Pointer(region, offset) = *addr {
+            // Scratch arena access: a custom entry whose specification
+            // declares a scratch region reaches it through input-region
+            // pointer arithmetic past len - the spec places the arena
+            // immediately after the input region, so provenance never
+            // leaves the input bank.  The access reclassifies onto scratch
+            // memory here, with the output region's discipline exactly:
+            // writes initialize, reads require prior initialization.
+            if region == Region::Input
+                && let Role::Custom(name) = role
+                && let Some(scratch_len) = crate::registry::entry(name).and_then(|entry| {
+                    entry
+                        .spec
+                        .scratch()
+                        .and_then(|index| index.eval(self.len, &Default::default()).ok())
+                })
+                && scratch_len > 0
+            {
+                let displaced = if displacement >= 0 {
+                    offset.checked_add(displacement as usize)
+                } else {
+                    offset.checked_sub((displacement as i64).unsigned_abs() as usize)
+                };
+                if let Some(index) = displaced
+                    && index >= self.len
+                    && index < self.len + scratch_len
+                {
+                    let at = index - self.len;
+                    if at >= CAP {
+                        return Err(self.fault(
+                            "region-access",
+                            role,
+                            pc,
+                            "scratch arena exceeds the modeled memory capacity",
+                        ));
+                    }
+                    if !write && !self.scratch_initialized[at] {
+                        return Err(self.fault(
+                            "initialization",
+                            role,
+                            pc,
+                            "scratch byte read before initialization in this execution",
+                        ));
+                    }
+                    return Ok((Region::Scratch, at));
+                }
+            }
             let allowed = match (role, write, region) {
                 (
                     Role::Copy
@@ -1262,6 +1331,11 @@ impl Memory {
                 StoredByte::Bits(bits) => Value::BitByte(bits),
                 StoredByte::BitVec(expression) => Value::BitVector(expression),
             },
+            Region::Scratch => match self.scratch[index].clone() {
+                StoredByte::Affine(byte) => Value::Byte(byte),
+                StoredByte::Bits(bits) => Value::BitByte(bits),
+                StoredByte::BitVec(expression) => Value::BitVector(expression),
+            },
         };
         Ok(value)
     }
@@ -1274,11 +1348,25 @@ impl Memory {
         role: Role,
         pc: usize,
     ) -> Run<()> {
-        let (_, index) = self.address(addr, true, displacement, role, pc)?;
-        self.output[index] = value.stored_byte().map_err(|error| {
+        let (region, index) = self.address(addr, true, displacement, role, pc)?;
+        let stored = value.stored_byte().map_err(|error| {
             Diagnostic::machine(Status::Unsupported, "byte-value", role, pc, self.len, error)
         })?;
-        self.initialized[index] = true;
+        match region {
+            Region::Output => {
+                self.output[index] = stored;
+                self.initialized[index] = true;
+            }
+            Region::Scratch => {
+                self.scratch[index] = stored;
+                self.scratch_initialized[index] = true;
+            }
+            // Writes to the input and previous banks never classify: the
+            // region discipline in `address` rejects them before this point.
+            Region::Input | Region::Previous => {
+                unreachable!("write approved outside writable regions")
+            }
+        }
         Ok(())
     }
 
@@ -5323,6 +5411,310 @@ output[0] = trunc8(const32(0))
         Role::Custom("exec_fixture")
     }
 
+    /// A custom-entry fixture whose specification declares a scratch arena:
+    /// `scratch len` places a read-write arena of len bytes immediately past
+    /// the input region.  The machine must execute artifact accesses there
+    /// through input-bank pointer arithmetic past len, with the output
+    /// region's write-initializes / read-requires-initialization discipline.
+    fn scratch_fixture_role() -> Role {
+        let spec_text = "length 4..=4
+abi output-input-len
+scratch len
+output[0] = trunc8(const32(0))
+";
+        let package = crate::registry::CustomPackage {
+            name: "amber-scratch-fixture",
+            entries: vec![crate::registry::CustomEntry {
+                name: "scratch_fixture",
+                contract: "scratch.fixture.v1",
+                spec: crate::spec::parse_spec(spec_text).expect("fixture spec parses"),
+                spec_text: spec_text.to_string(),
+                native_forms: Vec::new(),
+                wasm_forms: Vec::new(),
+            }],
+            targets: vec![crate::common::Target::Native],
+        };
+        crate::registry::register_package(package).expect("fixture registers");
+        Role::Custom("scratch_fixture")
+    }
+
+    fn native_steps(
+        role: Role,
+        steps: &[(usize, native::Op, usize)],
+        arguments: Vec<Value>,
+        len: usize,
+    ) -> Result<ResultValue, Diagnostic> {
+        let mut code = BTreeMap::new();
+        for (pc, op, next) in steps {
+            code.insert(*pc, (op.clone(), *next));
+        }
+        let mut program = BTreeMap::new();
+        program.insert(role, code);
+        native_run(&program, role, arguments, Memory::new(len), 64)
+    }
+
+    #[test]
+    fn scratch_memory_executes_write_then_read() {
+        use native::Op::*;
+        let role = scratch_fixture_role();
+        // rdi = output, rsi = input, rdx = len = 4.  The program forms the
+        // scratch base by input-pointer arithmetic past len, stores a byte,
+        // clobbers rax, reads the byte back, and returns it - the result is
+        // exactly the roundtripped value, so a broken scratch memory cannot
+        // pass vacuously.
+        // The read-back byte is stored into output[0]: observing it in the
+        // final memory proves the whole roundtrip - a broken scratch memory
+        // cannot pass vacuously because rax is clobbered before the load.
+        let roundtrip = [
+            (0, Mov(Reg::R8, Reg::S), 1),
+            (1, Add64(Reg::R8, Reg::N), 2),
+            (2, Mov(Reg::R9, Reg::D), 3),
+            (3, Mov(Reg::D, Reg::R8), 4),
+            (4, Imm(Reg::A, 42), 5),
+            (5, Store, 6),
+            (6, Imm(Reg::A, 0), 7),
+            (
+                7,
+                LoadByte {
+                    to: Reg::A,
+                    base: Reg::D,
+                    displacement: 0,
+                },
+                8,
+            ),
+            (8, Mov(Reg::D, Reg::R9), 9),
+            (9, Store, 10),
+            (10, Ret, 10),
+        ];
+        let args = vec![
+            Value::Pointer(Region::Output, 0),
+            Value::Pointer(Region::Input, 0),
+            Value::number(4),
+        ];
+        let outcome = native_steps(role, &roundtrip, args.clone(), 4);
+        let value = outcome
+            .unwrap_or_else(|error| panic!("scratch roundtrip must execute: {}", error.message));
+        assert_eq!(
+            value.memory.output[0].concrete(),
+            Some(42),
+            "the read-back byte must be the written byte"
+        );
+        // The scratch arena retains the written byte independently.
+        assert_eq!(
+            value.memory.scratch[0].concrete(),
+            Some(42),
+            "the scratch arena must hold the written byte"
+        );
+        // Writes across the whole arena classify: the last scratch byte is
+        // input[len + scratch_len - 1]; one past it is outside the arena.
+        let last_byte = [
+            (0, Mov(Reg::R8, Reg::S), 1),
+            (1, Add64(Reg::R8, Reg::N), 2),
+            (2, Mov(Reg::D, Reg::R8), 3),
+            (3, Imm(Reg::A, 7), 4),
+            (4, StoreDisp(3), 5),
+            (5, Ret, 5),
+        ];
+        assert!(
+            native_steps(role, &last_byte, args.clone(), 4).is_ok(),
+            "the final scratch byte must be writable"
+        );
+        let past_end = [
+            (0, Mov(Reg::R8, Reg::S), 1),
+            (1, Add64(Reg::R8, Reg::N), 2),
+            (2, Add64(Reg::R8, Reg::N), 3),
+            (3, Mov(Reg::D, Reg::R8), 4),
+            (4, Imm(Reg::A, 7), 5),
+            (5, Store, 6),
+            (6, Ret, 6),
+        ];
+        let error = native_steps(role, &past_end, args.clone(), 4)
+            .err()
+            .expect("writes past the scratch arena must fault");
+        assert!(
+            error.message.contains("outside"),
+            "unexpected diagnostic: {}",
+            error.message
+        );
+    }
+
+    #[test]
+    fn scratch_read_before_write_faults() {
+        use native::Op::*;
+        let role = scratch_fixture_role();
+        let read_first = [
+            (0, Mov(Reg::R8, Reg::S), 1),
+            (1, Add64(Reg::R8, Reg::N), 2),
+            (2, Mov(Reg::D, Reg::R8), 3),
+            (
+                3,
+                LoadByte {
+                    to: Reg::A,
+                    base: Reg::D,
+                    displacement: 0,
+                },
+                4,
+            ),
+            (4, Ret, 4),
+        ];
+        let args = vec![
+            Value::Pointer(Region::Output, 0),
+            Value::Pointer(Region::Input, 0),
+            Value::number(4),
+        ];
+        let error = native_steps(role, &read_first, args, 4)
+            .err()
+            .expect("scratch read before initialization must fault");
+        assert!(
+            error
+                .message
+                .contains("scratch byte read before initialization"),
+            "unexpected diagnostic: {}",
+            error.message
+        );
+    }
+
+    #[test]
+    fn input_region_writes_stay_rejected_with_scratch_present() {
+        use native::Op::*;
+        let role = scratch_fixture_role();
+        // The input bank itself is read-only even when the specification
+        // declares scratch: only the arena past len reclassifies.
+        let write_input = [
+            (0, Mov(Reg::D, Reg::S), 1),
+            (1, Imm(Reg::A, 1), 2),
+            (2, Store, 3),
+            (3, Ret, 3),
+        ];
+        let args = vec![
+            Value::Pointer(Region::Output, 0),
+            Value::Pointer(Region::Input, 0),
+            Value::number(4),
+        ];
+        assert!(
+            native_steps(role, &write_input, args, 4).is_err(),
+            "writes into the input region must stay rejected"
+        );
+    }
+
+    #[test]
+    fn input_and_scratch_reads_coexist_through_one_region() {
+        use native::Op::*;
+        // One execution reads an input byte below len and a scratch byte past
+        // len through the same input bank: input[0] into output[0], the
+        // scratch roundtrip into output[1].  The region split is exactly
+        // positional - neither access disturbs the other's discipline.
+        let spec_text = "length 4..=4
+abi output-input-len
+scratch len
+output[0] = trunc8(const32(0))
+output[1] = trunc8(const32(0))
+";
+        let package = crate::registry::CustomPackage {
+            name: "amber-scratch-mixed-fixture",
+            entries: vec![crate::registry::CustomEntry {
+                name: "scratch_mixed_fixture",
+                contract: "scratch.mixed.fixture.v1",
+                spec: crate::spec::parse_spec(spec_text).expect("fixture spec parses"),
+                spec_text: spec_text.to_string(),
+                native_forms: Vec::new(),
+                wasm_forms: Vec::new(),
+            }],
+            targets: vec![crate::common::Target::Native],
+        };
+        crate::registry::register_package(package).expect("fixture registers");
+        let mixed = [
+            // input[0] -> output[0] through rsi directly.
+            (
+                0,
+                LoadByte {
+                    to: Reg::A,
+                    base: Reg::S,
+                    displacement: 0,
+                },
+                1,
+            ),
+            (1, Store, 2),
+            // scratch base in r8, write then read back, land in output[1].
+            (2, Mov(Reg::R8, Reg::S), 3),
+            (3, Add64(Reg::R8, Reg::N), 4),
+            (4, Mov(Reg::R9, Reg::D), 5),
+            (5, Mov(Reg::D, Reg::R8), 6),
+            (6, Imm(Reg::A, 99), 7),
+            (7, Store, 8),
+            (8, Imm(Reg::A, 0), 9),
+            (
+                9,
+                LoadByte {
+                    to: Reg::A,
+                    base: Reg::D,
+                    displacement: 0,
+                },
+                10,
+            ),
+            (10, Mov(Reg::D, Reg::R9), 11),
+            (11, StoreDisp(1), 12),
+            (12, Ret, 12),
+        ];
+        let args = vec![
+            Value::Pointer(Region::Output, 0),
+            Value::Pointer(Region::Input, 0),
+            Value::number(4),
+        ];
+        let outcome = native_steps(Role::Custom("scratch_mixed_fixture"), &mixed, args, 4);
+        let value = outcome.unwrap_or_else(|error| {
+            panic!("mixed input/scratch execution must run: {}", error.message)
+        });
+        // output[0] is the input byte - symbolic in this execution, so the
+        // check is semantic: under a concrete input bank it must evaluate to
+        // that bank's first byte, while output[1] is exactly the concrete
+        // roundtripped scratch byte.
+        assert_eq!(
+            value.memory.output[1].concrete(),
+            Some(99),
+            "the scratch roundtrip byte must survive mixed execution"
+        );
+        let input = [77u8, 0, 0, 0];
+        assert_eq!(
+            value.memory.output[0].eval(&input, &[], &[]),
+            Some(77),
+            "output[0] must be exactly the input byte semantically"
+        );
+        // And the input byte read must not have initialized or disturbed
+        // any scratch cell.
+        assert!(
+            value.memory.scratch_initialized[1..]
+                .iter()
+                .all(|flag| !*flag),
+            "only the written scratch cell may be initialized"
+        );
+    }
+
+    #[test]
+    fn scratch_access_requires_the_declaration() {
+        use native::Op::*;
+        // The plain execution fixture declares no scratch arena: the same
+        // input-past-len store must fault rather than silently classify.
+        let role = exec_fixture_role();
+        let store = [
+            (0, Mov(Reg::R8, Reg::S), 1),
+            (1, Add64(Reg::R8, Reg::N), 2),
+            (2, Mov(Reg::D, Reg::R8), 3),
+            (3, Imm(Reg::A, 42), 4),
+            (4, Store, 5),
+            (5, Ret, 5),
+        ];
+        let args = vec![
+            Value::Pointer(Region::Output, 0),
+            Value::Pointer(Region::Input, 0),
+            Value::number(1),
+        ];
+        assert!(
+            native_steps(role, &store, args, 1).is_err(),
+            "scratch-range writes without the declaration must fault"
+        );
+    }
+
     fn run_repro_as(
         steps: &[(usize, native::Op, usize)],
         arguments: Vec<Value>,
@@ -5981,6 +6373,7 @@ output[0] = trunc8(const32(0))
                 Region::Input => "input",
                 Region::Previous => "previous",
                 Region::Output => "output",
+                Region::Scratch => "scratch",
             };
             let name = format!("atom_{region}_{}", atom.index);
             let x = bv.var(&name, 8);

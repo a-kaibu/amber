@@ -3250,7 +3250,7 @@ mod tests {
     /// speaks the ABI vocabulary (the rows parameter is n), so the
     /// bindings and regions name n where the hand-written oracle named
     /// m; everything else is the same logical shape.
-    #[test]
+    ///
     /// The decisive validation at depth three: the compiler-derived
     /// cube evidence faces the production audit unassisted - the affine
     /// middle fact coefficient two composing the row pairs, the frame
@@ -3426,6 +3426,7 @@ mod tests {
         );
     }
 
+    #[test]
     fn pipeline_verifies_the_derived_matcopy_evidence() {
         use crate::coreir::matcopy_example;
         use std::collections::HashMap;

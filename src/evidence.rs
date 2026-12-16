@@ -2607,6 +2607,7 @@ fn bv_counterexample(role: Role, actual: &Bv, expected: &Bv, len: usize) -> Answ
                 Region::Input => 0,
                 Region::Output => 2,
                 Region::Previous => 1,
+                Region::Scratch => continue,
             };
             trial[bank][atom.index] = byte;
             if bv_differs(actual, expected, &trial) {
@@ -2663,6 +2664,9 @@ fn bv_counterexample(role: Role, actual: &Bv, expected: &Bv, len: usize) -> Answ
                 Region::Input => 0,
                 Region::Output => 2,
                 Region::Previous => 1,
+                // Scratch atoms never arise from machine execution; they
+                // have no counterexample bank either way.
+                Region::Scratch => continue,
             };
             trial[bank][atom.index] = state as u8;
         }
@@ -2910,6 +2914,7 @@ pub fn produce_with_stream_hints(
                                 Region::Input => 0,
                                 Region::Previous => 1,
                                 Region::Output => 2,
+                                Region::Scratch => continue,
                             };
                             inputs[bank][atom.index] = 1;
                             if differs(&inputs) {
@@ -2989,6 +2994,7 @@ pub fn produce_with_stream_hints(
                                 Region::Input => 0,
                                 Region::Previous => 1,
                                 Region::Output => 2,
+                                Region::Scratch => continue,
                             };
                             inputs[bank][atom.index] = 1u8 << atom.bit;
                             if differs(&inputs) {
