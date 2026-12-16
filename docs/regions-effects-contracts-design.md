@@ -912,7 +912,23 @@ evidence connection:
   region input - so the wire format, the bitvector translation,
   and the certificate model are all unchanged (no MODEL_ID
   impact; the certificate pipeline never executes the bounded
-  memory model).  The discipline is pinned by exact unit tests:
+  memory model).  Two capacity edges are closed rather than
+  trusted: the spec parser rejects a positive input slack
+  declared together with a scratch arena, because the arena
+  physically begins at input+len where the slack prefix
+  extends - the audit's region-set overlap rejection already
+  refused the combination, and the parser now fails fast at
+  declaration; and the machine's accessible extent clamps at
+  the modeled memory capacity CAP, so a layout whose
+  len+slack reaches past the backing store faults instead of
+  indexing it.  Wasm executions never resolve the arena:
+  the scratch size resolution happens in native execution
+  only, so scratch composition is native-only in the bounded
+  machine and any arena access a wasm artifact somehow forms
+  faults closed rather than reading input slack bytes
+  (narrow-width pointer arithmetic is refused either way, so
+  wasm artifacts cannot form arena cursors at all).  The
+  discipline is pinned by exact unit tests:
   write-then-read roundtrips through clobbered registers, the
   final arena byte writable with one-past rejected,
   read-before-write faulting, input writes rejected with scratch

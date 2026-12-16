@@ -2609,6 +2609,9 @@ fn bv_counterexample(role: Role, actual: &Bv, expected: &Bv, len: usize) -> Answ
                 Region::Previous => 1,
                 Region::Scratch => continue,
             };
+            if atom.index >= CAP {
+                continue;
+            }
             trial[bank][atom.index] = byte;
             if bv_differs(actual, expected, &trial) {
                 let [source, previous, prior_output] = trial;
@@ -2668,6 +2671,9 @@ fn bv_counterexample(role: Role, actual: &Bv, expected: &Bv, len: usize) -> Answ
                 // have no counterexample bank either way.
                 Region::Scratch => continue,
             };
+            if atom.index >= CAP {
+                continue;
+            }
             trial[bank][atom.index] = state as u8;
         }
         if bv_differs(actual, expected, &trial) {
@@ -2996,6 +3002,9 @@ pub fn produce_with_stream_hints(
                                 Region::Output => 2,
                                 Region::Scratch => continue,
                             };
+                            if atom.index >= CAP {
+                                continue;
+                            }
                             inputs[bank][atom.index] = 1u8 << atom.bit;
                             if differs(&inputs) {
                                 found = true;
