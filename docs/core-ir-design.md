@@ -456,6 +456,11 @@ The proof of concept exists and passes its acceptance gate
   verifying.
 
 The deliberately honest limitations of the initial backend - no
-spilling, no trunc/ult lowering, entry ABI of at most two parameters,
-rel8 range on conditional branches - are documented in the module headers and fail
-closed.
+spilling, no trunc/ult lowering, entry ABI of at most two parameters -
+are documented in the module headers and fail closed.  Conditional
+branches are no longer range-limited: the resolution widens iteratively,
+a displacement exceeding the rel8 range rewriting the branch text to the
+near mnemonic and repeating the layout - monotone and bounded, with the
+artifact pipeline's assembler resolving exactly the same mnemonics, the
+two derivations agreeing as they always must.  The three-level cube copy
+lowers through exactly this path, its outermost back edge a near jump.

@@ -584,7 +584,6 @@ pub fn enumerate_paths_hierarchical(cfg: &Cfg, nesting: &Nesting) -> Vec<(PathKi
         // the single-block shape's discipline (the head block executes
         // once after the crossing) generalized verbatim; back edges are
         // excluded from the forward set, so the pass cannot iterate.
-        let _ = nested;
         for &(a, b) in &forward {
             if a == last && !path.contains(&b) {
                 let mut next = path.clone();
