@@ -892,15 +892,21 @@ evidence connection:
   pointer arithmetic past len, and provenance never leaves the
   input bank at all.  The machine reclassifies exactly those
   accesses: an input-region index in `[len, len+scratch_len)`
-  against a custom entry whose spec declares scratch resolves
-  onto scratch memory, which carries the output region's
-  discipline exactly - writes initialize, reads before
-  initialization fault.  Everything outside the reclassification
-  is untouched: input writes in `[0, len)` stay rejected, the
-  pointer-arithmetic limit extends by exactly the declared
-  scratch size, and entries without the declaration see no
-  change (the reclassification requires a positive evaluated
-  scratch size).  `Region::Scratch` exists only as the internal
+  resolves onto scratch memory, which carries the output
+  region's discipline exactly - writes initialize, reads before
+  initialization fault.  The arena's existence is a property of
+  the ROOT entry's memory layout, never of the frame currently
+  executing: the size is resolved once at execution start from
+  the root specification, so inlined callees writing into the
+  arena answer to the root layout even though their own
+  contracts legitimately declare no scratch of their own - the
+  frame-keyed answer fenced the copysum copy callee's arena
+  writes off entirely, and the same root authority extends the
+  pointer-arithmetic limit so callee cursors can walk the
+  arena.  Everything outside the reclassification is untouched:
+  input writes in `[0, len)` stay rejected, and entries without
+  the declaration see no change (the reclassification requires
+  a positive evaluated scratch size).  `Region::Scratch` exists only as the internal
   access classification - atoms never carry it, because scratch
   bytes are always artifact-written values rather than symbolic
   region input - so the wire format, the bitvector translation,
@@ -931,6 +937,25 @@ evidence connection:
   tail untouched.  Value-mediated dependence (an SSA value of
   one loop feeding another) had already landed separately as
   its own derivation-increment.
+
+  Two further disciplines the review of that work pinned down.
+  The spec language now refuses `input slack` together with a
+  scratch declaration: the input region reads `[src, src+len+slack)`
+  while the arena sits at `[src+len, src+len+scratch)`, positive
+  slack overlaps the two, and one byte cannot be both initialized
+  read-only input and uninitialized read-write scratch (the
+  audit's region-set construction always rejected the overlap
+  downstream; the parser now refuses it at declaration).  And
+  every memory access boundary clamps at the CAP-sized physical
+  capacity: a specification whose logical extent outgrows the
+  modeled memory - len plus slack past 64, say - faults the
+  access honestly instead of array-indexing the machine into a
+  panic.  Composition coverage closed as well: the copysum chain
+  executes end to end in the bounded machine (real artifact
+  bytes, pinned in-tree and in the certgen harness) - the shape
+  where the copy callee writes the arena and walks cursors
+  inside it, and the sum callee reads the copied bytes back,
+  all through frames declaring no scratch of their own.
 
   One semantic invariant future increments must know: copy
   prefixes state byte equality against memory as it stands, and

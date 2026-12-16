@@ -362,6 +362,93 @@ def main():
     audit = cli(tool, "audit-cert", text, chain_contract, chain_cert)
     assert audit["proof"] == "verified", f"copysum chain did not audit: {audit}"
 
+    # --- Bounded execution: the machine runs the chain concretely.  The
+    # caller forms the scratch base by input-bank pointer arithmetic past
+    # len, the copy callee writes the arena and walks cursors inside it,
+    # and the sum callee reads the copied bytes back - all inside inlined
+    # callee frames whose own specifications declare no scratch, so the
+    # classification must answer from the root entry's memory layout.  The
+    # result is the byte sum of the input, copied through the arena. ---
+    def normalize_form(text):
+        if text.startswith("shr eax, ") and text != "shr eax, 1":
+            return "shr eax, imm8"
+        if text.startswith("mov byte [rdi+") and text.endswith("], al"):
+            return "mov byte [rdi+imm8], al"
+        return text
+
+    source_text = (EXAMPLES / "copysum.amber").read_text(encoding="utf-8")
+    specs, forms = {}, {}
+    lines = iter(source_text.splitlines())
+    for line in lines:
+        trimmed = line.strip()
+        if trimmed.startswith("contract "):
+            name = trimmed.split()[1]
+            entry = name.split(".")[0]
+            body = []
+            for inner in lines:
+                if inner.strip() == "}":
+                    break
+                body.append(inner.strip())
+            specs[entry] = "\n".join(body)
+        elif trimmed.startswith("implementation x86-64-linux "):
+            entry = trimmed.split()[2]
+            entry_forms = []
+            for inner in lines:
+                text_line = inner.strip()
+                if text_line == "}":
+                    break
+                if not text_line or text_line.endswith(":"):
+                    continue
+                normalized = normalize_form(text_line.split(" @ ")[0])
+                if normalized not in entry_forms:
+                    entry_forms.append(normalized)
+            forms[entry] = entry_forms
+    contracts = {
+        "copysum_copy": "copysum_copy.bytes.v1",
+        "copysum_sum": "copysum_sum.words.v1",
+        "copysum": "copysum.chain.v1",
+    }
+    lock_doc = {
+        "schema": "amber-machine-contract-set-v1",
+        "package": "amber-copysum",
+        "targets": {
+            "x86-64-linux": {
+                "machine": "amd64-custom-v1",
+                "abi": "sysv-amd64-linux-entry-v1",
+                "loader": "elf64-fixed-rx-v1",
+            }
+        },
+        "stage": "amber-copysum",
+        "custom_entries": {
+            entry: {
+                "contract": contracts[entry],
+                "spec": specs[entry],
+                "native_forms": forms[entry],
+            }
+            for entry in contracts
+        },
+    }
+    chain_lock = out / "copysum-contract-set.json"
+    chain_lock.write_bytes((json.dumps(lock_doc, indent=2) + "\n").encode())
+    chain_len = 23
+    chain_bytes = [(i * 5 + 7) & 0xFF for i in range(chain_len)]
+    chain_model_input = out / "copysum-model-input.json"
+    chain_model_input.write_text(json.dumps({
+        "input": "custom", "entry": "copysum", "len": chain_len,
+        "source": chain_bytes + [0] * (64 - chain_len),
+        "prior_output": [0x93] * 64,
+    }), encoding="utf-8")
+    chain_model = cli(
+        tool, "model", str(chain_elf), str(out / "copysum.elf.layout.json"),
+        str(chain_lock), str(chain_model_input), timeout=60,
+    )["detail"]
+    expected_sum = sum(chain_bytes) & 0xFFFFFFFF
+    assert chain_model.get("result") == expected_sum, (
+        f"copysum chain execution must sum the input through the scratch arena: "
+        f"got {chain_model.get('result')}, want {expected_sum}"
+    )
+    print("copysum chain bounded execution x86-64-linux: result is the scratch-mediated byte sum")
+
     # --- Negative: a copy invariant claiming one byte more than the loop
     # establishes must refuse the whole chain at generation time. ---
     chain_doc = certdoc.decode_any(chain_input.read_bytes())

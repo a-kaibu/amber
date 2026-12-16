@@ -4787,6 +4787,145 @@ mod tests {
         );
     }
 
+    /// Parse the copysum package source mechanically: contract spec texts
+    /// and implementation instruction forms exactly as the workspace
+    /// contract-set derivation produces them, so registration for execution
+    /// carries the same policy the verifier would check.
+    fn copysum_package() -> crate::registry::CustomPackage {
+        let source = include_str!("../examples/copysum.amber");
+        let mut specs: std::collections::BTreeMap<&str, String> = Default::default();
+        let mut forms: std::collections::BTreeMap<&str, Vec<String>> = Default::default();
+        let mut lines = source.lines().peekable();
+        while let Some(line) = lines.next() {
+            let trimmed = line.trim();
+            if let Some(rest) = trimmed.strip_prefix("contract ") {
+                let name = rest.split_whitespace().next().expect("contract name");
+                // The contract id is name-versioned; the ENTRY name is the
+                // prefix before the first dot.
+                let entry = name.split('.').next().expect("entry prefix");
+                let mut body = Vec::new();
+                for inner in lines.by_ref() {
+                    if inner.trim() == "}" {
+                        break;
+                    }
+                    body.push(inner.trim_end().trim_start().to_string());
+                }
+                specs.insert(
+                    entry,
+                    body.join(
+                        "
+",
+                    ),
+                );
+            } else if trimmed.starts_with("implementation x86-64-linux ") {
+                let entry = trimmed
+                    .split_whitespace()
+                    .nth(2)
+                    .expect("implementation entry");
+                let mut entry_forms = Vec::new();
+                for inner in lines.by_ref() {
+                    let text = inner.trim();
+                    if text == "}" {
+                        break;
+                    }
+                    if text.is_empty() || text.ends_with(':') {
+                        continue;
+                    }
+                    let assembly = text.split(" @ ").next().expect("assembly text");
+                    let normalized = crate::native::normalize_native_form(assembly);
+                    if !entry_forms.contains(&normalized) {
+                        entry_forms.push(normalized);
+                    }
+                }
+                forms.insert(entry, entry_forms);
+            }
+        }
+        let entries = ["copysum_copy", "copysum_sum", "copysum"]
+            .into_iter()
+            .map(|name| {
+                let spec_text = specs.remove(name).expect("contract spec text");
+                crate::registry::CustomEntry {
+                    name,
+                    contract: match name {
+                        "copysum_copy" => "copysum_copy.bytes.v1",
+                        "copysum_sum" => "copysum_sum.words.v1",
+                        _ => "copysum.chain.v1",
+                    },
+                    spec: crate::spec::parse_spec(&spec_text).expect("spec parses"),
+                    spec_text,
+                    native_forms: forms.remove(name).expect("implementation forms"),
+                    wasm_forms: Vec::new(),
+                }
+            })
+            .collect();
+        crate::registry::CustomPackage {
+            name: "amber-copysum",
+            entries,
+            targets: vec![crate::common::Target::Native],
+        }
+    }
+
+    #[test]
+    fn copysum_artifact_executes_end_to_end_through_the_bounded_machine() {
+        // The real copysum layout: the caller forms the scratch arena base
+        // by input-bank pointer arithmetic past len, the copy callee writes
+        // the arena and walks cursors inside it, the sum callee reads the
+        // bytes the copy wrote back.  Neither callee declares scratch of
+        // its own - the arena physically exists because the ROOT entry's
+        // memory layout says so, and execution must answer classification
+        // and arithmetic extents from that root spec across the inlined
+        // callee frames.  This is the shape the harness never executed:
+        // the chain was audit-verified only, and the frame-keyed answer
+        // fenced the callee's arena writes off entirely.
+        crate::registry::register_package(copysum_package()).expect("copysum registers");
+        let (text, caller_span, copy_span, sum_span) = copysum_text();
+        let decode = |span: (usize, usize), role| {
+            crate::native::decode_span(&text, span.0, span.1, role).expect("artifact decodes")
+        };
+        let mut code = std::collections::BTreeMap::new();
+        code.insert(
+            crate::common::Role::Custom("copysum"),
+            decode(caller_span, crate::common::Role::Custom("copysum")),
+        );
+        code.insert(
+            crate::common::Role::Custom("copysum_copy"),
+            decode(copy_span, crate::common::Role::Custom("copysum_copy")),
+        );
+        code.insert(
+            crate::common::Role::Custom("copysum_sum"),
+            decode(sum_span, crate::common::Role::Custom("copysum_sum")),
+        );
+        let program = crate::machine::Program::Native(code);
+        let len = 17usize;
+        let mut source = Vec::new();
+        for i in 0..len {
+            source.push((i * 9 + 5) as u8);
+        }
+        source.resize(crate::common::CAP, 0);
+        let expected: u32 = source[..len].iter().map(|&b| u32::from(b)).sum();
+        let input = crate::evidence::Input::Custom {
+            entry: crate::common::Role::Custom("copysum"),
+            len,
+            source,
+            previous: Vec::new(),
+            prior_output: vec![0x93; crate::common::CAP],
+        };
+        let value = program
+            .model_input(&input, 100_000)
+            .expect("input shape valid")
+            .unwrap_or_else(|error| {
+                panic!(
+                    "the copysum chain must execute through the bounded machine: {}",
+                    error.message
+                )
+            });
+        assert_eq!(
+            value["result"],
+            serde_json::json!(expected),
+            "the chain result is the sum of the input bytes copied through scratch"
+        );
+    }
+
     #[test]
     fn copy_then_sum_rejects_a_wrong_fold() {
         // Claiming the result sums one byte past the input end is a lie:

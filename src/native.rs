@@ -1796,6 +1796,17 @@ pub fn probe_decode(bytes: &[u8], role: Role) -> Answer<Code> {
     decode(bytes, 0, bytes.len(), role, false)
 }
 
+/// Decode one role's span out of an artifact-wide byte array: the program
+/// counters stay artifact-absolute exactly as the production multi-entry
+/// decode lays them out, so cross-entry call targets resolve the way the
+/// linked artifact means them.  `inspect` reaches this through the ELF
+/// wrapper; tests constructing artifact bytes directly need the same
+/// decode without the container.
+#[cfg(test)]
+pub(crate) fn decode_span(bytes: &[u8], start: usize, end: usize, role: Role) -> Answer<Code> {
+    decode(bytes, start, end, role, false)
+}
+
 fn decode(bytes: &[u8], start: usize, end: usize, role: Role, sse2: bool) -> Answer<Code> {
     let mut code = Code::new();
     let mut at = start;

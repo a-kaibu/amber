@@ -1381,6 +1381,17 @@ pub fn parse_spec(text: &str) -> Result<Spec, String> {
                 .into(),
         );
     }
+    if scratch.is_some() && input_slack.unwrap_or(0) > 0 {
+        // The input region reads [src, src+len+slack) while the arena sits
+        // at [src+len, src+len+scratch): positive slack overlaps the two,
+        // and one byte cannot be both initialized read-only input and
+        // uninitialized read-write scratch.  The audit's region-set
+        // construction rejects the overlap downstream; refuse it here so
+        // the declaration itself is meaningless nowhere.
+        return Err(
+            "input slack and the scratch arena overlap: both claim the bytes past len".into(),
+        );
+    }
     Ok(Spec {
         min_len,
         max_len,
@@ -2748,6 +2759,38 @@ abi output-input-len
         assert_eq!(spec.write_prefix(64), 64);
         assert!(parse_spec(&BYTE_SUM_TEXT.replace("preserve", "freeze")).is_err());
         assert!(parse_spec(&BYTE_SUM_TEXT.replace("zext32", "sext32")).is_err());
+    }
+
+    #[test]
+    fn input_slack_and_scratch_overlap_is_rejected() {
+        // The input region reads [src, src+len+slack) while the scratch
+        // arena sits at [src+len, src+len+scratch): positive slack overlaps
+        // the two, and one byte cannot be both initialized read-only input
+        // and uninitialized read-write scratch.
+        let overlap = "length 0..=64
+abi input-len
+input slack 4
+scratch len
+result u32 = const32(0)
+";
+        let error = parse_spec(overlap).expect_err("slack+scratch must fail");
+        assert!(
+            error.contains("overlap"),
+            "the rejection must name the overlap: {error}"
+        );
+        // Either one alone parses fine.
+        let slack_only = "length 0..=64
+abi input-len
+input slack 4
+result u32 = const32(0)
+";
+        parse_spec(slack_only).expect("slack alone parses");
+        let scratch_only = "length 0..=64
+abi input-len
+scratch len
+result u32 = const32(0)
+";
+        parse_spec(scratch_only).expect("scratch alone parses");
     }
 
     #[test]

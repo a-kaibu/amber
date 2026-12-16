@@ -387,7 +387,7 @@ enum Value {
     Unspecified,
 }
 
-fn pointer_arithmetic_limit(role: Role, len: usize) -> usize {
+fn pointer_arithmetic_limit(role: Role, len: usize, scratch_len: usize) -> usize {
     if role.is_png_image_zlib()
         || role.is_png_image_filter1_zlib()
         || role.is_png_image_filter3_zlib()
@@ -427,14 +427,13 @@ fn pointer_arithmetic_limit(role: Role, len: usize) -> usize {
             .map(|entry| {
                 // The declared scratch arena sits immediately past the
                 // input region: cursors into it are input-bank pointer
-                // arithmetic, so the approved extent must reach it.
-                let scratch = entry
-                    .spec
-                    .scratch()
-                    .and_then(|index| index.eval(len, &Default::default()).ok())
-                    .unwrap_or(0);
+                // arithmetic, so the approved extent must reach it.  The
+                // size is the caller's, resolved from the ROOT entry's
+                // layout at execution start - a callee's own specification
+                // legitimately declares no scratch of its own, and the
+                // frame-keyed answer would fence its arena cursor off.
                 len.max(entry.spec.write_prefix(len))
-                    .max(len + entry.spec.input_slack + scratch)
+                    .max(len + entry.spec.input_slack + scratch_len)
             })
             .unwrap_or(len)
     } else {
@@ -938,6 +937,12 @@ struct Memory {
     /// wrote, and read-before-write faults.
     scratch: [StoredByte; CAP],
     scratch_initialized: [bool; CAP],
+    /// The scratch arena size for this execution, resolved once from the
+    /// ROOT entry's specification: the arena physically exists because the
+    /// root memory layout declares it, and inlined callees writing into it
+    /// answer to that layout - never to their own specification, which
+    /// legitimately declares no scratch of its own.
+    scratch_len: usize,
     calls: Vec<CallSite>,
     vector_spans: Vec<(usize, usize)>,
     host_events: Vec<(usize, HostEvent)>,
@@ -959,6 +964,7 @@ impl Memory {
             initialized: [false; CAP],
             scratch: std::array::from_fn(|_| StoredByte::Affine(Byte::literal(0))),
             scratch_initialized: [false; CAP],
+            scratch_len: 0,
             calls: Vec::new(),
             vector_spans: Vec::new(),
             host_events: Vec::new(),
@@ -999,16 +1005,8 @@ impl Memory {
             // leaves the input bank.  The access reclassifies onto scratch
             // memory here, with the output region's discipline exactly:
             // writes initialize, reads require prior initialization.
-            if region == Region::Input
-                && let Role::Custom(name) = role
-                && let Some(scratch_len) = crate::registry::entry(name).and_then(|entry| {
-                    entry
-                        .spec
-                        .scratch()
-                        .and_then(|index| index.eval(self.len, &Default::default()).ok())
-                })
-                && scratch_len > 0
-            {
+            if region == Region::Input && matches!(role, Role::Custom(_)) && self.scratch_len > 0 {
+                let scratch_len = self.scratch_len;
                 let displaced = if displacement >= 0 {
                     offset.checked_add(displacement as usize)
                 } else {
@@ -1282,6 +1280,12 @@ impl Memory {
             } else {
                 extent
             };
+            // Every memory bank is exactly CAP bytes: whatever a
+            // specification's arithmetic makes the logical extent, no
+            // physical byte exists at or past CAP, so the access boundary
+            // clamps there - the alternative is array-indexing panics on
+            // layouts like len+slack outgrowing the modeled memory.
+            let extent = extent.min(CAP);
             if allowed
                 && let Some(index) = if displacement >= 0 {
                     offset.checked_add(displacement as usize)
@@ -1987,6 +1991,20 @@ fn native_run(
 ) -> Run<ResultValue> {
     use native::Op::*;
     let mut memory = memory;
+    // The scratch arena physically exists because the ROOT entry's memory
+    // layout declares it: resolve its size once here, so inlined callees
+    // writing into the arena answer to the root layout - never to their
+    // own specification, which legitimately declares no scratch of its own.
+    if let Role::Custom(name) = root {
+        memory.scratch_len = crate::registry::entry(name)
+            .and_then(|entry| {
+                entry
+                    .spec
+                    .scratch()
+                    .and_then(|index| index.eval(memory.len, &Default::default()).ok())
+            })
+            .unwrap_or(0);
+    }
     let mut role = root;
     let mut pc = *code[&role].first_key_value().expect("validated entry").0;
     let mut regs: [Value; 15] = std::array::from_fn(|_| Value::Unspecified);
@@ -2067,7 +2085,7 @@ fn native_run(
                         &regs[s],
                         matches!(op, Sub),
                         u64::MAX,
-                        pointer_arithmetic_limit(role, len),
+                        pointer_arithmetic_limit(role, len, memory.scratch_len),
                         false,
                     )
                     .map_err(unsupported)?;
@@ -2105,7 +2123,7 @@ fn native_run(
                             &Value::number(1),
                             false,
                             if width64 { u64::MAX } else { u32::MAX as u64 },
-                            pointer_arithmetic_limit(role, len),
+                            pointer_arithmetic_limit(role, len, memory.scratch_len),
                             false,
                         )
                         .map_err(unsupported)?
@@ -2146,7 +2164,7 @@ fn native_run(
                             &Value::number(1),
                             true,
                             if width64 { u64::MAX } else { u32::MAX as u64 },
-                            pointer_arithmetic_limit(role, len),
+                            pointer_arithmetic_limit(role, len, memory.scratch_len),
                             false,
                         )
                         .map_err(unsupported)?
@@ -2361,7 +2379,7 @@ fn native_run(
                             &regs[from],
                             false,
                             u64::MAX,
-                            pointer_arithmetic_limit(role, len),
+                            pointer_arithmetic_limit(role, len, memory.scratch_len),
                             false,
                         )
                         .map_err(unsupported)?
@@ -2387,7 +2405,7 @@ fn native_run(
                             &regs[from],
                             true,
                             u64::MAX,
-                            pointer_arithmetic_limit(role, len),
+                            pointer_arithmetic_limit(role, len, memory.scratch_len),
                             false,
                         )
                         .map_err(unsupported)?
@@ -2736,7 +2754,7 @@ fn native_run(
                         &Value::number(native::VECTOR_BYTES),
                         reg == Reg::C,
                         u64::MAX,
-                        pointer_arithmetic_limit(role, len),
+                        pointer_arithmetic_limit(role, len, memory.scratch_len),
                         false,
                     )
                     .map_err(unsupported)?;
@@ -2874,7 +2892,7 @@ fn wasm_run(
                         &rhs,
                         matches!(insn.op, I32Sub | I64Sub),
                         mask,
-                        pointer_arithmetic_limit(root, len),
+                        pointer_arithmetic_limit(root, len, memory.scratch_len),
                         true,
                     )
                     .map_err(unsupported)?
@@ -5704,6 +5722,191 @@ output[0] = trunc8(const32(0))
             exec_fixture_role(),
         );
         assert!(outcome.is_err(), "addition of two pointers must fault");
+    }
+
+    #[test]
+    fn scratch_classification_through_callee_composition() {
+        use native::Op::*;
+        // The copysum shape: a caller whose spec declares scratch passes a
+        // cursor into the arena as the callee's output pointer, and the
+        // callee - whose own spec declares no scratch - writes through it.
+        // The arena physically exists because the ROOT entry's memory layout
+        // says so, so classification must answer from the root entry's spec.
+        let caller_spec = "length 4..=4
+abi output-input-len
+scratch len
+output[0] = trunc8(const32(0))
+";
+        let callee_spec = "length 4..=4
+abi output-input-len
+output[0..4] = input
+";
+        let package = crate::registry::CustomPackage {
+            name: "amber-scratch-compose-fixture",
+            entries: vec![
+                crate::registry::CustomEntry {
+                    name: "scratch_compose_caller",
+                    contract: "scratch.compose.caller.v1",
+                    spec: crate::spec::parse_spec(caller_spec).expect("caller spec parses"),
+                    spec_text: caller_spec.to_string(),
+                    native_forms: Vec::new(),
+                    wasm_forms: Vec::new(),
+                },
+                crate::registry::CustomEntry {
+                    name: "scratch_compose_callee",
+                    contract: "scratch.compose.callee.v1",
+                    spec: crate::spec::parse_spec(callee_spec).expect("callee spec parses"),
+                    spec_text: callee_spec.to_string(),
+                    native_forms: Vec::new(),
+                    wasm_forms: Vec::new(),
+                },
+            ],
+            targets: vec![crate::common::Target::Native],
+        };
+        crate::registry::register_package(package).expect("fixture registers");
+        let caller = Role::Custom("scratch_compose_caller");
+        let callee = Role::Custom("scratch_compose_callee");
+        // Caller at pc 0: form the scratch base input+len in rdi, call the
+        // callee at pc 100, then return what the composition produced.
+        // Callee at pc 100: store a byte through rdi - physically the
+        // caller's scratch arena - and return.
+        let caller_steps = [
+            (0, Mov(Reg::R8, Reg::S), 1),
+            (1, Add64(Reg::R8, Reg::N), 2),
+            (2, Mov(Reg::D, Reg::R8), 3),
+            (3, Call(100), 4),
+            // Back in the caller: the scratch bytes the callee wrote are
+            // initialized memory for the caller exactly as if it had
+            // written them itself - the arena is one physical object.
+            (4, Mov(Reg::R8, Reg::S), 5),
+            (5, Add64(Reg::R8, Reg::N), 6),
+            (
+                6,
+                LoadByte {
+                    to: Reg::A,
+                    base: Reg::R8,
+                    displacement: 0,
+                },
+                7,
+            ),
+            (7, Mov(Reg::R9, Reg::D), 8),
+            (8, Mov(Reg::D, Reg::R8), 9),
+            (
+                9,
+                LoadByte {
+                    to: Reg::A,
+                    base: Reg::D,
+                    displacement: 0,
+                },
+                10,
+            ),
+            (10, Mov(Reg::D, Reg::R9), 11),
+            (11, Ret, 11),
+        ];
+        let callee_steps = [
+            (100, Imm(Reg::A, 42), 101),
+            (101, Store, 102),
+            (102, Inc64(Reg::D), 103),
+            (103, Imm(Reg::A, 43), 104),
+            (104, Store, 105),
+            (105, Ret, 105),
+        ];
+        let mut caller_code = BTreeMap::new();
+        for (pc, op, next) in caller_steps {
+            caller_code.insert(pc, (op.clone(), next));
+        }
+        let mut callee_code = BTreeMap::new();
+        for (pc, op, next) in callee_steps {
+            callee_code.insert(pc, (op.clone(), next));
+        }
+        let mut program = BTreeMap::new();
+        program.insert(caller, caller_code);
+        program.insert(callee, callee_code);
+        let args = vec![
+            Value::Pointer(Region::Output, 0),
+            Value::Pointer(Region::Input, 0),
+            Value::number(4),
+        ];
+        let outcome = native_run(&program, caller, args, Memory::new(4), 64);
+        let value = outcome.unwrap_or_else(|error| {
+            panic!(
+                "the callee's write into the caller's scratch arena must execute: {}",
+                error.message
+            )
+        });
+        assert_eq!(
+            value.memory.scratch[0].concrete(),
+            Some(42),
+            "the callee's byte must land in the scratch arena"
+        );
+        assert_eq!(
+            value.memory.scratch[1].concrete(),
+            Some(43),
+            "cursor arithmetic inside the arena must keep working in the callee"
+        );
+    }
+
+    #[test]
+    fn input_slack_reads_past_capacity_fault_instead_of_panicking() {
+        use native::Op::*;
+        // A specification may declare slack carrying the readable input
+        // extent past the CAP-sized physical memory at large lengths:
+        // length 64 with slack 4 reads input[64], which no array holds.
+        // The machine must fault the access honestly - never panic on array
+        // indexing - because every memory bank is exactly CAP bytes.
+        let spec_text = "length 64..=64
+abi input-len
+input slack 4
+result u32 = const32(0)
+";
+        let package = crate::registry::CustomPackage {
+            name: "amber-slack-capacity-fixture",
+            entries: vec![crate::registry::CustomEntry {
+                name: "slack_capacity_fixture",
+                contract: "slack.capacity.fixture.v1",
+                spec: crate::spec::parse_spec(spec_text).expect("fixture spec parses"),
+                spec_text: spec_text.to_string(),
+                native_forms: Vec::new(),
+                wasm_forms: Vec::new(),
+            }],
+            targets: vec![crate::common::Target::Native],
+        };
+        crate::registry::register_package(package).expect("fixture registers");
+        let role = Role::Custom("slack_capacity_fixture");
+        // Form input+len in r8 and read one byte past the CAP boundary.
+        let steps = [
+            (0, Mov(Reg::R8, Reg::D), 1),
+            (1, Add64(Reg::R8, Reg::S), 2),
+            (
+                2,
+                LoadByte {
+                    to: Reg::A,
+                    base: Reg::R8,
+                    displacement: 0,
+                },
+                3,
+            ),
+            (3, Ret, 3),
+        ];
+        let mut code = BTreeMap::new();
+        code.insert(
+            role,
+            steps
+                .into_iter()
+                .map(|(pc, op, next)| (pc, (op, next)))
+                .collect(),
+        );
+        let memory = Memory::new(64);
+        let outcome = native_run(&code, role, arguments(role, 64), memory, 10_000);
+        let error = match outcome {
+            Err(error) => error,
+            Ok(_) => panic!("reading past the physical capacity must fault"),
+        };
+        assert!(
+            error.message.contains("approved") || error.message.contains("capacity"),
+            "the fault must be an honest memory-discipline refusal: {}",
+            error.message
+        );
     }
 
     #[test]
