@@ -40,8 +40,8 @@
 //!    or: coreirgen --twoloop-evidence OUTPUT.cbor   (the multi-loop evidence)
 
 use amber_machine_poc::coreir::{
-    copy8_example, deptwo_example, mapinc_example, matcopy_example, sum32_example, twoloop_example,
-    type_check, type_check_program, upfilter_example,
+    copy8_example, cubecopy_example, deptwo_example, mapinc_example, matcopy_example,
+    sum32_example, twoloop_example, type_check, type_check_program, upfilter_example,
 };
 use amber_machine_poc::coreir_compose::{
     check_calls, copy_wrapper_example, inline_program, wrapper_example,
@@ -140,7 +140,8 @@ fn main() -> Result<(), String> {
                 || flag == "--mapinc-evidence"
                 || flag == "--upfilter-evidence"
                 || flag == "--deptwo-evidence"
-                || flag == "--matcopy-evidence" =>
+                || flag == "--matcopy-evidence"
+                || flag == "--cubecopy-evidence" =>
         {
             // the capstone shape: the compiler as the evidence's author.
             // The ghost annotations and the backend placement table
@@ -183,6 +184,8 @@ fn main() -> Result<(), String> {
                 deptwo_example()
             } else if flag == "--matcopy-evidence" {
                 matcopy_example()
+            } else if flag == "--cubecopy-evidence" {
+                cubecopy_example()
             } else {
                 twoloop_example()
             };
@@ -292,6 +295,29 @@ fn main() -> Result<(), String> {
                     .as_deref()
                     .expect("the matcopy example carries its contract"),
                 &lowered_matcopy,
+            )?;
+        }
+        [_, flag, output] if flag == "--cubecopy" => {
+            // the three-level artifact: the cube copy - planes of rows
+            // of bytes, the affine middle fact coefficient two - the
+            // deepest hierarchical machine code the Core IR pipeline
+            // emits.  The contract is the planes-parameterized copy
+            // shape output[0..len*4] = input; the audit validates it
+            // exactly like every other artifact, never seeing the
+            // derivation or the widening layout
+            let cube = cubecopy_example();
+            type_check(&cube)
+                .map_err(|e| format!("internal: the cubecopy example must type check: {e}"))?;
+            let lowered_cube = lower(&cube)?;
+            emit_contract_package(
+                output,
+                "amber-coreir-cubecopy",
+                "cubecopy",
+                "cubecopy.bytes.v1",
+                cube.contract
+                    .as_deref()
+                    .expect("the cubecopy example carries its contract"),
+                &lowered_cube,
             )?;
         }
         [_, flag, output] if flag == "--mapinc" => {

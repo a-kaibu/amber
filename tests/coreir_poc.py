@@ -876,6 +876,80 @@ def main():
         f"mutated matcopy machine code audited against the derived certificate: {audit}"
     )
 
+    # --- The three-level capstone: the cube copy, planes of rows of
+    # bytes.  The middle memory fact is affine coefficient two, the
+    # frame correspondences carry two enclosing countdowns, and the
+    # audit's final-pass composition threads every crossing - all of it
+    # compiler-derived, none of it hand-written.  The far branches of
+    # the nest exercise the backend's iterative widening: the outermost
+    # back edge encodes as a near jump, the assembler resolving exactly
+    # the same mnemonics the backend widened to.
+    cube_source = out / "coreir-cubecopy.amber"
+    result = subprocess.run(
+        [str(gen_binary()), "--cubecopy", str(cube_source)],
+        capture_output=True, text=True, timeout=60,
+    )
+    assert result.returncode == 0, f"coreirgen --cubecopy failed: {result.stderr.strip()}"
+    cube_lock = Path(str(cube_source) + ".contract-set.json")
+    assert cube_lock.exists(), "cubecopy mode must emit the contract-set draft"
+
+    cube_artifact = out / "cubecopy.elf"
+    report = cli(args.tool, "build", str(cube_source), "x86-64-linux", str(cube_artifact), timeout=60)
+    assert report["proof"] == "unknown", f"cubecopy build failed: {report}"
+
+    cube_evidence = out / "coreir-cubecopy-evidence.cbor"
+    result = subprocess.run(
+        [str(gen_binary()), "--cubecopy-evidence", str(cube_evidence)],
+        capture_output=True, text=True, timeout=60,
+    )
+    assert result.returncode == 0, (
+        f"coreirgen --cubecopy-evidence failed: {result.stderr.strip()}"
+    )
+    cube_evidence_again = out / "coreir-cubecopy-evidence-again.cbor"
+    result = subprocess.run(
+        [str(gen_binary()), "--cubecopy-evidence", str(cube_evidence_again)],
+        capture_output=True, text=True, timeout=60,
+    )
+    assert result.returncode == 0, "second cubecopy evidence derivation failed"
+    assert cube_evidence.read_bytes() == cube_evidence_again.read_bytes(), (
+        "three-level evidence derivation is not deterministic"
+    )
+
+    cube_cert = out / "coreir-cubecopy-certificate.cbor"
+    cube_contract = out / "coreir-cubecopy-contract.cbor"
+    result = run_certgen(
+        gen, "custom", "cubecopy", str(cube_source),
+        str(cube_evidence), str(cube_cert), str(cube_contract),
+    )
+    assert result.returncode == 0, (
+        f"certgen refused the compiler-derived cubecopy evidence: {result.stderr.strip()}"
+    )
+    cdoc = certdoc.decode_any(cube_evidence.read_bytes())
+    assert len(cdoc["additional_evidence"]) == 2, (
+        "the cubecopy evidence must carry one primary plus two additional loop evidences"
+    )
+    clayout = json.loads(Path(layout_for(out, cube_artifact)).read_bytes())
+    cstart, cend = clayout["entries"]["cubecopy"]
+    cube_body = out / "coreir-cubecopy-body.bin"
+    cube_body.write_bytes(cube_artifact.read_bytes()[cstart:cend])
+    audit = cli(args.tool, "audit-cert", cube_body, cube_contract, cube_cert)
+    assert audit["proof"] == "verified", (
+        f"compiler-derived cubecopy certificate did not audit: {audit}"
+    )
+    print("hierarchical three-level inductive x86-64-linux: verified (compiler-derived evidence)")
+
+    # --- Negative: bytes the certificate is not bound to must never
+    # audit - the digest binding covers the artifact byte for byte,
+    # three levels deep exactly as two.
+    cmut = bytearray(cube_artifact.read_bytes())
+    cmut[cstart + 0x20] ^= 0xff
+    cmut_body = out / "coreir-cubecopy-mutated-body.bin"
+    cmut_body.write_bytes(bytes(cmut)[cstart:cend])
+    audit = cli(args.tool, "audit-cert", cmut_body, cube_contract, cube_cert)
+    assert audit["proof"] != "verified", (
+        f"mutated cubecopy machine code audited against the derived certificate: {audit}"
+    )
+
     print("core-ir proof-of-concept acceptance: all checks passed")
 
 

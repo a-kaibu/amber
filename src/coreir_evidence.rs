@@ -713,21 +713,31 @@ fn resolve_logical_region_term(
             .get(v)
             .cloned()
             .ok_or_else(|| format!("{what} %{v} has no logical substitution"))?,
-        crate::coreir::RegionTerm::Add(x, y) => {
-            let param_form = |t: &crate::coreir::RegionTerm| -> Result<LinForm, String> {
-                let crate::coreir::RegionTerm::Param(v) = t else {
-                    return Err(format!(
-                        "{what} nests non-parameter region arithmetic - outside the derivation slice"
-                    ));
-                };
-                subst
-                    .get(v)
-                    .cloned()
-                    .ok_or_else(|| format!("{what} %{v} has no logical substitution"))
-            };
-            let mut acc = param_form(x)?;
-            acc.add(&param_form(y)?);
-            acc
+        crate::coreir::RegionTerm::Add(_, _) => {
+            // additive region arithmetic resolves recursively - the
+            // plane length of the cube copy is (n+n)+(n+n), fourfold
+            // exactly as the row length is n+n twofold
+            fn rec(
+                subst: &HashMap<ValueId, LinForm>,
+                term: &crate::coreir::RegionTerm,
+                what: &str,
+            ) -> Result<LinForm, String> {
+                match term {
+                    crate::coreir::RegionTerm::Param(v) => subst
+                        .get(v)
+                        .cloned()
+                        .ok_or_else(|| format!("{what} %{v} has no logical substitution")),
+                    crate::coreir::RegionTerm::Add(x, y) => {
+                        let mut acc = rec(subst, x, what)?;
+                        acc.add(&rec(subst, y, what)?);
+                        Ok(acc)
+                    }
+                    crate::coreir::RegionTerm::Const(_) => Err(format!(
+                        "{what} carries a constant inside region arithmetic - outside the derivation slice"
+                    )),
+                }
+            }
+            rec(subst, term, what)?
         }
         crate::coreir::RegionTerm::Const(_) => {
             return Err(format!(
@@ -1377,6 +1387,20 @@ mod tests {
     /// names from the contract, nested ordering, frame seeds - and emits
     /// evidence bytes.
     #[test]
+    /// The cube end to end: three nested loops, the affine middle fact
+    /// coefficient two, and the frame equations of two enclosing
+    /// countdowns at the inner head - the derivation machinery is
+    /// depth-indexed exactly for this shape.
+    #[test]
+    fn derive_evidence_input_runs_the_cube_copy_end_to_end() {
+        let f = crate::coreir::cubecopy_example();
+        crate::coreir::type_check(&f).expect("cubecopy type checks");
+        let lowered = crate::coreir_x86::lower(&f).expect("cubecopy lowers with its contract");
+        let bytes = super::derive_evidence_input(&crate::arena::garena(), &f, &lowered)
+            .expect("the driver derives three-level nested evidence end to end");
+        assert!(!bytes.is_empty(), "evidence bytes emitted");
+    }
+
     fn derive_evidence_input_runs_the_matrix_copy_end_to_end() {
         let f = crate::coreir::matcopy_example();
         crate::coreir::type_check(&f).expect("matcopy type checks");

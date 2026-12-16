@@ -2131,6 +2131,375 @@ output[0..len*2] = input
     }
 }
 
+// The cubecopy example: three nested loops - an outer countdown over
+// planes, a constant middle countdown over the two rows of each plane,
+// and a constant inner countdown over the two bytes of each row.  The
+// memory-mediated shape of matcopy one level deeper: the middle memory
+// fact is affine in its own count (coefficient two, one row pair per
+// middle iteration), and the inner fact composes inside it exactly.
+// ---------------------------------------------------------------------------
+
+pub fn cubecopy_example() -> Function {
+    let dst_in = 0u32;
+    let src_in = 1u32;
+    let planes_in = 2u32;
+    let zero32 = 3u32;
+    let zero64 = 4u32;
+    let one64 = 5u32;
+    let two64 = 6u32;
+    // outer loop: block 1 head, block 2 plane entry
+    let pc = 7u32;
+    let dcur = 8u32;
+    let scur = 9u32;
+    let pcz = 10u32;
+    let pc2 = 11u32;
+    let dcur2 = 12u32;
+    let scur2 = 13u32;
+    // middle loop: block 3 head, block 4 row entry
+    let rc = 14u32;
+    let pc3 = 15u32;
+    let dcur3 = 16u32;
+    let scur3 = 17u32;
+    let rcz = 18u32;
+    let rc2 = 19u32;
+    let pc4 = 20u32;
+    let dcur4 = 21u32;
+    let scur4 = 22u32;
+    // inner loop: block 5 head, block 6 body
+    let bc = 23u32;
+    let rc3 = 24u32;
+    let pc5 = 25u32;
+    let dcur5 = 26u32;
+    let scur5 = 27u32;
+    let bcz = 28u32;
+    let bc2 = 29u32;
+    let rc4 = 30u32;
+    let pc6 = 31u32;
+    let dcur6 = 32u32;
+    let scur6 = 33u32;
+    let byte_v = 34u32;
+    let store_tok = 35u32;
+    let dcur6n = 36u32;
+    let scur6n = 37u32;
+    let bc3 = 38u32;
+    // inner exit / middle latch: block 7
+    let rc5 = 39u32;
+    let pc7 = 40u32;
+    let dcur7 = 41u32;
+    let scur7 = 42u32;
+    let rc6 = 43u32;
+    // middle exit / outer latch: block 8
+    let pc8 = 44u32;
+    let dcur8 = 45u32;
+    let scur8 = 46u32;
+    let pc9 = 47u32;
+    // exit: block 9
+    let accf = 48u32;
+
+    let val = |v: u32| AffineExpr::Value(v);
+    let add = |x: AffineExpr, y: AffineExpr| AffineExpr::Add(Box::new(x), Box::new(y));
+    let twice = |v: u32| add(val(v), val(v));
+    let fourfold = |v: u32| add(twice(v), twice(v));
+    let planes4 = fourfold(planes_in);
+
+    let mut invariants = std::collections::HashMap::new();
+    // Outer head: both cursors exactly one plane-length per completed
+    // plane into their cubes - cursor + 4*pc == base + 4*planes.
+    invariants.insert(
+        1u32,
+        vec![
+            InvFact::Eq(
+                add(val(scur), fourfold(pc)),
+                add(val(src_in), planes4.clone()),
+            ),
+            InvFact::Eq(
+                add(val(dcur), fourfold(pc)),
+                add(val(dst_in), planes4.clone()),
+            ),
+            InvFact::Le(val(pc), val(planes_in)),
+        ],
+    );
+    // Middle head: the cursors gain the row pairs - cursor + 4*pc +
+    // 2*rc == base + 4*planes + 4.  The plane countdown passes through
+    // the middle loop untouched - the frame equation pins exactly that.
+    invariants.insert(
+        3u32,
+        vec![
+            InvFact::Eq(
+                add(add(val(scur3), fourfold(pc3)), twice(rc)),
+                add(add(val(src_in), planes4.clone()), AffineExpr::Const(4)),
+            ),
+            InvFact::Eq(
+                add(add(val(dcur3), fourfold(pc3)), twice(rc)),
+                add(add(val(dst_in), planes4.clone()), AffineExpr::Const(4)),
+            ),
+            InvFact::Le(val(pc3), val(planes_in)),
+            InvFact::Le(val(rc), AffineExpr::Const(2)),
+            InvFact::Le(AffineExpr::Const(1), val(pc3)),
+            InvFact::Eq(val(pc3), val(pc)),
+        ],
+    );
+    // Inner head and body: the cursors gain the byte countdown's
+    // complement - cursor + 4*pc + 2*rc + bc == base + 4*planes + 6,
+    // exactly tight at the final byte of the final row of the final
+    // plane.  Both enclosing countdowns pass through untouched - the
+    // frame equations pin exactly that at the head.
+    for (blk, (b_v, r_v, p_v, d_v, s_v)) in [
+        (5u32, (bc, rc3, pc5, dcur5, scur5)),
+        (6u32, (bc2, rc4, pc6, dcur6, scur6)),
+    ] {
+        let mut facts = vec![
+            InvFact::Eq(
+                add(add(add(val(s_v), fourfold(p_v)), twice(r_v)), val(b_v)),
+                add(add(val(src_in), planes4.clone()), AffineExpr::Const(6)),
+            ),
+            InvFact::Eq(
+                add(add(add(val(d_v), fourfold(p_v)), twice(r_v)), val(b_v)),
+                add(add(val(dst_in), planes4.clone()), AffineExpr::Const(6)),
+            ),
+            InvFact::Le(val(p_v), val(planes_in)),
+            InvFact::Le(val(r_v), AffineExpr::Const(2)),
+            InvFact::Le(val(b_v), AffineExpr::Const(2)),
+            InvFact::Le(AffineExpr::Const(1), val(p_v)),
+            InvFact::Le(AffineExpr::Const(1), val(r_v)),
+        ];
+        if blk == 5u32 {
+            facts.push(InvFact::Eq(val(pc5), val(pc)));
+            facts.push(InvFact::Eq(val(rc3), val(rc)));
+        }
+        invariants.insert(blk, facts);
+    }
+    Function {
+        name: "cubecopy".into(),
+        result_ty: Ty::I32,
+        mem: vec![
+            MemDecl {
+                obj: MemObj("mem0"),
+                base: RegionTerm::Param(src_in),
+                length: RegionTerm::Add(
+                    Box::new(RegionTerm::Add(
+                        Box::new(RegionTerm::Param(planes_in)),
+                        Box::new(RegionTerm::Param(planes_in)),
+                    )),
+                    Box::new(RegionTerm::Add(
+                        Box::new(RegionTerm::Param(planes_in)),
+                        Box::new(RegionTerm::Param(planes_in)),
+                    )),
+                ),
+                readable: true,
+                writable: false,
+                initialized: true,
+            },
+            MemDecl {
+                obj: MemObj("mem1"),
+                base: RegionTerm::Param(dst_in),
+                length: RegionTerm::Add(
+                    Box::new(RegionTerm::Add(
+                        Box::new(RegionTerm::Param(planes_in)),
+                        Box::new(RegionTerm::Param(planes_in)),
+                    )),
+                    Box::new(RegionTerm::Add(
+                        Box::new(RegionTerm::Param(planes_in)),
+                        Box::new(RegionTerm::Param(planes_in)),
+                    )),
+                ),
+                readable: false,
+                writable: true,
+                initialized: false,
+            },
+        ],
+        invariants,
+        contract: Some(
+            "length 0..=64
+abi output-input-len
+output[0..len*4] = input
+"
+            .to_string(),
+        ),
+        loop_annotations: std::collections::HashMap::from([
+            (
+                1u32,
+                LoopAnnotation {
+                    decreases: pc,
+                    accumulator: None,
+                    copies: vec![(MemObj("mem1"), MemObj("mem0"))],
+                    maps: vec![],
+                },
+            ),
+            (
+                3u32,
+                LoopAnnotation {
+                    decreases: rc,
+                    accumulator: None,
+                    copies: vec![(MemObj("mem1"), MemObj("mem0"))],
+                    maps: vec![],
+                },
+            ),
+            (
+                5u32,
+                LoopAnnotation {
+                    decreases: bc,
+                    accumulator: None,
+                    copies: vec![(MemObj("mem1"), MemObj("mem0"))],
+                    maps: vec![],
+                },
+            ),
+        ]),
+        blocks: vec![
+            Block {
+                params: vec![(dst_in, Ty::I64), (src_in, Ty::I64), (planes_in, Ty::I64)],
+                insts: vec![
+                    Inst {
+                        result: zero32,
+                        op: Op::Const(Ty::I32, 0),
+                    },
+                    Inst {
+                        result: zero64,
+                        op: Op::Const(Ty::I64, 0),
+                    },
+                    Inst {
+                        result: one64,
+                        op: Op::Const(Ty::I64, 1),
+                    },
+                    Inst {
+                        result: two64,
+                        op: Op::Const(Ty::I64, 2),
+                    },
+                ],
+                term: Terminator::Br(1, vec![planes_in, dst_in, src_in]),
+            },
+            // outer head: test the plane countdown
+            Block {
+                params: vec![(pc, Ty::I64), (dcur, Ty::I64), (scur, Ty::I64)],
+                insts: vec![Inst {
+                    result: pcz,
+                    op: Op::Eq(Ty::I64, pc, zero64),
+                }],
+                term: Terminator::Cbr(pcz, 9, vec![zero32], 2, vec![pc, dcur, scur]),
+            },
+            // plane entry: initialize the row countdown
+            Block {
+                params: vec![(pc2, Ty::I64), (dcur2, Ty::I64), (scur2, Ty::I64)],
+                insts: vec![],
+                term: Terminator::Br(3, vec![two64, pc2, dcur2, scur2]),
+            },
+            // middle head: test the row countdown
+            Block {
+                params: vec![
+                    (rc, Ty::I64),
+                    (pc3, Ty::I64),
+                    (dcur3, Ty::I64),
+                    (scur3, Ty::I64),
+                ],
+                insts: vec![Inst {
+                    result: rcz,
+                    op: Op::Eq(Ty::I64, rc, zero64),
+                }],
+                term: Terminator::Cbr(
+                    rcz,
+                    8,
+                    vec![pc3, dcur3, scur3],
+                    4,
+                    vec![rc, pc3, dcur3, scur3],
+                ),
+            },
+            // row entry: initialize the byte countdown
+            Block {
+                params: vec![
+                    (rc2, Ty::I64),
+                    (pc4, Ty::I64),
+                    (dcur4, Ty::I64),
+                    (scur4, Ty::I64),
+                ],
+                insts: vec![],
+                term: Terminator::Br(5, vec![two64, rc2, pc4, dcur4, scur4]),
+            },
+            // inner head: test the byte countdown
+            Block {
+                params: vec![
+                    (bc, Ty::I64),
+                    (rc3, Ty::I64),
+                    (pc5, Ty::I64),
+                    (dcur5, Ty::I64),
+                    (scur5, Ty::I64),
+                ],
+                insts: vec![Inst {
+                    result: bcz,
+                    op: Op::Eq(Ty::I64, bc, zero64),
+                }],
+                term: Terminator::Cbr(
+                    bcz,
+                    7,
+                    vec![rc3, pc5, dcur5, scur5],
+                    6,
+                    vec![bc, rc3, pc5, dcur5, scur5],
+                ),
+            },
+            // inner body: copy the byte, advance both cursors
+            Block {
+                params: vec![
+                    (bc2, Ty::I64),
+                    (rc4, Ty::I64),
+                    (pc6, Ty::I64),
+                    (dcur6, Ty::I64),
+                    (scur6, Ty::I64),
+                ],
+                insts: vec![
+                    Inst {
+                        result: byte_v,
+                        op: Op::Load8(MemObj("mem0"), scur6),
+                    },
+                    Inst {
+                        result: store_tok,
+                        op: Op::Store8(MemObj("mem1"), dcur6, byte_v),
+                    },
+                    Inst {
+                        result: dcur6n,
+                        op: Op::Add(Ty::I64, dcur6, one64),
+                    },
+                    Inst {
+                        result: scur6n,
+                        op: Op::Add(Ty::I64, scur6, one64),
+                    },
+                    Inst {
+                        result: bc3,
+                        op: Op::Sub(Ty::I64, bc2, one64),
+                    },
+                ],
+                term: Terminator::Br(5, vec![bc3, rc4, pc6, dcur6n, scur6n]),
+            },
+            // inner exit / middle latch: the row countdown decrements
+            Block {
+                params: vec![
+                    (rc5, Ty::I64),
+                    (pc7, Ty::I64),
+                    (dcur7, Ty::I64),
+                    (scur7, Ty::I64),
+                ],
+                insts: vec![Inst {
+                    result: rc6,
+                    op: Op::Sub(Ty::I64, rc5, one64),
+                }],
+                term: Terminator::Br(3, vec![rc6, pc7, dcur7, scur7]),
+            },
+            // middle exit / outer latch: the plane countdown decrements
+            Block {
+                params: vec![(pc8, Ty::I64), (dcur8, Ty::I64), (scur8, Ty::I64)],
+                insts: vec![Inst {
+                    result: pc9,
+                    op: Op::Sub(Ty::I64, pc8, one64),
+                }],
+                term: Terminator::Br(1, vec![pc9, dcur8, scur8]),
+            },
+            Block {
+                params: vec![(accf, Ty::I32)],
+                insts: vec![],
+                term: Terminator::Ret(accf),
+            },
+        ],
+    }
+}
+
 // The deptwo example: two sequential DEPENDENT copy loops - the first
 // copies the input into the scratch arena, the second copies the
 // scratch into the output.  Memory-mediated dependence: loop two's read

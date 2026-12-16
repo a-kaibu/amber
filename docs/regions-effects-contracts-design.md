@@ -1262,3 +1262,33 @@ evidence connection:
   inner trip count of one copies half the cube and is
   rejected, and the inner memory fact's length one byte
   longer than the machine writes is rejected.
+
+  The cube copy then closed the COMPILER side of the depth
+  story as well: a Core IR function with three nested
+  countdown loops - planes of rows of bytes - type checks,
+  lowers, and its evidence derives end to end through the
+  unmodified depth-indexed machinery, and the derived
+  evidence verifies through the production audit and
+  certifies through certgen.  Two generalizations the
+  depth needed, both additive:
+
+  - The backend's branch resolution widens iteratively:
+    conditional branches enter as their short forms, any
+    displacement exceeding the rel8 range rewrites the
+    branch text to the near mnemonic and the layout
+    repeats - monotone and bounded, so it terminates, and
+    the artifact pipeline's assembler resolves exactly
+    the same mnemonics, the two derivations agreeing as
+    they always must.  Tight nests keep their short
+    encodings byte-identically.
+
+  - Region length resolution recurses through additive
+    arithmetic: the plane length (n+n)+(n+n) resolves
+    exactly as the row length n+n did.  Constants inside
+    the arithmetic remain outside the slice, honestly.
+
+  The harness leg pins the chain: compiler-derived cube
+  evidence certifies through certgen, the independent
+  audit verifies it against the exact bytes, a mutated
+  byte never audits, and the derivation is deterministic
+  byte for byte.

@@ -951,24 +951,80 @@ pub fn lower(f: &Function) -> Result<Lowered, String> {
         e.branch(format!("jmp near block{target}"));
     }
     // The backend's own branch resolution: lay the lines out flat, then
-    // patch rel8 displacements.  Position-independent instructions carry
-    // exact bytes; branches encode as opcode + rel8, the resolution the
-    // assembler performs again when the annotated text flows through the
-    // artifact pipeline - the two derivations agreeing is itself checked
-    // by the end-to-end acceptance test.
-    let mut bytes = Vec::new();
-    let mut label_pos: HashMap<String, usize> = HashMap::new();
+    // patch displacements.  Conditional branches enter as their short
+    // forms; any whose displacement then exceeds the rel8 range widens
+    // to the near form and the layout repeats - widening is monotone
+    // and bounded, so the iteration terminates, and the widened text is
+    // what flows into the rendered implementation: the assembler in the
+    // artifact pipeline resolves exactly the same mnemonics, the two
+    // derivations agreeing checked by the end-to-end acceptance test.
+    // Position-independent instructions carry exact bytes throughout.
+    let label_pos;
     let mut fixups: Vec<(usize, usize, String)> = Vec::new(); // (position, width, target label)
+    loop {
+        let mut positions: HashMap<String, usize> = HashMap::new();
+        let mut sites: Vec<(usize, usize, usize, String)> = Vec::new(); // (line, position, width, target)
+        let mut cursor = 0usize;
+        let mut layout_error = None;
+        for (index, line) in e.lines.iter().enumerate() {
+            match line {
+                Line::Label(name) => {
+                    positions.insert(name.clone(), cursor);
+                }
+                Line::Inst { bytes: enc, .. } => cursor += enc.len(),
+                Line::Branch { text } => match parse_branch(text) {
+                    Ok((opcode, width, target)) => {
+                        cursor += opcode.len();
+                        sites.push((index, cursor, width, target));
+                        cursor += width;
+                    }
+                    Err(err) => {
+                        layout_error = Some(err);
+                        break;
+                    }
+                },
+            }
+        }
+        if let Some(err) = layout_error {
+            return Err(err);
+        }
+        let mut widened = false;
+        fixups.clear();
+        for (index, pos, width, target) in sites {
+            let tpos = *positions
+                .get(&target)
+                .ok_or_else(|| format!("undefined label {target}"))?;
+            let end = pos + width;
+            let disp = tpos as isize - end as isize;
+            if width == 1 && !(-128..=127).contains(&disp) {
+                // widen in place: the text the implementation renders
+                // is the near mnemonic, so the artifact pipeline's own
+                // assembler encodes the identical form
+                if let Some(Line::Branch { text }) = e.lines.get_mut(index) {
+                    if let Some(rest) = text.strip_prefix("jz ") {
+                        *text = format!("jz near {rest}");
+                    } else if let Some(rest) = text.strip_prefix("jnz ") {
+                        *text = format!("jnz near {rest}");
+                    }
+                }
+                widened = true;
+            } else {
+                fixups.push((pos, width, target));
+            }
+        }
+        if !widened {
+            label_pos = positions;
+            break;
+        }
+    }
+    let mut bytes = Vec::new();
     for line in &e.lines {
         match line {
-            Line::Label(name) => {
-                label_pos.insert(name.clone(), bytes.len());
-            }
+            Line::Label(_) => {}
             Line::Inst { bytes: enc, .. } => bytes.extend_from_slice(enc),
             Line::Branch { text } => {
-                let (opcode, width, target) = parse_branch(text)?;
+                let (opcode, width, _) = parse_branch(text)?;
                 bytes.extend_from_slice(&opcode);
-                fixups.push((bytes.len(), width, target));
                 bytes.extend(std::iter::repeat(0).take(width));
             }
         }
@@ -980,11 +1036,6 @@ pub fn lower(f: &Function) -> Result<Lowered, String> {
         let end = pos + width;
         let disp = tpos as isize - end as isize;
         if width == 1 {
-            if !(-128..=127).contains(&disp) {
-                return Err(format!(
-                    "branch displacement {disp} exceeds rel8 range - layout outside this proof of concept"
-                ));
-            }
             bytes[pos] = disp as i8 as u8;
         } else {
             bytes[pos..pos + 4].copy_from_slice(&(disp as i32).to_le_bytes());
@@ -1002,6 +1053,11 @@ pub fn lower(f: &Function) -> Result<Lowered, String> {
 fn parse_branch(text: &str) -> Result<(Vec<u8>, usize, String), String> {
     if let Some(rest) = text.strip_prefix("jmp near ") {
         return Ok((vec![0xe9u8], 4, rest.trim().to_string()));
+    }
+    for (mnemonic, op) in [("jz near ", 0x84u8), ("jnz near ", 0x85u8)] {
+        if let Some(rest) = text.strip_prefix(mnemonic) {
+            return Ok((vec![0x0fu8, op], 4, rest.trim().to_string()));
+        }
     }
     for (mnemonic, op) in [("jz ", 0x74u8), ("jnz ", 0x75u8)] {
         if let Some(rest) = text.strip_prefix(mnemonic) {
@@ -1078,6 +1134,32 @@ mod tests {
     /// across the inner loop, the store shim clobbering neither them
     /// nor the counts.
     #[test]
+    fn cubecopy_lowers_to_a_reducible_three_level_cfg() {
+        let f = crate::coreir::cubecopy_example();
+        crate::coreir::type_check(&f).expect("cubecopy type checks");
+        let lowered = lower(&f).expect("cubecopy lowers with its contract");
+        let placed = crate::x86::decode_all(&lowered.bytes).unwrap();
+        let cfg = crate::x86::build_cfg(&placed, lowered.bytes.len()).unwrap();
+        assert_eq!(cfg.loops.len(), 3, "three natural loops in the cube nest");
+        let mut by_size: Vec<_> = cfg.loops.iter().collect();
+        by_size.sort_by_key(|l| l.body.len());
+        let inner = by_size[0];
+        let middle = by_size[1];
+        let outer = by_size[2];
+        assert!(
+            middle.body.contains(&inner.head) && middle.body.contains(&inner.latch),
+            "the inner loop is entirely inside the middle body"
+        );
+        assert!(
+            outer.body.contains(&middle.head) && outer.body.contains(&middle.latch),
+            "the middle loop is entirely inside the outer body"
+        );
+        assert!(
+            !inner.body.contains(&middle.head) && !middle.body.contains(&outer.head),
+            "nesting, not interleaving"
+        );
+    }
+
     fn matcopy_lowers_to_a_reducible_nested_cfg() {
         let f = crate::coreir::matcopy_example();
         type_check(&f).unwrap();
