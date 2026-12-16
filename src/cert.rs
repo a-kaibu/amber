@@ -65,13 +65,19 @@ use std::sync::{Mutex, OnceLock};
 /// longer forward content for bytes a newer write owns; and the
 /// strict-provenance pristine-source scan rejects copy sources
 /// overlapping map-written regions exactly as it does byte stores,
-/// shadows, and copy-prefix destinations.  The first two were soundness
-/// holes in byte resolution - write-log and map-prefix forwarding are
-/// consulted before the shadow fallback, so stale entries won over
-/// newer writes - and the third let a copy fact anchor in initial
-/// memory bytes a map summary had overwritten.  v7 certificates whose
-/// derivations never exercised a stale overlap re-check identically;
-/// the bump is the discipline, not an incompatibility.
+/// shadows, and copy-prefix destinations; and the crossing substitution
+/// instantiates a crossed loop's variable throughout nested map facts -
+/// footprint and content positions alike - exactly as it always did for
+/// the copy facts, so a nested map no longer forwards content
+/// parameterized by a loop counter that no longer exists.  The first
+/// two were soundness holes in byte resolution - write-log and
+/// map-prefix forwarding are consulted before the shadow fallback, so
+/// stale entries won over newer writes - the third let a copy fact
+/// anchor in initial memory bytes a map summary had overwritten, and
+/// the fourth left dead iteration symbols in facts downstream
+/// resolution would forward.  v7 certificates whose derivations never
+/// exercised a stale overlap re-check identically; the bump is the
+/// discipline, not an incompatibility.
 pub const MODEL_ID: &str = "amber-x86-64-restricted-v8";
 
 /// Intern a string as `&'static str`, deduplicated through a global pool.

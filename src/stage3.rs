@@ -3997,6 +3997,71 @@ mod tests {
     }
 
     #[test]
+    fn pipeline_rejects_iteration_dependent_map_content() {
+        // The map content expression is a fact over positions, never over
+        // the iteration: reading `src+k+i` instead of `src+k` claims each
+        // byte is the input a whole iteration-width away from where the
+        // loop actually reads.  The latch instantiation substitutes the
+        // iteration variable in the footprint but not in the content
+        // expression - the expression's own binder discipline is what
+        // positions mean - so this probe pins that the audit never
+        // verifies iteration-dependent content as if it were positional.
+        let (mut evidence, bindings, regions) = up_evidence();
+        let i = crate::arena::gvar("i", Sort::Nat);
+        let k = crate::arena::gvar("k", Sort::Nat);
+        let src = crate::arena::gvar("src", Sort::Nat);
+        let prev = crate::arena::gvar("prev", Sort::Nat);
+        let iter_read = crate::arena::gzext(
+            Sort::Bv32,
+            crate::arena::gload8(
+                "mem0",
+                crate::arena::gnat_add(crate::arena::gnat_add(src.clone(), k.clone()), i.clone()),
+            ),
+        );
+        let prev_read = crate::arena::gzext(
+            Sort::Bv32,
+            crate::arena::gload8("mem0", crate::arena::gnat_add(prev.clone(), k.clone())),
+        );
+        let iter_dependent =
+            crate::arena::gtrunc(Sort::Bv8, crate::arena::gbv_add(iter_read, prev_read));
+        for fact in &mut evidence.maps {
+            fact.expr = iter_dependent.clone();
+        }
+        let n = crate::arena::gvar("n", Sort::Nat);
+        let dst = crate::arena::gvar("dst", Sort::Nat);
+        let report = audit(
+            &crate::arena::garena(),
+            &EntryAudit {
+                bytes: up_fragment(),
+                evidence,
+                additional_evidence: Vec::new(),
+                length_domain: None,
+                bindings,
+                regions,
+                postcondition: None,
+                output_base: dst.clone(),
+                text: None,
+                entry_span: None,
+                callee_spans: Vec::new(),
+                callee_effects: Vec::new(),
+                memory_postcondition: Vec::new(),
+                map_postcondition: vec![crate::proof::MapFact {
+                    dst: dst.clone(),
+                    len: n.clone(),
+                    var: "k",
+                    expr: iter_dependent,
+                }],
+                register_postcondition: Vec::new(),
+            },
+        );
+        assert!(
+            !matches!(report.verdict, Verdict::Verified),
+            "iteration-dependent content must never verify as a positional map: {}",
+            report.detail
+        );
+    }
+
+    #[test]
     fn pipeline_rejects_truncated_evidence_and_bad_measures() {
         // Missing the accumulator fact: preservation of the bv fact can no
         // longer be checked — the audit must not verify.

@@ -853,6 +853,21 @@ pub fn substitute_evidence(
             len: sub(fact.len),
         })
         .collect();
+    // Map facts carry the same outer-variable references in their
+    // footprint and in the positions their content reads - the row-base
+    // discipline verbatim.  The position binder is distinct from every
+    // crossed iteration variable by construction, so substituting
+    // throughout the expression never captures it.
+    out.maps = evidence
+        .maps
+        .iter()
+        .map(|fact| crate::proof::MapFact {
+            dst: sub(fact.dst),
+            len: sub(fact.len),
+            var: fact.var,
+            expr: sub(fact.expr),
+        })
+        .collect();
     out.measure = sub(evidence.measure);
     out.measure_lower = cmp(&evidence.measure_lower);
     out
@@ -2897,6 +2912,63 @@ mod tests {
         let err = resolve_loop_evidences(&cfg, &[sum_evidence(usize::MAX)])
             .expect_err("every loop requires exactly one evidence bundle");
         assert!(err.contains("evidence count"), "{err}");
+    }
+
+    /// The crossing substitution reads every reference to a crossed
+    /// loop's variable as the exit count - the row-base example of the
+    /// discipline is exactly what a nested map destination looks like.
+    /// A map fact left unsubstituted would forward content parameterized
+    /// by a loop counter that no longer exists.
+    #[test]
+    fn substitute_evidence_instantiates_map_facts() {
+        let arena = crate::arena::garena();
+        let arena = arena.as_ref();
+        let j = crate::arena::gvar("j", Sort::Nat);
+        let xiter = crate::arena::gvar("xiter", Sort::Nat);
+        let dst = crate::arena::gvar("dst", Sort::Nat);
+        let src = crate::arena::gvar("src", Sort::Nat);
+        let k = crate::arena::gvar("k", Sort::Nat);
+        let row_dst =
+            crate::arena::gnat_add(dst.clone(), crate::arena::gnat_add(j.clone(), j.clone()));
+        let row_src = crate::arena::gnat_add(src.clone(), j.clone());
+        let expr = crate::arena::gload8("mem0", crate::arena::gnat_add(row_src.clone(), k.clone()));
+        let evidence = LoopEvidence {
+            head: 0,
+            iter: "i",
+            bounds: vec![],
+            nats: vec![],
+            bvs: vec![],
+            memory: vec![],
+            maps: vec![MapFact {
+                dst: row_dst.clone(),
+                len: crate::arena::gnat_lit(7),
+                var: "k",
+                expr: expr.clone(),
+            }],
+            measure: crate::arena::gnat_lit(1),
+            measure_lower: natcmp_le(crate::arena::gnat_lit(0), crate::arena::gnat_lit(1)),
+        };
+        let substs = [(arena.intern_symbol("j"), xiter.clone())];
+        let out = substitute_evidence(arena, &evidence, &substs);
+        let expected_dst = crate::arena::gnat_add(
+            dst.clone(),
+            crate::arena::gnat_add(xiter.clone(), xiter.clone()),
+        );
+        assert_eq!(
+            out.maps[0].dst, expected_dst,
+            "a crossed variable in the map destination reads the exit count"
+        );
+        let expected_src = crate::arena::gnat_add(src.clone(), xiter.clone());
+        let expected_expr =
+            crate::arena::gload8("mem0", crate::arena::gnat_add(expected_src, k.clone()));
+        assert_eq!(
+            out.maps[0].expr, expected_expr,
+            "a crossed variable in the content positions reads the exit count"
+        );
+        assert_eq!(
+            out.maps[0].var, "k",
+            "the position binder is never substituted"
+        );
     }
 
     #[test]
