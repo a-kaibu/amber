@@ -1991,19 +1991,44 @@ fn native_run(
 ) -> Run<ResultValue> {
     use native::Op::*;
     let mut memory = memory;
+    // Every memory bank is exactly CAP bytes: a length past capacity cannot
+    // even represent the input object, so there is no faithful execution to
+    // witness.  Refuse at entry rather than dropping input bytes [CAP, len)
+    // into a prefix-only witness or faulting mid-stream with a message that
+    // never names the real problem.
+    if memory.len > CAP {
+        return Err(Diagnostic::machine(
+            Status::Unsupported,
+            "machine-state",
+            root,
+            0,
+            memory.len,
+            "length exceeds the modeled memory capacity",
+        ));
+    }
     // The scratch arena physically exists because the ROOT entry's memory
     // layout declares it: resolve its size once here, so inlined callees
     // writing into the arena answer to the root layout - never to their
     // own specification, which legitimately declares no scratch of its own.
     if let Role::Custom(name) = root {
-        memory.scratch_len = crate::registry::entry(name)
-            .and_then(|entry| {
-                entry
-                    .spec
-                    .scratch()
-                    .and_then(|index| index.eval(memory.len, &Default::default()).ok())
-            })
-            .unwrap_or(0);
+        if let Some(index) =
+            crate::registry::entry(name).and_then(|entry| entry.spec.scratch().cloned())
+        {
+            // A declared arena whose size the CAP-byte scratch memory cannot
+            // hold must not degrade to zero silently: every arena access
+            // would fence off with messages about output prefixes that never
+            // name the real problem.  Refuse the execution up front instead.
+            memory.scratch_len = index.eval(memory.len, &Default::default()).map_err(|_| {
+                Diagnostic::machine(
+                    Status::Unsupported,
+                    "machine-state",
+                    root,
+                    0,
+                    memory.len,
+                    "declared scratch arena exceeds the modeled memory capacity",
+                )
+            })?;
+        }
     }
     let mut role = root;
     let mut pc = *code[&role].first_key_value().expect("validated entry").0;
@@ -2807,6 +2832,16 @@ fn wasm_run(
 ) -> Run<ResultValue> {
     use wasm::Op::*;
     let mut memory = memory;
+    if memory.len > CAP {
+        return Err(Diagnostic::machine(
+            Status::Unsupported,
+            "machine-state",
+            root,
+            0,
+            memory.len,
+            "length exceeds the modeled memory capacity",
+        ));
+    }
     let mut stack: Vec<Value> = Vec::new();
     let mut pc = 0;
     let len = memory.len;
@@ -5905,6 +5940,110 @@ result u32 = const32(0)
         assert!(
             error.message.contains("approved") || error.message.contains("capacity"),
             "the fault must be an honest memory-discipline refusal: {}",
+            error.message
+        );
+    }
+
+    #[test]
+    fn length_past_capacity_is_refused_at_execution_start() {
+        use native::Op::*;
+        // Every memory bank is exactly CAP bytes: a length past capacity
+        // cannot even represent the input object, so execution must refuse
+        // up front.  Otherwise a trivial artifact reading only early bytes
+        // completes a witness that silently dropped input bytes [CAP, len),
+        // and one reading late bytes faults mid-stream with a message that
+        // never names the real problem.
+        let role = exec_fixture_role();
+        let steps = [
+            (
+                0,
+                LoadByte {
+                    to: Reg::A,
+                    base: Reg::S,
+                    displacement: 0,
+                },
+                1,
+            ),
+            (1, Ret, 1),
+        ];
+        let mut code = BTreeMap::new();
+        code.insert(
+            role,
+            steps
+                .into_iter()
+                .map(|(pc, op, next)| (pc, (op, next)))
+                .collect(),
+        );
+        let outcome = native_run(
+            &code,
+            role,
+            arguments(role, CAP + 1),
+            Memory::new(CAP + 1),
+            64,
+        );
+        let error = match outcome {
+            Err(error) => error,
+            Ok(_) => panic!("length past capacity must refuse execution"),
+        };
+        assert!(
+            error.message.contains("capacity"),
+            "the refusal must name the capacity boundary: {}",
+            error.message
+        );
+        // The boundary itself stays executable: length exactly CAP is the
+        // largest witness the memory can represent.
+        let outcome = native_run(&code, role, arguments(role, CAP), Memory::new(CAP), 64);
+        assert!(
+            outcome.is_ok(),
+            "length exactly CAP must execute: {:?}",
+            outcome.err().map(|d| d.message)
+        );
+    }
+
+    #[test]
+    fn scratch_larger_than_capacity_is_refused_at_execution_start() {
+        use native::Op::*;
+        // `scratch len*2` at length 64 declares a 128-byte arena, which the
+        // CAP-byte scratch memory cannot hold.  Silently resolving the size
+        // to zero would fence every arena access off with a message about
+        // output prefixes and input writes that never names the real
+        // problem - refuse at execution start instead.
+        let spec_text = "length 64..=64
+abi output-input-len
+scratch len*2
+output[0] = trunc8(const32(0))
+";
+        let package = crate::registry::CustomPackage {
+            name: "amber-oversize-scratch-fixture",
+            entries: vec![crate::registry::CustomEntry {
+                name: "oversize_scratch_fixture",
+                contract: "oversize.scratch.fixture.v1",
+                spec: crate::spec::parse_spec(spec_text).expect("fixture spec parses"),
+                spec_text: spec_text.to_string(),
+                native_forms: Vec::new(),
+                wasm_forms: Vec::new(),
+            }],
+            targets: vec![crate::common::Target::Native],
+        };
+        crate::registry::register_package(package).expect("fixture registers");
+        let role = Role::Custom("oversize_scratch_fixture");
+        let steps = [(0, Ret, 0)];
+        let mut code = BTreeMap::new();
+        code.insert(
+            role,
+            steps
+                .into_iter()
+                .map(|(pc, op, next)| (pc, (op, next)))
+                .collect(),
+        );
+        let outcome = native_run(&code, role, arguments(role, 64), Memory::new(64), 64);
+        let error = match outcome {
+            Err(error) => error,
+            Ok(_) => panic!("an arena the memory cannot hold must refuse execution"),
+        };
+        assert!(
+            error.message.contains("scratch") && error.message.contains("capacity"),
+            "the refusal must name the scratch arena and the capacity boundary: {}",
             error.message
         );
     }
