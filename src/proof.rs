@@ -1064,6 +1064,11 @@ pub fn apply_loop_summary(
     hypotheses: &[ANatCmp],
 ) -> Result<(), String> {
     let iter_sym = arena.intern_symbol(evidence.iter);
+    // A map fact is a write of `[dst, dst+len)` exactly as a copy fact is:
+    // the loop wrote those bytes opaquely to whatever preceded it.  The
+    // footprint must cover both, or a pre-loop byte write inside a mapped
+    // range keeps forwarding through the write log after the loop
+    // overwrote it - a wrong value, not an approximation.
     let extents: Vec<(TermId, TermId)> = evidence
         .memory
         .iter()
@@ -1073,6 +1078,12 @@ pub fn apply_loop_summary(
                 arena.substitute(fact.len, iter_sym, Sort::Nat, iter),
             )
         })
+        .chain(evidence.maps.iter().map(|fact| {
+            (
+                arena.substitute(fact.dst, iter_sym, Sort::Nat, iter),
+                arena.substitute(fact.len, iter_sym, Sort::Nat, iter),
+            )
+        }))
         .collect();
     if !extents.is_empty() {
         // Write-log entries the footprint may overlap are stale
@@ -1110,6 +1121,14 @@ pub fn apply_loop_summary(
             crate::symexec::invalidate_prefixes_overlapping_pub(
                 arena,
                 &mut state.prefixes,
+                *base,
+                *len,
+                hypotheses,
+                &separation,
+            );
+            crate::symexec::invalidate_map_prefixes_overlapping_pub(
+                arena,
+                &mut state.map_prefixes,
                 *base,
                 *len,
                 hypotheses,
@@ -2241,6 +2260,150 @@ mod tests {
             ),
             "the footprint becomes an opaque shadow"
         );
+    }
+
+    /// A map fact is a WRITE of `[dst, dst+len)` exactly as a copy fact is:
+    /// the loop wrote those bytes opaquely to whatever preceded it, so the
+    /// summary's footprint must shadow overlapping write-log entries and
+    /// invalidate overlapping in-scope prefixes, and a read must resolve
+    /// through the map - never through a byte the pre-loop execution wrote.
+    #[test]
+    fn map_summary_footprint_shadows_prior_writes() {
+        let arena = crate::arena::garena();
+        let arena = arena.as_ref();
+        let mut state = crate::symexec::State::entry(arena, "mem0");
+        let d = crate::arena::gvar("drow", Sort::Nat);
+        let s = crate::arena::gvar("srow", Sort::Nat);
+        let j = crate::arena::gvar("j", Sort::Nat);
+        let k = crate::arena::gvar("k", Sort::Nat);
+        // The map content: byte dst+k of current memory is mem0[s+k] - the
+        // positional shape a pointwise reconstruction loop establishes.
+        let content = crate::arena::gload8("mem0", crate::arena::gnat_add(s.clone(), k.clone()));
+        let evidence = LoopEvidence {
+            head: 0,
+            iter: "j",
+            bounds: vec![],
+            nats: vec![],
+            bvs: vec![],
+            memory: vec![],
+            maps: vec![MapFact {
+                dst: imp(d.clone()),
+                len: imp(j.clone()),
+                var: "k",
+                expr: imp(content.clone()),
+            }],
+            measure: imp(j.clone()),
+            measure_lower: natcmp_le(crate::arena::gnat_lit(0), j.clone()),
+        };
+        let one = arena.nat_lit(1);
+        let two = arena.nat_lit(2);
+        let byte = arena.load8(state.memory, crate::arena::gnat_lit(99));
+        // A byte store at d+0 the loop then overwrites through the map.
+        state.writes.push(crate::symexec::Write {
+            address: imp(d.clone()),
+            value: byte,
+            region: None,
+        });
+        apply_loop_summary(arena, &mut state, &evidence, imp(two), &[]).expect("summary applies");
+        // The pre-loop write must not survive inside the map footprint:
+        // the loop wrote those bytes newer.
+        assert!(
+            state.writes.is_empty(),
+            "a write-log entry inside the map footprint is stale forwarding"
+        );
+        // And the read resolves through the map: position 0 content is
+        // mem0[s+0], never the byte the pre-loop execution stored.
+        let hyps = [];
+        let resolved = state
+            .resolve_byte(arena, imp(d.clone()), &hyps)
+            .expect("read resolves");
+        // The position at dst itself is zero, so the forwarded content is
+        // exactly the content expression with the position variable bound
+        // to zero - structurally, through the same substitution.
+        let expected = arena.substitute(
+            imp(content.clone()),
+            arena.intern_symbol("k"),
+            Sort::Nat,
+            arena.nat_lit(0),
+        );
+        match resolved {
+            crate::symexec::ByteResolution::Written(value) => assert_eq!(
+                value, expected,
+                "the read must forward the map's positional content, not the pre-loop write"
+            ),
+            other => panic!("the read must resolve through the map: {other:?}"),
+        }
+    }
+
+    /// A second summary writing the same range makes the first stale: the
+    /// newer write owns the bytes, so the older map must leave scope rather
+    /// than win the resolution scan by push order.
+    #[test]
+    fn overlapping_map_summaries_forward_the_newer_write() {
+        let arena = crate::arena::garena();
+        let arena = arena.as_ref();
+        let mut state = crate::symexec::State::entry(arena, "mem0");
+        let d = crate::arena::gvar("drow", Sort::Nat);
+        let s = crate::arena::gvar("srow", Sort::Nat);
+        let t = crate::arena::gvar("trow", Sort::Nat);
+        let j = crate::arena::gvar("j", Sort::Nat);
+        let k = crate::arena::gvar("k", Sort::Nat);
+        let map_evidence = |src: crate::arena::TermId| LoopEvidence {
+            head: 0,
+            iter: "j",
+            bounds: vec![],
+            nats: vec![],
+            bvs: vec![],
+            memory: vec![],
+            maps: vec![MapFact {
+                dst: imp(d.clone()),
+                len: imp(j.clone()),
+                var: "k",
+                expr: imp(crate::arena::gload8(
+                    "mem0",
+                    crate::arena::gnat_add(src, k.clone()),
+                )),
+            }],
+            measure: imp(j.clone()),
+            measure_lower: natcmp_le(crate::arena::gnat_lit(0), j.clone()),
+        };
+        let two = arena.nat_lit(2);
+        apply_loop_summary(
+            arena,
+            &mut state,
+            &map_evidence(imp(s.clone())),
+            imp(two),
+            &[],
+        )
+        .expect("first summary applies");
+        apply_loop_summary(
+            arena,
+            &mut state,
+            &map_evidence(imp(t.clone())),
+            imp(two),
+            &[],
+        )
+        .expect("second summary applies");
+        let hyps = [];
+        let resolved = state
+            .resolve_byte(arena, imp(d.clone()), &hyps)
+            .expect("read resolves");
+        let expected = arena.substitute(
+            imp(crate::arena::gload8(
+                "mem0",
+                crate::arena::gnat_add(t.clone(), k.clone()),
+            )),
+            arena.intern_symbol("k"),
+            Sort::Nat,
+            arena.nat_lit(0),
+        );
+        match resolved {
+            crate::symexec::ByteResolution::Written(value) => assert_eq!(
+                value, expected,
+                "the newer map owns the byte: resolution must not forward the overwritten one"
+            ),
+            other => panic!("the read must resolve through the newer map: {other:?}"),
+        }
     }
 
     /// The crossing hook end to end on the hand-encoded nest: the

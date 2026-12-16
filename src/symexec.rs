@@ -473,6 +473,51 @@ pub fn invalidate_prefixes_overlapping_pub(
     *prefixes = kept;
 }
 
+/// Invalidate map-prefix facts overlapping a written extent, the exact
+/// discipline of the copy-prefix variant: a mapped byte the execution
+/// writes newer is stale forwarding if the summary survives, and anything
+/// uncertain is dropped rather than silently stale.
+pub fn invalidate_map_prefixes_overlapping_pub(
+    arena: &crate::arena::Arena,
+    prefixes: &mut Vec<PrefixMap>,
+    base: TermId,
+    len: TermId,
+    hypotheses: &[ANatCmp],
+    separation: &[(TermId, TermId)],
+) {
+    let end_sum = arena.nat_add(base, len);
+    let end = crate::arena_simplify::simplify_arena(arena, end_sum);
+    let range_region = |rbase: TermId, rlen: TermId| -> Option<usize> {
+        for (idx, (eb, el)) in separation.iter().enumerate() {
+            let lo = ANatCmp::Le(*eb, rbase).decide_under(arena, hypotheses);
+            let hi_end = arena.nat_add(rbase, rlen);
+            let eend = arena.nat_add(*eb, *el);
+            let hi = ANatCmp::Le(hi_end, eend).decide_under(arena, hypotheses);
+            if matches!(lo, Ok(Decision::True)) && matches!(hi, Ok(Decision::True)) {
+                return Some(idx);
+            }
+        }
+        None
+    };
+    let write_region = range_region(base, len);
+    let mut kept = Vec::new();
+    for prefix in prefixes.drain(..) {
+        let pend_sum = arena.nat_add(prefix.dst, prefix.len);
+        let pend = crate::arena_simplify::simplify_arena(arena, pend_sum);
+        let below = ANatCmp::Le(end, prefix.dst).decide_under(arena, hypotheses);
+        let above = ANatCmp::Le(pend, base).decide_under(arena, hypotheses);
+        let disjoint = matches!(below, Ok(Decision::True)) || matches!(above, Ok(Decision::True));
+        let region_disjoint = match (write_region, range_region(prefix.dst, prefix.len)) {
+            (Some(w), Some(p)) => w != p,
+            _ => false,
+        };
+        if disjoint || region_disjoint {
+            kept.push(prefix);
+        }
+    }
+    *prefixes = kept;
+}
+
 /// The symbolic machine state.
 #[derive(Debug, Clone)]
 pub struct State {
@@ -1240,6 +1285,14 @@ impl State {
                         hypotheses,
                         &separation,
                     );
+                    invalidate_map_prefixes_overlapping_pub(
+                        arena,
+                        &mut self.map_prefixes,
+                        *base,
+                        *len,
+                        hypotheses,
+                        &separation,
+                    );
                 }
                 self.shadows.extend(extents);
                 // 4. Copy postcondition: the prefix fact with the caller's
@@ -1336,6 +1389,14 @@ impl State {
                             if overlaps(prefix.dst, prefix.len)? {
                                 return Err(
                                     "copy source overlaps a callee-written region the                                      composition does not cover exactly - provenance cannot                                      resolve it"
+                                        .into(),
+                                );
+                            }
+                        }
+                        for prefix in &self.map_prefixes {
+                            if overlaps(prefix.dst, prefix.len)? {
+                                return Err(
+                                    "copy source overlaps a map-written region the                                      composition does not cover exactly - provenance cannot                                      resolve it"
                                         .into(),
                                 );
                             }

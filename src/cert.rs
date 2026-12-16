@@ -55,7 +55,24 @@ use std::sync::{Mutex, OnceLock};
 /// copy extent.  For k = 1 every derivation is byte-identical to v4, so
 /// v4 certificates re-check identically; the bump is the discipline,
 /// not an incompatibility.
-pub const MODEL_ID: &str = "amber-x86-64-restricted-v7";
+///
+/// v8: composition's memory-write discipline now covers pointwise map
+/// summaries end to end.  A loop summary's footprint extents include the
+/// map destinations, so overlapping prior write-log entries are dropped,
+/// copy prefixes are invalidated, and the footprint shadows as before;
+/// map-prefix facts themselves are invalidated by later overlapping
+/// writes exactly as copy prefixes always were, so a stale map can no
+/// longer forward content for bytes a newer write owns; and the
+/// strict-provenance pristine-source scan rejects copy sources
+/// overlapping map-written regions exactly as it does byte stores,
+/// shadows, and copy-prefix destinations.  The first two were soundness
+/// holes in byte resolution - write-log and map-prefix forwarding are
+/// consulted before the shadow fallback, so stale entries won over
+/// newer writes - and the third let a copy fact anchor in initial
+/// memory bytes a map summary had overwritten.  v7 certificates whose
+/// derivations never exercised a stale overlap re-check identically;
+/// the bump is the discipline, not an incompatibility.
+pub const MODEL_ID: &str = "amber-x86-64-restricted-v8";
 
 /// Intern a string as `&'static str`, deduplicated through a global pool.
 /// Certificates are few and small; the pool bounds memory to the distinct
