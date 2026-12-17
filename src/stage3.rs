@@ -4779,6 +4779,184 @@ mod tests {
         );
     }
 
+    /// The temporal counterexample to copy-prefix transitivity, end to end:
+    /// first copy the intermediate's INITIAL bytes to the output, then
+    /// overwrite the intermediate with the input.  Both mem0-anchored facts
+    /// are true at the end - output <- mid and mid <- input - yet output
+    /// need not equal the initial input.  The audit must not chain them.
+    #[test]
+    fn copy_chain_never_composes_across_a_rewritten_intermediate() {
+        let callee: &[u8] = &[
+            0x48,
+            0x85,
+            0xd2,
+            0x74,
+            16,
+            0x0f,
+            0xb6,
+            0x06,
+            0x88,
+            0x07,
+            0x48,
+            0xff,
+            0xc6,
+            0x48,
+            0xff,
+            0xc7,
+            0x48,
+            0xff,
+            0xca,
+            0x75,
+            (-16i8) as u8,
+            0xc3,
+        ];
+        let mut caller: Vec<u8> = Vec::new();
+        caller.extend([
+            0x49, 0x89, 0xf8, // mov r8, rdi      arena
+            0x49, 0x89, 0xf1, // mov r9, rsi      n
+            0x4d, 0x89, 0xc2, // mov r10, r8
+            0x4d, 0x01, 0xca, // add r10, r9      mid = arena+n
+            0x4d, 0x89, 0xd3, // mov r11, r10
+            0x4d, 0x01, 0xcb, // add r11, r9      output = arena+2n
+        ]);
+        // call1: copy(dst = output, src = mid, len = n)
+        caller.extend([
+            0x4c, 0x89, 0xdf, // mov rdi, r11
+            0x4c, 0x89, 0xd6, // mov rsi, r10
+            0x4c, 0x89, 0xca, // mov rdx, r9
+        ]);
+        let call1_at = caller.len();
+        caller.extend([0xe8, 0, 0, 0, 0]);
+        // call2: copy(dst = mid, src = input, len = n) - rewrite mid later
+        caller.extend([
+            0x4c, 0x89, 0xd7, // mov rdi, r10
+            0x4c, 0x89, 0xc6, // mov rsi, r8
+            0x4c, 0x89, 0xca, // mov rdx, r9
+        ]);
+        let call2_at = caller.len();
+        caller.extend([0xe8, 0, 0, 0, 0]);
+        caller.push(0xc3);
+        let callee_at = caller.len();
+        let mut text = caller.clone();
+        for at in [call1_at, call2_at] {
+            let disp = (callee_at as i64 - (at + 5) as i64) as i32;
+            text[at + 1..at + 5].copy_from_slice(&disp.to_le_bytes());
+        }
+        text.extend_from_slice(callee);
+        let caller_span = (0, callee_at);
+        let callee_span = (callee_at, text.len());
+
+        let n = crate::arena::gvar("nmid", Sort::Nat);
+        let arena_base = crate::arena::gvar("arenamid", Sort::Nat);
+        let input = arena_base.clone();
+        let mid = crate::arena::gnat_add(arena_base.clone(), n.clone());
+        let output = crate::arena::gnat_add(
+            arena_base.clone(),
+            crate::arena::gnat_add(n.clone(), n.clone()),
+        );
+        let rw = Permissions {
+            readable: true,
+            writable: true,
+        };
+        let audit_input = EntryAudit {
+            bytes: text[caller_span.0..caller_span.1].to_vec(),
+            evidence: copy_evidence(&crate::arena::garena()).0,
+            additional_evidence: Vec::new(),
+            length_domain: None,
+            bindings: vec![(7, arena_base.clone()), (6, n.clone())],
+            regions: vec![
+                Region::new_global("mem0", input.clone(), n.clone(), Permissions::READ, true)
+                    .expect("input region"),
+                Region::new_global("mem0", mid.clone(), n.clone(), rw, true)
+                    .expect("intermediate region"),
+                Region::new_global("mem0", output.clone(), n.clone(), Permissions::WRITE, false)
+                    .expect("output region"),
+            ],
+            postcondition: None,
+            output_base: output.clone(),
+            text: Some(text.clone()),
+            entry_span: Some(caller_span),
+            callee_spans: vec![callee_span],
+            callee_effects: vec![CalleeEffect {
+                reads: vec![(6, 2)],
+                writes: vec![(7, 2)],
+                copy_effect: Some((7, 6, 2)),
+                result: None,
+                param_vars: Vec::new(),
+                length_domain: None,
+            }],
+            memory_postcondition: vec![MemoryFact {
+                dst: output.clone(),
+                src: input.clone(),
+                len: n.clone(),
+            }],
+            map_postcondition: Vec::new(),
+            register_postcondition: Vec::new(),
+        };
+        let report = audit(&crate::arena::garena(), &audit_input);
+        assert_eq!(
+            report.verdict,
+            Verdict::Unproved,
+            "simultaneous copy facts carry no timestamp ordering; only the false chain may fail: {}",
+            report.detail
+        );
+    }
+
+    /// End-to-end provenance boundary: overwriting a read-write source and
+    /// then copying it onward must never satisfy a postcondition about the
+    /// source bytes of INITIAL memory.  This is exactly the shape the
+    /// short-lived current-source extension rule verified as a lie.
+    #[test]
+    fn overwritten_copy_source_never_satisfies_initial_memory_postcondition() {
+        let text: Vec<u8> = vec![
+            0xb8, 1, 0, 0, 0, // mov eax, 1
+            0x88, 0x07, // mov [rdi], al      overwrite the source
+            0x0f, 0xb6, 0x07, // movzx eax, byte [rdi]
+            0x88, 0x06, // mov [rsi], al      copy the overwritten byte
+            0xc3, // ret
+        ];
+        let src = crate::arena::gvar("rwsrc", Sort::Nat);
+        let dst = crate::arena::gvar("outdst", Sort::Nat);
+        let one = crate::arena::gnat_lit(1);
+        let rw = Permissions {
+            readable: true,
+            writable: true,
+        };
+        let audit_input = EntryAudit {
+            bytes: text.clone(),
+            evidence: copy_evidence(&crate::arena::garena()).0,
+            additional_evidence: Vec::new(),
+            length_domain: None,
+            bindings: vec![(7, src.clone()), (6, dst.clone())],
+            regions: vec![
+                Region::new_global("mem0", src.clone(), one.clone(), rw, true)
+                    .expect("rw source region"),
+                Region::new_global("mem0", dst.clone(), one.clone(), Permissions::WRITE, false)
+                    .expect("output region"),
+            ],
+            postcondition: None,
+            output_base: dst.clone(),
+            text: Some(text.clone()),
+            entry_span: Some((0, text.len())),
+            callee_spans: Vec::new(),
+            callee_effects: Vec::new(),
+            memory_postcondition: vec![MemoryFact {
+                dst: dst.clone(),
+                src: src.clone(),
+                len: one,
+            }],
+            map_postcondition: Vec::new(),
+            register_postcondition: Vec::new(),
+        };
+        let report = audit(&crate::arena::garena(), &audit_input);
+        assert_eq!(
+            report.verdict,
+            Verdict::Unproved,
+            "the artifact is in vocabulary and memory-safe; only the false initial-memory copy claim may fail: {}",
+            report.detail
+        );
+    }
+
     fn fold_over(low: crate::arena::TermId, high: crate::arena::TermId) -> crate::arena::TermId {
         crate::arena::garena().fold(
             "sum32",

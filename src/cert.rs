@@ -100,7 +100,21 @@ use std::sync::{Mutex, OnceLock};
 /// alphabet still contains no callee-saved write, and the scalar and SSE2
 /// up_commit chains accepted by the v9 checker re-check identically.  The
 /// bump is the composition-validation discipline, not an incompatibility.
-pub const MODEL_ID: &str = "amber-x86-64-restricted-v10";
+///
+/// v11: copy-prefix facts are once again anchored only in initial memory.
+/// The sequentially-dependent-loops increment had weakened extension to
+/// compare a copied byte with the mutable CURRENT source and had added a
+/// timestamp-less transitivity rule over simultaneously in-scope prefixes.
+/// Both were unsound: a source overwritten before being copied could be
+/// re-anchored into mem0, and copy(dst,mid) plus copy(mid,src) does not
+/// imply copy(dst,src) when mid changed between the two copies.  Extension
+/// now always compares against mem0 at the stated source, transitivity is
+/// removed, and dependent evidence must instead name the direct
+/// initial-memory provenance that byte resolution actually forwards.
+/// Certificates whose copy sources were pristine inputs re-check
+/// identically; the bump is the memory-provenance discipline, not an
+/// incompatibility.
+pub const MODEL_ID: &str = "amber-x86-64-restricted-v11";
 
 /// Intern a string as `&'static str`, deduplicated through a global pool.
 /// Certificates are few and small; the pool bounds memory to the distinct

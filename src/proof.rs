@@ -1672,37 +1672,23 @@ fn memory_fact_holds_fueled(
             Ok(Decision::True)
         );
         if index_matches {
-            // The byte the copy must carry is the source byte in the
-            // CURRENT state, not the initial memory: a copy loop reading
-            // an intermediate region an earlier loop wrote (the
-            // sequentially-dependent shape) stores exactly the resolved
-            // byte, and byte equality is against memory as it stands.
-            // Resolution degrades to the initial-memory load exactly when
-            // nothing ever wrote the source - the original shape - so
-            // single-loop copies over pristine inputs are unchanged.
+            // The byte the copy must carry is the source byte in INITIAL
+            // memory.  Copy facts are time-invariant claims about mem0;
+            // comparing against the mutable current source would silently
+            // re-anchor the fact at whatever newer value overwrote that
+            // source.  Dependent copies still join exactly here: byte
+            // resolution while executing the copy forwarded through the
+            // intermediate's own mem0-anchored prefix, so the stored byte
+            // is already the initial-memory load this comparison requires.
             let read_addr = arena.nat_add(src, last_index);
-            let resolved = state.resolve_byte(arena, read_addr, hypotheses)?;
-            let expected_value = match resolved {
-                crate::symexec::ByteResolution::Written(value) => {
-                    crate::arena_simplify::simplify_arena(arena, value)
-                }
-                crate::symexec::ByteResolution::Initial => arena.load8(state.memory, read_addr),
-                _ => arena.nat_lit(0),
-            };
-            let resolvable = !matches!(
-                resolved,
-                crate::symexec::ByteResolution::Shadowed
-                    | crate::symexec::ByteResolution::Unresolvable
-            );
+            let expected_value = arena.load8(state.memory, read_addr);
             let stored = crate::arena_simplify::simplify_arena(arena, write.value);
-            if resolvable
-                && crate::arena_proof::terms_congruent_under_arena(
-                    arena,
-                    stored,
-                    expected_value,
-                    hypotheses,
-                )
-            {
+            if crate::arena_proof::terms_congruent_under_arena(
+                arena,
+                stored,
+                expected_value,
+                hypotheses,
+            ) {
                 let shorter = arena.nat_sub(len, arena.nat_lit(1));
                 for prefix in &state.prefixes {
                     let same = crate::arena_proof::terms_congruent_under_arena(
@@ -1776,50 +1762,6 @@ fn memory_fact_holds_fueled(
                         Ok(Decision::True)
                     );
             if same {
-                return Ok(Decision::True);
-            }
-        }
-    }
-    // Rule 5: transitivity through an intermediate memory — exact byte
-    // equality chains.  copy(dst, mid, len) and copy(mid, src, len)
-    // together establish copy(dst, src, len), because byte equality is
-    // transitive positionally: every byte of the destination equals the
-    // intermediate's byte at the same position, which equals the
-    // source's.  This is the shape sequentially-dependent copy loops
-    // take: the second loop copies the scratch into the output, the
-    // first copied the input into the scratch, and the exit obligation
-    // - output holds the input - is exactly the chain.  Sound without
-    // approximation: the equality is byte-exact at every position, the
-    // lengths match exactly, and nothing is assumed about the
-    // intermediate's contents beyond what the two prefixes prove.
-    for upper in &state.prefixes {
-        let upper_len_matches = matches!(
-            ANatCmp::Eq(upper.len, len).decide_under(arena, hypotheses),
-            Ok(Decision::True)
-        );
-        if !upper_len_matches {
-            continue;
-        }
-        if !crate::arena_proof::terms_congruent_under_arena(arena, upper.dst, dst, hypotheses) {
-            continue;
-        }
-        for lower in &state.prefixes {
-            if std::ptr::eq(upper, lower) {
-                continue;
-            }
-            let lower_len_matches = matches!(
-                ANatCmp::Eq(lower.len, len).decide_under(arena, hypotheses),
-                Ok(Decision::True)
-            );
-            if !lower_len_matches {
-                continue;
-            }
-            let chain = crate::arena_proof::terms_congruent_under_arena(
-                arena, upper.src, lower.dst, hypotheses,
-            ) && crate::arena_proof::terms_congruent_under_arena(
-                arena, lower.src, src, hypotheses,
-            );
-            if chain {
                 return Ok(Decision::True);
             }
         }
@@ -2650,6 +2592,66 @@ mod tests {
             imp(crate::arena::gbv_lit(Sort::Bv64, 1 << 32)),
             &[]
         ));
+    }
+
+    /// Copy facts are anchored in INITIAL memory.  A byte store that first
+    /// overwrites the source and is then copied onward must never establish
+    /// `dst <- src` in the initial memory: the copied value is the mutated
+    /// current source, not `mem0[src]`.
+    #[test]
+    fn copy_fact_extension_never_anchors_an_overwritten_source_in_initial_memory() {
+        let arena = crate::arena::garena();
+        let arena = arena.as_ref();
+        let src = arena.nat_lit(10);
+        let dst = arena.nat_lit(20);
+        let one = arena.nat_lit(1);
+        let value = arena.bv_lit(Sort::Bv8, 1);
+        let mut state = crate::symexec::State::entry(arena, "mem0");
+        state.writes.push(crate::symexec::Write {
+            address: src,
+            value,
+            region: None,
+        });
+        state.writes.push(crate::symexec::Write {
+            address: dst,
+            value,
+            region: None,
+        });
+        let decision = memory_fact_holds(arena, &state, dst, src, one, &[]).expect("decision");
+        assert_ne!(
+            decision,
+            Decision::True,
+            "the copied byte is the overwritten current source, not initial memory"
+        );
+    }
+
+    /// Copy-prefix transitivity is not valid merely because two facts are
+    /// simultaneously in scope.  `dst <- mid` may describe bytes copied
+    /// before `mid` was overwritten, while `mid <- src` describes newer
+    /// contents of `mid`; both initial-memory facts can hold while
+    /// `dst <- src` is false.  The checker must not compose them without
+    /// temporal/provenance information.
+    #[test]
+    fn copy_fact_transitivity_never_crosses_an_overwritten_intermediate() {
+        let arena = crate::arena::garena();
+        let arena = arena.as_ref();
+        let src = arena.nat_lit(10);
+        let mid = arena.nat_lit(20);
+        let dst = arena.nat_lit(30);
+        let len = arena.nat_lit(1);
+        let mut state = crate::symexec::State::entry(arena, "mem0");
+        state
+            .prefixes
+            .push(crate::symexec::PrefixCopy { dst, src: mid, len });
+        state
+            .prefixes
+            .push(crate::symexec::PrefixCopy { dst: mid, src, len });
+        let decision = memory_fact_holds(arena, &state, dst, src, len, &[]).expect("decision");
+        assert_ne!(
+            decision,
+            Decision::True,
+            "simultaneous copy facts carry no ordering that would make transitivity sound"
+        );
     }
 
     /// Straight-line initialization writes establish a short map prefix

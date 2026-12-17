@@ -694,14 +694,16 @@ evidence connection:
   the emission tail jumps backward to a non-dominating head, the
   irreducible shape the audit rightly refuses).
 
-  What this does not yet do: the slice is loops whose carried
-  register values are determined by the entry parameters alone - a
-  loop whose register-carried inputs are an earlier loop's results
-  fails honestly at the unsolved substitution, never a guess.
-  Memory-mediated dependence is a different matter and has since
-  been certified: deptwo's second loop reads exactly what its first
-  loop wrote into the scratch arena, the chaining resolved by the
-  audit's memory composition rather than by the substitution (the
+  What this does not yet do: register-carried dependence is limited
+  to the exact additive fragment.  A loop-consuming value produced
+  by an earlier loop resolves only when the producer's exit form
+  propagates forward exactly (deptwo's recovered countdown is the
+  demonstrated shape); anything outside that fragment fails honestly
+  at the unsolved substitution, never a guess.  Memory-mediated
+  dependence is a different matter and has since been certified:
+  deptwo's second loop reads exactly what its first loop wrote into
+  the scratch arena, with the evidence naming the direct
+  initial-memory provenance the audit validates byte by byte (the
   increment is documented below).  The abi shapes remain input-len
   and output-input-len, the invariant fragment affine
   countdown/cursor plus one accumulator fold or the copy facts.
@@ -801,14 +803,15 @@ evidence connection:
   shape's own verification included.
 
   Scoping note for the sequentially-dependent increment, from a
-  reading of the audit's memory-fact discipline: the copy-fact
-  extension rule reads the expected value through state.memory -
-  the write chain of the WHOLE function, not the loop's own writes
-  alone - so a copy fact in a later loop whose read region was
-  written by an earlier loop resolves through the earlier writes
-  by construction.  Memory-mediated dependence is therefore
-  structurally an audit-side non-event: the work is entirely
-  generation-side, and it is small - the copy annotation already
+  reading of the audit's memory-fact discipline: copy facts are
+  anchored in initial memory, and byte resolution already forwards
+  through the write chain and in-scope prefixes of the WHOLE
+  function, not the loop's own writes alone - so a copy fact in a
+  later loop whose read region was written by an earlier loop can
+  name the original initial-memory source directly.  Memory-mediated
+  dependence is therefore structurally an audit-side non-event: the
+  work is entirely generation-side, and it is small - the copy
+  annotation already
   names memory objects rather than entry inputs, so a (write,
   read) pair whose read object is the earlier loop's output needs
   no new derivation machinery, only the example and the pinning.
@@ -868,15 +871,26 @@ evidence connection:
     Without it the second loop's output writes dropped the first
     loop's scratch fact, because no arithmetic relates the output
     and scratch bases.
-  - The copy-fact extension rule learned to read the source byte
-    in the CURRENT state through the byte resolution, degrading
-    exactly to the initial-memory load when nothing ever wrote
-    the source.  The original form compared against initial
-    memory directly - exact for pristine inputs, meaningless for
-    a source region an earlier loop wrote.
-  - Byte-equality transitivity over copy prefixes completed the
-    chain rules: copy(dst, mid, len) with copy(mid, src, len)
-    establishes copy(dst, src, len), positionally exact.
+  - The copy-fact extension rule remains anchored in initial
+    memory.  A later loop physically reading the scratch resolves
+    each byte through the first loop's mem0-anchored prefix, so
+    the stored byte is already the initial-memory byte the copy
+    fact must carry.  The evidence derivation follows that exact
+    provenance and states the second loop's fact as output copying
+    the original input directly - not as a fact about mem0's
+    uninitialized scratch bytes.  (An intermediate implementation
+    compared against the mutable current source instead; review
+    rejected that rule as unsound because overwritten sources are
+    not initial memory.)
+  - Timestamp-less copy-prefix transitivity is deliberately NOT a
+    checker rule.  copy(dst, mid, len) and copy(mid, src, len) can
+    both hold in initial-memory semantics while copy(dst, src, len)
+    is false, because mid may have changed between the two copies.
+    Chain composition is sound only at the point provenance is
+    resolved - call instantiation or evidence derivation - where
+    the intermediate prefix is known to cover the bytes actually
+    copied.  (The original landing included the transitivity rule;
+    review removed it.)
   - The load-bearing evidence fact: the first loop's copy fact at
     its FINAL length is part of the second loop's invariant
     evidence.  The head cut assumes a fresh invariant state - a
@@ -885,8 +899,9 @@ evidence connection:
     carried fact the second invariant is inductive (region
     separation keeps it across the output writes), the transition
     initializes it (the first loop's exit count equals the final
-    length under the exit hypotheses), and the exit chain closes.
-    The harness pins this negatively: evidence without the
+    length under the exit hypotheses), and the exit postcondition
+    closes through the direct initial-memory fact.  The harness
+    pins this negatively: evidence without the
     carried fact is refused.
 
   The bounded machine's scratch support has since landed, and
