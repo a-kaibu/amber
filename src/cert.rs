@@ -91,7 +91,16 @@ use std::sync::{Mutex, OnceLock};
 /// certificates whose derivations never collided with a slack witness
 /// re-check identically; the bump is the discipline, not an
 /// incompatibility.
-pub const MODEL_ID: &str = "amber-x86-64-restricted-v9";
+///
+/// v10: nested native stream-composition validation now treats every
+/// register outside its explicit volatile-register model - in particular
+/// callee-saved registers whose raw discriminants exceed the compressed
+/// executor array - as a controlled validation error rather than an index
+/// panic.  No previously valid artifact changes meaning: the admitted
+/// alphabet still contains no callee-saved write, and the scalar and SSE2
+/// up_commit chains accepted by the v9 checker re-check identically.  The
+/// bump is the composition-validation discipline, not an incompatibility.
+pub const MODEL_ID: &str = "amber-x86-64-restricted-v10";
 
 /// Intern a string as `&'static str`, deduplicated through a global pool.
 /// Certificates are few and small; the pool bounds memory to the distinct

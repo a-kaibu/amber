@@ -1572,9 +1572,10 @@ pub struct StreamRankWitness {
 }
 
 /// Canonical uniform-span arithmetic certificate. Spans 1 and 16 are the only
-/// span rules in the stream calculus. The current machine-checked application
-/// is the scalar span-1 inventory; the wider rule is parameterized here so the
-/// arithmetic checker is not a scalar-Wasm path witness in disguise.
+/// span rules in the stream calculus. Scalar inventories use the span-1 rule;
+/// SSE2 inventories pair it with the span-16 rule, each certificate applied
+/// only to the uniform backedge span inventory independently recovered from
+/// the regenerated obligations.
 pub fn stream_rank_certificate(span: u8) -> Answer<StreamRankWitness> {
     use RankPredicate::*;
     use RankUpdate::*;
@@ -3531,8 +3532,17 @@ impl<'a> NativeCommitMachine<'a> {
         }
     }
 
+    fn register_index(&self, register: native::Reg) -> Answer<usize> {
+        let index = register as usize;
+        require(
+            index < self.regs.len(),
+            "callee-saved register outside the composition register model",
+        )?;
+        Ok(index)
+    }
+
     fn term(&self, register: native::Reg) -> Answer<Term> {
-        match self.regs[register as usize] {
+        match self.regs[self.register_index(register)?] {
             CommitValue::Term(term) => Ok(term),
             _ => Err("commit composition uses a non-address value as a pointer".into()),
         }
@@ -3590,7 +3600,8 @@ impl<'a> NativeCommitMachine<'a> {
         let mut advance = true;
         match op {
             Test(register) => {
-                let value = match self.regs[*register as usize] {
+                let index = self.register_index(*register)?;
+                let value = match self.regs[index] {
                     CommitValue::Term(N(value)) => value,
                     _ => {
                         return Err(
@@ -3637,7 +3648,7 @@ impl<'a> NativeCommitMachine<'a> {
                 self.write_data(address, value)?;
             }
             Inc32(register) | Inc64(register) => {
-                let index = *register as usize;
+                let index = self.register_index(*register)?;
                 self.regs[index] = match self.regs[index] {
                     CommitValue::Term(N(value)) => CommitValue::Term(N(value.wrapping_add(1))),
                     _ => CommitValue::Unset,
@@ -3645,7 +3656,7 @@ impl<'a> NativeCommitMachine<'a> {
                 self.zero = None;
             }
             Dec32(register) | Dec64(register) => {
-                let index = *register as usize;
+                let index = self.register_index(*register)?;
                 let value = match self.regs[index] {
                     CommitValue::Term(N(value)) => value.wrapping_sub(1),
                     _ => {
@@ -3662,8 +3673,8 @@ impl<'a> NativeCommitMachine<'a> {
                     self.role == Role::UpCommit,
                     "stack push outside the exact up_commit frame",
                 )?;
-                self.stack
-                    .push(CommitStackEntry::Value(self.regs[*register as usize]));
+                let index = self.register_index(*register)?;
+                self.stack.push(CommitStackEntry::Value(self.regs[index]));
                 self.sp_mod16 = (self.sp_mod16 + 8) % 16;
                 self.note_stack()?;
             }
@@ -3675,7 +3686,7 @@ impl<'a> NativeCommitMachine<'a> {
                 let Some(CommitStackEntry::Value(value)) = self.stack.pop() else {
                     return Err("up_commit pop reaches a return address or an empty frame".into());
                 };
-                self.regs[*register as usize] = value;
+                self.regs[self.register_index(*register)?] = value;
                 self.sp_mod16 = (self.sp_mod16 + 8) % 16;
             }
             Call(target) => {
@@ -3954,15 +3965,24 @@ impl<'a> NativeVectorCommitMachine<'a> {
         }
     }
 
+    fn register_index(&self, register: native::Reg) -> Answer<usize> {
+        let index = register as usize;
+        require(
+            index < self.regs.len(),
+            "callee-saved register outside the composition register model",
+        )?;
+        Ok(index)
+    }
+
     fn term(&self, register: native::Reg) -> Answer<Term> {
-        match self.regs[register as usize] {
+        match self.regs[self.register_index(register)?] {
             VectorCommitValue::Term(term) => Ok(term),
             _ => Err("vector commit composition uses a non-address value as a pointer".into()),
         }
     }
 
     fn concrete(&self, register: native::Reg) -> Answer<u64> {
-        match self.regs[register as usize] {
+        match self.regs[self.register_index(register)?] {
             VectorCommitValue::Term(N(value)) => Ok(value),
             _ => Err("vector commit length register is not concrete".into()),
         }
@@ -4034,7 +4054,7 @@ impl<'a> NativeVectorCommitMachine<'a> {
     }
 
     fn advance_pointer(&mut self, register: native::Reg, amount: u64) -> Answer<()> {
-        let index = register as usize;
+        let index = self.register_index(register)?;
         match self.regs[index] {
             VectorCommitValue::Term(term) => {
                 self.regs[index] = VectorCommitValue::Term(add(term, N(amount), 64)?);
@@ -4049,6 +4069,7 @@ impl<'a> NativeVectorCommitMachine<'a> {
         let mut advance = true;
         match op {
             Test(register) => {
+                self.register_index(*register)?;
                 self.zero = Some(self.concrete(*register)? == 0);
                 self.below = None;
             }
@@ -4132,7 +4153,7 @@ impl<'a> NativeVectorCommitMachine<'a> {
             }
             VectorAdvance(register) => {
                 if *register == native::Reg::C {
-                    let index = native::Reg::C as usize;
+                    let index = self.register_index(native::Reg::C)?;
                     let value = self
                         .concrete(native::Reg::C)?
                         .checked_sub(LANES)
@@ -4189,7 +4210,7 @@ impl<'a> NativeVectorCommitMachine<'a> {
                 self.below = None;
             }
             Dec32(register) | Dec64(register) => {
-                let index = *register as usize;
+                let index = self.register_index(*register)?;
                 let value = self
                     .concrete(*register)?
                     .checked_sub(1)
@@ -4203,8 +4224,9 @@ impl<'a> NativeVectorCommitMachine<'a> {
                     self.role == Role::UpCommit,
                     "stack push outside the exact up_commit frame",
                 )?;
+                let index = self.register_index(*register)?;
                 self.stack
-                    .push(VectorCommitStackEntry::Value(self.regs[*register as usize]));
+                    .push(VectorCommitStackEntry::Value(self.regs[index]));
                 self.sp_mod16 = (self.sp_mod16 + 8) % 16;
                 self.note_stack()?;
             }
@@ -4216,7 +4238,7 @@ impl<'a> NativeVectorCommitMachine<'a> {
                 let Some(VectorCommitStackEntry::Value(value)) = self.stack.pop() else {
                     return Err("up_commit pop reaches a return address or an empty frame".into());
                 };
-                self.regs[*register as usize] = value;
+                self.regs[self.register_index(*register)?] = value;
                 self.sp_mod16 = (self.sp_mod16 + 8) % 16;
             }
             Call(target) => {
@@ -6075,6 +6097,63 @@ fn model_step(
 mod tests {
     use super::*;
     use std::collections::BTreeSet;
+
+    /// The SSE2 composition executor has the same adversarial-register
+    /// boundary: out-of-model callee-saved registers are validation errors,
+    /// never index panics.
+    #[test]
+    fn vector_commit_composition_rejects_callee_saved_registers_without_panicking() {
+        let mut up_commit = native::Code::new();
+        up_commit.insert(0, (native::Op::Push(native::Reg::R12), 1));
+        let mut up_span = native::Code::new();
+        up_span.insert(0, (native::Op::VectorStore, 1));
+        let copy = native::Code::new();
+        let entries = NativeCommitEntries {
+            up_commit: &up_commit,
+            up_span: &up_span,
+            copy: &copy,
+        };
+        let (output, input, previous) = scalar_commit_addresses();
+        let args = [output, input, previous, N(LANES)];
+        let result =
+            NativeVectorCommitMachine::new(entries, &args).and_then(NativeVectorCommitMachine::run);
+        let err = match result {
+            Ok(_) => panic!("callee-saved vector composition register must not validate"),
+            Err(err) => err,
+        };
+        assert!(
+            err.contains("callee-saved") || err.contains("outside the composition register model"),
+            "unexpected error: {err}"
+        );
+    }
+
+    /// A nested-composition artifact may mention callee-saved registers in
+    /// adversarial code.  Those registers are outside the composition
+    /// executor's volatile-register model, but they must fail closed as a
+    /// validation error - never panic the audit.
+    #[test]
+    fn commit_composition_rejects_callee_saved_registers_without_panicking() {
+        let mut up_commit = native::Code::new();
+        up_commit.insert(0, (native::Op::Push(native::Reg::R12), 1));
+        let up_span = native::Code::new();
+        let copy = native::Code::new();
+        let entries = NativeCommitEntries {
+            up_commit: &up_commit,
+            up_span: &up_span,
+            copy: &copy,
+        };
+        let (output, input, previous) = scalar_commit_addresses();
+        let args = [output, input, previous, N(1)];
+        let result = NativeCommitMachine::new(entries, &args).and_then(NativeCommitMachine::run);
+        let err = match result {
+            Ok(_) => panic!("callee-saved composition register must not validate"),
+            Err(err) => err,
+        };
+        assert!(
+            err.contains("callee-saved") || err.contains("outside the composition register model"),
+            "unexpected error: {err}"
+        );
+    }
 
     fn wasm_scalar_program() -> Program {
         let entry = |offset| {
