@@ -195,9 +195,9 @@ fn term_of_form(arena: &Arena, form: &LinForm) -> Result<TermId, String> {
 /// - blocks emit in IR order, so block-index order is exactly the order
 /// the audit's resolver zips against the decoded natural loops - the
 /// first as the primary evidence, the rest as additional.  The slice is
-/// loops whose carried values are determined by the entry parameters
-/// alone: a loop fed by an earlier loop's results fails honestly at the
-/// unsolved substitution, never a guess.
+/// loops whose carried values resolve either to the entry parameters or
+/// through the exact additive propagation of earlier loops' exit forms;
+/// anything outside that fragment fails honestly, never a guess.
 pub fn derive_evidence_input(
     arena: &Arena,
     f: &Function,
@@ -1059,9 +1059,26 @@ pub(crate) fn derive_loop_evidence(
             ))
         };
         let (dst, dst_len) = fact_terms(*write, true)?;
-        let (src, src_len) = fact_terms(*read, false)?;
+        let (physical_src, src_len) = fact_terms(*read, false)?;
         if dst_len != src_len {
             return Err("copy cursors advance by different lengths per iteration".into());
+        }
+        // Copy facts are anchored in initial memory, never in the mutable
+        // intermediate the machine happens to load from.  When that read
+        // base is exactly the destination of an earlier completed copy in
+        // scope, follow the carried provenance to its initial-memory
+        // source.  The audit independently validates the stronger direct
+        // fact byte by byte: the intermediate prefix forwards each load
+        // to precisely this mem0 source, while a wrong rewrite simply
+        // refutes the certificate.  Exact base equality is the whole
+        // slice - an offset or partial read remains an honest derivation
+        // failure downstream rather than an approximation here.
+        let mut src = physical_src;
+        for _ in 0..carried.len() {
+            let Some(step) = carried.iter().find(|fact| fact.dst == src) else {
+                break;
+            };
+            src = step.src;
         }
         memory.push(MemoryFact {
             dst,
@@ -1075,8 +1092,9 @@ pub(crate) fn derive_loop_evidence(
     // disturb them (the audit's region separation decides that), so the
     // invariant is inductive exactly when the loop's own facts are.
     // Without them the head-cut forgets the intermediate's provenance
-    // and the exit chain cannot form.  The facts are iteration-independent
-    // closed terms over the entry parameters - no substitution applies.
+    // and the direct initial-memory source rewrite above cannot form.
+    // The facts are iteration-independent closed terms over the entry
+    // parameters - no substitution applies.
     memory.extend_from_slice(carried);
 
     // the pointwise map correspondences: the write object's prefix of
@@ -1918,6 +1936,17 @@ mod tests {
             second.memory.len(),
             2,
             "loop two carries its own fact plus the first"
+        );
+        // The loop's own fact is already anchored in initial memory:
+        // physically it copies the scratch, but the scratch's carried
+        // provenance rewrites the source to the original input.  This is
+        // the exact discipline the audit validates byte by byte - never
+        // a time-unsafe transitivity step at the exit.
+        let own = &second.memory[0];
+        assert_eq!(
+            own.src,
+            arena.var("src", crate::logic::Sort::Nat),
+            "the dependent copy must point through the scratch to initial input"
         );
         let carried = &second.memory[1];
         // the carried fact is the scratch-input copy at the full length:
