@@ -831,7 +831,12 @@ end - exactly in the dependency order this document laid out:
    encounters a map - restriction by type, not by runtime check.  The
    verification rules mirror copy exactly: identical-summary with
    positional congruence, extension by the newest write carrying
-   expr[var := len-1], vacuity at provably-zero length.
+   expr[var := len-1], vacuity at provably-zero length.  The position
+   variable is a binder local to the content expression.  The audit
+   enforces that hygiene explicitly rather than by naming convention:
+   crossing substitution shadows a same-named outer iteration variable,
+   and a binder escaping into its own footprint or ambient hypotheses is
+   rejected as malformed rather than given a capture-prone reading.
 
 The end-to-end chain, all solverless in the audit:
 examples/up.amber (spec + x86-64 implementation, encoding self-verified)

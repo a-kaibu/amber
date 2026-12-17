@@ -114,7 +114,19 @@ use std::sync::{Mutex, OnceLock};
 /// Certificates whose copy sources were pristine inputs re-check
 /// identically; the bump is the memory-provenance discipline, not an
 /// incompatibility.
-pub const MODEL_ID: &str = "amber-x86-64-restricted-v11";
+///
+/// v12: hierarchical crossing substitution is binder-aware and internal
+/// existentials are collision-free.  A map fact's position variable is a
+/// binder local to its content expression: a crossed iteration variable
+/// of the same name no longer substitutes through it, and loop exit-count
+/// / register-havoc names are chosen only after every input symbol -
+/// metadata symbols included - has been interned, skipping any spelling
+/// the certificate already controls, and a position binder escaping into
+/// its own footprint or ambient hypotheses is rejected as malformed rather
+/// than given a capture-prone reading.  Previously accepted certificates
+/// used disjoint ordinary names and re-check identically; the bump is the
+/// binding-and-freshness discipline, not an incompatibility.
+pub const MODEL_ID: &str = "amber-x86-64-restricted-v12";
 
 /// Intern a string as `&'static str`, deduplicated through a global pool.
 /// Certificates are few and small; the pool bounds memory to the distinct

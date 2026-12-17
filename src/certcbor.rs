@@ -484,6 +484,15 @@ impl Tables {
     /// that could carry one arena's ids into another arena's decode
     /// (R10): the arena affinity of the translation is its ownership.
     pub fn reconstruct_all(&self, arena: &crate::arena::Arena) -> Result<Reconstruction, String> {
+        // Intern every input symbol before any proof-internal fresh name
+        // is chosen, including metadata-only symbols such as evidence
+        // iteration variables and map position binders.  Payload symbols
+        // are canonical inputs even when no term node mentions them, and
+        // the freshness oracle used by internal existentials is exactly
+        // this arena's symbol table.
+        for symbol in &self.symbols {
+            arena.intern_symbol(symbol);
+        }
         let mut built: Vec<Option<crate::arena::TermId>> = vec![None; self.nodes.len()];
         for index in 0..self.nodes.len() {
             let node = &self.nodes[index];
@@ -2195,6 +2204,33 @@ mod tests {
         // is a fixed point of the roundtrip.
         let reencoded = encode_certificate(&crate::arena::garena(), &decoded).expect("re-encode");
         assert_eq!(bytes, reencoded, "canonical encoding must be a fixed point");
+    }
+
+    #[test]
+    fn decode_interns_metadata_symbols_for_freshness() {
+        // Evidence iteration variables and map position binders are
+        // metadata: they need not occur in any term node.  They are still
+        // input-controlled names, and internal existentials must not
+        // collide with them merely because no term happened to intern
+        // them first.
+        let arena = crate::arena::Arena::new();
+        let mut evidence = sample_evidence();
+        evidence.iter = "xiter0";
+        let doc = CertificateDoc {
+            artifact_sha256: [1u8; 32],
+            contract_sha256: [2u8; 32],
+            model_sha256: [3u8; 32],
+            entry: "demo".into(),
+            evidence,
+            additional_evidence: Vec::new(),
+            composition: None,
+        };
+        let bytes = encode_certificate(&crate::arena::garena(), &doc).expect("encode");
+        decode_certificate(&arena, &bytes).expect("decode");
+        assert!(
+            arena.symbol_is_interned("xiter0"),
+            "metadata symbols are input-controlled names for freshness purposes"
+        );
     }
 
     #[test]

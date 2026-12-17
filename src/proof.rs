@@ -855,17 +855,32 @@ pub fn substitute_evidence(
         .collect();
     // Map facts carry the same outer-variable references in their
     // footprint and in the positions their content reads - the row-base
-    // discipline verbatim.  The position binder is distinct from every
-    // crossed iteration variable by construction, so substituting
-    // throughout the expression never captures it.
+    // discipline verbatim.  Substitution into the content expression is
+    // binder-aware: a same-named position variable shadows the crossed
+    // iteration variable rather than capturing it.
     out.maps = evidence
         .maps
         .iter()
-        .map(|fact| crate::proof::MapFact {
-            dst: sub(fact.dst),
-            len: sub(fact.len),
-            var: fact.var,
-            expr: sub(fact.expr),
+        .map(|fact| {
+            // The position variable is a binder local to the content
+            // expression.  A crossed iteration variable of the same name
+            // is shadowed there exactly as it would be under a term-level
+            // binder: occurrences in expr are positions, never outer
+            // iteration references.  The footprint remains outside the
+            // binder and substitutes normally.
+            let binder = arena.intern_symbol(fact.var);
+            let mut expr = fact.expr;
+            for (sym, replacement) in substs {
+                if *sym != binder {
+                    expr = arena.substitute(expr, *sym, Sort::Nat, *replacement);
+                }
+            }
+            crate::proof::MapFact {
+                dst: sub(fact.dst),
+                len: sub(fact.len),
+                var: fact.var,
+                expr,
+            }
         })
         .collect();
     out.measure = sub(evidence.measure);
@@ -925,8 +940,16 @@ pub fn execute_path_crossing(
                             ));
                         }
                     }
-                    let nonce = arena.fresh_id();
-                    let exit_count = arena.var(&format!("xiter{nonce}"), Sort::Nat);
+                    // The exit count is an internal existential.  Counter
+                    // novelty alone is not freshness on adversarial input:
+                    // a certificate may already use names like xiter0 for
+                    // its own iteration variables or map binders, and a
+                    // collision would identify the arbitrary exit count
+                    // with an already-constrained outer variable.  Choose
+                    // the first spelling not present in this arena's input
+                    // symbol table (normally exactly xiter0, xiter1, ...).
+                    let exit_sym = arena.fresh_symbol("xiter");
+                    let exit_count = arena.var_by_symbol(exit_sym, Sort::Nat);
                     apply_loop_summary(arena, state, &inner, exit_count, &accumulated)?;
                     // The invariant bounds hold at every head arrival, the
                     // final one included - the inner loop's own preservation
@@ -1165,7 +1188,21 @@ pub fn apply_loop_summary(
         }
         state.shadows.extend(extents);
     }
-    let nonce = arena.fresh_id();
+    // The havoc variables are internal existentials for the same reason
+    // the loop exit count is: adversarial input may already use
+    // cross0_rax and friends.  Keep one nonce per crossing when the whole
+    // register family is collision-free, preserving the historical names
+    // in the normal case, but never identify post-loop unknowns with
+    // input-controlled variables.
+    let nonce = loop {
+        let candidate = arena.fresh_id();
+        if NAMES
+            .iter()
+            .all(|name| !arena.symbol_is_interned(&format!("cross{candidate}_{name}")))
+        {
+            break candidate;
+        }
+    };
     static NAMES: [&str; 16] = [
         "rax", "rcx", "rdx", "rbx", "rsp", "rbp", "rsi", "rdi", "r8", "r9", "r10", "r11", "r12",
         "r13", "r14", "r15",
@@ -1532,6 +1569,34 @@ pub fn map_fact_holds(
     expr: TermId,
     hypotheses: &[ANatCmp],
 ) -> Result<Decision, String> {
+    // The position variable is a meta-level binder whose scope is expr
+    // alone.  The representation does not allocate a separate namespace
+    // for it, so hygiene must be enforced explicitly: if the same symbol
+    // occurs in the footprint or in ambient hypotheses, position
+    // instantiation and congruence could identify two logically distinct
+    // variables.  Such a fact is malformed, not merely unknown.
+    let binder = arena.intern_symbol(var);
+    let mentions_binder = |term: TermId| {
+        arena
+            .free_vars(term)
+            .iter()
+            .any(|(sym, sort)| *sym == binder && *sort == Sort::Nat)
+    };
+    if mentions_binder(dst) || mentions_binder(len) {
+        return Err(format!(
+            "map position binder '{var}' escapes into its footprint"
+        ));
+    }
+    for hypothesis in hypotheses {
+        let (a, b) = match *hypothesis {
+            ANatCmp::Le(a, b) | ANatCmp::Lt(a, b) | ANatCmp::Eq(a, b) => (a, b),
+        };
+        if mentions_binder(a) || mentions_binder(b) {
+            return Err(format!(
+                "map position binder '{var}' escapes into ambient hypotheses"
+            ));
+        }
+    }
     // Rule 1: an identical summary is already in scope.
     for prefix in &state.map_prefixes {
         let same =
@@ -2969,6 +3034,80 @@ mod tests {
         assert_eq!(
             out.maps[0].var, "k",
             "the position binder is never substituted"
+        );
+    }
+
+    /// A map position binder is local to the content expression.  If the
+    /// same symbol occurs in the footprint or in ambient hypotheses, the
+    /// meta-level substitution that positions mean has no capture-free
+    /// reading: the checker must reject the malformed fact rather than
+    /// reason about two different variables under one name.
+    #[test]
+    fn map_position_binder_never_escapes_into_footprint_or_hypotheses() {
+        let arena = crate::arena::garena();
+        let arena = arena.as_ref();
+        let state = crate::symexec::State::entry(arena, "mem0");
+        let i = crate::arena::gvar("i", Sort::Nat);
+        let expr = crate::arena::gload8("mem0", i.clone());
+        let err = map_fact_holds(arena, &state, i.clone(), i.clone(), "i", expr.clone(), &[])
+            .expect_err("a binder occurring in the footprint is malformed");
+        assert!(err.contains("position binder"), "{err}");
+        let hypothesis = natcmp_eq(i.clone(), crate::arena::gnat_lit(0));
+        let clean_len = crate::arena::gnat_lit(1);
+        let err = map_fact_holds(
+            arena,
+            &state,
+            crate::arena::gvar("dst", Sort::Nat),
+            clean_len,
+            "i",
+            expr,
+            &[hypothesis],
+        )
+        .expect_err("a binder occurring in ambient hypotheses is malformed");
+        assert!(err.contains("position binder"), "{err}");
+    }
+
+    /// The map position variable is a binder local to the content
+    /// expression.  If a crossing substitution uses the same name for an
+    /// enclosing iteration variable, substitution into the expression must
+    /// be shadowed exactly as substitution under a term-level binder is:
+    /// every occurrence of that name in the expression denotes a position,
+    /// never the crossed iteration count.
+    #[test]
+    fn substitute_evidence_shadows_map_position_binders() {
+        let arena = crate::arena::garena();
+        let arena = arena.as_ref();
+        let j = crate::arena::gvar("j", Sort::Nat);
+        let xiter = crate::arena::gvar("xiter", Sort::Nat);
+        let src = crate::arena::gvar("src", Sort::Nat);
+        let expr = crate::arena::gload8("mem0", crate::arena::gnat_add(src.clone(), j.clone()));
+        let evidence = LoopEvidence {
+            head: 0,
+            iter: "i",
+            bounds: vec![],
+            nats: vec![],
+            bvs: vec![],
+            memory: vec![],
+            maps: vec![MapFact {
+                dst: crate::arena::gnat_add(crate::arena::gvar("dst", Sort::Nat), j.clone()),
+                len: crate::arena::gnat_lit(1),
+                var: "j",
+                expr: expr.clone(),
+            }],
+            measure: crate::arena::gnat_lit(1),
+            measure_lower: natcmp_le(crate::arena::gnat_lit(0), crate::arena::gnat_lit(1)),
+        };
+        let substs = [(arena.intern_symbol("j"), xiter.clone())];
+        let out = substitute_evidence(arena, &evidence, &substs);
+        assert_eq!(
+            out.maps[0].expr, expr,
+            "the crossed iteration variable must be shadowed by the map position binder"
+        );
+        let expected_dst =
+            crate::arena::gnat_add(crate::arena::gvar("dst", Sort::Nat), xiter.clone());
+        assert_eq!(
+            out.maps[0].dst, expected_dst,
+            "the footprint is outside the binder and still reads the exit count"
         );
     }
 

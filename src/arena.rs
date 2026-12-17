@@ -236,6 +236,39 @@ impl Arena {
         id
     }
 
+    /// Whether this exact symbol text has already been interned in the
+    /// arena.  Every term carrying a user-controlled name necessarily
+    /// interned that name before construction, so absence here is the
+    /// arena-local freshness oracle for internal existentials.
+    pub(crate) fn symbol_is_interned(&self, name: &str) -> bool {
+        self.symcons.borrow().contains_key(name)
+    }
+
+    /// Intern a collision-free internal symbol with the requested
+    /// textual prefix.  The serial alone is never sufficient evidence of
+    /// freshness on adversarial input: input-controlled documents may
+    /// already contain `xiter0` or any other generated-looking name.
+    /// Because every valid input term interns its symbols before proof
+    /// execution, the symbol table is exactly the set of names the fresh
+    /// symbol must avoid.  The first collision-free candidate keeps the
+    /// historical spelling (`xiter0`, and so on) whenever input does not
+    /// occupy it, preserving deterministic readable output.
+    pub(crate) fn fresh_symbol(&self, base: &str) -> SymbolId {
+        loop {
+            let candidate = format!("{base}{}", self.fresh_id());
+            if !self.symbol_is_interned(&candidate) {
+                return self.intern_symbol(&candidate);
+            }
+        }
+    }
+
+    /// Construct a variable from an already-interned symbol.  Internal
+    /// freshness-sensitive sites use this after choosing the symbol with
+    /// `fresh_symbol`; ordinary user-controlled variables use `var`.
+    pub(crate) fn var_by_symbol(&self, sym: SymbolId, sort: Sort) -> TermId {
+        self.intern(Node::Var(sym, sort))
+    }
+
     /// Intern a hypothesis basis: the same hypothesis sequence always
     /// yields the same basis id within this arena.  Congruence and
     /// rewrite caches key on this id, which makes cache validity a
@@ -1621,6 +1654,17 @@ expected: {}",
         let step4 = arena.nat_add(a1, n);
         let f4 = arena.fold("sum", "mem", zero, n, zero, "j", "acc", step4);
         assert!(!arena.alpha_equiv(f1, f4));
+    }
+
+    #[test]
+    fn fresh_symbol_skips_input_controlled_names() {
+        let arena = Arena::new();
+        let first = arena.intern_symbol("xiter0");
+        let second = arena.intern_symbol("xiter1");
+        let fresh = arena.fresh_symbol("xiter");
+        assert_ne!(fresh, first);
+        assert_ne!(fresh, second);
+        assert_eq!(arena.symbol_text(fresh), "xiter2");
     }
 
     #[test]

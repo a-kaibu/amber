@@ -1341,7 +1341,15 @@ evidence connection:
     substitution list accumulates down the nesting;
     variables never quantified by a summary in the current
     path stay live, which is the depth-two discipline
-    verbatim.
+    verbatim.  The exit-count atom itself is an internal
+    existential, not just a generated-looking string: input
+    decoding interns every certificate symbol - including
+    metadata-only iteration variables and map binders -
+    before proof execution, and the generator skips every
+    spelling already controlled by the input.  Map-position
+    binders are shadowed during this substitution exactly as
+    term-level binders are, so a same-named outer iteration
+    variable cannot capture positional content.
 
   - The transitive write-containment obligation decides
     its arithmetic under the ARRIVAL hypotheses rather
