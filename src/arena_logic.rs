@@ -1455,7 +1455,7 @@ mod decide_tests {
                 Node::NatSub(a, b) => {
                     let x = eval(a, assignment)?;
                     let y = eval(b, assignment)?;
-                    (x >= y).then_some(x - y)
+                    if x >= y { Some(x - y) } else { None }
                 }
                 Node::NatScale(k, x) => k.checked_mul(eval(x, assignment)?),
                 Node::NatDiv(k, x) => Some(eval(x, assignment)? / k),
