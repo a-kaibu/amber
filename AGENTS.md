@@ -87,6 +87,8 @@ bounded verifications):
 
 On this Windows host, Linux execution is expected to be reported as `not_run`. Do not treat that as a test failure; full Linux execution requires CI or a Linux x86-64 host.
 
+`tests/attestation.py` is not idempotent in an existing output directory: `keygen` refuses to overwrite an existing secret key. Use a fresh `--out` directory when rerunning it.
+
 ## Verification foundation (kohaku Phase 1)
 
 The Sail-derived instruction semantics and the certificate pipeline have
