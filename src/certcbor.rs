@@ -533,16 +533,18 @@ impl Tables {
                 OP_BVULT => arena.bv_ult(next_child(), next_child()),
                 OP_BVULE => arena.bv_ule(next_child(), next_child()),
                 OP_BVSELECT => arena.bv_select(next_child(), next_child(), next_child()),
-                OP_FOLD => arena.fold(
-                    syms[0],
-                    syms[1],
-                    next_child(),
-                    next_child(),
-                    next_child(),
-                    syms[2],
-                    syms[3],
-                    next_child(),
-                ),
+                OP_FOLD => {
+                    let low = next_child();
+                    let high = next_child();
+                    let init = next_child();
+                    let step = next_child();
+                    let step_var = arena.intern_symbol(syms[2]);
+                    let acc_var = arena.intern_symbol(syms[3]);
+                    arena
+                        .validate_fold_binders_answer(step, step_var, acc_var, arena.sort(step))
+                        .map_err(|reason| format!("invalid fold binder discipline: {reason}"))?;
+                    arena.fold(syms[0], syms[1], low, high, init, syms[2], syms[3], step)
+                }
                 other => unreachable!("validated op {other}"),
             };
             built[index] = Some(id);
@@ -726,6 +728,9 @@ fn validate_sorts(nodes: &[Vec<u64>]) -> Result<(), String> {
             OP_FOLD => {
                 if sort_of(operands[2]) != Sort::Nat || sort_of(operands[3]) != Sort::Nat {
                     return Err("fold bounds must be naturals".into());
+                }
+                if sort_of(operands[4]) != sort_of(operands[7]) {
+                    return Err("fold initial value and step result types differ".into());
                 }
                 sort_of(operands[7])
             }
@@ -2204,6 +2209,95 @@ mod tests {
         // is a fixed point of the roundtrip.
         let reencoded = encode_certificate(&crate::arena::garena(), &decoded).expect("re-encode");
         assert_eq!(bytes, reencoded, "canonical encoding must be a fixed point");
+    }
+
+    /// Wire-level sortedness is not enough for folds: the payload can make
+    /// the init/step accumulator types disagree even though every child is
+    /// internally well-sorted.  Reconstruction must reject that shape as a
+    /// document error rather than panic inside the arena constructor.
+    #[test]
+    fn malformed_fold_shape_is_a_decode_error_not_a_panic() {
+        let symbols = vec![
+            "rec".to_string(),
+            "mem0".to_string(),
+            "j".to_string(),
+            "acc".to_string(),
+        ];
+        let nodes = vec![
+            vec![OP_NATLIT, 0],
+            vec![OP_NATLIT, 1],
+            vec![OP_BVLIT, 2, 0],
+            // rec, mem0, low=%0, high=%1, init=%2 (bv32), j, acc, step=%0 (nat)
+            vec![OP_FOLD, 0, 1, 0, 1, 2, 2, 3, 0],
+        ];
+        assert!(
+            Tables::validate(symbols, nodes, &[3], &[]).is_err(),
+            "init/step accumulator type disagreement must reject wire validation"
+        );
+    }
+
+    /// The index and accumulator binders must be distinct.  If one symbol
+    /// plays both roles in a Nat recurrence, the one-step unfolding's two
+    /// sequential substitutions no longer have a well-defined simultaneous
+    /// reading; reject the document rather than giving it one.
+    #[test]
+    fn fold_with_identical_binders_is_a_reconstruction_error_not_a_panic() {
+        let symbols = vec!["rec".to_string(), "mem0".to_string(), "x".to_string()];
+        let nodes = vec![
+            vec![OP_NATLIT, 0], // %0 low/init
+            vec![OP_NATLIT, 1], // %1 high
+            vec![OP_VAR, 2, 0], // %2 x at Nat
+            vec![OP_FOLD, 0, 1, 0, 1, 0, 2, 2, 2],
+        ];
+        let tables = Tables::validate(symbols, nodes, &[3], &[])
+            .expect("the table is canonical and locally well-sorted");
+        let arena = crate::arena::Arena::new();
+        let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            tables.reconstruct_all(&arena)
+        }));
+        let Ok(reconstructed) = outcome else {
+            panic!("identical fold binders must be a decode error, not a constructor panic")
+        };
+        assert!(
+            reconstructed.is_err(),
+            "identical index/accumulator binders must reject reconstruction"
+        );
+    }
+
+    /// Even with init and step at the same result type, an accumulator
+    /// occurrence at the wrong type is malformed input.  Reconstruction
+    /// must reject it before the arena constructor's internal-invariant
+    /// panic path.
+    #[test]
+    fn malformed_fold_binder_type_is_a_reconstruction_error_not_a_panic() {
+        let symbols = vec![
+            "rec".to_string(),
+            "mem0".to_string(),
+            "j".to_string(),
+            "acc".to_string(),
+        ];
+        let nodes = vec![
+            vec![OP_NATLIT, 0],     // %0 low
+            vec![OP_NATLIT, 1],     // %1 high
+            vec![OP_BVLIT, 2, 0],   // %2 init/zero32
+            vec![OP_VAR, 3, 0],     // %3 acc at Nat (wrong for a bv32 recurrence)
+            vec![OP_NATTOBV, 2, 3], // %4 nat2bv32(%3)
+            vec![OP_BVADD, 2, 4],   // %5 zero32 + nat2bv32(%3)
+            vec![OP_FOLD, 0, 1, 0, 1, 2, 2, 3, 5],
+        ];
+        let tables = Tables::validate(symbols, nodes, &[6], &[])
+            .expect("the table is canonical and locally well-sorted");
+        let arena = crate::arena::Arena::new();
+        let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            tables.reconstruct_all(&arena)
+        }));
+        let Ok(reconstructed) = outcome else {
+            panic!("malformed fold binder must be a decode error, not an arena-constructor panic")
+        };
+        assert!(
+            reconstructed.is_err(),
+            "wrong-typed accumulator occurrences must reject reconstruction"
+        );
     }
 
     #[test]

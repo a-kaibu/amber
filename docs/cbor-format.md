@@ -137,6 +137,19 @@ reg-fact    = [reg: uint, value: node]
 memory-fact = [dst: node, src: node, len: node]
 map-fact    = [dst: node, len: node, var: sym, expr: node]
 
+; Semantic payload discipline beyond local node sortedness:
+; - register indexes are architectural registers 0..15;
+; - nat facts, memory fact positions/lengths, measures and natcmp operands
+;   are Nat;
+; - bv register facts/results are Bv32;
+; - output bytes and positional-map content are Bv8;
+; - fold low/high bounds are Nat, init and step have the same accumulator
+;   type, index and accumulator binders are distinct symbols,
+;   step-variable occurrences are Nat, and accumulator occurrences carry
+;   that accumulator type.
+; Documents violating these payload disciplines are invalid inputs, not
+; merely unproved goals.
+
 ; ---- the certificate ----
 
 certificate = {

@@ -495,14 +495,16 @@ impl Arena {
     /// naturals.  Occurrences shadowed by a nested fold rebinding the
     /// same symbol are the nested fold's own obligation, not this
     /// one's.  Memoized because terms are dags, not trees.
-    fn validate_fold_binders(
+    pub(crate) fn validate_fold_binders_answer(
         &self,
-        node: &Node,
         step: TermId,
         step_var: SymbolId,
         acc_var: SymbolId,
         acc_sort: Sort,
-    ) {
+    ) -> Result<(), String> {
+        if step_var == acc_var {
+            return Err("fold index and accumulator binders must be distinct".into());
+        }
         let mut visited = std::collections::HashSet::new();
         let mut stack = vec![step];
         while let Some(id) = stack.pop() {
@@ -512,14 +514,10 @@ impl Arena {
             match self.node(id) {
                 Node::Var(sym, sort) => {
                     if sym == acc_var && sort != acc_sort {
-                        panic!(
-                            "ill-sorted term construction: fold accumulator variable at wrong type: {node:?}"
-                        );
+                        return Err("fold accumulator variable at wrong type".into());
                     }
                     if sym == step_var && sort != Sort::Nat {
-                        panic!(
-                            "ill-sorted term construction: fold index variable is not a natural: {node:?}"
-                        );
+                        return Err("fold index variable is not a natural".into());
                     }
                 }
                 Node::Fold {
@@ -566,6 +564,20 @@ impl Arena {
                 }
                 Node::NatLit(_) | Node::BvLit(_, _) => {}
             }
+        }
+        Ok(())
+    }
+
+    fn validate_fold_binders(
+        &self,
+        node: &Node,
+        step: TermId,
+        step_var: SymbolId,
+        acc_var: SymbolId,
+        acc_sort: Sort,
+    ) {
+        if let Err(reason) = self.validate_fold_binders_answer(step, step_var, acc_var, acc_sort) {
+            panic!("ill-sorted term construction: {reason}: {node:?}");
         }
     }
 
@@ -863,7 +875,6 @@ impl Arena {
                     // `$f` suffix, so counter novelty alone would not be
                     // capture freedom on adversarial input.
                     let free = self.free_vars(value);
-                    let step_free = self.free_vars(step);
                     let mut step_var = step_var;
                     let mut acc_var = acc_var;
                     let acc_sort = self.sort(step);
@@ -875,23 +886,19 @@ impl Arena {
                             let base = self.symbol_text(binder).to_string();
                             let fresh = loop {
                                 let candidate = format!("{}$f{}", base, self.fresh_id());
-                                let sym = self.intern_symbol(&candidate);
-                                // The exclusion set is conservative: free
-                                // variables of the value AND the step body,
-                                // plus both ORIGINAL binder names - an
-                                // input-controlled co-binder could itself
-                                // carry the `$f` suffix, and renaming one
-                                // binder onto the other would capture just
-                                // as surely as a free-variable collision.
-                                // The original names are the right baseline:
-                                // the renaming substitutions only run after
-                                // this loop, so collisions are judged against
-                                // the body as it actually stands.
-                                let taken = sym == step_binder_sorts[0].0
-                                    || sym == step_binder_sorts[1].0
-                                    || free.iter().chain(step_free.iter()).any(|(v, _)| *v == sym);
-                                if !taken {
-                                    break sym;
+                                // The candidate must be fresh against the
+                                // arena-wide input symbol table, not merely
+                                // against the two bodies being substituted:
+                                // the renamed binder remains quantified while
+                                // arithmetic hypotheses from the surrounding
+                                // proof are in scope, and an input-controlled
+                                // spelling there would otherwise constrain it.
+                                // Interning is exactly the occurrence oracle:
+                                // every symbol in either body is already in
+                                // the table, as are decode-time metadata
+                                // symbols and both original binder names.
+                                if !self.symbol_is_interned(&candidate) {
+                                    break self.intern_symbol(&candidate);
                                 }
                             };
                             renamed.push((binder, fresh, binder_sort));
@@ -1654,6 +1661,41 @@ expected: {}",
         let step4 = arena.nat_add(a1, n);
         let f4 = arena.fold("sum", "mem", zero, n, zero, "j", "acc", step4);
         assert!(!arena.alpha_equiv(f1, f4));
+    }
+
+    /// Capture-avoiding binder renames are internal quantified names too.
+    /// Even when the historical `j$f0` spelling does not occur in either
+    /// substituted body, an input-controlled document may already occupy
+    /// it for use in ambient hypotheses; the rename must skip it.
+    #[test]
+    fn capture_avoiding_rename_skips_input_controlled_names() {
+        let arena = Arena::new();
+        let occupied = arena.intern_symbol("j$f0");
+        let x = arena.var("x", Sort::Nat);
+        let j = arena.var("j", Sort::Nat);
+        let step = arena.bv_add(
+            arena.var("acc", Sort::Bv32),
+            arena.zext(Sort::Bv32, arena.load8("mem0", x)),
+        );
+        let root = arena.fold(
+            "sum",
+            "mem0",
+            arena.nat_lit(0),
+            arena.nat_lit(1),
+            arena.bv_lit(Sort::Bv32, 0),
+            "j",
+            "acc",
+            step,
+        );
+        let x_sym = arena.intern_symbol("x");
+        let substituted = arena.substitute(root, x_sym, Sort::Nat, j);
+        let Node::Fold { step_var, .. } = arena.node(substituted) else {
+            panic!("substitution must preserve the fold node")
+        };
+        assert_ne!(
+            step_var, occupied,
+            "an input-controlled spelling must not become the internal capture-avoidance binder"
+        );
     }
 
     #[test]

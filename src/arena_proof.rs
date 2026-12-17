@@ -1199,32 +1199,27 @@ fn alpha_normalized_step_pair(
     right_step: &str,
     right_acc: &str,
 ) -> (TermId, TermId) {
-    loop {
-        let id = arena.fresh_id();
-        let fresh_step = format!("$foldi{id}");
-        let fresh_acc = format!("$folda{id}");
-        let collision = |arena: &Arena, term: TermId| {
-            arena.free_vars(term).iter().any(|(name, _)| {
-                let s = arena.symbol_text(*name);
-                s == fresh_step || s == fresh_acc
-            })
-        };
-        if collision(arena, left) || collision(arena, right) {
-            continue;
-        }
-        let normalize = |arena: &Arena, term: TermId, step_var: &str, acc_var: &str| {
-            let fs = arena.var(&fresh_step, Sort::Nat);
-            let sv = arena.intern_symbol(step_var);
-            let renamed = arena.substitute(term, sv, Sort::Nat, fs);
-            let acc_sort = arena.sort(renamed);
-            let fa = arena.var(&fresh_acc, acc_sort);
-            let av = arena.intern_symbol(acc_var);
-            arena.substitute(renamed, av, acc_sort, fa)
-        };
-        let ln = normalize(arena, left, left_step, left_acc);
-        let rn = normalize(arena, right, right_step, right_acc);
-        return (ln, rn);
-    }
+    // Internal quantified positions must be fresh against every input
+    // symbol, not merely against the two step bodies: ambient arithmetic
+    // hypotheses are in scope when the normalized bodies are compared.
+    // A certificate-controlled `$foldi0` hypothesis would otherwise
+    // constrain the supposedly bound index and compare the recurrences at
+    // only that one position.  `fresh_symbol` uses the arena-wide input
+    // symbol table, which decode populates before proof execution.
+    let fresh_step = arena.fresh_symbol("$foldi");
+    let fresh_acc = arena.fresh_symbol("$folda");
+    let normalize = |arena: &Arena, term: TermId, step_var: &str, acc_var: &str| {
+        let fs = arena.var_by_symbol(fresh_step, Sort::Nat);
+        let sv = arena.intern_symbol(step_var);
+        let renamed = arena.substitute(term, sv, Sort::Nat, fs);
+        let acc_sort = arena.sort(renamed);
+        let fa = arena.var_by_symbol(fresh_acc, acc_sort);
+        let av = arena.intern_symbol(acc_var);
+        arena.substitute(renamed, av, acc_sort, fa)
+    };
+    let ln = normalize(arena, left, left_step, left_acc);
+    let rn = normalize(arena, right, right_step, right_acc);
+    (ln, rn)
 }
 
 // ---------------------------------------------------------------------------
@@ -1561,6 +1556,33 @@ mod tests {
 
     fn var(name: &'static str, sort: Sort) -> crate::arena::TermId {
         crate::arena::gvar(name, sort)
+    }
+
+    /// Alpha-normalized fold binders are internal quantified positions.
+    /// An input-controlled hypothesis using the historical `$foldi0`
+    /// spelling must not constrain them, or congruence can compare the
+    /// steps only at that one index and generalize a false equality.
+    #[test]
+    fn fold_alpha_normalization_does_not_capture_input_controlled_names() {
+        let arena = crate::arena::Arena::new();
+        let zero = arena.nat_lit(0);
+        let two = arena.nat_lit(2);
+        let init = arena.bv_lit(Sort::Bv32, 0);
+        let step_body = |index: crate::arena::TermId| {
+            arena.bv_add(
+                arena.var("acc", Sort::Bv32),
+                arena.zext(Sort::Bv32, arena.load8("mem0", index)),
+            )
+        };
+        let j = arena.var("j", Sort::Nat);
+        let left = arena.fold("sum", "mem0", zero, two, init, "j", "acc", step_body(j));
+        let right = arena.fold("sum", "mem0", zero, two, init, "j", "acc", step_body(zero));
+        let captured = arena.var("$foldi0", Sort::Nat);
+        let hypotheses = [ANatCmp::Eq(captured, zero)];
+        assert!(
+            !terms_congruent_under_arena(&arena, left, right, &hypotheses),
+            "a one-index equality hypothesis must not prove folds equal over a two-byte range"
+        );
     }
 
     #[test]

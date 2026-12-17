@@ -355,9 +355,9 @@ result folds whose ranges are covered by copy prefixes relocate to the
 initial-memory source range (a trusted fold rule on par with the unfold
 rules); and anything unmatched must be proven pristine under strict
 provenance — forward disjointness of copy arguments, disjointness from
-byte stores, opaque call shadows and prefix-described writes — with
-arena layouts (`arena + n` structural offsets) making disjointness
-linearly decidable.  Single-permission contracts keep the ambient
+byte stores, opaque call shadows, copy-prefix writes and positional-map
+writes — with arena layouts (`arena + n` structural offsets) making
+disjointness linearly decidable.  Single-permission contracts keep the ambient
 separation; read-write regions compose under the strict rule.  Chained
 copy-through-buffer shapes are inside the checkable composition
 (copy_chain / copysum acceptance).

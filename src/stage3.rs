@@ -197,6 +197,9 @@ fn nested_fact_footprint_shape(
 pub fn audit(arena: &crate::arena::Arena, entry: &EntryAudit) -> AuditReport {
     // Whole-text decode: leaf entries decode their body as the whole
     // text; entries with calls require the linked text and their span
+    if let Err(reason) = validate_entry_semantics(arena, entry) {
+        return fail(Verdict::InvalidEvidence, reason);
+    }
     // because call displacements are layout-fixed.
     let (text, span) = match (&entry.text, entry.entry_span) {
         (Some(text), Some(span)) => (text.clone(), span),
@@ -1408,6 +1411,163 @@ fn install_contracts(
         }
     }
     Ok(contracts)
+}
+
+/// Semantic payload validation for evidence and entry inputs.  The wire
+/// decoder proves every term node well-sorted locally, but it cannot know
+/// which payload positions require naturals, bytes, width-32 register
+/// results, or one of the sixteen architectural registers.  Audit checks
+/// that meaning here before any direct indexing or arithmetic constructor
+/// can panic on adversarial input.
+fn validate_comparison_sorts(
+    arena: &crate::arena::Arena,
+    cmp: &crate::arena_logic::ANatCmp,
+    what: &str,
+) -> Result<(), String> {
+    let (a, b) = match *cmp {
+        crate::arena_logic::ANatCmp::Le(a, b)
+        | crate::arena_logic::ANatCmp::Lt(a, b)
+        | crate::arena_logic::ANatCmp::Eq(a, b) => (a, b),
+    };
+    if arena.sort(a) != Sort::Nat || arena.sort(b) != Sort::Nat {
+        return Err(format!("{what} compares non-natural operands"));
+    }
+    Ok(())
+}
+
+fn validate_loop_evidence_semantics(
+    arena: &crate::arena::Arena,
+    evidence: &LoopEvidence,
+) -> Result<(), String> {
+    let require_nat = |term: TermId, what: &str| -> Result<(), String> {
+        if arena.sort(term) != Sort::Nat {
+            return Err(format!("{what} is not a natural"));
+        }
+        Ok(())
+    };
+    for bound in evidence
+        .bounds
+        .iter()
+        .chain(std::iter::once(&evidence.measure_lower))
+    {
+        validate_comparison_sorts(arena, bound, "loop evidence comparison")?;
+    }
+    for fact in &evidence.nats {
+        if fact.reg >= 16 {
+            return Err(format!("loop nat fact uses invalid register {}", fact.reg));
+        }
+        require_nat(fact.value, "loop nat fact")?;
+    }
+    for fact in &evidence.bvs {
+        if fact.reg >= 16 {
+            return Err(format!(
+                "loop bitvector fact uses invalid register {}",
+                fact.reg
+            ));
+        }
+        if arena.sort(fact.value) != Sort::Bv32 {
+            return Err("loop bitvector fact is not width 32".into());
+        }
+    }
+    for fact in &evidence.memory {
+        require_nat(fact.dst, "memory fact destination")?;
+        require_nat(fact.src, "memory fact source")?;
+        require_nat(fact.len, "memory fact length")?;
+    }
+    for fact in &evidence.maps {
+        require_nat(fact.dst, "map fact destination")?;
+        require_nat(fact.len, "map fact length")?;
+        if arena.sort(fact.expr) != Sort::Bv8 {
+            return Err("map fact content is not a byte".into());
+        }
+    }
+    require_nat(evidence.measure, "loop termination measure")
+}
+
+fn validate_entry_semantics(arena: &crate::arena::Arena, entry: &EntryAudit) -> Result<(), String> {
+    let require_nat = |term: TermId, what: &str| -> Result<(), String> {
+        if arena.sort(term) != Sort::Nat {
+            return Err(format!("{what} is not a natural"));
+        }
+        Ok(())
+    };
+    for (reg, value) in &entry.bindings {
+        if *reg >= 16 {
+            return Err(format!("entry binding uses invalid register {reg}"));
+        }
+        require_nat(*value, "entry binding")?;
+    }
+    require_nat(entry.output_base, "entry output base")?;
+    if let Some(domain) = &entry.length_domain {
+        if domain.max_len < domain.min_len || domain.len_step == 0 {
+            return Err("entry length domain is empty".into());
+        }
+        require_nat(domain.length, "entry length domain")?;
+    }
+    if let Some(bytes) = &entry.postcondition {
+        for (_, value) in bytes {
+            if arena.sort(*value) != Sort::Bv8 {
+                return Err("entry output byte is not a byte".into());
+            }
+        }
+    }
+    for fact in &entry.memory_postcondition {
+        require_nat(fact.dst, "output copy destination")?;
+        require_nat(fact.src, "output copy source")?;
+        require_nat(fact.len, "output copy length")?;
+    }
+    for fact in &entry.map_postcondition {
+        require_nat(fact.dst, "output map destination")?;
+        require_nat(fact.len, "output map length")?;
+        if arena.sort(fact.expr) != Sort::Bv8 {
+            return Err("output map content is not a byte".into());
+        }
+    }
+    for (reg, value) in &entry.register_postcondition {
+        if *reg >= 16 {
+            return Err(format!(
+                "register postcondition uses invalid register {reg}"
+            ));
+        }
+        if arena.sort(*value) != Sort::Bv32 {
+            return Err("register postcondition is not width 32".into());
+        }
+    }
+    for effect in &entry.callee_effects {
+        for (base, len) in effect.reads.iter().chain(effect.writes.iter()) {
+            if *base >= 16 || *len >= 16 {
+                return Err("callee effect extent uses an invalid register".into());
+            }
+        }
+        if let Some((dst, src, len)) = effect.copy_effect {
+            if dst >= 16 || src >= 16 || len >= 16 {
+                return Err("callee copy effect uses an invalid register".into());
+            }
+        }
+        if let Some((reg, template)) = effect.result {
+            if reg >= 16 {
+                return Err("callee result uses an invalid register".into());
+            }
+            if arena.sort(template) != Sort::Bv32 {
+                return Err("callee result template is not width 32".into());
+            }
+        }
+        for (reg, _) in &effect.param_vars {
+            if *reg >= 16 {
+                return Err("callee parameter binding uses an invalid register".into());
+            }
+        }
+        if let Some(domain) = &effect.length_domain {
+            if domain.max_len < domain.min_len || domain.len_step == 0 {
+                return Err("callee length domain is empty".into());
+            }
+            require_nat(domain.length, "callee length domain")?;
+        }
+    }
+    for evidence in std::iter::once(&entry.evidence).chain(entry.additional_evidence.iter()) {
+        validate_loop_evidence_semantics(arena, evidence)?;
+    }
+    Ok(())
 }
 
 /// Whether the entry composes over read-write regions: strict provenance
@@ -3779,6 +3939,40 @@ mod tests {
         assert!(
             err.contains("must be constant in the iteration variable"),
             "{err}"
+        );
+    }
+
+    #[test]
+    fn malformed_evidence_register_indexes_fail_closed_without_panicking() {
+        let (mut evidence, bindings, regions, postcondition, dst) =
+            byte_sum_evidence(&crate::arena::garena());
+        evidence.nats[0].reg = 99;
+        let input = EntryAudit {
+            bytes: byte_sum_fragment(),
+            evidence,
+            additional_evidence: Vec::new(),
+            length_domain: None,
+            bindings,
+            regions,
+            postcondition: Some(postcondition),
+            output_base: dst,
+            text: None,
+            entry_span: None,
+            callee_spans: Vec::new(),
+            callee_effects: Vec::new(),
+            memory_postcondition: Vec::new(),
+            map_postcondition: Vec::new(),
+            register_postcondition: Vec::new(),
+        };
+        let outcome = std::panic::catch_unwind(|| audit(&crate::arena::garena(), &input));
+        let Ok(report) = outcome else {
+            panic!("malformed evidence must be rejected, not panic the audit")
+        };
+        assert_eq!(
+            report.verdict,
+            Verdict::InvalidEvidence,
+            "{}",
+            report.detail
         );
     }
 

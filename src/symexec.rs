@@ -1107,6 +1107,14 @@ impl State {
                     hypotheses,
                     &separation,
                 );
+                invalidate_map_prefixes_overlapping_pub(
+                    arena,
+                    &mut self.map_prefixes,
+                    address,
+                    arena.nat_lit(1),
+                    hypotheses,
+                    &separation,
+                );
                 let region = self.extent_index(arena, address, hypotheses)?;
                 self.writes.push(Write {
                     address,
@@ -1525,6 +1533,13 @@ impl State {
                                 "a callee-written region outside the exact composition",
                             )?;
                         }
+                        for prefix in &self.map_prefixes {
+                            threatens(
+                                prefix.dst,
+                                prefix.len,
+                                "a map-written region the result relocation does not cover",
+                            )?;
+                        }
                     }
                     let relocated = relocate_folds(arena, substituted, &self.prefixes, hypotheses)?;
                     let instantiated = crate::arena_simplify::simplify_arena(arena, relocated);
@@ -1545,9 +1560,15 @@ impl State {
                     if Some(*reg) == result_reg {
                         continue;
                     }
-                    let name: &'static str =
-                        Box::leak(format!("havoc_r{reg}_{at}").into_boxed_str());
-                    self.regs[*reg as usize] = arena.var(name, Sort::Bv64);
+                    // The post-call value is an internal existential.  The
+                    // historical havoc_r<reg>_<at> spelling was predictable
+                    // input-controlled namespace: a certificate carrying
+                    // that symbol could identify an arbitrary pre-existing
+                    // variable with the unknown the call produces.  Choose
+                    // a collision-free internal symbol instead (normally
+                    // havoc_r<reg>_<at>_<serial> for readability).
+                    let sym = arena.fresh_symbol(&format!("havoc_r{reg}_{at}_"));
+                    self.regs[*reg as usize] = arena.var_by_symbol(sym, Sort::Bv64);
                     self.nats[*reg as usize] = None;
                 }
                 self.zf = None;
@@ -1906,6 +1927,110 @@ mod tests {
             "the read aspect of a read-write region is a read obligation"
         );
         assert_eq!(writes, 1, "the write aspect is a write obligation");
+    }
+
+    /// Havoc'd post-call registers are internal existentials.  A
+    /// certificate may already control the historical havoc_r0_0 spelling;
+    /// it must never be identified with the unknown the call produces.
+    #[test]
+    fn call_havoc_registers_are_collision_free_internal_existentials() {
+        let arena = crate::arena::Arena::new();
+        let preexisting = arena.intern_symbol("havoc_r0_0");
+        let mut state = State::entry(&arena, "mem0");
+        state.calls.insert(
+            0usize,
+            crate::symexec::CallContract {
+                reads: vec![],
+                writes: vec![],
+                copy_effect: None,
+                clobber: vec![0],
+                result: None,
+                param_vars: vec![],
+                length_domain: None,
+            },
+        );
+        state
+            .step(&arena, &crate::x86::Insn::Call { target: 0 }, 0, &[])
+            .expect("call steps");
+        let crate::arena::Node::Var(symbol, crate::logic::Sort::Bv64) = arena.node(state.regs[0])
+        else {
+            panic!("a clobbered register must become one fresh bitvector variable")
+        };
+        assert_ne!(
+            symbol, preexisting,
+            "input-controlled spellings must not capture the post-call unknown"
+        );
+    }
+
+    /// Map summaries are writes too: if a callee result template reads a
+    /// range a caller-side map may have overwritten, instantiation over
+    /// initial memory is unsound unless the interference scan rejects it.
+    #[test]
+    fn result_instantiation_rejects_overlap_with_map_written_memory() {
+        let arena = crate::arena::Arena::new();
+        let x = arena.var("x", Sort::Nat);
+        let one = arena.nat_lit(1);
+        let byte = arena.load8("mem0", arena.var("src", Sort::Nat));
+        let template = arena.zext(Sort::Bv32, byte);
+        let mut state = State::entry(&arena, "mem0");
+        state.nats[7] = Some(x);
+        state.map_prefixes.push(PrefixMap {
+            dst: x,
+            len: one,
+            var: "i",
+            expr: arena.bv_lit(Sort::Bv8, 0),
+        });
+        state.calls.insert(
+            0usize,
+            crate::symexec::CallContract {
+                reads: vec![],
+                writes: vec![],
+                copy_effect: None,
+                clobber: vec![],
+                result: Some((0, template)),
+                param_vars: vec![(7, "src")],
+                length_domain: None,
+            },
+        );
+        let outcome = state.step(&arena, &crate::x86::Insn::Call { target: 0 }, 0, &[]);
+        assert!(
+            outcome.is_err(),
+            "a result read overlapping a map-written byte must not instantiate over initial memory"
+        );
+    }
+
+    /// A byte store falsifies a positional map fact as a region fact even
+    /// though newest-first byte forwarding still answers the overwritten
+    /// byte exactly.  The stale summary must not survive for postcondition
+    /// or containment reasoning.
+    #[test]
+    fn byte_store_invalidates_overlapping_map_facts() {
+        let arena = crate::arena::Arena::new();
+        let dst = arena.var("dst", Sort::Nat);
+        let mut state = State::entry(&arena, "mem0");
+        state.nats[7] = Some(dst);
+        state.map_prefixes.push(PrefixMap {
+            dst,
+            len: arena.nat_lit(4),
+            var: "i",
+            expr: arena.bv_lit(Sort::Bv8, 0),
+        });
+        state
+            .step(
+                &arena,
+                &Insn::Store8 {
+                    base: 7,
+                    disp: 0,
+                    src8: 0,
+                },
+                0,
+                &[],
+            )
+            .expect("store steps");
+        assert!(
+            state.map_prefixes.is_empty(),
+            "an overlapping byte store must invalidate the map fact as a region-level summary"
+        );
     }
 
     /// Memory dependencies must surface through every transparent

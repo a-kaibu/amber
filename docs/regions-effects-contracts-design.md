@@ -742,10 +742,14 @@ evidence connection:
   completed-iteration count - the expression is never restated, so the
   invariant cannot drift from the contract.  Map facts are
   structurally separate from copy facts in the evidence vocabulary, so
-  copy-only provenance cannot smuggle a map through.  The harness pins
-  the chain and its negatives exactly like the copy side: a map fact
-  one byte short is never certified, mutated machine code never
-  audits.
+  copy-only provenance cannot smuggle a map through.  A map fact is
+  nevertheless a region-level write fact for interference: byte stores,
+  opaque shadows and nested-loop footprints that may overlap its
+  destination invalidate it exactly as they invalidate copy prefixes,
+  and caller-side map writes count as interference for callee-result
+  templates interpreted over initial memory.  The harness pins the
+  chain and its negatives exactly like the copy side: a map fact one
+  byte short is never certified, mutated machine code never audits.
 
   Two generation-side landings shaped the increment, both exact
   bitvector discipline rather than new architecture:
