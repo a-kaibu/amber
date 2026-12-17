@@ -14,7 +14,7 @@
 
 use crate::arena::{Arena, Node, TermId};
 use crate::logic::{Decision, Sort};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// Exact reproduction of `Term`'s derived `Debug` format on arena
 /// nodes: tuple-style variants, struct-style fold, string literals
@@ -298,6 +298,15 @@ impl ALinearForm {
 
     /// Normalize a natural-sorted interned term into linear form;
     /// non-linear residue becomes an atom.  Exact legacy fragment.
+    ///
+    /// `NatSub` is linearized as integer subtraction.  That is sound only
+    /// in the decision procedure's definedness discipline: the subtraction
+    /// is the exact partial natural subtraction, so a term or hypothesis
+    /// whose use is legitimate must already carry the guard that the
+    /// subtrahend does not exceed the minuend.  This raw entry point does
+    /// not establish that guard itself; semantic callers go through
+    /// `ANatCmp::decide_under`, which guards the compared operands, while
+    /// established hypotheses carry their own definedness.
     pub fn of(arena: &Arena, id: TermId) -> Result<ALinearForm, String> {
         if arena.sort(id) != Sort::Nat {
             return Err(format!(
@@ -639,8 +648,8 @@ impl ANatCmp {
         let (lo, hi) = self.operands();
         // Reflexivity is exact regardless of the natural-subtraction
         // semantics: a term equals itself (and is less-or-equal itself,
-        // never strictly less) even when the term contains saturating
-        // subtractions whose guards are undecidable in scope.  The
+        // never strictly less) even when the term contains subtractions
+        // whose definedness guards are undecidable in scope.  The
         // guard preprocessing below must not block these - nested-loop
         // frame facts revalidate invariant equalities whose outer
         // iteration variables carry no constraints in the inner loop's
@@ -696,6 +705,51 @@ impl ANatCmp {
         }
         augmented.extend_from_slice(hypotheses);
         let hypotheses: &[ANatCmp] = &augmented;
+
+        // Slack witnesses are existential freshening, not text macros:
+        // certificate symbols are adversarial and may already contain
+        // names such as "slack0".  Choose witnesses outside every natural
+        // variable occurring in the query or hypothesis basis (including
+        // the division axioms just injected), and never collide two
+        // witnesses with one another.  The collision is not cosmetic:
+        // i < n plus slack0 = 0 would otherwise "prove" n = i + 1 by
+        // capturing a user-controlled symbol.
+        let mut occupied_slack_names: BTreeSet<String> = BTreeSet::new();
+        for hypothesis in hypotheses {
+            let (a, b) = hypothesis.operands();
+            for term in [a, b] {
+                for (symbol, sort) in arena.free_vars(term) {
+                    if sort == Sort::Nat {
+                        occupied_slack_names.insert(arena.symbol_text(symbol).to_string());
+                    }
+                }
+            }
+        }
+        {
+            let (a, b) = self.operands();
+            for term in [a, b] {
+                for (symbol, sort) in arena.free_vars(term) {
+                    if sort == Sort::Nat {
+                        occupied_slack_names.insert(arena.symbol_text(symbol).to_string());
+                    }
+                }
+            }
+        }
+        let slack_names: Vec<String> = hypotheses
+            .iter()
+            .enumerate()
+            .map(|(index, _)| {
+                let mut serial = 0u64;
+                loop {
+                    let candidate = format!("__amber_decision_slack_{index}_{serial}");
+                    if !occupied_slack_names.contains(&candidate) {
+                        occupied_slack_names.insert(candidate.clone());
+                        return candidate;
+                    }
+                    serial += 1;
+                }
+            })
+            .collect();
 
         // Equality elimination: a hypothesis a = b whose linear difference
         // has a lone atom with unit coefficient is an exact rewriting
@@ -806,8 +860,7 @@ impl ANatCmp {
                     ANatCmp::Le(a, b) => (*a, *b, false),
                     ANatCmp::Eq(..) => continue,
                 };
-                let slack_name = format!("slack{index}");
-                let slack_var = arena.var(&slack_name, Sort::Nat);
+                let slack_var = arena.var(&slack_names[index], Sort::Nat);
                 let mut slack_replacement = arena.nat_add(low, slack_var);
                 if strict {
                     let one = arena.nat_lit(1);
@@ -1300,6 +1353,10 @@ mod decide_tests {
         let _ = cmp.decide_under_global(hypotheses);
     }
 
+    fn expect(cmp: ANatCmp, hypotheses: &[ANatCmp], want: Decision) {
+        assert_eq!(cmp.decide_under_global(hypotheses), Ok(want));
+    }
+
     #[test]
     fn decide_matches_legacy_on_linear_basics() {
         // Plain linear equalities and inequalities, no hypotheses.
@@ -1331,6 +1388,197 @@ mod decide_tests {
         check(
             ANatCmp::Lt(add(var("src"), var("i")), add(var("src"), var("n"))),
             &hyps,
+        );
+    }
+
+    #[test]
+    fn randomized_verdicts_respect_partial_reference_semantics() {
+        // Small-domain model checking of the decision boundary.  The
+        // generator stays inside the linear natural fragment (plus the
+        // partial subtraction) and evaluates every x/y/z assignment up to
+        // three.  True must never have a violating or undefined query in a
+        // satisfying model; False must never have a model where the query
+        // is defined and true.  Unknown is unconstrained.
+        struct Lcg(u64);
+        impl Lcg {
+            fn next(&mut self) -> u64 {
+                self.0 = self.0.wrapping_mul(6364136223846793005).wrapping_add(1);
+                self.0 >> 16
+            }
+        }
+        fn gen_term(rng: &mut Lcg, depth: u32) -> crate::arena::TermId {
+            let names = ["x", "y", "z"];
+            if depth == 0 {
+                return if rng.next() % 2 == 0 {
+                    var(names[(rng.next() % 3) as usize])
+                } else {
+                    lit(rng.next() % 4)
+                };
+            }
+            match rng.next() % 8 {
+                0 | 1 => var(names[(rng.next() % 3) as usize]),
+                2 => lit(rng.next() % 4),
+                3 | 4 => add(gen_term(rng, depth - 1), gen_term(rng, depth - 1)),
+                5 | 6 => sub(gen_term(rng, depth - 1), gen_term(rng, depth - 1)),
+                7 => {
+                    if rng.next() % 2 == 0 {
+                        scale(1 + rng.next() % 3, gen_term(rng, depth - 1))
+                    } else {
+                        div(1 + rng.next() % 3, gen_term(rng, depth - 1))
+                    }
+                }
+                _ => unreachable!(),
+            }
+        }
+        fn gen_cmp(rng: &mut Lcg) -> ANatCmp {
+            let a = gen_term(rng, 2);
+            let b = gen_term(rng, 2);
+            match rng.next() % 3 {
+                0 => ANatCmp::Le(a, b),
+                1 => ANatCmp::Lt(a, b),
+                _ => ANatCmp::Eq(a, b),
+            }
+        }
+        fn eval(id: crate::arena::TermId, assignment: &[u64; 3]) -> Option<u64> {
+            crate::arena::with_global(|arena| match arena.node(id) {
+                Node::NatLit(v) => Some(v),
+                Node::Var(sym, Sort::Nat) => {
+                    let index = match arena.symbol_text(sym).as_str() {
+                        "x" => 0,
+                        "y" => 1,
+                        "z" => 2,
+                        other => panic!("unexpected generated variable {other}"),
+                    };
+                    Some(assignment[index])
+                }
+                Node::NatAdd(a, b) => eval(a, assignment)?.checked_add(eval(b, assignment)?),
+                Node::NatSub(a, b) => {
+                    let x = eval(a, assignment)?;
+                    let y = eval(b, assignment)?;
+                    (x >= y).then_some(x - y)
+                }
+                Node::NatScale(k, x) => k.checked_mul(eval(x, assignment)?),
+                Node::NatDiv(k, x) => Some(eval(x, assignment)? / k),
+                other => panic!("unexpected generated node {other:?}"),
+            })
+        }
+        fn eval_cmp(cmp: &ANatCmp, assignment: &[u64; 3]) -> Option<bool> {
+            let (a, b) = cmp.operands();
+            let x = eval(a, assignment)?;
+            let y = eval(b, assignment)?;
+            Some(match cmp {
+                ANatCmp::Le(..) => x <= y,
+                ANatCmp::Lt(..) => x < y,
+                ANatCmp::Eq(..) => x == y,
+            })
+        }
+        for seed in 0..100u64 {
+            let mut rng = Lcg(seed.wrapping_mul(0x9e3779b97f4a7c15).wrapping_add(17));
+            let hypothesis_count = (rng.next() % 3) as usize;
+            let hypotheses: Vec<ANatCmp> =
+                (0..hypothesis_count).map(|_| gen_cmp(&mut rng)).collect();
+            let query = gen_cmp(&mut rng);
+            let verdict = query
+                .decide_under_global(&hypotheses)
+                .expect("generated linear corpus decides without errors");
+            for x in 0..=3u64 {
+                for y in 0..=3u64 {
+                    for z in 0..=3u64 {
+                        let assignment = [x, y, z];
+                        if hypotheses
+                            .iter()
+                            .any(|hypothesis| eval_cmp(hypothesis, &assignment) != Some(true))
+                        {
+                            continue;
+                        }
+                        let query_value = eval_cmp(&query, &assignment);
+                        if verdict == Decision::True {
+                            assert_eq!(
+                                query_value,
+                                Some(true),
+                                "True verdict violated at {assignment:?}: {query:?} under {hypotheses:?}"
+                            );
+                        }
+                        if verdict == Decision::False {
+                            assert_ne!(
+                                query_value,
+                                Some(true),
+                                "False verdict has a true model at {assignment:?}: {query:?} under {hypotheses:?}"
+                            );
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn hypothesis_subtractions_carry_their_definedness() {
+        // NatSub is the partial mathematical natural subtraction.  A
+        // hypothesis containing x - y is meaningful only where y <= x;
+        // once such a hypothesis is an established fact in the basis,
+        // integer-linear use of it is therefore sound.  Here x - y = 0
+        // really does collapse x and y.
+        let hyps = [ANatCmp::Eq(sub(var("x"), var("y")), lit(0))];
+        expect(ANatCmp::Le(var("y"), var("x")), &hyps, Decision::True);
+        expect(ANatCmp::Eq(var("x"), var("y")), &hyps, Decision::True);
+    }
+
+    #[test]
+    fn query_subtraction_guards_are_not_vacuous() {
+        // The compared term itself carries no presupposed definedness:
+        // at x = 0, (x - 1) + 1 is not a meaningful natural term, so the
+        // equality must remain undecided until the guard is in scope.
+        let x = var("x");
+        let one = lit(1);
+        let cmp = ANatCmp::Eq(add(sub(x, one), one), x);
+        expect(cmp, &[], Decision::Unknown);
+        expect(cmp, &[ANatCmp::Le(lit(1), var("x"))], Decision::True);
+    }
+
+    #[test]
+    fn guarded_loop_measure_decreases() {
+        // The canonical loop measure: under i < n the subtractions are
+        // meaningful and n-(i+1) < n-i decides in the linear fragment.
+        let n = var("n");
+        let i = var("i");
+        let next = add(i, lit(1));
+        let hyps = [ANatCmp::Le(lit(0), i), ANatCmp::Lt(i, n)];
+        expect(ANatCmp::Lt(sub(n, next), sub(n, i)), &hyps, Decision::True);
+    }
+
+    #[test]
+    fn slack_witness_symbols_are_fresh() {
+        // i < n and slack0 = 0 do NOT entail n = i + 1: the slack witness
+        // for the strict inequality is existentially fresh, not the
+        // pre-existing slack0 variable.  Certificate symbols are
+        // adversarial, so even a conventional slack-looking name is user
+        // input rather than a fresh constant.
+        let hyps = [
+            ANatCmp::Lt(var("i"), var("n")),
+            ANatCmp::Eq(var("slack0"), lit(0)),
+        ];
+        expect(
+            ANatCmp::Eq(var("n"), add(var("i"), lit(1))),
+            &hyps,
+            Decision::Unknown,
+        );
+        // Same capture attempt through the implementation's reserved-looking
+        // first witness spelling: freshness is a scan, not a naming convention.
+        let hyps = [
+            ANatCmp::Lt(var("i"), var("n")),
+            ANatCmp::Eq(var("__amber_decision_slack_0_0"), lit(0)),
+        ];
+        expect(
+            ANatCmp::Eq(var("n"), add(var("i"), lit(1))),
+            &hyps,
+            Decision::Unknown,
+        );
+        // The non-colliding slack mechanism itself keeps its precision.
+        expect(
+            ANatCmp::Le(add(var("i"), lit(1)), var("n")),
+            &[ANatCmp::Lt(var("i"), var("n"))],
+            Decision::True,
         );
     }
 
@@ -1493,8 +1741,8 @@ fn rebuild_linear_form_arena(arena: &Arena, form: &ALinearForm) -> Option<TermId
 
 /// Hypothesis-directed normalization of a natural position - the exact
 /// legacy adoption discipline: the linear candidate is used only after
-/// the full semantic equality, including every truncating-subtraction
-/// guard, decides True under the hypotheses in scope.
+/// the full semantic equality, including every partial-subtraction
+/// definedness guard, decides True under the hypotheses in scope.
 
 impl ANatCmp {
     /// Decide in the global construction arena - the producer-migration

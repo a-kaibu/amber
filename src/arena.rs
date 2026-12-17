@@ -122,6 +122,11 @@ pub enum Node {
     BvLit(Sort, u64),
     Var(SymbolId, Sort),
     NatAdd(TermId, TermId),
+    /// Exact mathematical natural subtraction.  This is a partial term:
+    /// it is meaningful only where the subtrahend is at most the minuend.
+    /// It is not saturating (monus) subtraction.  Arithmetic decision
+    /// procedures discharge that definedness at the point of use, and an
+    /// established hypothesis containing the subtraction carries it.
     NatSub(TermId, TermId),
     NatScale(u64, TermId),
     NatDiv(u64, TermId),

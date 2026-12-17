@@ -1880,8 +1880,8 @@ mod tests {
         );
         // the same pair under the empty basis: the cache is warm with
         // the positive verdict, and a leaking cache would return it -
-        // the correct verdict is negative, because nat subtraction
-        // saturates and n is unconstrained
+        // the correct verdict is negative: n - 1 is a partial subtraction
+        // whose definedness guard is undischarged while n is unconstrained
         assert!(
             !terms_congruent_under_global(a, b, &[]),
             "the positive verdict must never leak into the empty basis"

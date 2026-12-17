@@ -1130,10 +1130,11 @@ inside the existing division-atom discipline: edge(k-bpp) = edge(k)
 because (k-bpp)/bpp = k/bpp - 1 exactly for positive strides, and the
 unfolded remainder bound k/bpp = (k-bpp)/bpp + 1 is the same identity.
 RESOLVED, same day: the floor-shift rewrite
-floor((x - s*c)/s) = floor(x/s) - c is exact even with truncating
-natural subtraction (exhaustively small-range verified: at x < s*c
-both sides truncate to zero; the subtraction must be a positive
-multiple of the stride) and now fires in simplify - which required
+floor((x - s*c)/s) = floor(x/s) - c is exact for the logic's partial
+natural subtraction: for positive stride the two sides are defined on
+exactly the same domain (x >= s*c iff floor(x/s) >= c), provided the
+subtraction is a positive multiple of the stride.  It now fires in
+simplify - which required
 extending the bottom-up pass to descend into Nat arithmetic nodes at
 all, a pre-existing gap.  Both join identities - (k-4)/4 + 1 = k/4
 and edge(k-4) = edge(k) - now decide exactly under the readback
@@ -1153,7 +1154,12 @@ systematic rather than ad hoc: every machine/invariant use of a
 natural term reaches the arithmetic boundary for equality,
 membership, access-legality, measure or fold-range reasoning, so its
 subtractions are guarded at the point of use; invariant hypotheses
-themselves are re-proven at arrivals, never merely assumed.
+themselves are re-proven at arrivals, never merely assumed.  The
+semantics is pinned explicitly: natural subtraction is exact and
+partial, never saturating (monus).  Consequently an established
+hypothesis containing a subtraction carries the subtraction's
+definedness with it, so integer-linear use of that hypothesis is
+sound; an unguarded subtraction in the query remains undecided.
 
 The lane guards need one further exact division fact: k >= 4 implies
 floor(k/4) >= 1.  The decision procedure previously injected only the

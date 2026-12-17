@@ -6,6 +6,10 @@
 //!
 //! - `Nat` is mathematical and never wraps; `Bv` sorts wrap at their width.
 //!   The two are never silently identified — conversion is explicit.
+//! - Natural subtraction is the exact mathematical operation and is partial:
+//!   `a - b` is meaningful only where `b <= a`.  It is never saturating
+//!   (monus) subtraction.  Uses must discharge that guard; hypotheses that
+//!   have been established as facts carry the definedness with them.
 //! - Linear natural arithmetic is decided by normalization to a canonical
 //!   linear form, so equality/inequality checking is solver-less.
 //! - Substitution is capture-avoiding; fold bindings are explicit.

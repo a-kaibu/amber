@@ -78,7 +78,20 @@ use std::sync::{Mutex, OnceLock};
 /// resolution would forward.  v7 certificates whose derivations never
 /// exercised a stale overlap re-check identically; the bump is the
 /// discipline, not an incompatibility.
-pub const MODEL_ID: &str = "amber-x86-64-restricted-v8";
+///
+/// v9: the arithmetic decision procedure no longer introduces slack
+/// witnesses under textual names certificate symbols can capture.  The old
+/// witness for a strict inequality was predictably spelled slackN, so an
+/// adversarial equality hypothesis mentioning that symbol could collapse
+/// the existential slack and manufacture arithmetic facts.  Witnesses are
+/// now chosen outside every natural variable in the query and hypothesis
+/// basis.  The natural-subtraction contract is also pinned explicitly as
+/// exact partial subtraction rather than saturating monus, and region
+/// recombination uses the guarded semantic equality boundary.  v8
+/// certificates whose derivations never collided with a slack witness
+/// re-check identically; the bump is the discipline, not an
+/// incompatibility.
+pub const MODEL_ID: &str = "amber-x86-64-restricted-v9";
 
 /// Intern a string as `&'static str`, deduplicated through a global pool.
 /// Certificates are few and small; the pool bounds memory to the distinct

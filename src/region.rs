@@ -9,7 +9,7 @@
 //! condition of B1.
 
 use crate::arena::{Arena, TermId};
-use crate::arena_logic::{ALinearForm, ANatCmp};
+use crate::arena_logic::ANatCmp;
 use crate::logic::{Decision, Sort};
 
 /// Access permissions of a region.  Read and write are independent; write
@@ -220,7 +220,10 @@ pub fn recombined_length_is_identity(
 ) -> Result<bool, String> {
     let (lower, upper) = split_under(arena, region, offset, hypotheses)?;
     let combined = arena.nat_add(lower.length, upper.length);
-    ALinearForm::equal(arena, combined, region.length)
+    Ok(matches!(
+        ANatCmp::Eq(combined, region.length).decide_under(arena, hypotheses)?,
+        Decision::True
+    ))
 }
 
 /// A set of regions asserted pairwise disjoint, the shape of a contract's

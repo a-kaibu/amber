@@ -250,7 +250,7 @@ fn simplify_local(arena: &Arena, id: TermId) -> TermId {
                 }
             }
             // (x+a)-a = x exactly: the sum is never smaller than either
-            // addend, so the subtraction never saturates.  Either addend
+            // addend, so the subtraction is always defined.  Either addend
             // position - addition is commutative in the semantics even
             // where the hash-consed spelling picks one order.
             if let Node::NatAdd(x, y) = arena.node(a).clone() {
@@ -278,7 +278,9 @@ fn simplify_local(arena: &Arena, id: TermId) -> TermId {
                 }
             }
             // floor((x - stride*c)/stride) = floor(x/stride) - c, exact
-            // even with truncating natural subtraction.
+            // for the partial natural subtraction: for positive stride the
+            // two sides are defined on exactly the same domain
+            // (x >= stride*c iff floor(x/stride) >= c).
             let multiple_of_stride = |arena: &Arena, term: TermId| -> Option<u64> {
                 match arena.node(term).clone() {
                     Node::NatLit(m) if m > 0 && m % stride == 0 => Some(m / stride),

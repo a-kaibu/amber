@@ -4383,6 +4383,53 @@ mod tests {
         );
     }
 
+    #[test]
+    fn pipeline_rejects_an_unestablished_subtraction_bound() {
+        // Evidence bounds are inductive proof obligations, not free
+        // assumptions.  This subtraction-containing bound is true at the
+        // first arrival (i = 0 makes n - i = n) but false after one step.
+        // If the audit merely assumed bounds in the body, the strong
+        // arithmetic fact could poison every downstream obligation; the
+        // preservation check must instead re-prove it and reject.
+        let (mut evidence, bindings, regions, postcondition, dst) =
+            byte_sum_evidence(&crate::arena::garena());
+        let n = crate::arena::gvar("n", Sort::Nat);
+        let i = crate::arena::gvar("i", Sort::Nat);
+        evidence.bounds.push(crate::arena_logic::ANatCmp::Eq(
+            crate::arena::gnat_sub(n, i),
+            n,
+        ));
+        let report = audit(
+            &crate::arena::garena(),
+            &EntryAudit {
+                bytes: byte_sum_fragment(),
+                evidence,
+                additional_evidence: Vec::new(),
+                length_domain: None,
+                bindings,
+                regions,
+                postcondition: Some(postcondition),
+                output_base: dst,
+                text: None,
+                entry_span: None,
+                callee_spans: Vec::new(),
+                callee_effects: Vec::new(),
+                memory_postcondition: Vec::new(),
+                map_postcondition: Vec::new(),
+                register_postcondition: Vec::new(),
+            },
+        );
+        assert!(
+            matches!(
+                report.verdict,
+                Verdict::InvariantNotInductive | Verdict::Unproved
+            ),
+            "an unestablished subtraction-containing bound must not verify, got {:?}: {}",
+            report.verdict,
+            report.detail
+        );
+    }
+
     /// Hand-assembled copy2 layout: straight-line caller invoking a copy
     /// callee twice.  Returns (text, caller_span, callee_span).
     fn copy2_text() -> (Vec<u8>, (usize, usize), (usize, usize)) {

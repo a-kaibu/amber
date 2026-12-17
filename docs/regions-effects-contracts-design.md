@@ -1283,8 +1283,9 @@ evidence connection:
   A nested memory fact length must be an addition chain in
   which the iteration variable occurs as a bare leaf at
   least once - the positive coefficient by repetition -
-  with no subtraction anywhere (saturation would break the
-  monotonicity the argument needs), and the base must never
+  with no subtraction anywhere (subtraction leaves the positive
+  affine fragment whose monotonicity the argument needs), and the
+  base must never
   mention the iteration variable (the ranges would shift,
   and length growth alone does not nest them).  Then len(c)
   is monotone nondecreasing in the count, the ranges nest,
