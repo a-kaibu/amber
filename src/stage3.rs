@@ -315,6 +315,28 @@ pub fn audit(arena: &crate::arena::Arena, entry: &EntryAudit) -> AuditReport {
         Ok(nesting) => nesting,
         Err(reason) => return fail(Verdict::Unsupported, reason),
     };
+    // Iteration variables are the binders of their loop invariants.  The
+    // crossing substitution list accumulates as a hierarchical path
+    // crosses loops, and the evidence format has no lexical renaming
+    // discipline that could distinguish two same-spelled binders reached
+    // in one such path.  Whenever the entry truly uses nesting, require
+    // every loop invariant's iteration spelling to be distinct.  Flat or
+    // merely sequential loops are unaffected: no crossing substitution
+    // ever accumulates there.
+    if nesting.depth.iter().any(|depth| *depth > 0) {
+        let mut seen_iters = std::collections::HashSet::new();
+        for evidence in evidences.values() {
+            if !seen_iters.insert(evidence.iter) {
+                return fail(
+                    Verdict::InvalidEvidence,
+                    format!(
+                        "hierarchical loop evidence reuses iteration variable '{}' - exit-count substitution would be ambiguous",
+                        evidence.iter
+                    ),
+                );
+            }
+        }
+    }
     let depth_of = |head: usize| -> usize {
         cfg.loops
             .iter()
@@ -1552,9 +1574,13 @@ fn validate_entry_semantics(arena: &crate::arena::Arena, entry: &EntryAudit) -> 
                 return Err("callee result template is not width 32".into());
             }
         }
-        for (reg, _) in &effect.param_vars {
+        let mut seen_param_vars = std::collections::HashSet::new();
+        for (reg, name) in &effect.param_vars {
             if *reg >= 16 {
                 return Err("callee parameter binding uses an invalid register".into());
+            }
+            if !seen_param_vars.insert(*name) {
+                return Err("callee parameter variable is bound more than once".into());
             }
         }
         if let Some(domain) = &effect.length_domain {
@@ -2545,6 +2571,29 @@ mod tests {
             report.verdict,
             Verdict::Verified,
             "the nested countdown must verify hierarchically: {}",
+            report.detail
+        );
+    }
+
+    /// Iteration variables are invariant binders.  A nested loop reusing
+    /// its ancestor's spelling makes exit-count substitution ambiguous;
+    /// reject the evidence rather than choosing one scope silently.
+    #[test]
+    fn nested_audit_rejects_iteration_variable_collision() {
+        let bytes = nest_fragment();
+        let outer = nest_outer_evidence(usize::MAX);
+        let mut inner = nest_inner_evidence(usize::MAX);
+        inner.iter = "i";
+        let report = nest_audit(bytes, outer, inner);
+        assert_eq!(
+            report.verdict,
+            Verdict::InvalidEvidence,
+            "nested iteration-variable collision must be invalid evidence: {}",
+            report.detail
+        );
+        assert!(
+            report.detail.contains("reuses iteration variable"),
+            "{}",
             report.detail
         );
     }

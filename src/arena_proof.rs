@@ -51,8 +51,22 @@ pub fn unfold_step_once_arena(arena: &Arena, fold: TermId) -> Option<(TermId, Te
             step,
         });
         let step_sort = arena.sort(step);
-        let unfolded = arena.substitute(step, step_var, Sort::Nat, prefix_high);
-        let unfolded = arena.substitute(unfolded, acc_var, step_sort, prefix);
+        // The two binder substitutions are simultaneous semantically, so
+        // naive sequential substitution can capture variables carried in
+        // the range bounds: high may mention a free variable spelled like
+        // the accumulator binder, and the prefix fold it generates may
+        // mention one spelled like the index binder.  Alpha-rename the
+        // fold binders into collision-free internal names before
+        // substituting; those names cannot occur in either replacement,
+        // making the sequential order exactly the simultaneous meaning.
+        let fresh_step = arena.fresh_symbol("$unfoldi");
+        let fresh_acc = arena.fresh_symbol("$unfolda");
+        let fresh_step_var = arena.var_by_symbol(fresh_step, Sort::Nat);
+        let renamed = arena.substitute(step, step_var, Sort::Nat, fresh_step_var);
+        let fresh_acc_var = arena.var_by_symbol(fresh_acc, step_sort);
+        let renamed = arena.substitute(renamed, acc_var, step_sort, fresh_acc_var);
+        let unfolded = arena.substitute(renamed, fresh_step, Sort::Nat, prefix_high);
+        let unfolded = arena.substitute(unfolded, fresh_acc, step_sort, prefix);
         return Some((prefix, unfolded));
     }
     None
@@ -840,20 +854,20 @@ fn collect_fold_templates(arena: &Arena, id: TermId, out: &mut Vec<(String, Fold
                 ..
             } => {
                 let rec_name = arena.symbol_text(recurrence).to_string();
-                if !out.iter().any(|(r, _)| *r == rec_name) {
-                    // The template must be in the same canonical basis as
-                    // the simplified chains it matches - canonical
-                    // simplification of the step body, exactly legacy.
-                    let simplified = simplify_arena(arena, step);
-                    out.push((
-                        rec_name,
-                        FoldTemplate {
-                            step: simplified,
-                            acc_var: arena.symbol_text(acc_var).to_string(),
-                            step_var: arena.symbol_text(step_var).to_string(),
-                        },
-                    ));
-                }
+                // Recurrence keys do not identify templates: distinct folds
+                // may reuse one key with different steps, and the same
+                // recurrence may appear under different keys.  Keep every
+                // fold shape; semantic identity is checked from memory and
+                // alpha-normalized step at the refold site.
+                let simplified = simplify_arena(arena, step);
+                out.push((
+                    rec_name,
+                    FoldTemplate {
+                        step: simplified,
+                        acc_var: arena.symbol_text(acc_var).to_string(),
+                        step_var: arena.symbol_text(step_var).to_string(),
+                    },
+                ));
                 visit(arena, step, out, seen);
                 visit(arena, low, out, seen);
                 visit(arena, high, out, seen);
@@ -894,7 +908,7 @@ fn collect_fold_templates(arena: &Arena, id: TermId, out: &mut Vec<(String, Fold
 // sharing IS the memo space, no owner pairs.
 // ---------------------------------------------------------------------------
 
-pub fn refold_step_applications(arena: &Arena, id: TermId) -> TermId {
+pub fn refold_step_applications_under(arena: &Arena, id: TermId, hypotheses: &[ANatCmp]) -> TermId {
     use std::collections::HashMap;
     let mut templates = Vec::new();
     collect_fold_templates(arena, id, &mut templates);
@@ -905,6 +919,7 @@ pub fn refold_step_applications(arena: &Arena, id: TermId) -> TermId {
         arena: &Arena,
         id: TermId,
         templates: &[(String, FoldTemplate)],
+        hypotheses: &[ANatCmp],
         memo: &mut HashMap<TermId, TermId>,
     ) -> TermId {
         if let Some(hit) = memo.get(&id) {
@@ -915,94 +930,94 @@ pub fn refold_step_applications(arena: &Arena, id: TermId) -> TermId {
         let rebuilt = match node {
             Node::BvAdd(a, b) => {
                 let (sa, sb) = (
-                    walk(arena, a, templates, memo),
-                    walk(arena, b, templates, memo),
+                    walk(arena, a, templates, hypotheses, memo),
+                    walk(arena, b, templates, hypotheses, memo),
                 );
                 arena.bv_add(sa, sb)
             }
             Node::BvSub(a, b) => {
                 let (sa, sb) = (
-                    walk(arena, a, templates, memo),
-                    walk(arena, b, templates, memo),
+                    walk(arena, a, templates, hypotheses, memo),
+                    walk(arena, b, templates, hypotheses, memo),
                 );
                 arena.bv_sub(sa, sb)
             }
             Node::BvXor(a, b) => {
                 let (sa, sb) = (
-                    walk(arena, a, templates, memo),
-                    walk(arena, b, templates, memo),
+                    walk(arena, a, templates, hypotheses, memo),
+                    walk(arena, b, templates, hypotheses, memo),
                 );
                 arena.bv_xor(sa, sb)
             }
             Node::BvAnd(a, b) => {
                 let (sa, sb) = (
-                    walk(arena, a, templates, memo),
-                    walk(arena, b, templates, memo),
+                    walk(arena, a, templates, hypotheses, memo),
+                    walk(arena, b, templates, hypotheses, memo),
                 );
                 arena.bv_and(sa, sb)
             }
             Node::BvUlt(a, b) => {
                 let (sa, sb) = (
-                    walk(arena, a, templates, memo),
-                    walk(arena, b, templates, memo),
+                    walk(arena, a, templates, hypotheses, memo),
+                    walk(arena, b, templates, hypotheses, memo),
                 );
                 arena.bv_ult(sa, sb)
             }
             Node::BvUle(a, b) => {
                 let (sa, sb) = (
-                    walk(arena, a, templates, memo),
-                    walk(arena, b, templates, memo),
+                    walk(arena, a, templates, hypotheses, memo),
+                    walk(arena, b, templates, hypotheses, memo),
                 );
                 arena.bv_ule(sa, sb)
             }
             Node::NatAdd(a, b) => {
                 let (sa, sb) = (
-                    walk(arena, a, templates, memo),
-                    walk(arena, b, templates, memo),
+                    walk(arena, a, templates, hypotheses, memo),
+                    walk(arena, b, templates, hypotheses, memo),
                 );
                 arena.nat_add(sa, sb)
             }
             Node::NatSub(a, b) => {
                 let (sa, sb) = (
-                    walk(arena, a, templates, memo),
-                    walk(arena, b, templates, memo),
+                    walk(arena, a, templates, hypotheses, memo),
+                    walk(arena, b, templates, hypotheses, memo),
                 );
                 arena.nat_sub(sa, sb)
             }
             Node::Trunc(w, x) => {
-                let ch = walk(arena, x, templates, memo);
+                let ch = walk(arena, x, templates, hypotheses, memo);
                 arena.trunc(w, ch)
             }
             Node::Zext(w, x) => {
-                let ch = walk(arena, x, templates, memo);
+                let ch = walk(arena, x, templates, hypotheses, memo);
                 arena.zext(w, ch)
             }
             Node::NatToBv(w, x) => {
-                let ch = walk(arena, x, templates, memo);
+                let ch = walk(arena, x, templates, hypotheses, memo);
                 arena.nat_to_bv(w, ch)
             }
             Node::BvToNat(x) => {
-                let ch = walk(arena, x, templates, memo);
+                let ch = walk(arena, x, templates, hypotheses, memo);
                 arena.bv_to_nat(ch)
             }
             Node::BvShr(x, k) => {
-                let ch = walk(arena, x, templates, memo);
+                let ch = walk(arena, x, templates, hypotheses, memo);
                 arena.bv_shr(ch, k)
             }
             Node::Load8(m, x) => {
-                let ch = walk(arena, x, templates, memo);
+                let ch = walk(arena, x, templates, hypotheses, memo);
                 arena.intern(Node::Load8(m, ch))
             }
             Node::BvSelect(c, t, e) => {
-                let sc = walk(arena, c, templates, memo);
-                let st = walk(arena, t, templates, memo);
-                let se = walk(arena, e, templates, memo);
+                let sc = walk(arena, c, templates, hypotheses, memo);
+                let st = walk(arena, t, templates, hypotheses, memo);
+                let se = walk(arena, e, templates, hypotheses, memo);
                 arena.bv_select(sc, st, se)
             }
             _ => id,
         };
         // Try to refold the rebuilt node against each recurrence template.
-        for (recurrence, template) in templates {
+        for (_recurrence_key, template) in templates {
             let attempt = match_step_template(
                 arena,
                 template.step,
@@ -1021,11 +1036,11 @@ pub fn refold_step_applications(arena: &Arena, id: TermId) -> TermId {
             let acc = if matches!(arena.node(acc), Node::Fold { .. }) {
                 acc
             } else {
-                walk(arena, acc, templates, memo)
+                walk(arena, acc, templates, hypotheses, memo)
             };
             if let Node::Fold {
                 recurrence: acc_rec,
-                memory,
+                memory: acc_memory,
                 low,
                 high,
                 init,
@@ -1052,13 +1067,45 @@ pub fn refold_step_applications(arena: &Arena, id: TermId) -> TermId {
                     }
                     None => idx_can == high_can,
                 };
-                if arena.symbol_text(acc_rec) == recurrence.as_str() && address_matches {
+                // Recurrence keys are metadata only, and the template is
+                // only a shape recognizer: the object being extended is the
+                // accumulator itself.  Its step body must agree with the
+                // template up to alpha-renaming; otherwise a certificate
+                // could reuse one key for two different recurrences and
+                // fold a step of one onto the other.  Structural alpha
+                // equality is deliberately conservative here: missing an
+                // exotic-but-equal spelling loses a refold opportunity, it
+                // never invents one.
+                let acc_step = simplify_arena(arena, step);
+                let acc_step_var = arena.symbol_text(step_var).to_string();
+                let acc_acc_var = arena.symbol_text(acc_var).to_string();
+                let (template_alpha, acc_alpha) = alpha_normalized_step_pair(
+                    arena,
+                    template.step,
+                    &template.step_var,
+                    &template.acc_var,
+                    acc_step,
+                    &acc_step_var,
+                    &acc_acc_var,
+                );
+                let same_step = template_alpha == acc_alpha;
+                // Extending a half-open recurrence is justified only at an
+                // ordered accumulator endpoint: low <= high.  Otherwise the
+                // accumulator denotes no non-empty prefix whose last step is
+                // the chain being folded, and the inverse unfolding identity
+                // does not exist.  Decision failure is conservative absence
+                // of a collapse, never an assumption.
+                let ordered_range = matches!(
+                    ANatCmp::Le(low, high).decide_under(arena, hypotheses),
+                    Ok(Decision::True)
+                );
+                if same_step && ordered_range && address_matches {
                     let one = arena.nat_lit(1);
                     let extended_raw = arena.nat_add(high, one);
                     let extended = simplify_arena(arena, extended_raw);
                     let collapsed_fold = arena.intern(Node::Fold {
                         recurrence: acc_rec,
-                        memory,
+                        memory: acc_memory,
                         low,
                         high: extended,
                         init,
@@ -1075,23 +1122,39 @@ pub fn refold_step_applications(arena: &Arena, id: TermId) -> TermId {
         rebuilt
     }
     let mut memo = HashMap::new();
-    walk(arena, id, &templates, &mut memo)
+    walk(arena, id, &templates, hypotheses, &mut memo)
+}
+
+/// Refold without an arithmetic hypothesis basis.  Only ranges ordered by
+/// arithmetic alone (for example zero lower bounds) collapse through this
+/// compatibility entry.
+pub fn refold_step_applications(arena: &Arena, id: TermId) -> TermId {
+    refold_step_applications_under(arena, id, &[])
 }
 
 /// Iterate the refold pass to a fixpoint - exact legacy discipline:
 /// simplify between passes, structural (id) equality for convergence,
 /// eight-pass bound.
-pub fn refold_step_applications_fixpoint(arena: &Arena, id: TermId) -> TermId {
-    let mut current = refold_step_applications(arena, id);
+pub fn refold_step_applications_fixpoint_under(
+    arena: &Arena,
+    id: TermId,
+    hypotheses: &[ANatCmp],
+) -> TermId {
+    let mut current = refold_step_applications_under(arena, id, hypotheses);
     for _ in 0..8 {
         let simped = simplify_arena(arena, current);
-        let next = refold_step_applications(arena, simped);
+        let next = refold_step_applications_under(arena, simped, hypotheses);
         if next == current {
             break;
         }
         current = next;
     }
     current
+}
+
+/// Hypothesis-free compatibility entry for tests and legacy probe code.
+pub fn refold_step_applications_fixpoint(arena: &Arena, id: TermId) -> TermId {
+    refold_step_applications_fixpoint_under(arena, id, &[])
 }
 
 // ---------------------------------------------------------------------------
@@ -1440,8 +1503,8 @@ fn terms_congruent_under_body(arena: &Arena, a: TermId, b: TermId, hypotheses: &
     let b_joined = rewrite_with_equalities(arena, b, hypotheses);
     let a_simplified = simplify_arena(arena, a_joined);
     let b_simplified = simplify_arena(arena, b_joined);
-    let a_refolded = refold_step_applications_fixpoint(arena, a_simplified);
-    let b_refolded = refold_step_applications_fixpoint(arena, b_simplified);
+    let a_refolded = refold_step_applications_fixpoint_under(arena, a_simplified, hypotheses);
+    let b_refolded = refold_step_applications_fixpoint_under(arena, b_simplified, hypotheses);
     if terms_congruent_core(arena, a_refolded, b_refolded, hypotheses) {
         return true;
     }
@@ -1760,6 +1823,132 @@ mod tests {
             crate::arena::gbv_lit(Sort::Bv32, 0),
             apply_step,
         )
+    }
+
+    /// Refolding extends a half-open recurrence by one step.  That is the
+    /// inverse of unfolding only when the accumulator's upper bound has
+    /// not fallen below its lower bound; for low > high the empty prefix
+    /// does not determine the extended range.
+    #[test]
+    fn refold_requires_a_nonempty_or_empty_ordered_accumulator_range() {
+        let arena = crate::arena::Arena::new();
+        let zero = arena.nat_lit(0);
+        let one = arena.nat_lit(1);
+        let init = arena.bv_lit(Sort::Bv32, 0);
+        let step = arena.bv_add(
+            arena.var("acc", Sort::Bv32),
+            arena.zext(Sort::Bv32, arena.load8("mem0", arena.var("j", Sort::Nat))),
+        );
+        // low=1, high=0: not an ordered half-open accumulator range.
+        let base = arena.fold("r", "mem0", one, zero, init, "j", "acc", step);
+        let chain = arena.bv_add(base, arena.zext(Sort::Bv32, arena.load8("mem0", zero)));
+        let input = arena.bv_add(init, chain);
+        let refolded = refold_step_applications(&arena, input);
+        let crate::arena::Node::BvAdd(_, collapsed_chain) = arena.node(refolded) else {
+            panic!("the probe shape must remain a width-32 addition")
+        };
+        assert_eq!(
+            collapsed_chain, chain,
+            "an out-of-order accumulator range must not gain one recurrence step"
+        );
+    }
+
+    /// The range guard uses the ambient hypothesis basis: a symbolic
+    /// ordered endpoint collapses only when that basis proves low <= high.
+    #[test]
+    fn refold_uses_hypotheses_for_symbolic_range_ordering() {
+        let arena = crate::arena::Arena::new();
+        let x = arena.var("x", Sort::Nat);
+        let y = arena.var("y", Sort::Nat);
+        let init = arena.bv_lit(Sort::Bv32, 0);
+        let step = arena.bv_add(
+            arena.var("acc", Sort::Bv32),
+            arena.zext(Sort::Bv32, arena.load8("mem0", arena.var("j", Sort::Nat))),
+        );
+        let base = arena.fold("r", "mem0", x, y, init, "j", "acc", step);
+        let chain = arena.bv_add(base, arena.zext(Sort::Bv32, arena.load8("mem0", y)));
+        let input = arena.bv_add(init, chain);
+        let bare = refold_step_applications_under(&arena, input, &[]);
+        let crate::arena::Node::BvAdd(_, bare_chain) = arena.node(bare) else {
+            panic!("the unproven shape must remain a width-32 addition")
+        };
+        assert_eq!(
+            bare_chain, chain,
+            "without a range ordering fact the chain must not collapse"
+        );
+        let hypothesis = ANatCmp::Le(x, y);
+        let guarded = refold_step_applications_under(&arena, input, &[hypothesis]);
+        let crate::arena::Node::BvAdd(_, collapsed_chain) = arena.node(guarded) else {
+            panic!("the guarded shape must remain a width-32 addition")
+        };
+        let crate::arena::Node::Fold { high, .. } = arena.node(collapsed_chain) else {
+            panic!("a proven ordered endpoint must extend the recurrence")
+        };
+        let one = arena.nat_lit(1);
+        assert_eq!(
+            high,
+            crate::arena_simplify::simplify_arena(&arena, arena.nat_add(y, one)),
+            "the proven endpoint must gain exactly one step"
+        );
+    }
+
+    /// Unfolding is a simultaneous binding operation, not two naive textual
+    /// substitutions.  The high bound may itself mention a free variable
+    /// spelled like the accumulator binder; that occurrence is outside the
+    /// fold binder's scope and must survive the unfolding unchanged.
+    #[test]
+    fn unfold_does_not_capture_high_bound_free_variables() {
+        let arena = crate::arena::Arena::new();
+        let zero = arena.nat_lit(0);
+        let free_acc = arena.var("acc", Sort::Nat);
+        let init = arena.nat_lit(0);
+        let step = arena.nat_add(arena.var("acc", Sort::Nat), arena.var("j", Sort::Nat));
+        let fold = arena.fold("r", "mem0", zero, free_acc, init, "j", "acc", step);
+        let Some((_prefix, unfolded)) = unfold_step_once_arena(&arena, fold) else {
+            panic!("a fold always unfolds mechanically")
+        };
+        let one = arena.nat_lit(1);
+        let correct_index = arena.nat_sub(free_acc, one);
+        let expected = arena.nat_add(_prefix, correct_index);
+        assert_eq!(
+            unfolded, expected,
+            "the high-bound variable must remain the subtraction index; unfolding must not capture it"
+        );
+    }
+
+    /// Recurrence keys are metadata, not semantic identity.  Two folds may
+    /// share a key while carrying different steps; a step application
+    /// shaped like one must never extend the other merely because the key
+    /// matches.
+    #[test]
+    fn refold_does_not_equate_steps_that_share_only_a_recurrence_key() {
+        let arena = crate::arena::Arena::new();
+        let zero = arena.nat_lit(0);
+        let init = arena.bv_lit(Sort::Bv32, 0);
+        let acc = arena.var("acc", Sort::Bv32);
+        let identity_step = acc;
+        let template_step = arena.bv_add(
+            arena.var("acc", Sort::Bv32),
+            arena.zext(Sort::Bv32, arena.load8("mem0", arena.var("j", Sort::Nat))),
+        );
+        let identity_fold = arena.fold("r", "mem0", zero, zero, init, "j", "acc", identity_step);
+        let template_fold = arena.fold("r", "mem0", zero, zero, init, "j", "acc", template_step);
+        let chain = arena.bv_add(
+            identity_fold,
+            arena.zext(Sort::Bv32, arena.load8("mem0", zero)),
+        );
+        // Put the template first: template collection is first-use by
+        // recurrence key, exactly the adversarial shape a certificate can
+        // choose.
+        let input = arena.bv_add(template_fold, chain);
+        let refolded = refold_step_applications(&arena, input);
+        let crate::arena::Node::BvAdd(_, collapsed_chain) = arena.node(refolded) else {
+            panic!("the probe shape must remain a width-32 addition")
+        };
+        assert_eq!(
+            collapsed_chain, chain,
+            "a different step body must not be folded into the identity recurrence"
+        );
     }
 
     #[test]

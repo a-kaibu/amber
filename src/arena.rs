@@ -817,6 +817,40 @@ impl Arena {
         self.subst_rc(root, name, sort, value, &mut memo)
     }
 
+    /// Simultaneous capture-avoiding substitution of several sorted
+    /// variables.  Naively chaining one-variable substitutions is not
+    /// simultaneous: an actual for the first variable may itself mention
+    /// the second variable and would then be substituted again.  The
+    /// targets are first alpha-renamed to collision-free internal
+    /// temporaries, and only those temporaries are replaced by the
+    /// actuals.  Duplicate `(symbol, sort)` targets are ambiguous input
+    /// rather than a meaningful simultaneous map and are rejected.
+    pub fn substitute_many(
+        &self,
+        root: TermId,
+        substs: &[(SymbolId, Sort, TermId)],
+    ) -> Result<TermId, String> {
+        let mut seen = std::collections::HashSet::new();
+        for (name, sort, _) in substs {
+            if !seen.insert((*name, *sort)) {
+                return Err("duplicate target in simultaneous substitution".into());
+            }
+        }
+        let mut renamed = root;
+        let mut temporaries = Vec::with_capacity(substs.len());
+        for (name, sort, _) in substs {
+            let temporary = self.fresh_symbol("$simsub");
+            let temporary_var = self.var_by_symbol(temporary, *sort);
+            renamed = self.substitute(renamed, *name, *sort, temporary_var);
+            temporaries.push((temporary, *sort));
+        }
+        let mut out = renamed;
+        for ((temporary, sort), (_, _, value)) in temporaries.into_iter().zip(substs.iter()) {
+            out = self.substitute(out, temporary, sort, *value);
+        }
+        Ok(out)
+    }
+
     fn subst_rc(
         &self,
         id: TermId,

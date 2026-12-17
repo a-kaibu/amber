@@ -1345,8 +1345,12 @@ evidence connection:
     substitution list accumulates down the nesting;
     variables never quantified by a summary in the current
     path stay live, which is the depth-two discipline
-    verbatim.  The exit-count atom itself is an internal
-    existential, not just a generated-looking string: input
+    verbatim.  Because those substitutions accumulate,
+    hierarchical evidence must use distinct iteration
+    variables across loops; reusing a spelling would make
+    the same symbol denote two different binders in one
+    path and is invalid evidence.  The exit-count atom itself
+    is an internal existential, not just a generated-looking string: input
     decoding interns every certificate symbol - including
     metadata-only iteration variables and map binders -
     before proof execution, and the generator skips every

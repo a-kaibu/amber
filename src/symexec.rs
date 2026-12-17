@@ -201,17 +201,122 @@ fn collect_memory_ranges_under(
     }
 }
 
-/// Relocate folds whose range exactly matches the destination range of a
-/// copy prefix in scope: the bytes in that range are byte-for-byte the
-/// prefix's source bytes of the initial memory, so the fold over memory
-/// at the call instant equals the fold over the initial memory at the
-/// source range.  The equality itself is inductive - pointwise-equal
-/// ranges fold equally by induction on the range - and is a trusted rule
-/// of the fold calculus here, exactly the status of the unfold rules.
-/// Anything short of an exact match is left in place, where the
-/// interference analysis treats it as at-call memory.
+/// Whether every free use of a fold index is exactly the address of a
+/// load from the memory object being relocated.  Copy-prefix relocation
+/// changes the absolute interval the index ranges over.  That is sound
+/// for a positional memory scan - destination position j reads the same
+/// byte as its source counterpart - but not for arithmetic or control
+/// uses of the absolute index, nor for uses as an address expression
+/// with a nontrivial offset.  Nested fold binders shadow the outer index
+/// lexically, so their bodies are not uses of the outer position.
+fn positional_memory_scan(
+    arena: &crate::arena::Arena,
+    id: TermId,
+    index: crate::arena::SymbolId,
+    memory: crate::arena::SymbolId,
+) -> bool {
+    match arena.node_cloned(id) {
+        Node::Var(sym, Sort::Nat) => sym != index,
+        Node::Load8(load_memory, address) => {
+            if load_memory == memory
+                && matches!(arena.node(address), Node::Var(sym, Sort::Nat) if sym == index)
+            {
+                true
+            } else {
+                positional_memory_scan(arena, address, index, memory)
+            }
+        }
+        Node::Fold {
+            low,
+            high,
+            init,
+            step_var,
+            acc_var,
+            step,
+            ..
+        } => {
+            positional_memory_scan(arena, low, index, memory)
+                && positional_memory_scan(arena, high, index, memory)
+                && positional_memory_scan(arena, init, index, memory)
+                && (step_var == index
+                    || acc_var == index
+                    || positional_memory_scan(arena, step, index, memory))
+        }
+        other => crate::arena::node_children(&other)
+            .into_iter()
+            .all(|child| positional_memory_scan(arena, child, index, memory)),
+    }
+}
+
+/// Ranges that the relocation pass will actually rewrite.  This scanner
+/// must stay coupled to `relocate_folds`: a range merely matching a copy
+/// prefix is not covered when the fold step is not a positional memory
+/// scan, because then the fold remains a read of at-call destination
+/// memory and the pristine-memory interference analysis must account for
+/// it.
+fn relocatable_memory_ranges(
+    arena: &crate::arena::Arena,
+    memory_object: crate::arena::SymbolId,
+    term: TermId,
+    prefixes: &[PrefixCopy],
+    hypotheses: &[ANatCmp],
+    out: &mut Vec<(TermId, TermId)>,
+) -> Result<(), String> {
+    match arena.node_cloned(term) {
+        Node::Fold {
+            low,
+            high,
+            init,
+            step_var,
+            memory,
+            step,
+            ..
+        } => {
+            for prefix in prefixes {
+                let same_low = ANatCmp::Eq(low, prefix.dst).decide_under(arena, hypotheses)?;
+                let prefix_high = arena.nat_add(prefix.dst, prefix.len);
+                let same_high = ANatCmp::Eq(high, prefix_high).decide_under(arena, hypotheses)?;
+                if same_low == Decision::True
+                    && same_high == Decision::True
+                    && memory == memory_object
+                    && positional_memory_scan(arena, step, step_var, memory)
+                {
+                    out.push((low, high));
+                    break;
+                }
+            }
+            relocatable_memory_ranges(arena, memory_object, low, prefixes, hypotheses, out)?;
+            relocatable_memory_ranges(arena, memory_object, high, prefixes, hypotheses, out)?;
+            relocatable_memory_ranges(arena, memory_object, init, prefixes, hypotheses, out)?;
+            // `relocate_folds` deliberately does not descend into a fold
+            // body: the index there is positional, not a free memory
+            // interval.  Nested folds inside the body therefore stay
+            // pristine-memory dependencies even when their own ranges
+            // match a prefix.
+            Ok(())
+        }
+        other => {
+            for child in crate::arena::node_children(&other) {
+                relocatable_memory_ranges(arena, memory_object, child, prefixes, hypotheses, out)?;
+            }
+            Ok(())
+        }
+    }
+}
+
+/// Relocate positional memory-scan folds whose range exactly matches the
+/// destination range of a copy prefix in scope: the bytes in that range
+/// are byte-for-byte the prefix's source bytes of the initial memory, so
+/// the fold over memory at the call instant equals the fold over the
+/// initial memory at the source range.  The equality itself is inductive
+/// - pointwise-equal ranges fold equally by induction on the range - and
+/// is a trusted rule of the fold calculus here, exactly the status of the
+/// unfold rules.  Anything short of an exact positional match in the
+/// caller's memory object is left in place, where the interference
+/// analysis treats it as at-call memory.
 pub fn relocate_folds(
     arena: &crate::arena::Arena,
+    memory_object: crate::arena::SymbolId,
     term: TermId,
     prefixes: &[PrefixCopy],
     hypotheses: &[ANatCmp],
@@ -233,15 +338,19 @@ pub fn relocate_folds(
                 let same_low = ANatCmp::Eq(low, prefix.dst).decide_under(arena, hypotheses)?;
                 let prefix_high = arena.nat_add(prefix.dst, prefix.len);
                 let same_high = ANatCmp::Eq(high, prefix_high).decide_under(arena, hypotheses)?;
-                if same_low == Decision::True && same_high == Decision::True {
+                if same_low == Decision::True
+                    && same_high == Decision::True
+                    && memory == memory_object
+                    && positional_memory_scan(arena, step, step_var, memory)
+                {
                     relocated_low = prefix.src;
                     relocated_high = arena.nat_add(prefix.src, prefix.len);
                     break;
                 }
             }
-            let rlow = relocate_folds(arena, relocated_low, prefixes, hypotheses)?;
-            let rhigh = relocate_folds(arena, relocated_high, prefixes, hypotheses)?;
-            let rinit = relocate_folds(arena, init, prefixes, hypotheses)?;
+            let rlow = relocate_folds(arena, memory_object, relocated_low, prefixes, hypotheses)?;
+            let rhigh = relocate_folds(arena, memory_object, relocated_high, prefixes, hypotheses)?;
+            let rinit = relocate_folds(arena, memory_object, init, prefixes, hypotheses)?;
             // The fold body is not descended into: byte references inside
             // the step are positional under the binder, exactly the legacy
             // discipline - and the names are positional in the arena too,
@@ -251,77 +360,77 @@ pub fn relocate_folds(
             )
         }
         Node::Zext(sort, inner) => {
-            let rx = relocate_folds(arena, inner, prefixes, hypotheses)?;
+            let rx = relocate_folds(arena, memory_object, inner, prefixes, hypotheses)?;
             arena.zext(sort, rx)
         }
         Node::Trunc(sort, inner) => {
-            let rx = relocate_folds(arena, inner, prefixes, hypotheses)?;
+            let rx = relocate_folds(arena, memory_object, inner, prefixes, hypotheses)?;
             arena.trunc(sort, rx)
         }
         Node::NatToBv(sort, inner) => {
-            let rx = relocate_folds(arena, inner, prefixes, hypotheses)?;
+            let rx = relocate_folds(arena, memory_object, inner, prefixes, hypotheses)?;
             arena.nat_to_bv(sort, rx)
         }
         Node::BvToNat(inner) => {
-            let rx = relocate_folds(arena, inner, prefixes, hypotheses)?;
+            let rx = relocate_folds(arena, memory_object, inner, prefixes, hypotheses)?;
             arena.bv_to_nat(rx)
         }
         Node::BvShr(inner, k) => {
-            let rx = relocate_folds(arena, inner, prefixes, hypotheses)?;
+            let rx = relocate_folds(arena, memory_object, inner, prefixes, hypotheses)?;
             arena.bv_shr(rx, k)
         }
         Node::NatAdd(a, b) => {
-            let ra = relocate_folds(arena, a, prefixes, hypotheses)?;
-            let rb = relocate_folds(arena, b, prefixes, hypotheses)?;
+            let ra = relocate_folds(arena, memory_object, a, prefixes, hypotheses)?;
+            let rb = relocate_folds(arena, memory_object, b, prefixes, hypotheses)?;
             arena.nat_add(ra, rb)
         }
         Node::NatSub(a, b) => {
-            let ra = relocate_folds(arena, a, prefixes, hypotheses)?;
-            let rb = relocate_folds(arena, b, prefixes, hypotheses)?;
+            let ra = relocate_folds(arena, memory_object, a, prefixes, hypotheses)?;
+            let rb = relocate_folds(arena, memory_object, b, prefixes, hypotheses)?;
             arena.nat_sub(ra, rb)
         }
         Node::NatScale(k, inner) => {
-            let rx = relocate_folds(arena, inner, prefixes, hypotheses)?;
+            let rx = relocate_folds(arena, memory_object, inner, prefixes, hypotheses)?;
             arena.nat_scale(k, rx)
         }
         Node::NatDiv(k, inner) => {
-            let rx = relocate_folds(arena, inner, prefixes, hypotheses)?;
+            let rx = relocate_folds(arena, memory_object, inner, prefixes, hypotheses)?;
             arena.nat_div(k, rx)
         }
         Node::BvAdd(a, b) => {
-            let ra = relocate_folds(arena, a, prefixes, hypotheses)?;
-            let rb = relocate_folds(arena, b, prefixes, hypotheses)?;
+            let ra = relocate_folds(arena, memory_object, a, prefixes, hypotheses)?;
+            let rb = relocate_folds(arena, memory_object, b, prefixes, hypotheses)?;
             arena.bv_add(ra, rb)
         }
         Node::BvSub(a, b) => {
-            let ra = relocate_folds(arena, a, prefixes, hypotheses)?;
-            let rb = relocate_folds(arena, b, prefixes, hypotheses)?;
+            let ra = relocate_folds(arena, memory_object, a, prefixes, hypotheses)?;
+            let rb = relocate_folds(arena, memory_object, b, prefixes, hypotheses)?;
             arena.bv_sub(ra, rb)
         }
         Node::BvXor(a, b) => {
-            let ra = relocate_folds(arena, a, prefixes, hypotheses)?;
-            let rb = relocate_folds(arena, b, prefixes, hypotheses)?;
+            let ra = relocate_folds(arena, memory_object, a, prefixes, hypotheses)?;
+            let rb = relocate_folds(arena, memory_object, b, prefixes, hypotheses)?;
             arena.bv_xor(ra, rb)
         }
         Node::BvAnd(a, b) => {
-            let ra = relocate_folds(arena, a, prefixes, hypotheses)?;
-            let rb = relocate_folds(arena, b, prefixes, hypotheses)?;
+            let ra = relocate_folds(arena, memory_object, a, prefixes, hypotheses)?;
+            let rb = relocate_folds(arena, memory_object, b, prefixes, hypotheses)?;
             arena.bv_and(ra, rb)
         }
         Node::BvUlt(a, b) => {
-            let ra = relocate_folds(arena, a, prefixes, hypotheses)?;
-            let rb = relocate_folds(arena, b, prefixes, hypotheses)?;
+            let ra = relocate_folds(arena, memory_object, a, prefixes, hypotheses)?;
+            let rb = relocate_folds(arena, memory_object, b, prefixes, hypotheses)?;
             arena.bv_ult(ra, rb)
         }
         Node::BvUle(a, b) => {
-            let ra = relocate_folds(arena, a, prefixes, hypotheses)?;
-            let rb = relocate_folds(arena, b, prefixes, hypotheses)?;
+            let ra = relocate_folds(arena, memory_object, a, prefixes, hypotheses)?;
+            let rb = relocate_folds(arena, memory_object, b, prefixes, hypotheses)?;
             arena.bv_ule(ra, rb)
         }
         Node::BvSelect(c, t, e) => {
-            let rc = relocate_folds(arena, c, prefixes, hypotheses)?;
-            let rt = relocate_folds(arena, t, prefixes, hypotheses)?;
-            let re = relocate_folds(arena, e, prefixes, hypotheses)?;
+            let rc = relocate_folds(arena, memory_object, c, prefixes, hypotheses)?;
+            let rt = relocate_folds(arena, memory_object, t, prefixes, hypotheses)?;
+            let re = relocate_folds(arena, memory_object, e, prefixes, hypotheses)?;
             arena.bv_select(rc, rt, re)
         }
         // Leaves and byte loads carry no fold underneath them.
@@ -1219,6 +1328,22 @@ impl State {
                         )
                     })
                 };
+                // Contract variables form one simultaneous substitution.
+                // Besides being capture-prone, repeated names have no
+                // functional meaning; reject them before instantiation.
+                let mut seen_params = std::collections::HashSet::new();
+                for (_, name) in &contract.param_vars {
+                    if !seen_params.insert(*name) {
+                        return Err(format!(
+                            "callee contract parameter variable {name} is bound more than once"
+                        ));
+                    }
+                }
+                let param_substs: Vec<(crate::arena::SymbolId, Sort, TermId)> = contract
+                    .param_vars
+                    .iter()
+                    .map(|(reg, name)| (arena.intern_symbol(name), Sort::Nat, nat_of(*reg)))
+                    .collect();
                 // 1. Memory obligations the callee's own audit discharged
                 //    parametrically: the caller must show its actuals stay
                 //    inside its own footprint.  Reads and writes are
@@ -1423,15 +1548,8 @@ impl State {
                 //     not known to apply, and the composition is rejected
                 //     rather than approximated.
                 if let Some(domain) = &contract.length_domain {
-                    let mut instantiated_length = domain.length;
-                    for (reg, name) in &contract.param_vars {
-                        instantiated_length = arena.substitute(
-                            instantiated_length,
-                            arena.intern_symbol(name),
-                            Sort::Nat,
-                            nat_of(*reg),
-                        );
-                    }
+                    let instantiated_length =
+                        arena.substitute_many(domain.length, &param_substs)?;
                     let instantiated = LengthDomain {
                         min_len: domain.min_len,
                         max_len: domain.max_len,
@@ -1456,51 +1574,36 @@ impl State {
                 //    sound only where that memory agrees with the initial
                 //    memory the template is expressed over:
                 //
-                //    - a fold whose range is exactly a copy prefix's
-                //    destination range reads bytes that are initial-memory
-                //    copies; relocation rewrites the fold to the source
-                //    range, an exact equality of the fold calculus;
+                //    - a positional memory-scan fold whose range is exactly
+                //    a copy prefix's destination range reads bytes that are
+                //    initial-memory copies; relocation rewrites the fold to
+                //    the source range, an exact equality of the fold calculus;
                 //    - every remaining memory range the template reads must
                 //    be provably untouched by byte stores, opaque call
                 //    shadows and prefix-described writes - anything less is
                 //    unsupported rather than an approximated read.
                 let result_reg = if let Some((reg, template)) = &contract.result {
-                    let mut substituted = *template;
-                    for (reg, name) in &contract.param_vars {
-                        substituted = arena.substitute(
-                            substituted,
-                            arena.intern_symbol(name),
-                            Sort::Nat,
-                            nat_of(*reg),
-                        );
-                    }
-                    // Ranges matching a prefix exactly relocate; the rest
-                    // must be provably pristine.
+                    let substituted = arena.substitute_many(*template, &param_substs)?;
+                    // Ranges the positional relocation rule actually rewrites
+                    // are covered; the rest must be provably pristine.
+                    let mut covered_ranges = Vec::new();
+                    relocatable_memory_ranges(
+                        arena,
+                        arena.intern_symbol(self.memory),
+                        substituted,
+                        &self.prefixes,
+                        hypotheses,
+                        &mut covered_ranges,
+                    )?;
                     let pristine_required: Vec<(TermId, TermId)> =
                         memory_ranges_of(arena, substituted)
                             .into_iter()
-                            .map(|(low, high)| {
-                                let mut covered = false;
-                                for prefix in &self.prefixes {
-                                    let same_low = ANatCmp::Eq(low.clone(), prefix.dst.clone())
-                                        .decide_under(arena, hypotheses)?;
-                                    let prefix_high =
-                                        arena.nat_add(prefix.dst.clone(), prefix.len.clone());
-                                    let same_high = ANatCmp::Eq(high.clone(), prefix_high)
-                                        .decide_under(arena, hypotheses)?;
-                                    if same_low == Decision::True && same_high == Decision::True {
-                                        covered = true;
-                                        break;
-                                    }
-                                }
-                                Ok::<(bool, (TermId, TermId)), String>((covered, (low, high)))
+                            .filter(|(low, high)| {
+                                !covered_ranges
+                                    .iter()
+                                    .any(|(clow, chigh)| clow == low && chigh == high)
                             })
-                            .filter_map(|outcome| match outcome {
-                                Ok((true, _)) => None,
-                                Ok((false, range)) => Some(Ok(range)),
-                                Err(e) => Some(Err(e)),
-                            })
-                            .collect::<Result<Vec<_>, _>>()?;
+                            .collect();
                     for (low, high) in &pristine_required {
                         let threatens = |base: TermId,
                                          extent: TermId,
@@ -1541,7 +1644,13 @@ impl State {
                             )?;
                         }
                     }
-                    let relocated = relocate_folds(arena, substituted, &self.prefixes, hypotheses)?;
+                    let relocated = relocate_folds(
+                        arena,
+                        arena.intern_symbol(self.memory),
+                        substituted,
+                        &self.prefixes,
+                        hypotheses,
+                    )?;
                     let instantiated = crate::arena_simplify::simplify_arena(arena, relocated);
                     // A width-32 architectural register result zero-extends
                     // into the 64-bit register file exactly like the hardware.
@@ -1959,6 +2068,198 @@ mod tests {
         assert_ne!(
             symbol, preexisting,
             "input-controlled spellings must not capture the post-call unknown"
+        );
+    }
+
+    /// Copy-prefix relocation of a result fold is sound only when the fold
+    /// index is used positionally as the memory address being copied.  A
+    /// step that also uses the index as a number observes the absolute
+    /// position; rewriting the range to the source would change that value.
+    #[test]
+    fn fold_relocation_rejects_nonpositional_index_use() {
+        let arena = crate::arena::Arena::new();
+        let dst = arena.nat_lit(100);
+        let src = arena.nat_lit(0);
+        let len = arena.nat_lit(2);
+        let high = arena.nat_lit(102);
+        let j = arena.var("j", Sort::Nat);
+        let step = arena.bv_add(
+            arena.bv_add(
+                arena.var("acc", Sort::Bv32),
+                arena.zext(Sort::Bv32, arena.load8("mem0", j)),
+            ),
+            arena.nat_to_bv(Sort::Bv32, j),
+        );
+        let fold = arena.fold(
+            "sum",
+            "mem0",
+            dst,
+            high,
+            arena.bv_lit(Sort::Bv32, 0),
+            "j",
+            "acc",
+            step,
+        );
+        let prefix = PrefixCopy { dst, src, len };
+        let relocated = relocate_folds(
+            &arena,
+            arena.intern_symbol("mem0"),
+            fold,
+            std::slice::from_ref(&prefix),
+            &[],
+        )
+        .expect("relocation runs");
+        assert_eq!(
+            relocated, fold,
+            "a numeric use of the absolute index must prevent source-range relocation"
+        );
+        let mut covered = Vec::new();
+        relocatable_memory_ranges(
+            &arena,
+            arena.intern_symbol("mem0"),
+            fold,
+            std::slice::from_ref(&prefix),
+            &[],
+            &mut covered,
+        )
+        .expect("coverage scan runs");
+        assert!(
+            covered.is_empty(),
+            "an unrelocated fold range must remain a pristine-memory dependency"
+        );
+    }
+
+    /// The accepted positive fragment of the relocation guard: a pure
+    /// positional memory scan relocates to the copy source range exactly.
+    #[test]
+    fn fold_relocation_accepts_positional_memory_scan() {
+        let arena = crate::arena::Arena::new();
+        let dst = arena.nat_lit(100);
+        let src = arena.nat_lit(0);
+        let len = arena.nat_lit(2);
+        let high = arena.nat_lit(102);
+        let j = arena.var("j", Sort::Nat);
+        let step = arena.bv_add(
+            arena.var("acc", Sort::Bv32),
+            arena.zext(Sort::Bv32, arena.load8("mem0", j)),
+        );
+        let fold = arena.fold(
+            "sum",
+            "mem0",
+            dst,
+            high,
+            arena.bv_lit(Sort::Bv32, 0),
+            "j",
+            "acc",
+            step,
+        );
+        let prefix = PrefixCopy { dst, src, len };
+        let relocated = relocate_folds(
+            &arena,
+            arena.intern_symbol("mem0"),
+            fold,
+            std::slice::from_ref(&prefix),
+            &[],
+        )
+        .expect("relocation runs");
+        let crate::arena::Node::Fold {
+            low: rlow,
+            high: rhigh,
+            ..
+        } = arena.node(relocated)
+        else {
+            panic!("relocation must preserve the fold head")
+        };
+        assert_eq!(rlow, src);
+        assert_eq!(rhigh, arena.nat_add(src, len));
+        let mut covered = Vec::new();
+        relocatable_memory_ranges(
+            &arena,
+            arena.intern_symbol("mem0"),
+            fold,
+            std::slice::from_ref(&prefix),
+            &[],
+            &mut covered,
+        )
+        .expect("coverage scan runs");
+        assert_eq!(covered, vec![(dst, high)]);
+    }
+
+    /// Copy prefixes summarize the state's one memory object.  A fold over
+    /// any other memory object must not be relocated through them, even if
+    /// its step is positional within that object.
+    #[test]
+    fn fold_relocation_rejects_a_different_memory_object() {
+        let arena = crate::arena::Arena::new();
+        let dst = arena.nat_lit(100);
+        let src = arena.nat_lit(0);
+        let len = arena.nat_lit(2);
+        let high = arena.nat_lit(102);
+        let j = arena.var("j", Sort::Nat);
+        let step = arena.bv_add(
+            arena.var("acc", Sort::Bv32),
+            arena.zext(Sort::Bv32, arena.load8("mem1", j)),
+        );
+        let fold = arena.fold(
+            "sum",
+            "mem1",
+            dst,
+            high,
+            arena.bv_lit(Sort::Bv32, 0),
+            "j",
+            "acc",
+            step,
+        );
+        let prefix = PrefixCopy { dst, src, len };
+        let relocated = relocate_folds(
+            &arena,
+            arena.intern_symbol("mem0"),
+            fold,
+            std::slice::from_ref(&prefix),
+            &[],
+        )
+        .expect("relocation runs");
+        assert_eq!(
+            relocated, fold,
+            "copy-prefix provenance for mem0 must not rewrite a mem1 recurrence"
+        );
+    }
+
+    /// Contract parameter instantiation is simultaneous.  If one actual is
+    /// itself spelled like another contract variable, substituting the
+    /// first parameter textually must not capture that actual when the
+    /// second parameter is instantiated.
+    #[test]
+    fn result_instantiation_substitutes_contract_parameters_simultaneously() {
+        let arena = crate::arena::Arena::new();
+        let y = arena.var("y", Sort::Nat);
+        let zero = arena.nat_lit(0);
+        let template = arena.bv_add(
+            arena.nat_to_bv(Sort::Bv32, arena.var("x", Sort::Nat)),
+            arena.nat_to_bv(Sort::Bv32, y),
+        );
+        let mut state = State::entry(&arena, "mem0");
+        state.nats[7] = Some(y);
+        state.nats[8] = Some(zero);
+        state.calls.insert(
+            0usize,
+            crate::symexec::CallContract {
+                reads: vec![],
+                writes: vec![],
+                copy_effect: None,
+                clobber: vec![],
+                result: Some((0, template)),
+                param_vars: vec![(7, "x"), (8, "y")],
+                length_domain: None,
+            },
+        );
+        state
+            .step(&arena, &crate::x86::Insn::Call { target: 0 }, 0, &[])
+            .expect("call steps");
+        let expected = zext64_32a(&arena, arena.nat_to_bv(Sort::Bv32, y));
+        assert_eq!(
+            state.regs[0], expected,
+            "the x actual y must survive the later instantiation of contract variable y"
         );
     }
 

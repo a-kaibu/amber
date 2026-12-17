@@ -352,9 +352,11 @@ provenance tracking, in three parts: copy effects whose source extent
 exactly matches an in-scope prefix's output extent chain through to the
 initial-memory original (byte-equality chaining, no approximation);
 result folds whose ranges are covered by copy prefixes relocate to the
-initial-memory source range (a trusted fold rule on par with the unfold
-rules); and anything unmatched must be proven pristine under strict
-provenance — forward disjointness of copy arguments, disjointness from
+initial-memory source range when their step is a positional memory scan
+over the caller's memory object - every free use of the index is exactly
+the copied byte address, with no numeric or nontrivial-offset use of the
+absolute position - and anything unmatched must be proven pristine under
+strict provenance — forward disjointness of copy arguments, disjointness from
 byte stores, opaque call shadows, copy-prefix writes and positional-map
 writes — with arena layouts (`arena + n` structural offsets) making
 disjointness linearly decidable.  Single-permission contracts keep the ambient
@@ -1556,7 +1558,13 @@ any check:
    low/high/init/step fields fully determine a fold.  The nested Adler
    recurrence (`b_fin` stepping through `aj` while the machine
    accumulator matches `a_fin`) is the load-bearing case: same range,
-   same initial value, alpha-equivalent steps, different keys.
+   same initial value, alpha-equivalent steps, different keys.  The
+   inverse refolding rule is correspondingly stricter than key matching:
+   it requires the accumulator's step body to be alpha-equivalent to the
+   recognized step, and it extends a half-open range only when the
+   accumulator endpoint is provably ordered (`low <= high`).  Unfolding
+   alpha-renames binders before substitution so range-bound variables
+   cannot be captured.
 2. Truncation distributes over select exactly: the choice is made on
    the untruncated condition, so truncating the result equals selecting
    among the truncated branches.  Machine cmovs build width-64 selects

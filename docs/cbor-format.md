@@ -147,6 +147,11 @@ map-fact    = [dst: node, len: node, var: sym, expr: node]
 ;   type, index and accumulator binders are distinct symbols,
 ;   step-variable occurrences are Nat, and accumulator occurrences carry
 ;   that accumulator type.
+; - compositional contract variables are distinct: one logical variable
+;   may not be the parameter of two different registers.
+; - whenever loop evidence is hierarchical, iteration variables are
+;   distinct across the loops so exit-count substitution cannot confuse
+;   two invariant binders.
 ; Documents violating these payload disciplines are invalid inputs, not
 ; merely unproved goals.
 
