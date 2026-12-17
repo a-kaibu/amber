@@ -669,6 +669,15 @@ impl Value {
         Ok(Self::BitVector(Box::new(value.shr32(shift)?)))
     }
 
+    fn bitvector_shift_right64(&self, count: &Self) -> Result<Self, &'static str> {
+        // x86-64 uses the low six count bits.  Mask before narrowing so a
+        // large count representation cannot change meaning through a u32
+        // truncation, even though the decoded immediate is currently u8.
+        let shift = (count.constant()? % 64) as u32;
+        let value = self.bitvector64()?;
+        Ok(Self::BitVector(Box::new(value.shr64(shift)?)))
+    }
+
     fn bitvector_sub32(&self, rhs: &Self) -> Result<Self, &'static str> {
         let lhs = self.bitvector32()?;
         let rhs = rhs.bitvector32()?;
@@ -992,11 +1001,16 @@ impl Memory {
         Diagnostic::machine(Status::Refuted, id, role, pc, self.len, msg)
     }
 
+    /// Resolve a memory access.  `displacement` is the mathematical
+    /// displacement supplied by the instruction architecture: sign-extended
+    /// for x86 forms, zero-extended for Wasm static offsets.  Keeping it in
+    /// i64 preserves that distinction instead of reinterpreting large Wasm
+    /// offsets as negative x86-style displacements.
     fn address(
         &self,
         addr: &Value,
         write: bool,
-        displacement: i32,
+        displacement: i64,
         role: Role,
         pc: usize,
     ) -> Run<(Region, usize)> {
@@ -1348,7 +1362,7 @@ impl Memory {
         ))
     }
 
-    fn load(&self, addr: &Value, displacement: i32, role: Role, pc: usize) -> Run<Value> {
+    fn load(&self, addr: &Value, displacement: i64, role: Role, pc: usize) -> Run<Value> {
         let (region, index) = self.address(addr, false, displacement, role, pc)?;
         let value = match region {
             Region::Input => Value::Byte(self.input[index].clone()),
@@ -1371,7 +1385,7 @@ impl Memory {
         &mut self,
         addr: &Value,
         value: &Value,
-        displacement: i32,
+        displacement: i64,
         role: Role,
         pc: usize,
     ) -> Run<()> {
@@ -2329,14 +2343,15 @@ fn native_run(
             }
             Shr64(reg, shift) => {
                 // The full-width shift strided division uses: exact
-                // bitvector semantics in the custom fragment, the same
-                // discipline as the 32-bit form.
+                // width-64 bitvector semantics in the custom fragment,
+                // with the instruction width rather than the value shape
+                // selecting the algebra.
                 if !matches!(role, Role::Custom(_)) {
                     return Err(unsupported("full-width shift outside custom spans"));
                 }
                 let index = reg as usize;
                 regs[index] = regs[index]
-                    .bitvector_shift_right(&Value::number(shift.into()))
+                    .bitvector_shift_right64(&Value::number(shift.into()))
                     .map_err(unsupported)?;
                 call_result[index] = false;
                 zero = None;
@@ -2747,7 +2762,7 @@ fn native_run(
                     std::array::from_fn(|_| Byte::literal(0));
                 for (i, lane) in lanes.iter_mut().enumerate() {
                     *lane = memory
-                        .load(&regs[base as usize], i as i32, role, pc)?
+                        .load(&regs[base as usize], i as i64, role, pc)?
                         .byte()
                         .map_err(unsupported)?;
                 }
@@ -2760,7 +2775,7 @@ fn native_run(
                 let (_, offset) = memory.address(&regs[d], true, 0, role, pc)?;
                 memory.vector_spans.push((pc, offset));
                 for (i, lane) in lanes.into_iter().enumerate() {
-                    memory.store(&regs[d], &Value::Byte(lane), i as i32, role, pc)?;
+                    memory.store(&regs[d], &Value::Byte(lane), i as i64, role, pc)?;
                 }
             }
             VectorAdd { subtract } => {
@@ -3037,7 +3052,7 @@ fn wasm_run(
             }
             Load8(disp) => {
                 let addr = pop(&mut stack)?;
-                let value = memory.load(&addr, disp as i32, root, at)?;
+                let value = memory.load(&addr, i64::from(disp), root, at)?;
                 stack.push(if root.uses_nonlinear_bv() {
                     value.zero_extend_byte().map_err(unsupported)?
                 } else {
@@ -3047,7 +3062,7 @@ fn wasm_run(
             Store8(disp) => {
                 let value = pop(&mut stack)?;
                 let addr = pop(&mut stack)?;
-                memory.store(&addr, &value, disp as i32, root, at)?;
+                memory.store(&addr, &value, i64::from(disp), root, at)?;
             }
             If(to) => {
                 if pop(&mut stack)?.constant().map_err(unsupported)? == 0 {
@@ -6219,6 +6234,49 @@ output[1] = trunc8(const32(0))
     }
 
     #[test]
+    fn shr64_uses_the_full_width_and_six_bit_count() {
+        use native::Op::*;
+        let execute = |initial: u64, count: u8| {
+            let program = [
+                (0, Shr64(Reg::C, count), 1),
+                (1, Mov(Reg::A, Reg::C), 2),
+                (2, Store, 3),
+                (3, Ret, 3),
+            ];
+            let result = run_repro_as(
+                &program,
+                vec![
+                    Value::Pointer(Region::Output, 0),
+                    Value::Pointer(Region::Input, 0),
+                    Value::number(0),
+                    Value::BitVector(Box::new(Bv::const64(initial))),
+                ],
+                exec_fixture_role(),
+            )
+            .expect("the shift repro executes");
+            result.memory.output[0]
+                .bitvector()
+                .expect("shift output is a bitvector")
+                .constant_value()
+        };
+        assert_eq!(
+            execute(1, 32),
+            Some(0),
+            "shr64 by 32 must not wrap the count to zero as a width-32 shift does"
+        );
+        assert_eq!(
+            execute(1u64 << 32, 32),
+            Some(1),
+            "shr64 must preserve upper-half bits instead of truncating to width 32"
+        );
+        assert_eq!(
+            execute(1u64 << 32, 96),
+            Some(1),
+            "the x86 count uses the low six bits: 96 is the same data shift as 32"
+        );
+    }
+
+    #[test]
     fn wasm_byte_arithmetic_cannot_leak_width32_upper_bits_into_control() {
         use crate::wasm::Op::*;
         // A width-32 counterexample shape: `(input + 256) - input` is 256
@@ -6269,6 +6327,87 @@ output[1] = trunc8(const32(0))
             error.message.contains("unmodeled"),
             "the failure must refuse the unrepresented upper bits: {}",
             error.message
+        );
+    }
+
+    #[test]
+    fn wasm_memory_offsets_are_thirty_three_bit_mathematical_addresses() {
+        use crate::wasm::Op::*;
+        // input+1 plus the unsigned offset 0xffffffff is the 33-bit
+        // effective address 0x1_0000_0000 in WebAssembly, not input+0 after
+        // a signed or wrapping reinterpretation.  The access must fault
+        // rather than reading input[0].
+        let ops = [
+            Get(1),
+            I32Const(1),
+            I32Add,
+            Load8(u32::MAX),
+            Set(2),
+            Get(0),
+            Get(2),
+            Store8(0),
+            Return,
+        ];
+        let code: Vec<_> = ops
+            .into_iter()
+            .enumerate()
+            .map(|(at, op)| crate::wasm::Instruction { offset: at, op })
+            .collect();
+        let outcome = wasm_run(
+            &code,
+            Role::Copy,
+            arguments(Role::Copy, 1),
+            Memory::new(1),
+            64,
+        );
+        let error = match outcome {
+            Err(error) => error,
+            Ok(_) => panic!("a 33-bit effective address must not wrap into the input region"),
+        };
+        assert!(
+            error.message.contains("outside"),
+            "the failure must be the memory boundary, not a missing opcode: {}",
+            error.message
+        );
+    }
+
+    #[test]
+    fn wasm_memory_stores_use_the_same_widened_effective_address() {
+        use crate::wasm::Op::*;
+        // Initialize output[1] legitimately, then attempt the same byte
+        // store through output+1 with static offset 0xffffffff.  The real
+        // effective address is 0x1_0000_0000 and traps; a signed/wrapping
+        // reinterpretation would overwrite output[0] and complete.
+        let ops = [
+            Get(0),
+            I32Const(1),
+            I32Add,
+            Get(1),
+            Load8(0),
+            Store8(0),
+            Get(0),
+            I32Const(1),
+            I32Add,
+            Get(1),
+            Load8(0),
+            Store8(u32::MAX),
+            Return,
+        ];
+        let code: Vec<_> = ops
+            .into_iter()
+            .enumerate()
+            .map(|(at, op)| crate::wasm::Instruction { offset: at, op })
+            .collect();
+        let outcome = wasm_run(
+            &code,
+            Role::Copy,
+            arguments(Role::Copy, 2),
+            Memory::new(2),
+            64,
+        );
+        assert!(
+            outcome.is_err(),
+            "a widened out-of-bounds store must not overwrite the output prefix"
         );
     }
 

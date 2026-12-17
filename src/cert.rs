@@ -159,7 +159,18 @@ use std::sync::{Mutex, OnceLock};
 /// ranges, distinct binders and one-to-one parameter variables, so they
 /// re-check identically; the bump is the binding-and-instantiation
 /// discipline, not an incompatibility.
-pub const MODEL_ID: &str = "amber-x86-64-restricted-v14";
+///
+/// v15: bounded-machine width/address discipline is exact at three more
+/// boundaries: low-byte residues of wider arithmetic no longer acquire
+/// invented zero upper bits in width-32/64 bitvector conversions; native
+/// shr r64 uses the full operand width with the x86 low-six-bit count
+/// rather than the width-32 shift model; and Wasm static memory offsets
+/// form the specification's widened mathematical effective address rather
+/// than a signed/wrapping 32-bit displacement.  Nonconstant width-64 shifts
+/// outside the small bitvector fragment now fail closed instead of being
+/// approximated.
+///
+pub const MODEL_ID: &str = "amber-x86-64-restricted-v15";
 
 /// Intern a string as `&'static str`, deduplicated through a global pool.
 /// Certificates are few and small; the pool bounds memory to the distinct

@@ -89,6 +89,21 @@ check(
     and "width64_arithmetic_is_exact_across_the_32bit_boundary" in bits,
     "the nonlinear bitvector fragment must carry width-64 arithmetic with boundary regression tests",
 )
+shr64_arm = fn_body(machine, "Shr64(reg, shift) =>", 1200)
+check(
+    "shr64-uses-width64-algebra",
+    "bitvector_shift_right64" in shr64_arm
+    and "bitvector_shift_right(&" not in shr64_arm
+    and "shr64_is_width_exact_and_fails_closed_outside_the_fragment" in bits,
+    "shr r64 must use the full width-64 shift algebra and x86 six-bit count discipline",
+)
+check(
+    "wasm-memory-offsets-zero-extend",
+    machine.count("i64::from(disp)") == 2
+    and "disp as i32" not in machine
+    and "wasm_memory_offsets_are_thirty_three_bit_mathematical_addresses" in machine,
+    "Wasm static memory offsets must zero-extend into the mathematical effective address, never sign-reinterpret as x86 displacements",
+)
 
 # --- Issue 2: loop-free entries answer exit goals -----------------------
 check(

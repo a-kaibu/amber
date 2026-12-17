@@ -1520,6 +1520,34 @@ impl Bv {
         Ok(result)
     }
 
+    /// Logical right shift in width 64 with the x86 count discipline: the
+    /// count is reduced modulo 64.  Constants fold exactly.  A zero-extended
+    /// width-32 value can also be shifted exactly inside the existing
+    /// fragment: counts below 32 shift the meaningful low half, while counts
+    /// of 32 or more erase every one-bit.  General nonconstant width-64
+    /// arithmetic has no shift node in this deliberately small fragment, so
+    /// it is rejected rather than approximated.
+    pub fn shr64(&self, count: u32) -> Result<Self, &'static str> {
+        if self.width() != 64 {
+            return Err("logical right shift requires a width-64 bitvector");
+        }
+        let count = count % 64;
+        if count == 0 {
+            return Ok(self.clone());
+        }
+        if let BvNode::Const64(value) = self.root() {
+            return Ok(Self::const64(value >> count));
+        }
+        if let BvNode::Zext64(operand) = self.root() {
+            if count >= 32 {
+                return Ok(Self::const64(0));
+            }
+            let shifted = self.subexpression(operand).shr32(count)?;
+            return shifted.zext64();
+        }
+        Err("nonconstant width-64 logical shift outside the current bitvector fragment")
+    }
+
     /// Truncate width 32 to the low 8 bits. Cancellation of a preceding
     /// zero-extension is exact because the operand of zext is already width 8.
     pub fn trunc8(&self) -> Result<Self, &'static str> {
@@ -10193,6 +10221,30 @@ mod tests {
         let forged = serde_json::to_value(&lifted).unwrap();
         // sanity: the valid form parses
         assert!(serde_json::from_value::<Bv>(forged.clone()).is_ok());
+    }
+
+    #[test]
+    fn shr64_is_width_exact_and_fails_closed_outside_the_fragment() {
+        let narrow = Bv::atom8(Region::Input, 3).zext32().unwrap();
+        let wide = narrow.zext64().unwrap();
+        let shifted = wide.shr64(4).unwrap();
+        let expected = narrow.shr32(4).unwrap().zext64().unwrap();
+        assert_eq!(shifted, expected);
+        assert_eq!(wide.shr64(32).unwrap().constant_value(), Some(0));
+        assert_eq!(wide.shr64(64).unwrap(), wide);
+        assert_eq!(wide.shr64(96).unwrap().constant_value(), Some(0));
+
+        assert_eq!(
+            Bv::const64(1u64 << 32).shr64(32).unwrap().constant_value(),
+            Some(1)
+        );
+        assert_eq!(Bv::const64(1).shr64(32).unwrap().constant_value(), Some(0));
+
+        let nonconstant_wide = Bv::add64(&wide, &Bv::const64(1)).unwrap();
+        assert!(
+            nonconstant_wide.shr64(1).is_err(),
+            "general nonconstant width-64 shifts remain outside the fragment"
+        );
     }
 
     #[test]
