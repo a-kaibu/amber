@@ -21,11 +21,15 @@
 //!   values dead on the taken edge.  Both edges demanding different
 //!   sources for one destination register needs critical-edge splitting,
 //!   which this proof of concept rejects honestly;
-//! - every `i8`/`i32` value is represented zero-extended in its register
-//!   - the only byte producer is the zero-extending load, and every
-//!   32-bit write zero-extends on x86-64 - so `zext` is a width-32 move;
-//!   `trunc`, `ult`, and materialized comparisons are outside the initial
-//!   backend and rejected rather than approximated.
+//! - every `i8`/`i32` value is represented zero-extended in its register:
+//!   byte loads are zero-extending, every 32-bit write zero-extends on
+//!   x86-64, and additive arithmetic below width 32 masks the carry-out
+//!   back to the IR width.  `zext` is therefore a width-32 move; `trunc`
+//!   to byte is a move plus exact mask.  Wider truncations, `ult`, `shr`,
+//!   and materialized comparisons are outside the initial backend and
+//!   rejected rather than approximated.  Entry parameters are i64-only:
+//!   the machine ABI does not guarantee the upper bits of narrow inputs,
+//!   so admitting them would break the representation invariant.
 
 use crate::coreir::*;
 use std::collections::{HashMap, HashSet};
@@ -605,25 +609,52 @@ fn lower_binop(
     Ok(())
 }
 
+fn mask_to_width(e: &mut Emit, result: Reg, width: u32) {
+    if width >= 32 {
+        return;
+    }
+    let mask = (1u32 << width) - 1;
+    let mut bytes = Vec::new();
+    if result.high() {
+        bytes.push(rex(false, false, false, true));
+    }
+    bytes.push(0x81);
+    bytes.push(0xC0 | (4 << 3) | result.low3());
+    bytes.extend_from_slice(&mask.to_le_bytes());
+    e.ins(&bytes, format!("and {}, {}", reg_name(result, false), mask));
+}
+
 fn lower_inst(e: &mut Emit, f: &Function, alloc: &Allocation, inst: &Inst) -> Result<(), String> {
     match &inst.op {
         Op::Const(..) => Ok(()),
         Op::Eq(..) => Ok(()), // fused at the consuming conditional branch
         Op::Add(ty, a, b) => {
-            lower_binop(e, f, alloc, inst, 0x01, "add", true, *ty == Ty::I64, *a, *b)
+            lower_binop(e, f, alloc, inst, 0x01, "add", true, *ty == Ty::I64, *a, *b)?;
+            // A machine-width operation below 32 bits is performed in
+            // 32-bit registers.  The low byte/bits wrap correctly, but
+            // the carry-out stays visible above the IR width, breaking
+            // the zero-extended narrow-value invariant; restore it with
+            // an exact mask.  Xor/and cannot manufacture high bits from
+            // zero-extended inputs, so only additive operations need it.
+            mask_to_width(e, alloc.map[&inst.result], ty.width());
+            Ok(())
         }
-        Op::Sub(ty, a, b) => lower_binop(
-            e,
-            f,
-            alloc,
-            inst,
-            0x29,
-            "sub",
-            false,
-            *ty == Ty::I64,
-            *a,
-            *b,
-        ),
+        Op::Sub(ty, a, b) => {
+            lower_binop(
+                e,
+                f,
+                alloc,
+                inst,
+                0x29,
+                "sub",
+                false,
+                *ty == Ty::I64,
+                *a,
+                *b,
+            )?;
+            mask_to_width(e, alloc.map[&inst.result], ty.width());
+            Ok(())
+        }
         Op::Xor(ty, a, b) => {
             lower_binop(e, f, alloc, inst, 0x31, "xor", true, *ty == Ty::I64, *a, *b)
         }
@@ -888,10 +919,40 @@ fn lower_term(
 /// guess.
 pub fn lower(f: &Function) -> Result<Lowered, String> {
     type_check(f).map_err(|e| format!("lowering requires a type-correct function: {e}"))?;
+    // Constants rematerialize through `mov r32, imm32`, whose x86-64
+    // zero-extension is exact only for values below 2^32.  Wider i64
+    // constants need a different instruction form outside the audit
+    // vocabulary of this slice; truncating them to imm32 would silently
+    // change the program, so reject them here.
+    for block in &f.blocks {
+        for inst in &block.insts {
+            if let Op::Const(Ty::I64, value) = inst.op {
+                if value > u64::from(u32::MAX) {
+                    return Err(format!(
+                        "i64 constant {value:#x} is outside the backend's zero-extending imm32 materialization"
+                    ));
+                }
+            }
+        }
+    }
     crate::coreir_region::check_memory(f)
         .map_err(|e| format!("lowering requires a memory-legal function: {e}"))?;
     crate::coreir::check_contract(f)
         .map_err(|e| format!("lowering requires a consistent contract annotation: {e}"))?;
+    // The backend's representation invariant is that narrow values are
+    // zero-extended in their register homes.  Instructions establish that
+    // invariant internally, but the machine ABI says nothing about the
+    // upper bits of a narrow entry parameter.  Until the prologue
+    // sanitizes those registers, admitting them would compare or copy
+    // stray upper bits; reject the shape rather than silently miscompile.
+    for (value, ty) in &f.blocks[0].params {
+        if *ty != Ty::I64 {
+            return Err(format!(
+                "entry parameter %{value} has width {} outside the initial backend's i64-only ABI",
+                ty.name()
+            ));
+        }
+    }
     let alloc = allocate(f)?;
     let mut e = Emit::new();
     // Edge copies into a block with exactly one incoming edge execute at
@@ -1097,6 +1158,137 @@ mod tests {
     #[test]
     fn sum32_example_type_checks() {
         type_check(&crate::coreir::sum32_example()).unwrap();
+    }
+
+    /// Byte arithmetic wraps at eight bits.  Since narrow values are
+    /// zero-extended in machine registers, an i8 add/sub must restore
+    /// the invariant with an explicit mask rather than leak carry bits.
+    #[test]
+    fn i8_addition_masks_back_to_the_byte_width() {
+        let f = Function {
+            name: "byte_add".into(),
+            result_ty: Ty::I32,
+            mem: vec![MemDecl {
+                obj: MemObj("mem0"),
+                base: RegionTerm::Param(0),
+                length: RegionTerm::Const(1),
+                readable: true,
+                writable: false,
+                initialized: true,
+            }],
+            invariants: std::collections::HashMap::new(),
+            contract: None,
+            loop_annotations: std::collections::HashMap::new(),
+            blocks: vec![Block {
+                params: vec![(0, Ty::I64)],
+                insts: vec![
+                    Inst {
+                        result: 1,
+                        op: Op::Load8(MemObj("mem0"), 0),
+                    },
+                    Inst {
+                        result: 2,
+                        op: Op::Const(Ty::I8, 1),
+                    },
+                    Inst {
+                        result: 3,
+                        op: Op::Add(Ty::I8, 1, 2),
+                    },
+                    Inst {
+                        result: 4,
+                        op: Op::Zext(Ty::I32, 3),
+                    },
+                ],
+                term: Terminator::Ret(4),
+            }],
+        };
+        type_check(&f).expect("the byte arithmetic function is type-correct");
+        let lowered = lower(&f).expect("byte arithmetic lowers");
+        let asm = render_implementation(&lowered);
+        let masks = asm
+            .lines()
+            .filter(|line| line.trim_start().starts_with("and "))
+            .count();
+        assert_eq!(
+            masks, 1,
+            "the byte result must carry exactly one explicit mask:
+{asm}"
+        );
+        assert!(
+            asm.lines()
+                .any(|line| line.trim_start().starts_with("and ") && line.contains("255")),
+            "the mask must be the byte-width mask:
+{asm}"
+        );
+    }
+
+    /// Narrow entry parameters arrive with unspecified upper register
+    /// bits, so the backend must not pretend its zero-extended register
+    /// invariant already holds for them.
+    #[test]
+    fn narrow_entry_parameters_reject_instead_of_comparing_upper_bits() {
+        let f = Function {
+            name: "narrow_eq".into(),
+            result_ty: Ty::I32,
+            mem: vec![],
+            invariants: std::collections::HashMap::new(),
+            contract: None,
+            loop_annotations: std::collections::HashMap::new(),
+            blocks: vec![
+                Block {
+                    params: vec![(0, Ty::I32), (1, Ty::I32)],
+                    insts: vec![
+                        Inst {
+                            result: 2,
+                            op: Op::Const(Ty::I32, 0),
+                        },
+                        Inst {
+                            result: 3,
+                            op: Op::Const(Ty::I32, 1),
+                        },
+                        Inst {
+                            result: 4,
+                            op: Op::Eq(Ty::I32, 0, 1),
+                        },
+                    ],
+                    term: Terminator::Cbr(4, 1, vec![], 2, vec![]),
+                },
+                Block {
+                    params: vec![],
+                    insts: vec![],
+                    term: Terminator::Ret(3),
+                },
+                Block {
+                    params: vec![],
+                    insts: vec![],
+                    term: Terminator::Ret(2),
+                },
+            ],
+        };
+        type_check(&f).expect("the narrow-entry function is type-correct");
+        let err = match lower(&f) {
+            Ok(_) => panic!("the backend must not silently compare unspecified upper bits"),
+            Err(err) => err,
+        };
+        assert!(err.contains("entry parameter"), "unexpected error: {err}");
+    }
+
+    /// Width-64 constants above the zero-extending imm32 materialization
+    /// range must reject honestly rather than truncate to imm32.
+    #[test]
+    fn large_i64_constant_rejects_instead_of_truncating() {
+        let mut f = crate::coreir::sum32_example();
+        for inst in &mut f.blocks[0].insts {
+            if matches!(inst.op, Op::Const(Ty::I64, 1)) {
+                inst.op = Op::Const(Ty::I64, 0x1_0000_0001);
+            }
+        }
+        type_check(&f).expect("the constant itself is type-correct");
+        let err = match lower(&f) {
+            Ok(_) => panic!("the backend must not truncate a large i64 constant"),
+            Err(err) => err,
+        };
+        assert!(err.contains("constant"), "unexpected error: {err}");
     }
 
     /// The nested-loop backend probe: the smallest nested shape - an

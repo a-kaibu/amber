@@ -349,6 +349,26 @@ fn type_check_with(f: &Function, program: Option<&[Function]>) -> Result<(), Str
             }
         }
     }
+    // Terminator targets are part of the static CFG shape.  Validate them
+    // before predecessor construction indexes the block vector, so a
+    // malformed graph is a precise type error rather than a panic.
+    for block in &f.blocks {
+        let targets: Vec<BlockId> = match &block.term {
+            Terminator::Br(target, _) => vec![*target],
+            Terminator::Cbr(_, then_target, _, else_target, _) => {
+                vec![*then_target, *else_target]
+            }
+            Terminator::Ret(_) => Vec::new(),
+        };
+        for target in targets {
+            if target as usize >= f.blocks.len() {
+                return Err(format!(
+                    "branch target block {target} does not exist in a {}-block function",
+                    f.blocks.len()
+                ));
+            }
+        }
+    }
     // Dominance: iterative dataflow over the CFG.  Entry (block 0) is the
     // root; a value defined in block B may be used in block D only if B
     // dominates D - with the refinement that within one block, uses in
@@ -3224,6 +3244,17 @@ result u32 = sum"
         }
         let err = type_check(&f).unwrap_err();
         assert!(err.contains("dominate"), "unexpected error: {err}");
+    }
+
+    /// Out-of-range branch targets are static type errors, not panics.
+    #[test]
+    fn out_of_range_branch_target_rejects() {
+        let mut f = sum32_example();
+        if let Terminator::Br(target, _) = &mut f.blocks[0].term {
+            *target = 99;
+        }
+        let err = type_check(&f).unwrap_err();
+        assert!(err.contains("target"), "unexpected error: {err}");
     }
 
     /// memory loads must address through i64 values.
