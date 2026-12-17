@@ -694,12 +694,17 @@ evidence connection:
   the emission tail jumps backward to a non-dominating head, the
   irreducible shape the audit rightly refuses).
 
-  What this does not yet do: the loops of one function must be
-  independent in the slice - a loop fed by an earlier loop's results
-  fails honestly at the unsolved substitution, never a guess.  The
-  abi shapes remain input-len and output-input-len, the invariant
-  fragment affine countdown/cursor plus one accumulator fold or the
-  copy facts.
+  What this does not yet do: the slice is loops whose carried
+  register values are determined by the entry parameters alone - a
+  loop whose register-carried inputs are an earlier loop's results
+  fails honestly at the unsolved substitution, never a guess.
+  Memory-mediated dependence is a different matter and has since
+  been certified: deptwo's second loop reads exactly what its first
+  loop wrote into the scratch arena, the chaining resolved by the
+  audit's memory composition rather than by the substitution (the
+  increment is documented below).  The abi shapes remain input-len
+  and output-input-len, the invariant fragment affine
+  countdown/cursor plus one accumulator fold or the copy facts.
 
   Extended since to the composition of certified callees - and the
   landing needed no new derivation machinery at all.  Compilation

@@ -3011,6 +3011,43 @@ mod tests {
         );
     }
 
+    /// The nested-map boundary, pinned exactly where it lies: the same
+    /// matrix copy with the outer invariant's fact expressed as a map
+    /// (byte k of the destination is mem0[src+k] - the copy content in
+    /// pointwise form, true for the machine) must reject honestly, never
+    /// verify falsely.  The rejection lands at the PRESERVATION
+    /// obligation, upstream of write containment: the pointwise
+    /// congruence a nested map fact needs across the inner crossing is
+    /// outside the additive fragment, so the obligation is undecided.
+    /// The containment scan below it is copy-only by design, and the
+    /// layering is what makes that incompleteness unreachable in effect
+    /// - a nested-map shape dies at preservation before containment
+    /// could ever be the deciding obligation.  If a future increment
+    /// widens the preservation fragment, this test flipping is the
+    /// signal that containment's fact coverage must widen with it.
+    #[test]
+    fn nested_map_evidence_rejects_honestly_at_preservation() {
+        let bytes = matcopy_fragment();
+        let mut outer = matcopy_outer_evidence(usize::MAX);
+        let inner = matcopy_inner_evidence(usize::MAX);
+        let k = crate::arena::gvar("k", Sort::Nat);
+        let src = crate::arena::gvar("src", Sort::Nat);
+        let fact = outer.memory.remove(0);
+        outer.maps.push(crate::proof::MapFact {
+            dst: fact.dst.clone(),
+            len: fact.len.clone(),
+            var: "k",
+            expr: crate::arena::gload8("mem0", crate::arena::gnat_add(src.clone(), k.clone())),
+        });
+        let report = matcopy_audit(bytes, outer, inner);
+        assert_eq!(report.verdict, Verdict::Unproved, "{}", report.detail);
+        assert!(
+            report.detail.contains("preservation"),
+            "the honest boundary is preservation, upstream of containment: {}",
+            report.detail
+        );
+    }
+
     /// The compiler-realistic matrix copy: the Core IR matcopy example
     /// lowered by the backend itself - register-allocated, shimmed,
     /// edge-copied machine code in the test-at-top shape the derivation
