@@ -379,6 +379,9 @@ impl StoredByte {
 enum Value {
     Word(Word),
     Byte(Byte),
+    /// Low-byte residue of wider arithmetic.  The residue is exact, but
+    /// the upper machine bits are unknown and must never be zero-extended
+    /// or otherwise observed as if the residue were the whole value.
     WideByte(Byte),
     BitByte(Box<BitByte>),
     Bits32(Box<BitWord>),
@@ -537,7 +540,11 @@ impl Value {
     /// confused with bitwise or arithmetic DAGs they do not denote.
     fn zero_extend_byte(&self) -> Result<Self, &'static str> {
         let byte = match self {
-            Self::Byte(byte) | Self::WideByte(byte) => bv_from_affine(byte)?,
+            Self::Byte(byte) => bv_from_affine(byte)?,
+            // A WideByte is only the low residue of wider arithmetic.  Its
+            // upper bits are unknown, so zero-extending the residue as if
+            // they were zero would invent value information.
+            Self::WideByte(_) => return Err(INVALID_VALUE),
             Self::BitVector(expression) if expression.width() == 8 => (**expression).clone(),
             Self::BitVector(expression) => {
                 return Err(if expression.width() == 32 {
@@ -569,9 +576,7 @@ impl Value {
                 // here rather than violating, exactly like the hardware.
                 Ok(Bv::const32(value as u32))
             }
-            Self::Byte(byte) | Self::WideByte(byte) if byte.terms.is_empty() => {
-                Ok(Bv::const32(u32::from(byte.constant)))
-            }
+            Self::Byte(byte) if byte.terms.is_empty() => Ok(Bv::const32(u32::from(byte.constant))),
             Self::BitByte(byte) => byte
                 .constant_value()
                 .map(|value| Bv::const32(u32::from(value)))
@@ -599,9 +604,7 @@ impl Value {
                 let value = word.constant().ok_or(INVALID_VALUE)?;
                 Ok(Bv::const64(value))
             }
-            Self::Byte(byte) | Self::WideByte(byte) if byte.terms.is_empty() => {
-                Ok(Bv::const64(u64::from(byte.constant)))
-            }
+            Self::Byte(byte) if byte.terms.is_empty() => Ok(Bv::const64(u64::from(byte.constant))),
             Self::BitByte(byte) => byte
                 .constant_value()
                 .map(|value| Bv::const64(u64::from(value)))
@@ -6186,6 +6189,87 @@ output[1] = trunc8(const32(0))
             .max()
             .unwrap_or(1);
         native_run(&program, role, arguments, Memory::new(len), 64)
+    }
+
+    #[test]
+    fn wide_byte_upper_bits_are_not_invented_by_width32_conversions() {
+        // WideByte is the low-byte residue of width-32 arithmetic: the low
+        // eight bits are exact, while the upper bits are unknown.  A zero
+        // residue therefore does not mean the machine value is zero.  Byte
+        // stores may observe the residue, but width-32/64 bitvector
+        // conversions and zero-extension must fail closed rather than
+        // inventing zero upper bits.
+        let wide = Value::WideByte(Byte::literal(0));
+        assert_eq!(
+            wide.byte().expect("the low byte residue is exact"),
+            Byte::literal(0)
+        );
+        assert!(
+            wide.bitvector32().is_err(),
+            "width-32 conversion must not invent upper bits"
+        );
+        assert!(
+            wide.bitvector64().is_err(),
+            "width-64 conversion must not invent upper bits"
+        );
+        assert!(
+            wide.zero_extend_byte().is_err(),
+            "zero-extension must not invent upper bits"
+        );
+    }
+
+    #[test]
+    fn wasm_byte_arithmetic_cannot_leak_width32_upper_bits_into_control() {
+        use crate::wasm::Op::*;
+        // A width-32 counterexample shape: `(input + 256) - input` is 256
+        // on real Wasm even though its low byte is zero.  The affine byte
+        // slice may track that low byte for stores, but `i32.eqz` observes
+        // the whole width-32 value.  This execution must fail closed: the
+        // low-byte-zero residue is not a full-width zero constant, and any
+        // conversion that treated it as one would invert the branch.
+        let ops = [
+            Get(1),
+            Load8(0),
+            I32Const(256),
+            I32Add,
+            Get(1),
+            Load8(0),
+            I32Sub,
+            I32Eqz,
+            Set(2),
+            I32Const(1),
+            Get(2),
+            I32Sub,
+            Get(1),
+            Load8(0),
+            I32Add,
+            Set(2),
+            Get(0),
+            Get(2),
+            Store8(0),
+            Return,
+        ];
+        let code: Vec<_> = ops
+            .into_iter()
+            .enumerate()
+            .map(|(at, op)| crate::wasm::Instruction { offset: at, op })
+            .collect();
+        let outcome = wasm_run(
+            &code,
+            Role::Copy,
+            arguments(Role::Copy, 1),
+            Memory::new(1),
+            64,
+        );
+        let error = match outcome {
+            Err(error) => error,
+            Ok(_) => panic!("width-32 byte overflow must not become a control constant"),
+        };
+        assert!(
+            error.message.contains("unmodeled"),
+            "the failure must refuse the unrepresented upper bits: {}",
+            error.message
+        );
     }
 
     #[test]
