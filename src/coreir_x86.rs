@@ -14,13 +14,13 @@
 //!   zero-extends into the 64-bit register exactly as the machine does);
 //!   `add/sub` of one fuse to `inc/dec` - exact value semantics;
 //! - parallel copies at branches are real `mov`s with correct cycle
-//!   resolution through a scratch register.  On conditional branches the
-//!   union of both edges' copies is emitted between the flag-setting
-//!   comparison and the jump: sound because `mov` never touches flags,
-//!   and because executing the not-taken edge's copies can only clobber
-//!   values dead on the taken edge.  Both edges demanding different
-//!   sources for one destination register needs critical-edge splitting,
-//!   which this proof of concept rejects honestly;
+//!   resolution through a scratch register.  Conditional edges are split
+//!   structurally: the fallthrough edge's copies sit after the conditional
+//!   jump (movs do not disturb the latched flags), while the taken edge's
+//!   copies live in a trampoline when they cannot ride that edge.  Copies
+//!   into a single-predecessor target sink to the target head instead;
+//!   block 0 is deliberately excluded because its implicit caller edge is
+//!   a second parameter-binding edge even when the CFG has one backedge;
 //! - every `i8`/`i32` value is represented zero-extended in its register:
 //!   byte loads are zero-extending, every 32-bit write zero-extends on
 //!   x86-64, and additive arithmetic below width 32 masks the carry-out
@@ -599,6 +599,15 @@ fn lower_binop(
                 mov_rr(e, result, rb, w);
                 mov_imm32(e, SCRATCH, value as u32);
                 binop_rr(e, opcode, mnemonic, result, SCRATCH, w);
+            } else if result == rb {
+                // const - rb cannot materialize the constant in the
+                // result when that register is still the right operand:
+                // doing so turns the operation into const - const.
+                // Evaluate through scratch exactly like the register/
+                // register aliasing case above.
+                mov_imm32(e, SCRATCH, value as u32);
+                binop_rr(e, opcode, mnemonic, SCRATCH, rb, w);
+                mov_rr(e, result, SCRATCH, w);
             } else {
                 mov_imm32(e, result, value as u32);
                 binop_rr(e, opcode, mnemonic, result, rb, w);
@@ -819,6 +828,9 @@ fn lower_term(
                         .into(),
                 );
             }
+            if const_of(f, x).is_some() && const_of(f, y).is_some() {
+                return Err("comparison of two constants is constant folding, a later pass".into());
+            }
             // zero-test idiom when one side is a zero constant
             let zx = const_of(f, x) == Some(0);
             let zy = const_of(f, y) == Some(0);
@@ -953,6 +965,37 @@ pub fn lower(f: &Function) -> Result<Lowered, String> {
             ));
         }
     }
+    // Comparisons have no register home: their only admitted consumption is
+    // fusion into the consuming conditional branch.  A return or edge
+    // argument would ask `src_of` for a nonexistent allocation, so reject
+    // that shape here as an ordinary lowering error rather than panicking.
+    let comparisons: HashSet<ValueId> = f
+        .blocks
+        .iter()
+        .flat_map(|block| block.insts.iter())
+        .filter(|inst| matches!(inst.op, Op::Eq(..)))
+        .map(|inst| inst.result)
+        .collect();
+    for block in &f.blocks {
+        let bad_edge_use = |args: &[ValueId]| args.iter().any(|v| comparisons.contains(v));
+        match &block.term {
+            Terminator::Br(_, args) if bad_edge_use(args) => {
+                return Err("comparison passed as a branch argument is outside the fused-comparison backend".into());
+            }
+            Terminator::Cbr(_, _, targs, _, fargs)
+                if bad_edge_use(targs) || bad_edge_use(fargs) =>
+            {
+                return Err("comparison passed as a branch argument is outside the fused-comparison backend".into());
+            }
+            Terminator::Ret(v) if comparisons.contains(v) => {
+                return Err(
+                    "materialized comparison results are outside the fused-comparison backend"
+                        .into(),
+                );
+            }
+            _ => {}
+        }
+    }
     let alloc = allocate(f)?;
     let mut e = Emit::new();
     // Edge copies into a block with exactly one incoming edge execute at
@@ -983,7 +1026,11 @@ pub fn lower(f: &Function) -> Result<Lowered, String> {
     }
     let mut sunk: HashMap<BlockId, Vec<(Reg, Src)>> = HashMap::new();
     for (target, edges) in &inbound {
-        if edges.len() == 1 {
+        // Block 0 also has the implicit caller edge that establishes its
+        // parameters on initial function entry.  It is never a
+        // single-predecessor target for copy sinking, even when the CFG
+        // itself contains exactly one backedge to it.
+        if *target != 0 && edges.len() == 1 {
             let copies = edge_copies(f, &alloc, *target, edges[0]);
             if !copies.is_empty() {
                 sunk.insert(*target, copies);
@@ -1158,6 +1205,229 @@ mod tests {
     #[test]
     fn sum32_example_type_checks() {
         type_check(&crate::coreir::sum32_example()).unwrap();
+    }
+
+    /// A comparison has no machine register home: returning it (or using it
+    /// as an edge argument) is outside the fused-comparison slice and must
+    /// reject as an ordinary lowering error rather than indexing allocation
+    /// state blindly.
+    #[test]
+    fn materialized_comparison_result_rejects_instead_of_panicking() {
+        let f = Function {
+            name: "return_eq".into(),
+            result_ty: Ty::I1,
+            mem: vec![],
+            invariants: std::collections::HashMap::new(),
+            contract: None,
+            loop_annotations: std::collections::HashMap::new(),
+            blocks: vec![Block {
+                params: vec![(0, Ty::I64)],
+                insts: vec![
+                    Inst {
+                        result: 1,
+                        op: Op::Const(Ty::I64, 0),
+                    },
+                    Inst {
+                        result: 2,
+                        op: Op::Eq(Ty::I64, 0, 1),
+                    },
+                ],
+                term: Terminator::Ret(2),
+            }],
+        };
+        type_check(&f).expect("the comparison-returning function is type-correct");
+        let err = match lower(&f) {
+            Ok(_) => panic!("materialized comparison must not lower"),
+            Err(err) => err,
+        };
+        assert!(err.contains("comparison"), "unexpected error: {err}");
+    }
+
+    /// Copies bound on a backedge to the entry block must not execute on
+    /// the function's initial entry: block 0 has an implicit caller edge in
+    /// addition to its explicit CFG predecessors.
+    #[test]
+    fn entry_backedge_copies_do_not_execute_on_initial_entry() {
+        let f = Function {
+            name: "entry_loop".into(),
+            result_ty: Ty::I64,
+            mem: vec![],
+            invariants: std::collections::HashMap::new(),
+            contract: None,
+            loop_annotations: std::collections::HashMap::new(),
+            blocks: vec![
+                Block {
+                    params: vec![(0, Ty::I64)],
+                    insts: vec![
+                        Inst {
+                            result: 1,
+                            op: Op::Const(Ty::I64, 0),
+                        },
+                        Inst {
+                            result: 2,
+                            op: Op::Const(Ty::I64, 1),
+                        },
+                        Inst {
+                            result: 3,
+                            op: Op::Sub(Ty::I64, 0, 2),
+                        },
+                        Inst {
+                            result: 4,
+                            op: Op::Eq(Ty::I64, 0, 1),
+                        },
+                    ],
+                    term: Terminator::Cbr(4, 1, vec![0], 0, vec![3]),
+                },
+                Block {
+                    params: vec![(5, Ty::I64)],
+                    insts: vec![],
+                    term: Terminator::Ret(5),
+                },
+            ],
+        };
+        type_check(&f).expect("the entry-loop function is type-correct");
+        let lowered = lower(&f).expect("the entry loop lowers");
+        let asm = render_implementation(&lowered);
+        assert!(
+            !asm.trim_start().starts_with(
+                "block0:
+  mov rdi, rax"
+            ),
+            "backedge copy executed unconditionally at initial entry:
+{asm}"
+        );
+        let trampoline = asm
+            .find("tramp0f:")
+            .expect("the else edge uses a trampoline");
+        let copy = asm[trampoline..]
+            .find("mov rdi, rax")
+            .map(|offset| trampoline + offset)
+            .expect("the backedge copy remains edge-local in its trampoline");
+        let jump = asm[copy..]
+            .find("jmp near block0")
+            .map(|offset| copy + offset)
+            .expect("the trampoline returns to the entry loop head");
+        let head = asm.find("block0:").expect("entry label");
+        assert!(
+            head < copy && copy < jump,
+            "misordered entry-loop lowering:
+{asm}"
+        );
+    }
+
+    /// Two non-zero constants cannot both occupy the scratch register for
+    /// a fused comparison; that shape belongs to constant folding and must
+    /// reject honestly rather than compare scratch against itself.
+    #[test]
+    fn fused_comparison_of_two_nonzero_constants_rejects() {
+        let f = Function {
+            name: "const_eq".into(),
+            result_ty: Ty::I64,
+            mem: vec![],
+            invariants: std::collections::HashMap::new(),
+            contract: None,
+            loop_annotations: std::collections::HashMap::new(),
+            blocks: vec![
+                Block {
+                    params: vec![(0, Ty::I64)],
+                    insts: vec![
+                        Inst {
+                            result: 1,
+                            op: Op::Const(Ty::I64, 1),
+                        },
+                        Inst {
+                            result: 2,
+                            op: Op::Const(Ty::I64, 2),
+                        },
+                        Inst {
+                            result: 4,
+                            op: Op::Const(Ty::I64, 7),
+                        },
+                        Inst {
+                            result: 5,
+                            op: Op::Const(Ty::I64, 8),
+                        },
+                        Inst {
+                            result: 3,
+                            op: Op::Eq(Ty::I64, 1, 2),
+                        },
+                    ],
+                    term: Terminator::Cbr(3, 1, vec![], 2, vec![]),
+                },
+                Block {
+                    params: vec![],
+                    insts: vec![],
+                    term: Terminator::Ret(4),
+                },
+                Block {
+                    params: vec![],
+                    insts: vec![],
+                    term: Terminator::Ret(5),
+                },
+            ],
+        };
+        type_check(&f).expect("the constant-comparison function is type-correct");
+        let err = match lower(&f) {
+            Ok(_) => panic!("constant comparison must not compare scratch with itself"),
+            Err(err) => err,
+        };
+        assert!(err.contains("constant"), "unexpected error: {err}");
+    }
+
+    /// Noncommutative subtraction must not clobber its right operand when
+    /// the result reuses that operand's register.  The allocator
+    /// deliberately reuses the second entry parameter's pool home here.
+    #[test]
+    fn constant_minus_register_does_not_clobber_the_right_operand() {
+        let f = Function {
+            name: "const_sub".into(),
+            result_ty: Ty::I64,
+            mem: vec![],
+            invariants: std::collections::HashMap::new(),
+            contract: None,
+            loop_annotations: std::collections::HashMap::new(),
+            blocks: vec![Block {
+                params: vec![(0, Ty::I64), (1, Ty::I64)],
+                insts: vec![
+                    Inst {
+                        result: 2,
+                        op: Op::Const(Ty::I64, 10),
+                    },
+                    Inst {
+                        result: 3,
+                        op: Op::Sub(Ty::I64, 2, 1),
+                    },
+                ],
+                term: Terminator::Ret(3),
+            }],
+        };
+        type_check(&f).expect("the subtraction function is type-correct");
+        let lowered = lower(&f).expect("the subtraction lowers");
+        let alloc = allocate(&f).expect("allocation");
+        assert_eq!(
+            alloc.map[&3], alloc.map[&1],
+            "test must exercise the aliasing shape"
+        );
+        let asm = render_implementation(&lowered);
+        assert!(
+            !asm.contains("sub rsi, rsi"),
+            "the right operand was clobbered before subtraction:
+{asm}"
+        );
+        let materialize = asm
+            .find("mov r11d, 10")
+            .expect("constant materializes in scratch");
+        let subtract = asm
+            .find("sub r11, rsi")
+            .expect("subtraction reads the original right operand");
+        let copy_back = asm
+            .find("mov rsi, r11")
+            .expect("result copies back to its home");
+        assert!(
+            materialize < subtract && subtract < copy_back,
+            "scratch-mediated subtraction sequence is missing or misordered:
+{asm}"
+        );
     }
 
     /// Byte arithmetic wraps at eight bits.  Since narrow values are
