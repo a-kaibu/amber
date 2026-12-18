@@ -2010,6 +2010,32 @@ mod tests {
         );
     }
 
+    /// The sign-sensitive map derivation: the absmap loop's absolute
+    /// difference is the spec's own sign-test idiom - the derivation
+    /// reads nothing about cmovs or sign flags, because the invariant
+    /// expression is the contract's select32-over-shr32 form verbatim,
+    /// and the machine chain's alignment with it is the audit's
+    /// congruence problem, never the derivation's business.
+    #[test]
+    fn absmap_derives_the_sign_test_map_fact() {
+        let arena = crate::arena::garena();
+        let absm = crate::coreir::absmap_example();
+        type_check(&absm).unwrap();
+        let lowered = lower(&absm).unwrap();
+        let bytes = super::derive_evidence_input(&arena, &absm, &lowered).unwrap();
+        let doc = crate::certcbor::decode_evidence_input(&arena, &bytes).unwrap();
+        assert_eq!(doc.evidence.maps.len(), 1, "exactly one map fact derives");
+        let fact = &doc.evidence.maps[0];
+        let spec =
+            crate::spec::parse_spec(crate::coreir::absmap_example().contract.as_deref().unwrap())
+                .unwrap();
+        let derived = crate::spec_audit::derive(&arena, &spec).unwrap();
+        assert_eq!(
+            fact.expr, derived.map_postcondition[0].expr,
+            "the invariant expression is the contract's own sign-test idiom, never a paraphrase"
+        );
+    }
+
     /// Error discipline: naming an object other than the contract's
     /// output in the map annotation fails honestly - the derivation
     /// never guesses.

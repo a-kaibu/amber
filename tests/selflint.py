@@ -311,6 +311,20 @@ check(
     "shift decodes must reject masked counts on every path and reach extended registers; the backend emits only exact counts",
 )
 check(
+    "coreir-sign-test-cmovs-discipline",
+    "Slt(Ty, ValueId, ValueId)" in coreir
+    and "test32_rr" in coreir_x86
+    and "SltSign" in coreir_x86
+    and "only the sign test slt(x, 0) lowers" in coreir_x86
+    and "cmovs-backed signed select slice" in coreir_x86
+    and "no sign-conditioned jump" in coreir_x86
+    and "Op::Slt(..) | Op::Store8(..)" in coreir_x86
+    and "absmap_lowers_through_test32_and_cmovs" in coreir_x86
+    and "slt_general_comparison_rejects" in coreir_x86
+    and "absmap_derives_the_sign_test_map_fact" in coreir_evidence,
+    "the sign test must lower only as slt(x, 0) at width 32 through the width-32 test plus cmovs chain - the width is the semantics - with fused comparisons outside the register pool",
+)
+check(
     "certgen-exact-length-domain-fallback",
     "audit_with_length_domain_fallback" in certgen
     and "spec_derived_contract" in certgen

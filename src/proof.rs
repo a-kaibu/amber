@@ -1672,6 +1672,16 @@ pub fn map_fact_holds(
                 arena.substitute(expr, arena.intern_symbol(var), Sort::Nat, last_index);
             let stored = crate::arena_simplify::simplify_arena(arena, write.value);
             let expected_simplified = crate::arena_simplify::simplify_arena(arena, expected_value);
+            if std::env::var("AMBER_DEBUG_MAP").is_ok() {
+                eprintln!(
+                    "MAP-STORED: {}",
+                    crate::arena_logic::display_render(arena, stored)
+                );
+                eprintln!(
+                    "MAP-EXPECTED: {}",
+                    crate::arena_logic::display_render(arena, expected_simplified)
+                );
+            }
             if crate::arena_proof::terms_congruent_under_arena(
                 arena,
                 stored,

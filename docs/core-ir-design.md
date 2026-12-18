@@ -455,8 +455,17 @@ The proof of concept exists and passes its acceptance gate
   immediately precedes the select and feeds nothing else - and the
   uniform scratch-register sequence answers every aliasing case the
   allocator can produce.  Width-64 selection rejects rather than
-  truncating through the width-32 cmov.  Every unsupported shape
-  is an honest error, never a guess.
+  truncating through the width-32 cmov.  Signedness enters through
+  exactly one shape: the sign test `slt(x, 0)` at width 32 lowers to
+  the width-32 `test` plus `cmovs` chain the hand-written Paeth
+  absolute-difference migrations validate - the width of the test is
+  the semantics, since the width-64 form latches bit 63, which a
+  zero-extended width-32 value never sets, and the certificate
+  generation audit proved it by refusing the first lowering's dead
+  condition.  A general signed comparison is the SF-xor-OF discipline
+  of `cmovl`/`cmovge`, which the decode vocabulary does not carry;
+  a sign-conditioned branch does not exist in the branch vocabulary
+  at all.  Every unsupported shape is an honest error, never a guess.
 - `src/bin/coreirgen.rs` - the compiler driver: type-checks the sum32
   byte-summation loops (the countdown natural-loop shape of Section 1
   and its forward-counter counterpart), lowers them, and emits the
@@ -522,6 +531,32 @@ allocator must be free to produce.  Its bounded audit verifies,
 compiler-derived evidence certifies and independently audits, and the
 concrete instruction model floors odd sums exactly at the boundary
 values.
+
+The absolute-difference map is the first sign-sensitive computation
+the compiler emits: output byte k is `|input(k) - previous(k)|`, the
+pixel-wise frame difference of the video coding primitive and the
+arithmetic heart of the PNG Paeth predictor stripped to its core.
+The absolute difference is the sign-test idiom exactly as the
+hand-written Paeth migrations compute it - forward difference,
+backward difference, select on the sign - and the spec writes the
+same idiom in slice primitives, the sign bit as `shr32(fwd, 31)`,
+the audit's own extraction representation.  Artifact and contract
+therefore meet structurally in the congruence closure with no new
+reasoning anywhere: the cmovs chain's semantics is execution-driven
+certified against the independent min/max reference in the
+verification foundation, the byte envelope the idiom's correctness
+turns on is unconditional for zero-extended byte operands, and the
+evidence machinery is once again the up filter's own.  The increment
+validated the audit in the other direction as well: the first
+lowering emitted the width-64 test form, whose sign flag reads bit
+63 of a zero-extended value - always zero, a silently dead condition
+computing the wrong arithmetic - and certgen refused the preservation
+obligation before any certificate existed.  Both the polarity flip
+(cmovs to cmovnz) and the width flip (the width-64 test) are pinned
+as semantic negatives in the acceptance harness.  Its bounded audit
+verifies, compiler-derived evidence certifies and independently
+audits, and the concrete instruction model answers the exact absolute
+difference across every sign boundary case.
 
 The deliberately honest limitations of the initial backend - no
 spilling, no general truncation lowering, entry ABI of at most the

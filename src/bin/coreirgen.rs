@@ -43,11 +43,15 @@
 //!    or: coreirgen --twoloop-evidence OUTPUT.cbor   (the multi-loop evidence)
 //!    or: coreirgen --clamp OUTPUT.amber        (the data-dependent clamp map)
 //!    or: coreirgen --clamp-evidence OUTPUT.cbor   (the clamp map evidence)
+//!    or: coreirgen --avgmap OUTPUT.amber       (the two-input average map)
+//!    or: coreirgen --avgmap-evidence OUTPUT.cbor   (the avgmap evidence)
+//!    or: coreirgen --absmap OUTPUT.amber       (the sign-sensitive absolute-difference map)
+//!    or: coreirgen --absmap-evidence OUTPUT.cbor  (the absmap evidence)
 
 use amber_machine_poc::coreir::{
-    avgmap_example, clamp8_example, copy8_example, cubecopy_example, deptwo_example,
-    mapinc_example, matcopy_example, sum32_example, sum32_forward_example, twoloop_example,
-    type_check, type_check_program, upfilter_example,
+    absmap_example, avgmap_example, clamp8_example, copy8_example, cubecopy_example,
+    deptwo_example, mapinc_example, matcopy_example, sum32_example, sum32_forward_example,
+    twoloop_example, type_check, type_check_program, upfilter_example,
 };
 use amber_machine_poc::coreir_compose::{
     check_calls, copy_wrapper_example, inline_program, wrapper_example,
@@ -148,6 +152,7 @@ fn main() -> Result<(), String> {
                 || flag == "--clamp-evidence"
                 || flag == "--upfilter-evidence"
                 || flag == "--avgmap-evidence"
+                || flag == "--absmap-evidence"
                 || flag == "--deptwo-evidence"
                 || flag == "--matcopy-evidence"
                 || flag == "--cubecopy-evidence" =>
@@ -195,6 +200,8 @@ fn main() -> Result<(), String> {
                 upfilter_example()
             } else if flag == "--avgmap-evidence" {
                 avgmap_example()
+            } else if flag == "--absmap-evidence" {
+                absmap_example()
             } else if flag == "--deptwo-evidence" {
                 deptwo_example()
             } else if flag == "--matcopy-evidence" {
@@ -439,6 +446,26 @@ fn main() -> Result<(), String> {
                     .as_deref()
                     .expect("the avgmap example carries its contract"),
                 &lowered_avg,
+            )?;
+        }
+        [_, flag, output] if flag == "--absmap" => {
+            // the absolute-difference map artifact: output byte k is
+            // |input(k) - previous(k)| - the first sign-sensitive
+            // computation the compiler emits, through the test+cmovs
+            // chain the hand-written Paeth migrations validate
+            let absm = absmap_example();
+            type_check(&absm)
+                .map_err(|e| format!("internal: the absmap example must type check: {e}"))?;
+            let lowered_absm = lower(&absm)?;
+            emit_contract_package(
+                output,
+                "amber-coreir-absmap",
+                "absmap",
+                "absmap.bytes.v1",
+                absm.contract
+                    .as_deref()
+                    .expect("the absmap example carries its contract"),
+                &lowered_absm,
             )?;
         }
         [_, flag, output] if flag == "--deptwo" => {

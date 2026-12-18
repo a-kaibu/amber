@@ -1173,6 +1173,164 @@ def main():
     assert not unshifted_cert.exists(), "certificate emitted for the unshifted contract"
     print("average-map negative: the unshifted-sum contract never certifies")
 
+    # --- The sign-sensitive capstone: the absolute-difference map -
+    # output byte k is |input(k) - previous(k)|, the pixel-wise frame
+    # difference of the video coding primitive and the arithmetic heart
+    # of the PNG Paeth predictor stripped to its core.  The compiler
+    # emits the sign-test idiom exactly as the hand-written Paeth
+    # migrations compute it - forward difference, backward difference,
+    # select on the sign through test+cmovs - and the spec writes the
+    # same idiom in slice primitives, the sign bit as shr32(fwd, 31),
+    # so artifact and contract meet structurally in the congruence
+    # closure.  Signedness enters the compiler through exactly one new
+    # comparison operation and no new evidence machinery.
+    abs_source = out / "coreir-absmap.amber"
+    result = subprocess.run(
+        [str(gen_binary()), "--absmap", str(abs_source)],
+        capture_output=True, text=True, timeout=60,
+    )
+    assert result.returncode == 0, f"coreirgen --absmap failed: {result.stderr.strip()}"
+    abs_lock = Path(str(abs_source) + ".contract-set.json")
+    assert abs_lock.exists(), "absmap mode must emit the contract-set draft"
+
+    abs_artifact = out / "absmap.elf"
+    report = cli(args.tool, "build", str(abs_source), "x86-64-linux", str(abs_artifact), timeout=60)
+    assert report["proof"] == "unknown", f"absmap build failed: {report}"
+    report = cli(
+        args.tool, "verify", str(abs_artifact), str(layout_for(out, abs_artifact)),
+        str(abs_lock), args.prover, str(out / "absmap-proof.json"), timeout=300,
+    )
+    assert report["proof"] == "verified", (
+        f"absmap artifact not verified: {json.dumps(report)[:400]}"
+    )
+    print(f"absmap x86-64-linux: verified ({report['detail']['obligations']} obligations)")
+
+    abs_evidence = out / "coreir-absmap-evidence.cbor"
+    result = subprocess.run(
+        [str(gen_binary()), "--absmap-evidence", str(abs_evidence)],
+        capture_output=True, text=True, timeout=60,
+    )
+    assert result.returncode == 0, (
+        f"coreirgen --absmap-evidence failed: {result.stderr.strip()}"
+    )
+    abs_cert = out / "coreir-absmap-certificate.cbor"
+    abs_contract = out / "coreir-absmap-contract.cbor"
+    result = run_certgen(
+        gen, "custom", "absmap", str(abs_source),
+        str(abs_evidence), str(abs_cert), str(abs_contract),
+    )
+    assert result.returncode == 0, (
+        f"certgen refused the compiler-derived absmap evidence: {result.stderr.strip()}"
+    )
+    abdoc = certdoc.decode_any(abs_evidence.read_bytes())
+    assert len(abdoc["evidence"]["maps"]) == 1, (
+        "the absmap evidence must carry exactly one ranged-map fact"
+    )
+    ablayout = json.loads(Path(layout_for(out, abs_artifact)).read_bytes())
+    abstart, abend = ablayout["entries"]["absmap"]
+    abs_body = out / "coreir-absmap-body.bin"
+    abs_body.write_bytes(abs_artifact.read_bytes()[abstart:abend])
+    audit = cli(args.tool, "audit-cert", abs_body, abs_contract, abs_cert)
+    assert audit["proof"] == "verified", (
+        f"compiler-derived absmap certificate did not audit: {audit}"
+    )
+    print("absolute-difference-map inductive x86-64-linux: verified (compiler-derived evidence)")
+
+    # --- The execution leg: the concrete instruction model runs the
+    # compiled absolute difference over byte pairs straddling every
+    # sign case - positive difference, negative difference (the cmovs
+    # must fire), exact equality (the boundary, difference zero), and
+    # the maximal swing 255 vs 0 - and the output must be the true
+    # absolute difference exactly, the preserved tail untouched.
+    abs_len = 64
+    abs_source_bytes = [(i * 5 + 1) & 0xFF for i in range(abs_len)]
+    abs_prev_bytes = [(i * 3 + 2) & 0xFF for i in range(abs_len)]
+    # pin the sign boundary cases explicitly
+    abs_source_bytes[0] = 255
+    abs_prev_bytes[0] = 0       # maximal positive difference: 255
+    abs_source_bytes[1] = 0
+    abs_prev_bytes[1] = 255     # maximal negative difference: cmovs must fire, 255
+    abs_source_bytes[2] = 77
+    abs_prev_bytes[2] = 77      # exact equality: difference zero, no cmov
+    abs_source_bytes[3] = 128
+    abs_prev_bytes[3] = 127     # one positive
+    abs_source_bytes[4] = 127
+    abs_prev_bytes[4] = 128     # one negative
+    abs_input = out / "absmap-model-input.json"
+    abs_input.write_text(json.dumps({
+        "input": "custom", "entry": "absmap", "len": abs_len,
+        "source": abs_source_bytes, "previous": abs_prev_bytes,
+        "prior_output": [0x93] * 64,
+    }), encoding="utf-8")
+    abs_model = cli(
+        args.tool, "model", str(abs_artifact), str(out / "absmap.elf.layout.json"),
+        str(abs_lock), str(abs_input), timeout=120,
+    )["detail"]
+    abs_output = abs_model["output"]
+    abs_want = [abs(a - b) for a, b in zip(abs_source_bytes, abs_prev_bytes)]
+    assert abs_output[:abs_len] == abs_want, (
+        f"absmap output is not the absolute difference: "
+        f"{abs_output[:8]} vs {abs_want[:8]}"
+    )
+    assert all(b == 0x93 for b in abs_output[abs_len:]), (
+        "absmap disturbed the preserved output tail"
+    )
+    print("absolute-difference-map bounded execution x86-64-linux: output is the exact absolute difference")
+
+    # --- Negative, semantic rather than digest binding: relink a
+    # source package whose cmov condition is flipped - cmovs becomes
+    # cmovnz, a perfectly decodable instruction of the exact vocabulary
+    # computing a wrong function (the backward difference is selected
+    # whenever the forward difference is NONZERO rather than negative -
+    # the output is the negation for almost every input pair) - then
+    # ask certgen to certify the correct compiler-derived evidence
+    # against those exact bytes.  Generation must refuse before any
+    # certificate exists: the audit proves the certificate binds the
+    # SELECTION SEMANTICS, not merely the instruction presence.
+    flip_source = out / "coreir-absmap-cmovnz.amber"
+    abs_text = abs_source.read_text(encoding="utf-8")
+    assert abs_text.count("cmovs ") == 1, "exactly one cmovs in the absmap body"
+    assert abs_text.count("0f48") == 1, "the cmovs opcode rides exactly one annotation"
+    flip_source.write_text(
+        abs_text.replace("cmovs ", "cmovnz ", 1).replace("0f48", "0f45", 1),
+        encoding="utf-8",
+    )
+    flip_cert = out / "coreir-absmap-cmovnz-certificate.cbor"
+    result = run_certgen(
+        gen, "custom", "absmap", str(flip_source),
+        str(abs_evidence), str(flip_cert), out / "coreir-absmap-cmovnz-contract.cbor",
+    )
+    assert result.returncode != 0, "a condition-flipped cmovs chain was certified by the inductive audit"
+    assert not flip_cert.exists(), "certificate emitted for the flipped selection"
+    print("absmap negative: cmovs-to-cmovnz semantic mutation never certifies")
+
+    # --- Negative, the width discipline itself: relink a source
+    # package whose sign-establishing test is the width-64 form -
+    # test r8d, r8d becomes test r8, r8, a perfectly decodable
+    # instruction computing a DEAD condition (the width-64 sign bit of
+    # a zero-extended width-32 value is always zero, so the cmov never
+    # fires and the output is the raw forward difference).  This is the
+    # exact bug the certificate generation audit caught in the first
+    # lowering of this example; the harness pins it permanently: the
+    # certificate must bind the WIDTH of the sign test, not merely the
+    # presence of a test instruction.  The byte annotation flips with
+    # the mnemonic so the mutated artifact assembles cleanly.
+    wide_source = out / "coreir-absmap-widetest.amber"
+    assert abs_text.count("test r8d, r8d") == 1, "exactly one width-32 sign test in the absmap body"
+    assert abs_text.count("4585c0") == 1, "the width-32 test encoding rides exactly one annotation"
+    wide_source.write_text(
+        abs_text.replace("test r8d, r8d", "test r8, r8", 1).replace("4585c0", "4d85c0", 1),
+        encoding="utf-8",
+    )
+    wide_cert = out / "coreir-absmap-widetest-certificate.cbor"
+    result = run_certgen(
+        gen, "custom", "absmap", str(wide_source),
+        str(abs_evidence), str(wide_cert), out / "coreir-absmap-widetest-contract.cbor",
+    )
+    assert result.returncode != 0, "a width-64 sign test was certified - the dead condition must refuse"
+    assert not wide_cert.exists(), "certificate emitted for the width-64 sign test"
+    print("absmap negative: the width-64 sign test never certifies (the dead-condition discipline)")
+
     # --- Negative, semantic rather than digest binding: relink a
     # source package whose cmov condition is flipped - cmovae becomes
     # cmovnz, a perfectly decodable instruction of the exact vocabulary

@@ -136,6 +136,7 @@ fn remap_op(op: &mut Op, f: &dyn Fn(ValueId) -> ValueId) {
         | Op::Xor(_, a, b)
         | Op::And(_, a, b)
         | Op::Ult(_, a, b)
+        | Op::Slt(_, a, b)
         | Op::Eq(_, a, b) => {
             *a = f(*a);
             *b = f(*b);

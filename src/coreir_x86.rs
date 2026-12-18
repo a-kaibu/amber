@@ -18,7 +18,14 @@
 //!   select and is used nowhere else, so neither emission nor register
 //!   recycling can separate the operands from the cmp the chain opens
 //!   with, and the uniform scratch-register sequence answers every
-//!   aliasing case the allocator can produce;
+//!   aliasing case the allocator can produce.  Signedness enters through
+//!   exactly one fused shape: the sign test `slt(x, 0)` at width 32
+//!   lowers to the width-32 `test` plus `cmovs` - the width is the
+//!   semantics, because the width-64 test latches bit 63, which a
+//!   zero-extended width-32 value never sets.  A general signed
+//!   comparison (the SF-xor-OF discipline of cmovl) and every
+//!   sign-conditioned branch are outside the audit's vocabulary and
+//!   reject;
 //! - constants are rematerialized at use sites (`mov r32, imm32`, which
 //!   zero-extends into the 64-bit register exactly as the machine does);
 //!   `add/sub` of one fuse to `inc/dec` - exact value semantics;
@@ -244,6 +251,26 @@ fn cmp32_rr(e: &mut Emit, a: Reg, b: Reg) {
     );
 }
 
+/// Width-32 register test: no REX.W, exactly the `test r32,r32`
+/// instruction the audit's sign-flag semantics reads.  The width is the
+/// semantics here, never an optimization: the sign flag latches bit 31
+/// of the width-32 operation, where the width-64 form would latch bit
+/// 63 - always zero on a zero-extended width-32 value, which is a
+/// different (and silently dead) condition.
+fn test32_rr(e: &mut Emit, a: Reg, b: Reg) {
+    let need_rex = a.high() || b.high();
+    let mut bytes = Vec::new();
+    if need_rex {
+        bytes.push(rex(false, b.high(), false, a.high()));
+    }
+    bytes.push(0x85);
+    bytes.push(0xC0 | (b.low3() << 3) | a.low3());
+    e.ins(
+        &bytes,
+        format!("test {}, {}", reg_name(a, false), reg_name(b, false)),
+    );
+}
+
 /// Width-32 conditional move: `0f 4x /r` with the destination in the
 /// modrm reg field and no REX.W - exactly the cmov shape the audit's
 /// decoder resolves.  Narrow IR values are zero-extended in their
@@ -292,6 +319,7 @@ fn incdec(e: &mut Emit, inc: bool, r: Reg) {
 enum FusedComparison {
     Eq,
     Ult,
+    SltSign,
 }
 
 /// Emit the flag-establishing instruction(s) for one fused comparison.
@@ -311,25 +339,40 @@ fn emit_comparison_flags(
     x: ValueId,
     y: ValueId,
 ) -> Result<(), String> {
-    if comparison == FusedComparison::Eq {
-        // zero-test idiom when one side is a zero constant
-        let zx = const_of(f, x) == Some(0);
-        let zy = const_of(f, y) == Some(0);
-        if zy {
-            let rx = operand_reg(e, f, alloc, x);
-            test_rr(e, rx, rx);
-        } else if zx {
-            let ry = operand_reg(e, f, alloc, y);
-            test_rr(e, ry, ry);
-        } else {
-            let rx = operand_reg(e, f, alloc, x);
-            let ry = operand_reg(e, f, alloc, y);
-            cmp_rr(e, rx, ry);
+    match comparison {
+        FusedComparison::Eq => {
+            // zero-test idiom when one side is a zero constant
+            let zx = const_of(f, x) == Some(0);
+            let zy = const_of(f, y) == Some(0);
+            if zy {
+                let rx = operand_reg(e, f, alloc, x);
+                test_rr(e, rx, rx);
+            } else if zx {
+                let ry = operand_reg(e, f, alloc, y);
+                test_rr(e, ry, ry);
+            } else {
+                let rx = operand_reg(e, f, alloc, x);
+                let ry = operand_reg(e, f, alloc, y);
+                cmp_rr(e, rx, ry);
+            }
         }
-    } else {
-        let rx = operand_reg(e, f, alloc, x);
-        let ry = operand_reg(e, f, alloc, y);
-        cmp32_rr(e, rx, ry);
+        FusedComparison::Ult => {
+            let rx = operand_reg(e, f, alloc, x);
+            let ry = operand_reg(e, f, alloc, y);
+            cmp32_rr(e, rx, ry);
+        }
+        FusedComparison::SltSign => {
+            // test x, x AT WIDTH 32 - exactly the flag-establishing
+            // instruction the hand-written absolute-difference artifacts
+            // validate: the sign flag latches bit 31 of the operand,
+            // which IS the signed-less-than-zero answer at width 32, and
+            // the audit's cmovs semantics reads it back as the top-bit
+            // extraction.  The width is load-bearing: the width-64 test
+            // latches bit 63 instead, which the zero-extended value
+            // never sets - a silently dead condition, not the sign test.
+            let rx = operand_reg(e, f, alloc, x);
+            test32_rr(e, rx, rx);
+        }
     }
     Ok(())
 }
@@ -532,7 +575,7 @@ fn allocate(f: &Function) -> Result<Allocation, String> {
             // into their consumer: neither occupies a register.
             if !matches!(
                 inst.op,
-                Op::Const(..) | Op::Eq(..) | Op::Ult(..) | Op::Store8(..)
+                Op::Const(..) | Op::Eq(..) | Op::Ult(..) | Op::Slt(..) | Op::Store8(..)
             ) && !map.contains_key(&inst.result)
             {
                 let reg = free.pop().ok_or_else(|| {
@@ -760,7 +803,7 @@ fn lower_inst(
     let inst = &block.insts[index];
     match &inst.op {
         Op::Const(..) => Ok(()),
-        Op::Eq(..) | Op::Ult(..) => Ok(()), // fused at the consuming conditional branch
+        Op::Eq(..) | Op::Ult(..) | Op::Slt(..) => Ok(()), // fused at the consuming conditional branch or select
         Op::Add(ty, a, b) => {
             lower_binop(e, f, alloc, inst, 0x01, "add", true, *ty == Ty::I64, *a, *b)?;
             // A machine-width operation below 32 bits is performed in
@@ -878,9 +921,28 @@ fn lower_inst(
                     }
                     (FusedComparison::Ult, *x, *y)
                 }
+                Op::Slt(ty, x, y) => {
+                    // Exactly the sign test lowers: the audit's signed
+                    // conditional-move vocabulary is cmovs alone, whose
+                    // condition is bit 31 of the tested value - slt(x, 0)
+                    // at width 32 and nothing else.  A general signed
+                    // comparison is the SF-xor-OF discipline of cmovl,
+                    // which no decoder answers.
+                    if *ty != Ty::I32 {
+                        return Err(
+                            "slt at widths other than i32 is outside the cmovs-backed signed select slice".into(),
+                        );
+                    }
+                    if const_of(f, *y) != Some(0) {
+                        return Err(
+                            "only the sign test slt(x, 0) lowers - general signed comparison is the cmovl vocabulary the audit does not carry".into(),
+                        );
+                    }
+                    (FusedComparison::SltSign, *x, *y)
+                }
                 _ => {
                     return Err(
-                        "the backend selects only on equality and unsigned-less-than conditions"
+                        "the backend selects only on equality, unsigned-less-than, and sign-test conditions"
                             .into(),
                     );
                 }
@@ -916,12 +978,19 @@ fn lower_inst(
             // fails), cmovnz covers eq (fires exactly when equality
             // fails) - the inverted sense of the single unsigned/zero
             // cmov conditions is absorbed by which arm is the default.
+            // cmovs covers the sign test with the polarity flipped:
+            // it fires exactly when the sign test PASSES, so the else
+            // arm is the default and the cmov carries the then-arm.
             let result = alloc.map[&inst.result];
-            match src_of(f, alloc, *then) {
+            let (default_arm, cmov_arm) = match comparison {
+                FusedComparison::Ult | FusedComparison::Eq => (*then, *otherwise),
+                FusedComparison::SltSign => (*otherwise, *then),
+            };
+            match src_of(f, alloc, default_arm) {
                 Src::R(r) => mov_rr(e, SCRATCH, r, false),
                 Src::K(value) => mov_imm32(e, SCRATCH, value as u32),
             }
-            let else_src = match src_of(f, alloc, *otherwise) {
+            let cmov_src = match src_of(f, alloc, cmov_arm) {
                 Src::R(r) => r,
                 Src::K(value) => {
                     // cmov has no immediate source: the constant
@@ -935,8 +1004,9 @@ fn lower_inst(
             let (opcode, mnemonic) = match comparison {
                 FusedComparison::Ult => (0x43u8, "cmovae"),
                 FusedComparison::Eq => (0x45u8, "cmovnz"),
+                FusedComparison::SltSign => (0x48u8, "cmovs"),
             };
-            cmov32_rr(e, opcode, mnemonic, SCRATCH, else_src);
+            cmov32_rr(e, opcode, mnemonic, SCRATCH, cmov_src);
             mov_rr(e, result, SCRATCH, false);
             Ok(())
         }
@@ -1115,6 +1185,16 @@ fn lower_term(
                 // keeps one exact encoding shape on both the generation and
                 // audit sides; the rel8 forms remain outside the vocabulary.
                 FusedComparison::Ult => ("jb near ", "jae near "),
+                FusedComparison::SltSign => {
+                    // Unreachable in practice: the branch fusion match
+                    // above rejects every comparison shape that is not
+                    // equality or unsigned-less-than, because the audit's
+                    // branch vocabulary carries no sign-conditioned jump.
+                    // Fail closed rather than panic if that ever changes.
+                    return Err(
+                        "the sign test has no branch lowering - the audit's vocabulary carries no sign-conditioned jump".into(),
+                    );
+                }
             };
             // Edge splitting through trampolines: each edge's copies
             // execute only on that edge, so the two edges can never
@@ -1727,6 +1807,216 @@ mod tests {
         assert!(saw_cmp, "the select comparison emits cmp");
         assert!(saw_cmov, "the ult select emits cmovae");
         assert!(cmov_after_cmp, "the cmov reads the flags the cmp just set");
+    }
+
+    /// The absmap capstone lowers through exactly the test+cmovs chain
+    /// the hand-written Paeth migrations validate: one width-32 test
+    /// establishing the sign of the forward difference, one cmovs
+    /// selecting the backward difference on the negative case, and the
+    /// data dependence never becomes control flow.
+    #[test]
+    fn absmap_lowers_through_test32_and_cmovs() {
+        let f = crate::coreir::absmap_example();
+        type_check(&f).expect("absmap type-checks");
+        let lowered = lower(&f).expect("absmap lowers");
+        let mut saw_cmovs = false;
+        let mut cmovs_after_test = false;
+        for line in &lowered.lines {
+            if let Line::Inst { text, bytes } = line {
+                if text.starts_with("cmovs ") {
+                    saw_cmovs = true;
+                    assert_eq!(bytes[bytes.len() - 3], 0x0f, "cmovs prefix: {bytes:x?}");
+                    assert_eq!(bytes[bytes.len() - 2], 0x48, "cmovs opcode: {bytes:x?}");
+                    if bytes.len() == 4 {
+                        assert!(
+                            bytes[0] < 0x48,
+                            "the cmov is the width-32 form, never REX.W: {bytes:x?}"
+                        );
+                    }
+                }
+                // data dependence must never become control flow: the
+                // unsigned branch vocabulary serves the loop length
+                // control only, and no sign-conditioned branch exists
+                // in the vocabulary at all
+                assert!(
+                    !text.starts_with("js ") && !text.starts_with("jns "),
+                    "the sign test must never become a data-dependent branch: {text}"
+                );
+            }
+        }
+        // the sign-establishing test immediately precedes the cmovs in
+        // the chain, and THE width discipline the whole construction
+        // turns on: it is the width-32 form, never REX.W.  A width-64
+        // test latches bit 63, which the zero-extended forward
+        // difference never sets - the cmovs would be dead code and the
+        // artifact would compute the wrong arithmetic.  This is the
+        // regression pin for the bug the certificate generation audit
+        // itself caught: the first lowering emitted exactly that
+        // width-64 test, and the preservation obligation refused.
+        let insts: Vec<(&str, &Vec<u8>)> = lowered
+            .lines
+            .iter()
+            .filter_map(|line| {
+                if let Line::Inst { text, bytes } = line {
+                    Some((text.as_str(), bytes))
+                } else {
+                    None
+                }
+            })
+            .collect();
+        for (at, (text, _)) in insts.iter().enumerate() {
+            if text.starts_with("cmovs ") {
+                // walk backwards to the nearest flag-writing instruction:
+                // the chain's scratch-arm movs sit between the test and
+                // the cmov without touching flags, so the test is not
+                // necessarily the immediately preceding instruction
+                let flag_source = insts[..at]
+                    .iter()
+                    .rev()
+                    .map(|(t, b)| (*t, *b))
+                    .find(|(t, _)| {
+                        t.starts_with("test ")
+                            || t.starts_with("cmp ")
+                            || t.starts_with("sub ")
+                            || t.starts_with("add ")
+                    });
+                let Some((ftext, bytes)) = flag_source else {
+                    panic!("the cmovs has no flag-establishing instruction before it");
+                };
+                cmovs_after_test = ftext.starts_with("test ");
+                assert!(
+                    bytes.len() == 2 || bytes[0] < 0x48,
+                    "the sign-establishing test is the width-32 form, never REX.W: {ftext} @ {bytes:x?}"
+                );
+                assert_eq!(bytes[bytes.len() - 2], 0x85, "test opcode: {bytes:x?}");
+            }
+        }
+        assert!(saw_cmovs, "the slt select emits cmovs");
+        assert!(
+            cmovs_after_test,
+            "the cmovs reads the flags the width-32 test just set"
+        );
+    }
+
+    /// A general signed comparison - the right operand anything but the
+    /// zero constant - is the SF-xor-OF discipline of cmovl, which the
+    /// audit's decode vocabulary does not carry: the backend rejects
+    /// rather than guessing.
+    #[test]
+    fn slt_general_comparison_rejects() {
+        let mut f = crate::coreir::absmap_example();
+        // rewrite the sign test into a comparison against a computed
+        // value: slt(fwd32, byte32) - no longer the sign test
+        for block in f.blocks.iter_mut() {
+            for inst in block.insts.iter_mut() {
+                if matches!(inst.op, Op::Slt(..)) {
+                    inst.op = Op::Slt(Ty::I32, 20, 21);
+                }
+            }
+        }
+        let err = match lower(&f) {
+            Ok(_) => panic!("a general signed comparison must not lower"),
+            Err(e) => e,
+        };
+        assert!(
+            err.contains("sign test") || err.contains("slt"),
+            "the rejection names the sign-test discipline: {err}"
+        );
+    }
+
+    /// The sign test at width 64 is outside the cmovs-backed slice:
+    /// cmovs is a width-32 conditional move, and the width-64 sign
+    /// discipline would be a different machine shape the vocabulary
+    /// does not carry either.
+    #[test]
+    fn slt_at_width64_rejects() {
+        let mut f = crate::coreir::absmap_example();
+        for block in f.blocks.iter_mut() {
+            for inst in block.insts.iter_mut() {
+                if matches!(inst.op, Op::Slt(..)) {
+                    inst.op = Op::Slt(Ty::I64, 20, 4);
+                }
+            }
+        }
+        let err = match lower(&f) {
+            Ok(_) => panic!("width-64 slt must not lower"),
+            Err(e) => e,
+        };
+        assert!(
+            err.contains("width") || err.contains("i32") || err.contains("slt"),
+            "the rejection names the width discipline: {err}"
+        );
+    }
+
+    /// The sign test in a conditional branch has no lowering at all:
+    /// the audit's branch vocabulary carries no sign-conditioned jump,
+    /// so the branch fusion rejects it where it stands.
+    #[test]
+    fn slt_branch_condition_rejects() {
+        // the smallest shape: a branch testing slt(x, 0) directly
+        let f = Function {
+            name: "sltbranch".into(),
+            result_ty: Ty::I32,
+            mem: vec![MemDecl {
+                obj: MemObj("mem0"),
+                base: RegionTerm::Param(0),
+                length: RegionTerm::Const(1),
+                readable: true,
+                writable: false,
+                initialized: true,
+            }],
+            invariants: std::collections::HashMap::new(),
+            contract: None,
+            loop_annotations: std::collections::HashMap::new(),
+            blocks: vec![
+                Block {
+                    params: vec![(0, Ty::I64)],
+                    insts: vec![
+                        Inst {
+                            result: 1,
+                            op: Op::Load8(MemObj("mem0"), 0),
+                        },
+                        Inst {
+                            result: 2,
+                            op: Op::Zext(Ty::I32, 1),
+                        },
+                        Inst {
+                            result: 3,
+                            op: Op::Const(Ty::I32, 0),
+                        },
+                        Inst {
+                            result: 4,
+                            op: Op::Slt(Ty::I32, 2, 3),
+                        },
+                    ],
+                    term: Terminator::Cbr(4, 1, vec![], 2, vec![]),
+                },
+                Block {
+                    params: vec![],
+                    insts: vec![Inst {
+                        result: 5,
+                        op: Op::Const(Ty::I32, 1),
+                    }],
+                    term: Terminator::Ret(5),
+                },
+                Block {
+                    params: vec![],
+                    insts: vec![Inst {
+                        result: 6,
+                        op: Op::Const(Ty::I32, 2),
+                    }],
+                    term: Terminator::Ret(6),
+                },
+            ],
+        };
+        let err = match lower(&f) {
+            Ok(_) => panic!("a sign-test branch condition must not lower"),
+            Err(e) => e,
+        };
+        assert!(
+            err.contains("sign") || err.contains("slt") || err.contains("fuses only"),
+            "the rejection names the branch discipline: {err}"
+        );
     }
 
     /// The equality select lowers through the same chain shape with
