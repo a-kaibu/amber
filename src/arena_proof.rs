@@ -409,115 +409,6 @@ fn contains_natdiv(arena: &Arena, id: TermId) -> bool {
 }
 
 // ---------------------------------------------------------------------------
-// substitute_var: structural (capture-ignoring) substitution keyed by
-// name - exact legacy discipline.  Used only on template positions where
-// the legacy used it; the capture-avoiding substitution lives in the
-// arena proper.
-// ---------------------------------------------------------------------------
-
-fn substitute_var(arena: &Arena, id: TermId, var: &str, value: TermId) -> TermId {
-    let node = arena.node(id).clone();
-    match node {
-        Node::Var(name, _) if arena.symbol_text(name) == var => value,
-        Node::NatAdd(a, b) => {
-            let (sa, sb) = (
-                substitute_var(arena, a, var, value),
-                substitute_var(arena, b, var, value),
-            );
-            arena.nat_add(sa, sb)
-        }
-        Node::NatSub(a, b) => {
-            let (sa, sb) = (
-                substitute_var(arena, a, var, value),
-                substitute_var(arena, b, var, value),
-            );
-            arena.nat_sub(sa, sb)
-        }
-        Node::NatScale(k, x) => {
-            let ch = substitute_var(arena, x, var, value);
-            arena.nat_scale(k, ch)
-        }
-        Node::NatDiv(k, x) => {
-            let ch = substitute_var(arena, x, var, value);
-            arena.nat_div(k, ch)
-        }
-        Node::BvAdd(a, b) => {
-            let (sa, sb) = (
-                substitute_var(arena, a, var, value),
-                substitute_var(arena, b, var, value),
-            );
-            arena.bv_add(sa, sb)
-        }
-        Node::BvSub(a, b) => {
-            let (sa, sb) = (
-                substitute_var(arena, a, var, value),
-                substitute_var(arena, b, var, value),
-            );
-            arena.bv_sub(sa, sb)
-        }
-        Node::BvXor(a, b) => {
-            let (sa, sb) = (
-                substitute_var(arena, a, var, value),
-                substitute_var(arena, b, var, value),
-            );
-            arena.bv_xor(sa, sb)
-        }
-        Node::BvAnd(a, b) => {
-            let (sa, sb) = (
-                substitute_var(arena, a, var, value),
-                substitute_var(arena, b, var, value),
-            );
-            arena.bv_and(sa, sb)
-        }
-        Node::BvUlt(a, b) => {
-            let (sa, sb) = (
-                substitute_var(arena, a, var, value),
-                substitute_var(arena, b, var, value),
-            );
-            arena.bv_ult(sa, sb)
-        }
-        Node::BvUle(a, b) => {
-            let (sa, sb) = (
-                substitute_var(arena, a, var, value),
-                substitute_var(arena, b, var, value),
-            );
-            arena.bv_ule(sa, sb)
-        }
-        Node::Zext(w, x) => {
-            let ch = substitute_var(arena, x, var, value);
-            arena.zext(w, ch)
-        }
-        Node::Trunc(w, x) => {
-            let ch = substitute_var(arena, x, var, value);
-            arena.trunc(w, ch)
-        }
-        Node::NatToBv(w, x) => {
-            let ch = substitute_var(arena, x, var, value);
-            arena.nat_to_bv(w, ch)
-        }
-        Node::BvToNat(x) => {
-            let ch = substitute_var(arena, x, var, value);
-            arena.bv_to_nat(ch)
-        }
-        Node::BvShr(x, k) => {
-            let ch = substitute_var(arena, x, var, value);
-            arena.bv_shr(ch, k)
-        }
-        Node::Load8(m, x) => {
-            let ch = substitute_var(arena, x, var, value);
-            arena.intern(Node::Load8(m, ch))
-        }
-        Node::BvSelect(c, t, e) => {
-            let sc = substitute_var(arena, c, var, value);
-            let st = substitute_var(arena, t, var, value);
-            let se = substitute_var(arena, e, var, value);
-            arena.bv_select(sc, st, se)
-        }
-        _ => id,
-    }
-}
-
-// ---------------------------------------------------------------------------
 // Template matching machinery: mentions-holes, the matcher core, the
 // top-level match cache, the fold-template collection, and the step
 // address template discovery.
@@ -1060,8 +951,8 @@ pub fn refold_step_applications_under(arena: &Arena, id: TermId, hypotheses: &[A
                 let high_can = simplify_arena(arena, high);
                 let address_matches = match addr_template {
                     Some(at) => {
-                        let sv_sym = template.step_var.clone();
-                        let subst = substitute_var(arena, at, &sv_sym, high);
+                        let step_symbol = arena.intern_symbol(&template.step_var);
+                        let subst = arena.substitute(at, step_symbol, Sort::Nat, high);
                         let expected = simplify_arena(arena, subst);
                         terms_congruent_core(arena, expected, idx_can, &[]) || expected == idx_can
                     }
@@ -1948,6 +1839,54 @@ mod tests {
         assert_eq!(
             collapsed_chain, chain,
             "a different step body must not be folded into the identity recurrence"
+        );
+    }
+
+    #[test]
+    fn refold_substitutes_step_variables_inside_nested_folds() {
+        let arena = crate::arena::Arena::new();
+        let zero = arena.nat_lit(0);
+        let one = arena.nat_lit(1);
+        let outer_index = arena.var("j", Sort::Nat);
+        let inner_step = arena.nat_add(arena.var("a", Sort::Nat), outer_index);
+        let nested_address =
+            arena.fold("nested_addr", "mem0", zero, one, zero, "k", "a", inner_step);
+        let load = arena.zext(Sort::Bv32, arena.load8("mem0", nested_address));
+        let step = arena.bv_add(arena.var("acc", Sort::Bv32), load);
+        let init = arena.bv_lit(Sort::Bv32, 0);
+        let base = arena.fold("r", "mem0", zero, zero, init, "j", "acc", step);
+        let input = arena.bv_add(base, load);
+        let refolded = refold_step_applications(&arena, input);
+        assert_eq!(
+            refolded, input,
+            "a step using the uninstantiated nested address must not extend the recurrence"
+        );
+    }
+
+    #[test]
+    fn refold_accepts_correctly_instantiated_nested_addresses() {
+        let arena = crate::arena::Arena::new();
+        let zero = arena.nat_lit(0);
+        let one = arena.nat_lit(1);
+        let outer_index = arena.var("j", Sort::Nat);
+        let inner_step = arena.nat_add(arena.var("a", Sort::Nat), outer_index);
+        let nested_address =
+            arena.fold("nested_addr", "mem0", zero, one, zero, "k", "a", inner_step);
+        let template_load = arena.zext(Sort::Bv32, arena.load8("mem0", nested_address));
+        let step = arena.bv_add(arena.var("acc", Sort::Bv32), template_load);
+        let init = arena.bv_lit(Sort::Bv32, 0);
+        let base = arena.fold("r", "mem0", zero, zero, init, "j", "acc", step);
+        let step_symbol = arena.intern_symbol("j");
+        let correct_address = arena.substitute(nested_address, step_symbol, Sort::Nat, zero);
+        let correct_load = arena.zext(Sort::Bv32, arena.load8("mem0", correct_address));
+        let input = arena.bv_add(base, correct_load);
+        let refolded = refold_step_applications(&arena, input);
+        let crate::arena::Node::Fold { high, .. } = arena.node(refolded) else {
+            panic!("the correctly instantiated step must extend the recurrence")
+        };
+        assert_eq!(
+            high, one,
+            "the empty accumulator gains exactly its first step"
         );
     }
 

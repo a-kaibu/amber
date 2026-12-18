@@ -170,7 +170,16 @@ use std::sync::{Mutex, OnceLock};
 /// outside the small bitvector fragment now fail closed instead of being
 /// approximated.
 ///
-pub const MODEL_ID: &str = "amber-x86-64-restricted-v15";
+/// v16: refolding instantiates the recognized step variable with the
+/// accumulator endpoint through the arena's sorted, capture-avoiding
+/// substitution.  The prior template-only textual substitution did not
+/// descend into nested folds and was sort-insensitive, so a step-shaped
+/// chain using an uninstantiated nested address could be collapsed as if
+/// it were the next recurrence step.  Ordinary flat recurrences re-check
+/// identically; the bump is the fold-instantiation discipline, not an
+/// incompatibility.
+///
+pub const MODEL_ID: &str = "amber-x86-64-restricted-v16";
 
 /// Intern a string as `&'static str`, deduplicated through a global pool.
 /// Certificates are few and small; the pool bounds memory to the distinct

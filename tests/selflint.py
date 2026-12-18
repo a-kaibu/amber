@@ -105,6 +105,14 @@ check(
     "Wasm static memory offsets must zero-extend into the mathematical effective address, never sign-reinterpret as x86 displacements",
 )
 
+check(
+    "refold-address-instantiation-capture-avoiding",
+    "arena.substitute(at, step_symbol, Sort::Nat, high)" in arena_proof
+    and "fn substitute_var" not in arena_proof
+    and "refold_substitutes_step_variables_inside_nested_folds" in arena_proof,
+    "refold address templates must instantiate through sorted capture-avoiding substitution, including inside nested folds",
+)
+
 # --- Issue 2: loop-free entries answer exit goals -----------------------
 check(
     "compositional-uses-check-exit-goals",

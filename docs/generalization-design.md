@@ -1562,7 +1562,10 @@ any check:
    inverse refolding rule is correspondingly stricter than key matching:
    it requires the accumulator's step body to be alpha-equivalent to the
    recognized step, and it extends a half-open range only when the
-   accumulator endpoint is provably ordered (`low <= high`).  Unfolding
+   accumulator endpoint is provably ordered (`low <= high`).  The
+   byte-consumed address template instantiates its step variable through
+   sorted capture-avoiding substitution, including inside nested folds;
+   uninstantiated nested addresses are not a next-step shape.  Unfolding
    alpha-renames binders before substitution so range-bound variables
    cannot be captured.
 2. Truncation distributes over select exactly: the choice is made on
