@@ -438,13 +438,24 @@ The proof of concept exists and passes its acceptance gate
   classes of malformed-IR rejection.
 - `src/coreir_x86.rs` - the x86-64 backend: backward-dataflow liveness,
   linear-scan register allocation with honest rejection on pressure,
-  comparison/branch fusion (the only i1 consumption the machine
-  vocabulary supports), constant rematerialization, inc/dec fusion,
+  comparison/branch and comparison/select fusion (the only i1
+  consumption the machine vocabulary supports), constant
+  rematerialization, inc/dec fusion,
   parallel-copy resolution through a scratch register, critical-edge
   splitting through trampolines, and the backend's own branch-displacement
   resolution.  Narrow unsigned-less-than comparisons fuse through the
   exact width-32 `cmp` plus near `jb`/`jae` vocabulary; i64 unsigned
-  comparison is rejected rather than truncated.  Every unsupported shape
+  comparison is rejected rather than truncated.  Selection on `i1` -
+  Section 6's total both-arms-evaluated operation - lowers through the
+  `cmp`/`cmov` chain whose semantics the audit already validates in the
+  hand-written filter migrations: it is the ONLY shape data-dependent
+  values can take, because the bounded control-flow discipline admits
+  no input-dependent branch.  The select fusion is the branch's
+  discipline tightened for the mid-block position - the comparison
+  immediately precedes the select and feeds nothing else - and the
+  uniform scratch-register sequence answers every aliasing case the
+  allocator can produce.  Width-64 selection rejects rather than
+  truncating through the width-32 cmov.  Every unsupported shape
   is an honest error, never a guess.
 - `src/bin/coreirgen.rs` - the compiler driver: type-checks the sum32
   byte-summation loops (the countdown natural-loop shape of Section 1
@@ -475,6 +486,24 @@ therefore first attempts the stronger universal proof and then retries
 the spec's exact bounded length domain.  The emitted forward contract
 carries `length 0..=64` explicitly; the audit trusts that contract, not
 the retry.
+
+The clamp example is the first data-dependent value computation in the
+initial scope: output byte k is `min(input(k), 200)`, a map whose body
+selects on an unsigned comparison.  It exists to demonstrate exactly one
+architectural fact - data dependence never becomes control flow.  The
+spec language already said so (`Select32` serves the hand-written
+filter migrations) and the audit already proves so (the cmov semantics
+those migrations verify against); the Core IR is where the two ends
+meet for generated code.  The IR writes the natural polarity
+`select(ult(x, cap), x, cap)`; the machine chain emits `cmovae`, whose
+complement sense is absorbed by which arm is the default; and the
+spec is written in the machine's own polarity
+`select32(ule32(cap, x), cap, x)` - the same mathematical function,
+structurally aligned for the congruence closure that must match them.
+Its bounded audit verifies, compiler-derived evidence certifies and
+independently audits, the concrete instruction model caps adversarial
+byte choices exactly at the boundary values, and mutating the cmov's
+opcode byte never audits.
 
 The deliberately honest limitations of the initial backend - no
 spilling, no general truncation lowering, entry ABI of at most the

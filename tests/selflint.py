@@ -49,6 +49,7 @@ arena = read("src/arena.rs")
 arena_logic = read("src/arena_logic.rs")
 arena_proof = read("src/arena_proof.rs")
 arena_simplify = read("src/arena_simplify.rs")
+coreir = read("src/coreir.rs")
 coreir_evidence = read("src/coreir_evidence.rs")
 coreir_x86 = read("src/coreir_x86.rs")
 x86flat = read("src/x86.rs")
@@ -285,6 +286,18 @@ check(
     and "i64 ult is outside the cmp32-backed unsigned branch slice" in coreir_x86
     and "contract_width_exact" in coreir_x86,
     "forward clocks must resolve limit-initial trips exactly, and narrow ult lowering must use cmp32 plus jb/jae without truncating i64",
+)
+check(
+    "coreir-select-cmov-fusion",
+    "Select(Ty, ValueId, ValueId, ValueId)" in coreir
+    and "cmov32_rr" in coreir_x86
+    and "immediately precede" in coreir_x86
+    and "i64 select is outside the cmov32-backed backend slice" in coreir_x86
+    and "clamp8_lowers_through_cmp32_and_cmovae" in coreir_x86
+    and "select_with_non_adjacent_comparison_rejects" in coreir_x86
+    and "select_comparison_with_further_uses_rejects" in coreir_x86
+    and "clamp8_derives_the_select_map_fact" in coreir_evidence,
+    "select must lower only through the adjacent single-use cmp+cmov chain, never as a data-dependent branch, with i64 rejected",
 )
 check(
     "certgen-exact-length-domain-fallback",

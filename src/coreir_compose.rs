@@ -143,6 +143,11 @@ fn remap_op(op: &mut Op, f: &dyn Fn(ValueId) -> ValueId) {
         Op::Shr(_, a, _) | Op::Zext(_, a) | Op::Trunc(_, a) | Op::Load8(_, a) => {
             *a = f(*a);
         }
+        Op::Select(_, c, t, e) => {
+            *c = f(*c);
+            *t = f(*t);
+            *e = f(*e);
+        }
         Op::Store8(_, a, v) => {
             *a = f(*a);
             *v = f(*v);

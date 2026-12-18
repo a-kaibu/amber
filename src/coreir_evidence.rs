@@ -1954,7 +1954,34 @@ mod tests {
         );
     }
 
+    /// The data-dependent map derivation: the clamp loop's select lives
+    /// in the stored value rather than the control flow, so the
+    /// spec-driven content rule carries it without any new machinery -
+    /// the invariant expression is the contract's own select expression,
+    /// derived independently of anything the compiler claims.
+    #[test]
+    fn clamp8_derives_the_select_map_fact() {
+        let arena = crate::arena::garena();
+        let clamp = crate::coreir::clamp8_example();
+        type_check(&clamp).unwrap();
+        let lowered = lower(&clamp).unwrap();
+        let bytes = super::derive_evidence_input(&arena, &clamp, &lowered).unwrap();
+        let doc = crate::certcbor::decode_evidence_input(&arena, &bytes).unwrap();
+        assert_eq!(doc.evidence.maps.len(), 1, "exactly one map fact derives");
+        let fact = &doc.evidence.maps[0];
+        let spec =
+            crate::spec::parse_spec(crate::coreir::clamp8_example().contract.as_deref().unwrap())
+                .unwrap();
+        let derived = crate::spec_audit::derive(&arena, &spec).unwrap();
+        assert_eq!(derived.map_postcondition.len(), 1);
+        assert_eq!(
+            fact.expr, derived.map_postcondition[0].expr,
+            "the invariant expression is the contract's own select expression, never a paraphrase"
+        );
+    }
+
     /// The two-input map shape: the PNG up filter's loop derives its
+    /// ranged-map fact through exactly the same instantiation - the    /// The two-input map shape: the PNG up filter's loop derives its
     /// ranged-map fact through exactly the same instantiation - the
     /// derivation never reads the expression, so a second input stream
     /// is no new machinery, and the four-parameter ABI pins the entry

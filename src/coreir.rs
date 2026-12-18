@@ -77,6 +77,12 @@ pub enum Op {
     Ult(Ty, ValueId, ValueId),
     /// Equality comparison, yielding i1.
     Eq(Ty, ValueId, ValueId),
+    /// Selection on an i1 condition: `Select(width, cond, then, else)`.
+    /// Total - both arms are evaluated in the semantics, exactly as the
+    /// design's Section 6 fixes; the machine lowering is the cmov chain,
+    /// never a data-dependent branch, because the bounded control-flow
+    /// discipline admits no input-dependent edge.
+    Select(Ty, ValueId, ValueId, ValueId),
     /// Zero-extension to a wider width - explicit, never implicit.
     Zext(Ty, ValueId),
     /// Truncation to a narrower width - explicit, never implicit.
@@ -118,6 +124,7 @@ impl Op {
             | Op::And(ty, _, _)
             | Op::Shr(ty, _, _) => ty,
             Op::Ult(..) | Op::Eq(..) => Ty::I1,
+            Op::Select(ty, ..) => ty,
             Op::Zext(ty, _) | Op::Trunc(ty, _) => ty,
             Op::Load8(..) => Ty::I8,
             Op::Store8(..) => Ty::I1,
@@ -133,6 +140,7 @@ impl Op {
             | Op::And(_, a, b)
             | Op::Ult(_, a, b)
             | Op::Eq(_, a, b) => vec![*a, *b],
+            Op::Select(_, c, t, e) => vec![*c, *t, *e],
             Op::Shr(_, a, _) | Op::Zext(_, a) | Op::Trunc(_, a) | Op::Load8(_, a) => vec![*a],
             Op::Store8(_, a, v) => vec![*a, *v],
             Op::Call(_, args) => args.clone(),
@@ -540,6 +548,26 @@ fn type_check_with(f: &Function, program: Option<&[Function]>) -> Result<(), Str
                 }
                 _ => {}
             }
+            // Select operands: the condition is i1, the arms exactly the
+            // operation width - the three-way width pin the unary
+            // discipline cannot express.
+            if let Op::Select(width, cond, then, otherwise) = &inst.op {
+                if def[cond].0 != Ty::I1 {
+                    return Err(format!(
+                        "select condition %{cond} has width {} but requires i1",
+                        def[cond].0.name()
+                    ));
+                }
+                for arm in [then, otherwise] {
+                    if def[arm].0 != *width {
+                        return Err(format!(
+                            "select arm %{arm} has width {} but the operation requires {}",
+                            def[arm].0.name(),
+                            width.name()
+                        ));
+                    }
+                }
+            }
             // Store operands: the address is i64, the byte is i8 - the
             // two width pins the unary operand discipline cannot express.
             if let Op::Store8(_, addr, value) = &inst.op {
@@ -615,9 +643,9 @@ fn check_operand_width(op: &Op, operand: ValueId, ty: Ty) -> Result<(), String> 
         | Op::Ult(w, _, _)
         | Op::Eq(w, _, _) => Some(*w),
         Op::Load8(..) => Some(Ty::I64),
-        // store widths are pinned pairwise in the main check - the unary
-        // discipline cannot express them
-        Op::Store8(..) => None,
+        // store and select widths are pinned pairwise in the main check -
+        // the unary discipline cannot express them
+        Op::Store8(..) | Op::Select(..) => None,
         _ => None,
     };
     if let Some(w) = want {
@@ -1905,6 +1933,197 @@ output[0..len] = map(k, trunc8(add32(zext32(input(k)), zext32(previous(k)))))"
                     },
                 ],
                 term: Terminator::Br(1, vec![dst2, src2, prev2, len2]),
+            },
+            Block {
+                params: vec![(acc_done, Ty::I32)],
+                insts: vec![],
+                term: Terminator::Ret(acc_done),
+            },
+        ],
+    }
+}
+
+// ---------------------------------------------------------------------------
+// The clamp8 example: the first data-dependent value computation in the
+// initial scope - output[k] = min(input(k), 200) positionally, a map
+// whose body selects on an unsigned comparison.  The selection is
+// branch-free by necessity: the bounded control-flow discipline admits
+// no input-dependent edge, so the cmp+cmov chain is the only shape the
+// computation can have.  Structure mirrors mapinc exactly apart from
+// the select in the loop body - the same cursor/countdown
+// correspondences carry the loop, and the invariant equations are
+// identical because the data dependence lives in the stored value, not
+// in the control flow.
+// ---------------------------------------------------------------------------
+
+pub fn clamp8_example() -> Function {
+    let dst_in = 0u32;
+    let src_in = 1u32;
+    let len_in = 2u32;
+    let zero32 = 3u32;
+    let zero64 = 4u32;
+    let one64 = 5u32;
+    let cap32 = 6u32;
+    let dst_p = 7u32;
+    let src_p = 8u32;
+    let len_p = 9u32;
+    let is_zero = 10u32;
+    let dst_b = 11u32;
+    let src_b = 12u32;
+    let len_b = 13u32;
+    let byte_v = 14u32;
+    let byte32 = 15u32;
+    let below = 16u32;
+    let clamped32 = 17u32;
+    let clamped8 = 18u32;
+    let store_tok = 19u32;
+    let dst2 = 20u32;
+    let src2 = 21u32;
+    let len2 = 22u32;
+    let acc_done = 23u32;
+
+    let mut invariants = std::collections::HashMap::new();
+    // The same cursor/countdown correspondences as mapinc - the loop
+    // shape is unchanged, only the stored value is data-dependent.
+    for (blk, (d, sr, l)) in [(1u32, (dst_p, src_p, len_p)), (2u32, (dst_b, src_b, len_b))] {
+        invariants.insert(
+            blk,
+            vec![
+                InvFact::Eq(
+                    AffineExpr::Add(
+                        Box::new(AffineExpr::Value(sr)),
+                        Box::new(AffineExpr::Value(l)),
+                    ),
+                    AffineExpr::Add(
+                        Box::new(AffineExpr::Value(src_in)),
+                        Box::new(AffineExpr::Value(len_in)),
+                    ),
+                ),
+                InvFact::Eq(
+                    AffineExpr::Add(
+                        Box::new(AffineExpr::Value(d)),
+                        Box::new(AffineExpr::Value(l)),
+                    ),
+                    AffineExpr::Add(
+                        Box::new(AffineExpr::Value(dst_in)),
+                        Box::new(AffineExpr::Value(len_in)),
+                    ),
+                ),
+                InvFact::Le(AffineExpr::Value(l), AffineExpr::Value(len_in)),
+            ],
+        );
+    }
+    Function {
+        name: "clamp8".into(),
+        result_ty: Ty::I32,
+        mem: vec![
+            MemDecl {
+                obj: MemObj("mem0"),
+                base: RegionTerm::Param(src_in),
+                length: RegionTerm::Param(len_in),
+                readable: true,
+                writable: false,
+                initialized: true,
+            },
+            MemDecl {
+                obj: MemObj("mem1"),
+                base: RegionTerm::Param(dst_in),
+                length: RegionTerm::Param(len_in),
+                readable: false,
+                writable: true,
+                initialized: false,
+            },
+        ],
+        invariants,
+        contract: Some(
+            "length 64..=64
+abi output-input-len
+output[0..len] = map(k, trunc8(select32(ule32(const32(200), zext32(input(k))), const32(200), zext32(input(k)))))"
+                .into(),
+        ),
+        loop_annotations: std::collections::HashMap::from([(
+            1u32,
+            LoopAnnotation {
+                clock: LoopClock::Countdown(9u32),
+                accumulator: None,
+                copies: vec![],
+                maps: vec![MemObj("mem1")],
+            },
+        )]),
+        blocks: vec![
+            Block {
+                params: vec![(dst_in, Ty::I64), (src_in, Ty::I64), (len_in, Ty::I64)],
+                insts: vec![
+                    Inst {
+                        result: zero32,
+                        op: Op::Const(Ty::I32, 0),
+                    },
+                    Inst {
+                        result: zero64,
+                        op: Op::Const(Ty::I64, 0),
+                    },
+                    Inst {
+                        result: one64,
+                        op: Op::Const(Ty::I64, 1),
+                    },
+                    Inst {
+                        result: cap32,
+                        op: Op::Const(Ty::I32, 200),
+                    },
+                ],
+                term: Terminator::Br(1, vec![dst_in, src_in, len_in]),
+            },
+            Block {
+                params: vec![(dst_p, Ty::I64), (src_p, Ty::I64), (len_p, Ty::I64)],
+                insts: vec![Inst {
+                    result: is_zero,
+                    op: Op::Eq(Ty::I64, len_p, zero64),
+                }],
+                term: Terminator::Cbr(is_zero, 3, vec![zero32], 2, vec![dst_p, src_p, len_p]),
+            },
+            Block {
+                params: vec![(dst_b, Ty::I64), (src_b, Ty::I64), (len_b, Ty::I64)],
+                insts: vec![
+                    Inst {
+                        result: byte_v,
+                        op: Op::Load8(MemObj("mem0"), src_b),
+                    },
+                    Inst {
+                        result: byte32,
+                        op: Op::Zext(Ty::I32, byte_v),
+                    },
+                    // the comparison immediately precedes the select -
+                    // the fusion discipline the cmov lowering requires.
+                    Inst {
+                        result: below,
+                        op: Op::Ult(Ty::I32, byte32, cap32),
+                    },
+                    Inst {
+                        result: clamped32,
+                        op: Op::Select(Ty::I32, below, byte32, cap32),
+                    },
+                    Inst {
+                        result: clamped8,
+                        op: Op::Trunc(Ty::I8, clamped32),
+                    },
+                    Inst {
+                        result: store_tok,
+                        op: Op::Store8(MemObj("mem1"), dst_b, clamped8),
+                    },
+                    Inst {
+                        result: dst2,
+                        op: Op::Add(Ty::I64, dst_b, one64),
+                    },
+                    Inst {
+                        result: src2,
+                        op: Op::Add(Ty::I64, src_b, one64),
+                    },
+                    Inst {
+                        result: len2,
+                        op: Op::Sub(Ty::I64, len_b, one64),
+                    },
+                ],
+                term: Terminator::Br(1, vec![dst2, src2, len2]),
             },
             Block {
                 params: vec![(acc_done, Ty::I32)],
@@ -3317,6 +3536,42 @@ result u32 = sum"
         }
         let err = type_check(&f).unwrap_err();
         assert!(err.contains("width"), "unexpected error: {err}");
+    }
+
+    /// The clamp example - the first select shape - is type-correct: the
+    /// condition is the i1 unsigned comparison and both arms are the
+    /// width-32 values the operation declares.
+    #[test]
+    fn clamp8_example_type_checks() {
+        type_check(&clamp8_example()).unwrap();
+    }
+
+    /// A select condition must be i1: selecting on the width-32 compared
+    /// value itself is a type error, never an implicit nonzero test.
+    #[test]
+    fn select_non_i1_condition_rejects() {
+        let mut f = clamp8_example();
+        for inst in &mut f.blocks[2].insts {
+            if let Op::Select(width, _, then, otherwise) = inst.op {
+                inst.op = Op::Select(width, then, then, otherwise);
+            }
+        }
+        let err = type_check(&f).unwrap_err();
+        assert!(err.contains("requires i1"), "unexpected error: {err}");
+    }
+
+    /// Both select arms must be exactly the operation width: the machine
+    /// never converts implicitly, so neither does the IR.
+    #[test]
+    fn select_arm_width_mismatch_rejects() {
+        let mut f = clamp8_example();
+        for inst in &mut f.blocks[2].insts {
+            if let Op::Select(_, cond, then, otherwise) = inst.op {
+                inst.op = Op::Select(Ty::I8, cond, then, otherwise);
+            }
+        }
+        let err = type_check(&f).unwrap_err();
+        assert!(err.contains("select arm"), "unexpected error: {err}");
     }
 
     /// zext must widen: a zext to the same width rejects.

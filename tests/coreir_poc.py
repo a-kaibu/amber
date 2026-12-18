@@ -961,6 +961,127 @@ def main():
         f"mutated upfilter machine code audited against the derived certificate: {audit}"
     )
 
+    # --- The data-dependent capstone: the clamp map - output byte k is
+    # min(input(k), 200).  This is the first compiled shape whose VALUES
+    # depend on input data: the bounded discipline admits no
+    # input-dependent control flow, so the dependence rides the cmp+cmov
+    # chain the audit validates exactly.  The cap constant materializes
+    # twice inside the chain (comparison operand, then the cmov's
+    # else-arm), and the spec is written in the machine's own polarity -
+    # select-on-ule with the cap as the then-arm - which is the same
+    # mathematical function the IR writes as select-on-ult, because the
+    # cmovae complement absorption is exact.
+    clamp_source = out / "coreir-clamp8.amber"
+    result = subprocess.run(
+        [str(gen_binary()), "--clamp", str(clamp_source)],
+        capture_output=True, text=True, timeout=60,
+    )
+    assert result.returncode == 0, f"coreirgen --clamp failed: {result.stderr.strip()}"
+    clamp_lock = Path(str(clamp_source) + ".contract-set.json")
+    assert clamp_lock.exists(), "clamp mode must emit the contract-set draft"
+
+    clamp_artifact = out / "clamp8.elf"
+    report = cli(args.tool, "build", str(clamp_source), "x86-64-linux", str(clamp_artifact), timeout=60)
+    assert report["proof"] == "unknown", f"clamp8 build failed: {report}"
+    report = cli(
+        args.tool, "verify", str(clamp_artifact), str(layout_for(out, clamp_artifact)),
+        str(clamp_lock), args.prover, str(out / "clamp8-proof.json"), timeout=300,
+    )
+    assert report["proof"] == "verified", (
+        f"clamp8 artifact not verified: {json.dumps(report)[:400]}"
+    )
+    print(f"clamp x86-64-linux: verified ({report['detail']['obligations']} obligations)")
+
+    clamp_evidence = out / "coreir-clamp8-evidence.cbor"
+    result = subprocess.run(
+        [str(gen_binary()), "--clamp-evidence", str(clamp_evidence)],
+        capture_output=True, text=True, timeout=60,
+    )
+    assert result.returncode == 0, (
+        f"coreirgen --clamp-evidence failed: {result.stderr.strip()}"
+    )
+    clamp_cert = out / "coreir-clamp8-certificate.cbor"
+    clamp_contract = out / "coreir-clamp8-contract.cbor"
+    result = run_certgen(
+        gen, "custom", "clamp8", str(clamp_source),
+        str(clamp_evidence), str(clamp_cert), str(clamp_contract),
+    )
+    assert result.returncode == 0, (
+        f"certgen refused the compiler-derived clamp8 evidence: {result.stderr.strip()}"
+    )
+    cldoc = certdoc.decode_any(clamp_evidence.read_bytes())
+    assert len(cldoc["evidence"]["maps"]) == 1, (
+        "the clamp8 evidence must carry exactly one ranged-map fact"
+    )
+    cllayout = json.loads(Path(layout_for(out, clamp_artifact)).read_bytes())
+    clstart, clend = cllayout["entries"]["clamp8"]
+    clamp_body = out / "coreir-clamp8-body.bin"
+    clamp_body.write_bytes(clamp_artifact.read_bytes()[clstart:clend])
+    audit = cli(args.tool, "audit-cert", clamp_body, clamp_contract, clamp_cert)
+    assert audit["proof"] == "verified", (
+        f"compiler-derived clamp8 certificate did not audit: {audit}"
+    )
+    print("clamp inductive x86-64-linux: verified (compiler-derived evidence)")
+
+    # --- The execution leg: the concrete instruction model runs the
+    # compiled clamp over adversarial byte choices - below, at, and
+    # above the cap - and the output must be the pointwise minimum with
+    # the cap exactly, the preserved tail untouched.
+    clamp_len = 64
+    clamp_source_bytes = [(i * 37 + 11) & 0xFF for i in range(clamp_len)]
+    # the generator above strides through the byte range, so values
+    # below and above 200 both occur; pin the boundary cases explicitly
+    clamp_source_bytes[0] = 199
+    clamp_source_bytes[1] = 200
+    clamp_source_bytes[2] = 201
+    clamp_input = out / "clamp8-model-input.json"
+    clamp_input.write_text(json.dumps({
+        "input": "custom", "entry": "clamp8", "len": clamp_len,
+        "source": clamp_source_bytes, "prior_output": [0x93] * 64,
+    }), encoding="utf-8")
+    clamp_model = cli(
+        args.tool, "model", str(clamp_artifact), str(out / "clamp8.elf.layout.json"),
+        str(clamp_lock), str(clamp_input), timeout=120,
+    )["detail"]
+    clamp_output = clamp_model["output"]
+    clamp_want = [min(b, 200) for b in clamp_source_bytes]
+    assert clamp_output[:clamp_len] == clamp_want, (
+        f"clamp output is not the pointwise minimum with the cap: "
+        f"{clamp_output[:8]} vs {clamp_want[:8]}"
+    )
+    assert all(b == 0x93 for b in clamp_output[clamp_len:]), (
+        "clamp8 disturbed the preserved output tail"
+    )
+    print("clamp bounded execution x86-64-linux: output is the pointwise cap minimum")
+
+    # --- Negative, semantic rather than digest binding: relink a
+    # source package whose cmov condition is flipped - cmovae becomes
+    # cmovnz, a perfectly decodable instruction of the exact vocabulary
+    # computing a wrong function (everything clamps to the cap whenever
+    # the byte differs from it) - then ask certgen to certify the
+    # correct compiler-derived evidence against those exact bytes.
+    # Generation must refuse before any certificate exists: the audit
+    # proves the certificate binds the SELECTION SEMANTICS, not merely
+    # the instruction presence.  The byte annotation flips with the
+    # mnemonic so the mutated artifact assembles cleanly - nothing here
+    # tests decode rejection.
+    polarity_source = out / "coreir-clamp8-cmovnz.amber"
+    clamp_text = clamp_source.read_text(encoding="utf-8")
+    assert clamp_text.count("cmovae ") == 1, "exactly one cmov in the clamp body"
+    assert clamp_text.count("0f43") == 1, "the cmovae opcode rides exactly one annotation"
+    polarity_source.write_text(
+        clamp_text.replace("cmovae ", "cmovnz ", 1).replace("0f43", "0f45", 1),
+        encoding="utf-8",
+    )
+    polarity_cert = out / "coreir-clamp8-cmovnz-certificate.cbor"
+    result = run_certgen(
+        gen, "custom", "clamp8", str(polarity_source),
+        str(clamp_evidence), str(polarity_cert), out / "coreir-clamp8-cmovnz-contract.cbor",
+    )
+    assert result.returncode != 0, "a condition-flipped cmov chain was certified by the inductive audit"
+    assert not polarity_cert.exists(), "certificate emitted for the flipped selection"
+    print("clamp negative: cmovae-to-cmovnz semantic mutation never certifies")
+
     # --- The hierarchical capstone: the matrix copy - an outer loop
     # counting rows down and an inner loop copying each row's two bytes,
     # the first nested machine code the compiler emits.  The evidence

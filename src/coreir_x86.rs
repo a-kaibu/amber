@@ -8,8 +8,17 @@
 //! - comparisons are never materialized as `i1` machine state: a `cbr`
 //!   whose condition is an equality or narrow unsigned-less-than defined
 //!   as the final instruction of the branching block fuses the comparison
-//!   into flags plus a conditional jump - the only consumption shape the
-//!   vocabulary supports;
+//!   into flags plus a conditional jump, while a select fuses it into the
+//!   cmp+cmov chain - the only consumption shapes the vocabulary
+//!   supports.  The select chain is the ONLY shape data-dependent values
+//!   can take: the bounded control-flow discipline admits no
+//!   input-dependent branch, so selection is cmov or rejection, never
+//!   control flow.  Its fusion is the branch's discipline tightened for
+//!   the mid-block position - the comparison immediately precedes the
+//!   select and is used nowhere else, so neither emission nor register
+//!   recycling can separate the operands from the cmp the chain opens
+//!   with, and the uniform scratch-register sequence answers every
+//!   aliasing case the allocator can produce;
 //! - constants are rematerialized at use sites (`mov r32, imm32`, which
 //!   zero-extends into the 64-bit register exactly as the machine does);
 //!   `add/sub` of one fuse to `inc/dec` - exact value semantics;
@@ -26,8 +35,9 @@
 //!   x86-64, and additive arithmetic below width 32 masks the carry-out
 //!   back to the IR width.  `zext` is therefore a width-32 move; `trunc`
 //!   to byte is a move plus exact mask.  Wider truncations, i64 `ult`,
-//!   `shr`, and materialized comparisons are outside the initial backend
-//!   and rejected rather than approximated.  Entry parameters are i64-only
+//!   i64 select (the cmov chain moves low halves only), `shr`, and
+//!   materialized comparisons are outside the initial backend and
+//!   rejected rather than approximated.  Entry parameters are i64-only
 //!   except for the contract length parameter whose declared maximum fits
 //!   the narrow width: the ABI passes that mathematical length in the full
 //!   register, so the domain itself is exactly the zero-extension proof.
@@ -230,6 +240,31 @@ fn cmp32_rr(e: &mut Emit, a: Reg, b: Reg) {
     );
 }
 
+/// Width-32 conditional move: `0f 4x /r` with the destination in the
+/// modrm reg field and no REX.W - exactly the cmov shape the audit's
+/// decoder resolves.  Narrow IR values are zero-extended in their
+/// register homes, so moving the low halves moves the values, and the
+/// 32-bit write discipline keeps the upper half zero on either arm.
+fn cmov32_rr(e: &mut Emit, opcode: u8, mnemonic: &str, dst: Reg, src: Reg) {
+    let need_rex = dst.high() || src.high();
+    let mut bytes = Vec::new();
+    if need_rex {
+        bytes.push(rex(false, dst.high(), false, src.high()));
+    }
+    bytes.push(0x0f);
+    bytes.push(opcode);
+    bytes.push(0xC0 | (dst.low3() << 3) | src.low3());
+    e.ins(
+        &bytes,
+        format!(
+            "{} {}, {}",
+            mnemonic,
+            reg_name(dst, false),
+            reg_name(src, false)
+        ),
+    );
+}
+
 fn incdec(e: &mut Emit, inc: bool, r: Reg) {
     let mut bytes = vec![rex(true, false, false, r.high())];
     bytes.push(0xff);
@@ -238,6 +273,61 @@ fn incdec(e: &mut Emit, inc: bool, r: Reg) {
         &bytes,
         format!("{} {}", if inc { "inc" } else { "dec" }, reg_name(r, true)),
     );
+}
+
+// ---------------------------------------------------------------------------
+// fused comparisons: the flag emission shared by branches and selects
+// ---------------------------------------------------------------------------
+
+/// The comparisons the backend fuses into a consuming branch or select:
+/// the comparison instruction itself emits no code, and the consumer
+/// emits the flag-establishing instruction exactly where the flags are
+/// read.  Operands must still occupy their registers at the consumption
+/// point, which the adjacency disciplines of the two consumers guarantee.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum FusedComparison {
+    Eq,
+    Ult,
+}
+
+/// Emit the flag-establishing instruction(s) for one fused comparison.
+/// Equality emits at width 64 regardless of the comparison's own width:
+/// the representation invariant - every narrow value lives zero-extended
+/// in its register - makes the wider test answer exactly the same
+/// zero-equality question.  Unsigned less-than instead emits cmp32: CF
+/// is the low-half borrow, which is exactly the narrow unsigned ordering
+/// under the same zero-extension invariant.  Constants materialize into
+/// the scratch register through operand_reg, whose mov-imm32 form the
+/// lowering-wide constant guard keeps exact.
+fn emit_comparison_flags(
+    e: &mut Emit,
+    f: &Function,
+    alloc: &Allocation,
+    comparison: FusedComparison,
+    x: ValueId,
+    y: ValueId,
+) -> Result<(), String> {
+    if comparison == FusedComparison::Eq {
+        // zero-test idiom when one side is a zero constant
+        let zx = const_of(f, x) == Some(0);
+        let zy = const_of(f, y) == Some(0);
+        if zy {
+            let rx = operand_reg(e, f, alloc, x);
+            test_rr(e, rx, rx);
+        } else if zx {
+            let ry = operand_reg(e, f, alloc, y);
+            test_rr(e, ry, ry);
+        } else {
+            let rx = operand_reg(e, f, alloc, x);
+            let ry = operand_reg(e, f, alloc, y);
+            cmp_rr(e, rx, ry);
+        }
+    } else {
+        let rx = operand_reg(e, f, alloc, x);
+        let ry = operand_reg(e, f, alloc, y);
+        cmp32_rr(e, rx, ry);
+    }
+    Ok(())
 }
 
 // ---------------------------------------------------------------------------
@@ -435,9 +525,11 @@ fn allocate(f: &Function) -> Result<Allocation, String> {
                 release_if_dead(operand, i, &mut free, &map);
             }
             // constants rematerialize at use sites and comparisons fuse
-            // into their branch: neither occupies a register.
-            if !matches!(inst.op, Op::Const(..) | Op::Eq(..) | Op::Store8(..))
-                && !map.contains_key(&inst.result)
+            // into their consumer: neither occupies a register.
+            if !matches!(
+                inst.op,
+                Op::Const(..) | Op::Eq(..) | Op::Ult(..) | Op::Store8(..)
+            ) && !map.contains_key(&inst.result)
             {
                 let reg = free.pop().ok_or_else(|| {
                     format!("register pressure exceeds the proof-of-concept pool in block {b}")
@@ -654,7 +746,14 @@ fn mask_to_width(e: &mut Emit, result: Reg, width: u32) {
     e.ins(&bytes, format!("and {}, {}", reg_name(result, false), mask));
 }
 
-fn lower_inst(e: &mut Emit, f: &Function, alloc: &Allocation, inst: &Inst) -> Result<(), String> {
+fn lower_inst(
+    e: &mut Emit,
+    f: &Function,
+    alloc: &Allocation,
+    block: &Block,
+    index: usize,
+) -> Result<(), String> {
+    let inst = &block.insts[index];
     match &inst.op {
         Op::Const(..) => Ok(()),
         Op::Eq(..) | Op::Ult(..) => Ok(()), // fused at the consuming conditional branch
@@ -735,6 +834,106 @@ fn lower_inst(e: &mut Emit, f: &Function, alloc: &Allocation, inst: &Inst) -> Re
             bytes.push(0xC0 | (4 << 3) | result.low3());
             bytes.extend_from_slice(&0xffu32.to_le_bytes());
             e.ins(&bytes, format!("and {}, 255", reg_name(result, false)));
+            Ok(())
+        }
+        Op::Select(width, cond, then, otherwise) => {
+            // The cmp+cmov chain is the ONLY lowering: a data-dependent
+            // branch is unverifiable in the bounded discipline by
+            // construction, so selection never becomes control flow.
+            //
+            // The fusion discipline mirrors the branch's, tightened for
+            // the mid-block position: the comparison must be defined by
+            // the immediately preceding instruction of this block, so
+            // nothing - neither emission nor register reuse - can
+            // intervene between the comparison operands and the cmp the
+            // chain opens with, and the comparison's only use in the
+            // whole function must be this select, so no second consumer
+            // can ask for the flags a re-emitted cmp would answer with
+            // the wrong values.
+            if *width == Ty::I64 {
+                return Err("i64 select is outside the cmov32-backed backend slice".into());
+            }
+            let preceding = index
+                .checked_sub(1)
+                .map(|p| &block.insts[p])
+                .ok_or_else(|| {
+                    "select condition comparison must immediately precede the select - the flags die otherwise".to_owned()
+                })?;
+            if preceding.result != *cond {
+                return Err(
+                    "select condition comparison must immediately precede the select - the flags die otherwise".into(),
+                );
+            }
+            let (comparison, x, y) = match &preceding.op {
+                Op::Eq(_, x, y) => (FusedComparison::Eq, *x, *y),
+                Op::Ult(ty, x, y) => {
+                    if *ty == Ty::I64 {
+                        return Err(
+                            "i64 ult is outside the cmp32-backed unsigned select slice".into()
+                        );
+                    }
+                    (FusedComparison::Ult, *x, *y)
+                }
+                _ => {
+                    return Err(
+                        "the backend selects only on equality and unsigned-less-than conditions"
+                            .into(),
+                    );
+                }
+            };
+            // the comparison's use count must be exactly one: this select.
+            let mut uses = 0usize;
+            for bl in &f.blocks {
+                for i in &bl.insts {
+                    uses += i.op.operands().iter().filter(|u| **u == *cond).count();
+                }
+                uses += term_uses(&bl.term).iter().filter(|u| **u == *cond).count();
+            }
+            if uses != 1 {
+                return Err(
+                    "a select comparison with further uses is outside the fused backend - re-emitted cmps would read clobbered operands".into(),
+                );
+            }
+            if const_of(f, x).is_some() && const_of(f, y).is_some() {
+                return Err("comparison of two constants is constant folding, a later pass".into());
+            }
+            emit_comparison_flags(e, f, alloc, comparison, x, y)?;
+            // The chain, uniform in every aliasing case: the scratch
+            // register - never an SSA home - carries the then-arm into
+            // the cmov, so the select's own result register cannot
+            // hazard against either arm regardless of which dead
+            // comparison operand the allocator recycled it from.
+            //   cmp/test  a, b        flags latch the ordering
+            //   mov       r11, then   default arm, exact at width 32
+            //   [mov      s, imm]     constant else-arm pre-materialized
+            //   cmovCC    r11, else   overwrite precisely on complement
+            //   mov       s, r11      the result lands in its home
+            // cmovae covers ult (fires exactly when the strict ordering
+            // fails), cmovnz covers eq (fires exactly when equality
+            // fails) - the inverted sense of the single unsigned/zero
+            // cmov conditions is absorbed by which arm is the default.
+            let result = alloc.map[&inst.result];
+            match src_of(f, alloc, *then) {
+                Src::R(r) => mov_rr(e, SCRATCH, r, false),
+                Src::K(value) => mov_imm32(e, SCRATCH, value as u32),
+            }
+            let else_src = match src_of(f, alloc, *otherwise) {
+                Src::R(r) => r,
+                Src::K(value) => {
+                    // cmov has no immediate source: the constant
+                    // materializes in the result register, which nothing
+                    // live can still need - its assignment is this very
+                    // instruction - once the then-arm is safe in scratch.
+                    mov_imm32(e, result, value as u32);
+                    result
+                }
+            };
+            let (opcode, mnemonic) = match comparison {
+                FusedComparison::Ult => (0x43u8, "cmovae"),
+                FusedComparison::Eq => (0x45u8, "cmovnz"),
+            };
+            cmov32_rr(e, opcode, mnemonic, SCRATCH, else_src);
+            mov_rr(e, result, SCRATCH, false);
             Ok(())
         }
         Op::Shr(..) => Err("shr is outside the initial backend of this proof of concept".into()),
@@ -836,11 +1035,6 @@ fn lower_term(
                     "comparison fusion requires the comparison in the branching block".into(),
                 );
             }
-            #[derive(Clone, Copy, PartialEq, Eq)]
-            enum FusedComparison {
-                Eq,
-                Ult,
-            }
             let (comparison, x, y) = match op {
                 Op::Eq(_, x, y) => (FusedComparison::Eq, *x, *y),
                 Op::Ult(ty, x, y) => {
@@ -866,34 +1060,7 @@ fn lower_term(
             if const_of(f, x).is_some() && const_of(f, y).is_some() {
                 return Err("comparison of two constants is constant folding, a later pass".into());
             }
-            if comparison == FusedComparison::Eq {
-                // zero-test idiom when one side is a zero constant
-                let zx = const_of(f, x) == Some(0);
-                let zy = const_of(f, y) == Some(0);
-                if zy {
-                    let rx = operand_reg(e, f, alloc, x);
-                    test_rr(e, rx, rx);
-                } else if zx {
-                    let ry = operand_reg(e, f, alloc, y);
-                    test_rr(e, ry, ry);
-                } else {
-                    let rx = operand_reg(e, f, alloc, x);
-                    let ry = operand_reg(e, f, alloc, y);
-                    cmp_rr(e, rx, ry);
-                }
-            } else {
-                let rx = operand_reg(e, f, alloc, x);
-                let ry = operand_reg(e, f, alloc, y);
-                cmp32_rr(e, rx, ry);
-            }
-            // Equality emits at width 64 regardless of the comparison's
-            // own width: the representation invariant - every narrow value
-            // lives zero-extended in its register - makes the wider test
-            // answer exactly the same zero-equality question.  Unsigned
-            // less-than instead emits cmp32: CF is the low-half borrow, which
-            // is exactly the narrow unsigned ordering under the same
-            // zero-extension invariant.  i64 ult is therefore rejected above
-            // rather than truncated.
+            emit_comparison_flags(e, f, alloc, comparison, x, y)?;
             let (jump_taken, jump_not_taken) = match comparison {
                 FusedComparison::Eq => ("jz ", "jnz "),
                 // The scoped audit vocabulary carries the unsigned branches
@@ -1125,8 +1292,8 @@ pub fn lower(f: &Function) -> Result<Lowered, String> {
         if let Some(copies) = sunk.get(&(b as BlockId)) {
             emit_parallel_copy(&mut e, copies.clone(), true);
         }
-        for inst in &block.insts {
-            lower_inst(&mut e, f, &alloc, inst)?;
+        for index in 0..block.insts.len() {
+            lower_inst(&mut e, f, &alloc, block, index)?;
         }
         lower_term(&mut e, f, &alloc, block, b, &mut trampolines, &sunk)?;
     }
@@ -1463,6 +1630,224 @@ mod tests {
         if cmp.len() == 3 {
             assert!(cmp[0] < 0x48, "cmp32 must not carry REX.W: {cmp:x?}");
         }
+    }
+
+    /// The clamp capstone lowers through exactly the cmp+cmov chain the
+    /// audit validates: one width-32 comparison for the select, one
+    /// cmovae implementing the unsigned ordering, and the data-dependent
+    /// value never becomes a data-dependent branch - the only branches
+    /// in the artifact are the loop's own length-driven control flow.
+    #[test]
+    fn clamp8_lowers_through_cmp32_and_cmovae() {
+        let f = crate::coreir::clamp8_example();
+        type_check(&f).expect("clamp8 type-checks");
+        let lowered = lower(&f).expect("clamp8 lowers");
+        let mut saw_cmp = false;
+        let mut saw_cmov = false;
+        let mut cmov_after_cmp = false;
+        for line in &lowered.lines {
+            if let Line::Inst { text, bytes } = line {
+                if text.starts_with("cmp ") {
+                    assert!(!saw_cmp, "exactly one select comparison: {text}");
+                    saw_cmp = true;
+                    assert_eq!(bytes[bytes.len() - 2], 0x39, "cmp opcode: {bytes:x?}");
+                    assert!(
+                        bytes.len() == 2 || bytes[0] < 0x48,
+                        "the select cmp is the width-32 form: {bytes:x?}"
+                    );
+                }
+                if text.starts_with("cmovae ") {
+                    saw_cmov = true;
+                    cmov_after_cmp = saw_cmp;
+                    assert_eq!(bytes[bytes.len() - 3], 0x0f, "cmov prefix: {bytes:x?}");
+                    assert_eq!(bytes[bytes.len() - 2], 0x43, "cmovae opcode: {bytes:x?}");
+                    if bytes.len() == 4 {
+                        assert!(
+                            bytes[0] < 0x48,
+                            "the cmov is the width-32 form, never REX.W: {bytes:x?}"
+                        );
+                    }
+                }
+                // the unsigned branch vocabulary exists for the loop's
+                // length control only - this example never emits it: the
+                // data dependence is the cmov chain, not control flow
+                assert!(
+                    !text.starts_with("jb ") && !text.starts_with("jae "),
+                    "data dependence must never become a data-dependent branch: {text}"
+                );
+            }
+        }
+        assert!(saw_cmp, "the select comparison emits cmp");
+        assert!(saw_cmov, "the ult select emits cmovae");
+        assert!(cmov_after_cmp, "the cmov reads the flags the cmp just set");
+    }
+
+    /// The equality select lowers through the same chain shape with
+    /// cmovnz covering the equality-failing complement.
+    #[test]
+    fn select_on_eq_lowers_through_cmovnz() {
+        let f = Function {
+            name: "select_eq".into(),
+            result_ty: Ty::I32,
+            mem: vec![MemDecl {
+                obj: MemObj("mem0"),
+                base: RegionTerm::Param(0),
+                length: RegionTerm::Const(1),
+                readable: true,
+                writable: false,
+                initialized: true,
+            }],
+            invariants: std::collections::HashMap::new(),
+            contract: None,
+            loop_annotations: std::collections::HashMap::new(),
+            blocks: vec![Block {
+                params: vec![(0, Ty::I64)],
+                insts: vec![
+                    Inst {
+                        result: 1,
+                        op: Op::Load8(MemObj("mem0"), 0),
+                    },
+                    Inst {
+                        result: 2,
+                        op: Op::Zext(Ty::I32, 1),
+                    },
+                    Inst {
+                        result: 3,
+                        op: Op::Const(Ty::I32, 0),
+                    },
+                    Inst {
+                        result: 4,
+                        op: Op::Const(Ty::I32, 1),
+                    },
+                    Inst {
+                        result: 5,
+                        op: Op::Eq(Ty::I32, 2, 3),
+                    },
+                    Inst {
+                        result: 6,
+                        op: Op::Select(Ty::I32, 5, 2, 4),
+                    },
+                ],
+                term: Terminator::Ret(6),
+            }],
+        };
+        type_check(&f).expect("the equality-select function is type-correct");
+        let lowered = lower(&f).expect("equality select lowers");
+        let cmov = lowered
+            .lines
+            .iter()
+            .find_map(|line| match line {
+                Line::Inst { text, bytes } if text.starts_with("cmov") => Some((text, bytes)),
+                _ => None,
+            })
+            .expect("the equality select emits a cmov");
+        assert!(
+            cmov.0.starts_with("cmovnz "),
+            "equality-failing complement is cmovnz: {cmov:?}"
+        );
+        // the zero comparison is the test idiom, exactly as the branch
+        // fusion emits it
+        assert!(
+            lowered
+                .lines
+                .iter()
+                .any(|line| matches!(line, Line::Inst { text, .. } if text.starts_with("test "))),
+            "the zero-equality comparison emits the test idiom"
+        );
+    }
+
+    /// The fusion discipline is structural, not advisory: a comparison
+    /// separated from its select by intervening computation cannot keep
+    /// flags across the arithmetic emissions, so the backend refuses the
+    /// shape rather than emitting a silently wrong chain.
+    #[test]
+    fn select_with_non_adjacent_comparison_rejects() {
+        let mut f = crate::coreir::clamp8_example();
+        // insert an arithmetic instruction between the comparison and
+        // the select - the flags die at the insertion's own emission
+        let body = &mut f.blocks[2].insts;
+        let pos = body
+            .iter()
+            .position(|i| matches!(i.op, Op::Select(..)))
+            .expect("the body carries a select");
+        body.insert(
+            pos,
+            Inst {
+                result: 90,
+                op: Op::Add(Ty::I32, 15, 15),
+            },
+        );
+        type_check(&f).expect("the reordered body is still type-correct");
+        let err = match lower(&f) {
+            Ok(_) => panic!("a non-adjacent select comparison must not lower"),
+            Err(err) => err,
+        };
+        assert!(
+            err.contains("immediately precede"),
+            "unexpected error: {err}"
+        );
+    }
+
+    /// A comparison feeding anything besides its select would ask for a
+    /// second flag consumption the re-emitted cmp cannot answer: the
+    /// first consumer's chain may already have clobbered the operands.
+    #[test]
+    fn select_comparison_with_further_uses_rejects() {
+        let mut f = crate::coreir::clamp8_example();
+        // duplicate the select with a second consumer of the same
+        // comparison, adjacent to the first so adjacency itself passes
+        let body = &mut f.blocks[2].insts;
+        let pos = body
+            .iter()
+            .position(|i| matches!(i.op, Op::Select(..)))
+            .expect("the body carries a select");
+        body.insert(
+            pos + 1,
+            Inst {
+                result: 91,
+                op: Op::Select(Ty::I32, 16, 15, 6),
+            },
+        );
+        type_check(&f).expect("the duplicated select is type-correct");
+        let err = match lower(&f) {
+            Ok(_) => panic!("a multiply-used select comparison must not lower"),
+            Err(err) => err,
+        };
+        assert!(err.contains("further uses"), "unexpected error: {err}");
+    }
+
+    /// Width-64 selection is outside the cmov32 chain honestly: moving
+    /// only the low halves would truncate the arms.
+    #[test]
+    fn i64_select_rejects_instead_of_truncating_to_cmov32() {
+        let f = Function {
+            name: "select64".into(),
+            result_ty: Ty::I64,
+            mem: vec![],
+            invariants: std::collections::HashMap::new(),
+            contract: None,
+            loop_annotations: std::collections::HashMap::new(),
+            blocks: vec![Block {
+                params: vec![(0, Ty::I64), (1, Ty::I64)],
+                insts: vec![
+                    Inst {
+                        result: 2,
+                        op: Op::Eq(Ty::I64, 0, 1),
+                    },
+                    Inst {
+                        result: 3,
+                        op: Op::Select(Ty::I64, 2, 0, 1),
+                    },
+                ],
+                term: Terminator::Ret(3),
+            }],
+        };
+        type_check(&f).expect("the width-64 select is type-correct");
+        let err = match lower(&f) {
+            Ok(_) => panic!("i64 select must not lower through cmov32"),
+            Err(err) => err,
+        };
+        assert!(err.contains("cmov32"), "unexpected error: {err}");
     }
 
     #[test]

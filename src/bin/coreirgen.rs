@@ -41,11 +41,13 @@
 //!    or: coreirgen --copy-evidence OUTPUT.cbor   (the copy loop evidence)
 //!    or: coreirgen --twoloop OUTPUT.amber      (the multi-loop package)
 //!    or: coreirgen --twoloop-evidence OUTPUT.cbor   (the multi-loop evidence)
+//!    or: coreirgen --clamp OUTPUT.amber        (the data-dependent clamp map)
+//!    or: coreirgen --clamp-evidence OUTPUT.cbor   (the clamp map evidence)
 
 use amber_machine_poc::coreir::{
-    copy8_example, cubecopy_example, deptwo_example, mapinc_example, matcopy_example,
-    sum32_example, sum32_forward_example, twoloop_example, type_check, type_check_program,
-    upfilter_example,
+    clamp8_example, copy8_example, cubecopy_example, deptwo_example, mapinc_example,
+    matcopy_example, sum32_example, sum32_forward_example, twoloop_example, type_check,
+    type_check_program, upfilter_example,
 };
 use amber_machine_poc::coreir_compose::{
     check_calls, copy_wrapper_example, inline_program, wrapper_example,
@@ -143,6 +145,7 @@ fn main() -> Result<(), String> {
                 || flag == "--compose-evidence"
                 || flag == "--compose-copy-evidence"
                 || flag == "--mapinc-evidence"
+                || flag == "--clamp-evidence"
                 || flag == "--upfilter-evidence"
                 || flag == "--deptwo-evidence"
                 || flag == "--matcopy-evidence"
@@ -185,6 +188,8 @@ fn main() -> Result<(), String> {
                 copy8_example()
             } else if flag == "--mapinc-evidence" {
                 mapinc_example()
+            } else if flag == "--clamp-evidence" {
+                clamp8_example()
             } else if flag == "--upfilter-evidence" {
                 upfilter_example()
             } else if flag == "--deptwo-evidence" {
@@ -373,6 +378,27 @@ fn main() -> Result<(), String> {
                     .as_deref()
                     .expect("the mapinc example carries its contract"),
                 &lowered_map,
+            )?;
+        }
+        [_, flag, output] if flag == "--clamp" => {
+            // the data-dependent pointwise-map artifact: output byte k is
+            // min(input(k), 200) - the first compiled shape whose values
+            // depend on input data through the cmp+cmov chain rather than
+            // through control flow
+            let clamp = clamp8_example();
+            type_check(&clamp)
+                .map_err(|e| format!("internal: the clamp8 example must type check: {e}"))?;
+            let lowered_clamp = lower(&clamp)?;
+            emit_contract_package(
+                output,
+                "amber-coreir-clamp8",
+                "clamp8",
+                "clamp8.bytes.v1",
+                clamp
+                    .contract
+                    .as_deref()
+                    .expect("the clamp8 example carries its contract"),
+                &lowered_clamp,
             )?;
         }
         [_, flag, output] if flag == "--upfilter" => {
