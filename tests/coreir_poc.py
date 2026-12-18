@@ -1778,6 +1778,183 @@ def main():
     assert not s4under_cert.exists(), "certificate emitted for the understated strided frontier"
     print("subscan4 negative: the understated write frontier never certifies")
 
+    # --- The non-telescoping capstone: the average scan - the
+    # arithmetic heart of the PNG average predictor, exactly the
+    # hand-written avg migration's certificate shape compiled.  The
+    # scan recurrences telescope into input-only sums; the average's
+    # fold step mixes the input byte with the accumulator's own halved
+    # value - shr32one(and32(acc, 255)) - a genuine nonlinear
+    # recurrence.  The machine carries the accumulator in a register,
+    # masking before halving exactly as the spec step reads, so nothing
+    # in the recurrence path ever truncates and the fold-unfolding
+    # congruence closes syntactically.  (The memory-carried shape does
+    # not close for the average the way it does for the scan: the shift
+    # does not commute with truncation, so a readback byte cannot
+    # substitute for the accumulator without a byte-boundedness lemma
+    # the audit does not carry - even the hand-written migrations never
+    # close that shape inductively.)
+    avg_source = out / "coreir-avgscan.amber"
+    result = subprocess.run(
+        [str(gen_binary()), "--avgscan", str(avg_source)],
+        capture_output=True, text=True, timeout=60,
+    )
+    assert result.returncode == 0, f"coreirgen --avgscan failed: {result.stderr.strip()}"
+    avg_lock = Path(str(avg_source) + ".contract-set.json")
+    assert avg_lock.exists(), "avgscan mode must emit the contract-set draft"
+
+    avg_artifact = out / "avgscan.elf"
+    report = cli(args.tool, "build", str(avg_source), "x86-64-linux", str(avg_artifact), timeout=60)
+    assert report["proof"] == "unknown", f"avgscan build failed: {report}"
+    report = cli(
+        args.tool, "verify", str(avg_artifact), str(layout_for(out, avg_artifact)),
+        str(avg_lock), args.prover, str(out / "avgscan-proof.json"), timeout=300,
+    )
+    assert report["proof"] == "verified", (
+        f"avgscan artifact not verified: {json.dumps(report)[:400]}"
+    )
+    print(f"avgscan x86-64-linux: verified ({report['detail']['obligations']} obligations)")
+
+    avg_evidence = out / "coreir-avgscan-evidence.cbor"
+    result = subprocess.run(
+        [str(gen_binary()), "--avgscan-evidence", str(avg_evidence)],
+        capture_output=True, text=True, timeout=60,
+    )
+    assert result.returncode == 0, (
+        f"coreirgen --avgscan-evidence failed: {result.stderr.strip()}"
+    )
+    avg_cert = out / "coreir-avgscan-certificate.cbor"
+    avg_contract = out / "coreir-avgscan-contract.cbor"
+    result = run_certgen(
+        gen, "custom", "avgscan", str(avg_source),
+        str(avg_evidence), str(avg_cert), str(avg_contract),
+    )
+    assert result.returncode == 0, (
+        f"certgen refused the compiler-derived avgscan evidence: {result.stderr.strip()}"
+    )
+    avdoc = certdoc.decode_any(avg_evidence.read_bytes())
+    assert len(avdoc["evidence"]["maps"]) == 1, (
+        "the avgscan evidence must carry exactly one ranged-map fact"
+    )
+    assert len(avdoc["evidence"]["bvs"]) == 1, (
+        "the register-carried recurrence must carry exactly one accumulator correspondence"
+    )
+    avlayout = json.loads(Path(layout_for(out, avg_artifact)).read_bytes())
+    avstart, avend = avlayout["entries"]["avgscan"]
+    avg_body = out / "coreir-avgscan-body.bin"
+    avg_body.write_bytes(avg_artifact.read_bytes()[avstart:avend])
+    audit = cli(args.tool, "audit-cert", avg_body, avg_contract, avg_cert)
+    assert audit["proof"] == "verified", (
+        f"compiler-derived avgscan certificate did not audit: {audit}"
+    )
+    print("avgscan inductive x86-64-linux: verified (compiler-derived evidence)")
+
+    # --- The execution leg: the concrete instruction model runs the
+    # compiled average recurrence over input bytes exercising the mask
+    # arithmetic - the accumulator repeatedly exceeds a byte after the
+    # add, so the mask before halving is load-bearing at every step -
+    # and the output must be the exact recurrence the spec fold
+    # describes, the preserved tail untouched.
+    avg_len = 64
+    avg_source_bytes = [(i * 11 + 7) & 0xFF for i in range(avg_len)]
+    # pin the masking boundary cases explicitly: heavy bytes push the
+    # sum far past 255 so the mask discards real bits before the halve,
+    # and zero runs let the recurrence decay through repeated halving.
+    avg_source_bytes[0] = 250
+    avg_source_bytes[1] = 250
+    avg_source_bytes[2] = 250
+    avg_source_bytes[3] = 0
+    avg_source_bytes[4] = 0
+    avg_source_bytes[5] = 255
+    avg_input = out / "avgscan-model-input.json"
+    avg_input.write_text(json.dumps({
+        "input": "custom", "entry": "avgscan", "len": avg_len,
+        "source": avg_source_bytes, "prior_output": [0x93] * 64,
+    }), encoding="utf-8")
+    avg_model = cli(
+        args.tool, "model", str(avg_artifact), str(out / "avgscan.elf.layout.json"),
+        str(avg_lock), str(avg_input), timeout=120,
+    )["detail"]
+    avg_output = avg_model["output"]
+    avg_want = []
+    avg_acc = 0
+    for b in avg_source_bytes:
+        avg_acc = b + ((avg_acc & 255) >> 1)
+        avg_want.append(avg_acc & 0xFF)
+    assert avg_output[:avg_len] == avg_want, (
+        f"avgscan output is not the masked-halved recurrence: "
+        f"{avg_output[:8]} vs {avg_want[:8]}"
+    )
+    assert all(b == 0x93 for b in avg_output[avg_len:]), (
+        "avgscan disturbed the preserved output tail"
+    )
+    print("avgscan bounded execution x86-64-linux: output is the masked-halved recurrence")
+
+    # --- Negative, the mask itself: relink a source package whose
+    # recurrence mask drops a bit - and edx, 255 becoming and edx, 254,
+    # a perfectly decodable instruction of the exact vocabulary
+    # computing a perfectly wrong function (the low bit of the
+    # accumulator cleared before every halve) - then ask certgen to
+    # certify the correct compiler-derived evidence against those exact
+    # bytes.  Generation must refuse before any certificate exists: the
+    # certificate binds the NONLINEAR recurrence arithmetic, the part
+    # of the average that never telescopes.  This is the pin unique to
+    # the non-telescoping shape: the scan recurrences have no mask in
+    # the recurrence path at all.
+    avg_text = avg_source.read_text(encoding="utf-8")
+    assert avg_text.count("and edx, 255") == 1, "exactly one recurrence mask in the avgscan body"
+    assert avg_text.count("81e2ff000000") == 1, "the recurrence mask encoding rides exactly one annotation"
+    maskmut_source = out / "coreir-avgscan-maskmut.amber"
+    maskmut_source.write_text(
+        avg_text.replace("and edx, 255", "and edx, 254", 1).replace("81e2ff000000", "81e2fe000000", 1),
+        encoding="utf-8",
+    )
+    maskmut_cert = out / "coreir-avgscan-maskmut-certificate.cbor"
+    result = run_certgen(
+        gen, "custom", "avgscan", str(maskmut_source),
+        str(avg_evidence), str(maskmut_cert), out / "coreir-avgscan-maskmut-contract.cbor",
+    )
+    assert result.returncode != 0, "a bit-dropping mask was certified as the average recurrence"
+    assert not maskmut_cert.exists(), "certificate emitted for the bit-dropping mask"
+    print("avgscan negative: the bit-dropping mask never certifies")
+
+    # --- Negative, the halving itself: the shift count becomes two -
+    # the quartering recurrence, the c1 form canonical for a count
+    # outside one - the recurrence arithmetic differing exactly where
+    # the average's nonlinearity lives.
+    assert avg_text.count("shr edx, 1") == 1, "exactly one halving shift in the avgscan body"
+    assert avg_text.count("d1ea") == 1, "the halving encoding rides exactly one annotation"
+    shrmut_source = out / "coreir-avgscan-shrmut.amber"
+    shrmut_source.write_text(
+        avg_text.replace("shr edx, 1", "shr edx, 2", 1).replace("d1ea", "c1ea02", 1),
+        encoding="utf-8",
+    )
+    shrmut_cert = out / "coreir-avgscan-shrmut-certificate.cbor"
+    result = run_certgen(
+        gen, "custom", "avgscan", str(shrmut_source),
+        str(avg_evidence), str(shrmut_cert), out / "coreir-avgscan-shrmut-contract.cbor",
+    )
+    assert result.returncode != 0, "a quartering recurrence was certified as the average scan"
+    assert not shrmut_cert.exists(), "certificate emitted for the quartering recurrence"
+    print("avgscan negative: the quartering recurrence never certifies")
+
+    # --- Negative, the fold bound itself: the scan discipline's own
+    # mutation, the bound k+1 becoming k - at every position the machine
+    # accumulates input(k) into output k, the contract would demand the
+    # prefix WITHOUT it, and no proof can equate them.
+    avgoff_source = out / "coreir-avgscan-offbyone.amber"
+    assert avg_text.count("fold(j, 0, k + 1,") == 1, "exactly one scan fold in the spec"
+    avgoff_text = avg_text.replace("fold(j, 0, k + 1,", "fold(j, 0, k,", 1)
+    assert avgoff_text != avg_text, "the spec mutation must apply"
+    avgoff_source.write_text(avgoff_text, encoding="utf-8")
+    avgoff_cert = out / "coreir-avgscan-offbyone-certificate.cbor"
+    result = run_certgen(
+        gen, "custom", "avgscan", str(avgoff_source),
+        str(avg_evidence), str(avgoff_cert), out / "coreir-avgscan-offbyone-contract.cbor",
+    )
+    assert result.returncode != 0, "an off-by-one scan contract was certified against the true average scan"
+    assert not avgoff_cert.exists(), "certificate emitted for the off-by-one scan contract"
+    print("avgscan negative: the off-by-one scan contract never certifies")
+
     # --- The hierarchical capstone: the matrix copy - an outer loop
     # counting rows down and an inner loop copying each row's two bytes,
     # the first nested machine code the compiler emits.  The evidence

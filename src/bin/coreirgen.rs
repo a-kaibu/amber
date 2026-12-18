@@ -55,10 +55,10 @@
 //!    or: coreirgen --subscan4-evidence OUTPUT.cbor  (the subscan4 evidence)
 
 use amber_machine_poc::coreir::{
-    absmap_example, avgmap_example, clamp8_example, copy8_example, cubecopy_example,
-    deptwo_example, mapinc_example, matcopy_example, scanmap_example, subscan_example,
-    subscan4_example, sum32_example, sum32_forward_example, twoloop_example, type_check,
-    type_check_program, upfilter_example,
+    absmap_example, avgmap_example, avgscan_example, clamp8_example, copy8_example,
+    cubecopy_example, deptwo_example, mapinc_example, matcopy_example, scanmap_example,
+    subscan_example, subscan4_example, sum32_example, sum32_forward_example, twoloop_example,
+    type_check, type_check_program, upfilter_example,
 };
 use amber_machine_poc::coreir_compose::{
     check_calls, copy_wrapper_example, inline_program, wrapper_example,
@@ -163,6 +163,7 @@ fn main() -> Result<(), String> {
                 || flag == "--scanmap-evidence"
                 || flag == "--subscan-evidence"
                 || flag == "--subscan4-evidence"
+                || flag == "--avgscan-evidence"
                 || flag == "--deptwo-evidence"
                 || flag == "--matcopy-evidence"
                 || flag == "--cubecopy-evidence" =>
@@ -218,6 +219,8 @@ fn main() -> Result<(), String> {
                 subscan_example()
             } else if flag == "--subscan4-evidence" {
                 subscan4_example()
+            } else if flag == "--avgscan-evidence" {
+                avgscan_example()
             } else if flag == "--deptwo-evidence" {
                 deptwo_example()
             } else if flag == "--matcopy-evidence" {
@@ -523,6 +526,25 @@ fn main() -> Result<(), String> {
                     .as_deref()
                     .expect("the subscan example carries its contract"),
                 &lowered_sub,
+            )?;
+        }
+        [_, flag, output] if flag == "--avgscan" => {
+            // the non-telescoping recurrence artifact: the first-row
+            // average predictor shape, the fold byte-bounded by its own
+            // mask so the stored low byte IS the accumulator
+            let avg = avgscan_example();
+            type_check(&avg)
+                .map_err(|e| format!("internal: the avgscan example must type check: {e}"))?;
+            let lowered_avg = lower(&avg)?;
+            emit_contract_package(
+                output,
+                "amber-coreir-avgscan",
+                "avgscan",
+                "avgscan.bytes.v1",
+                avg.contract
+                    .as_deref()
+                    .expect("the avgscan example carries its contract"),
+                &lowered_avg,
             )?;
         }
         [_, flag, output] if flag == "--subscan4" => {

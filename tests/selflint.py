@@ -357,6 +357,17 @@ check(
     "the strided scan must carry the lane-decomposed contract verbatim with the stride living only in the affine cursor intercepts - no stride-aware machinery anywhere",
 )
 check(
+    "coreir-nontelescoping-recurrence-discipline",
+    "avgscan_example" in coreir
+    and "shr32one(and32(acc, 255))" in coreir
+    and 'accumulator: Some((acc_p, "avgscan".into()))' in coreir
+    and "avgscan_derives_the_nonlinear_recurrence_correspondences" in coreir_evidence
+    and "avgscan_lowers_the_masked_halved_accumulator" in coreir_x86
+    and "mask-dependent" in coreir_x86
+    and "register-dependent" in coreir_x86,
+    "the average scan must carry the contract's nonlinear recurrence in a register with the mask before the halve exactly as the spec step reads - the memory-carried shape cannot close because the shift does not commute with truncation - and the backend must mirror the artifact vocabulary's canonical encoding discipline for the mask and the count-one shift exactly",
+)
+check(
     "certgen-exact-length-domain-fallback",
     "audit_with_length_domain_fallback" in certgen
     and "spec_derived_contract" in certgen

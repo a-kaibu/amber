@@ -2356,6 +2356,66 @@ mod tests {
     /// extraction never guesses a recurrence, even when the named fold
     /// is itself a scan-shaped definition of the same contract.
     #[test]
+    /// The average-scan correspondence: the first NON-TELESCOPING
+    /// recurrence the derivation machinery carries - the accumulator
+    /// register is the contract's masked-halved fold at the partial
+    /// range, the map expression the contract's own idiom verbatim.
+    /// The scan recurrences telescope into input-only sums; the
+    /// average's step mixes the input byte with the accumulator's own
+    /// halved value, so nothing about the recurrence is a sum - yet
+    /// the fold-template extraction is shape-agnostic exactly because
+    /// the recurrence key, not the step arithmetic, is what the
+    /// correspondence joins.
+    #[test]
+    fn avgscan_derives_the_nonlinear_recurrence_correspondences() {
+        let arena = crate::arena::garena();
+        let avg = crate::coreir::avgscan_example();
+        type_check(&avg).unwrap();
+        let lowered = lower(&avg).unwrap();
+        let bytes = super::derive_evidence_input(&arena, &avg, &lowered).unwrap();
+        let doc = crate::certcbor::decode_evidence_input(&arena, &bytes).unwrap();
+        assert_eq!(doc.evidence.maps.len(), 1, "exactly one map fact derives");
+        let fact = &doc.evidence.maps[0];
+        let spec = crate::spec::parse_spec(
+            crate::coreir::avgscan_example()
+                .contract
+                .as_deref()
+                .unwrap(),
+        )
+        .unwrap();
+        let derived = crate::spec_audit::derive(&arena, &spec).unwrap();
+        assert_eq!(
+            fact.expr, derived.map_postcondition[0].expr,
+            "the invariant expression is the contract's own average idiom, never a paraphrase"
+        );
+        assert_eq!(
+            doc.evidence.bvs.len(),
+            1,
+            "exactly one accumulator correspondence derives"
+        );
+        let bv = &doc.evidence.bvs[0];
+        let crate::arena::Node::Fold {
+            recurrence, high, ..
+        } = arena.node(bv.value)
+        else {
+            panic!("the accumulator correspondence must be a fold term");
+        };
+        assert_eq!(
+            arena.symbol_text(recurrence),
+            "avgscan32",
+            "the accumulator carries the contract recurrence itself"
+        );
+        let rendered = crate::arena_logic::display_render(&arena, high);
+        assert!(
+            rendered.contains("i:Nat"),
+            "the accumulator range is the partial iteration count, got {rendered}"
+        );
+        assert!(
+            !rendered.contains("k:Nat"),
+            "the map position binder never survives into the accumulator range"
+        );
+    }
+
     fn scan_accumulator_with_wrong_definition_fails_honestly() {
         let arena = crate::arena::garena();
         let mut scan = crate::coreir::scanmap_example();

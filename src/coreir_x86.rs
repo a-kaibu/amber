@@ -835,7 +835,50 @@ fn lower_inst(
             lower_binop(e, f, alloc, inst, 0x31, "xor", true, *ty == Ty::I64, *a, *b)
         }
         Op::And(ty, a, b) => {
-            lower_binop(e, f, alloc, inst, 0x21, "and", true, *ty == Ty::I64, *a, *b)
+            // And-with-immediate is the only masking shape the artifact
+            // vocabulary carries: the register-register and is outside
+            // the custom-entry encoding slice entirely, so a masking
+            // operation is expressible exactly when one operand is a
+            // constant.  The canonical encoding is mask-dependent -
+            // masks that round-trip through the sign-extended byte
+            // immediate take the short 83 form, all others the long 81
+            // form, because 0xff in the short form would sign-extend
+            // to the identity mask rather than extract a byte.  The
+            // emission mirrors the assembler's discipline exactly.
+            if *ty != Ty::I32 {
+                return Err("and at widths other than i32 is outside the initial backend".into());
+            }
+            let (ra, mask) = match (src_of(f, alloc, *a), src_of(f, alloc, *b)) {
+                (Src::R(ra), Src::K(mask)) => (ra, mask),
+                (Src::K(mask), Src::R(ra)) => (ra, mask),
+                _ => {
+                    return Err(
+                        "and without a constant mask operand is outside the backend slice - the register-register form is not in the artifact vocabulary"
+                            .into(),
+                    )
+                }
+            };
+            let result = alloc.map[&inst.result];
+            mov_rr(e, result, ra, false);
+            let mask32 = mask as u32;
+            let mut bytes = Vec::new();
+            if result.high() {
+                bytes.push(rex(false, false, false, true));
+            }
+            if mask32 as u8 as i8 as i32 as u32 == mask32 {
+                bytes.push(0x83);
+                bytes.push(0xC0 | (4 << 3) | result.low3());
+                bytes.push(mask32 as u8);
+            } else {
+                bytes.push(0x81);
+                bytes.push(0xC0 | (4 << 3) | result.low3());
+                bytes.extend_from_slice(&mask32.to_le_bytes());
+            }
+            e.ins(
+                &bytes,
+                format!("and {}, {}", reg_name(result, false), mask32),
+            );
+            Ok(())
         }
         Op::Zext(target, v) => {
             // The representation invariant - every narrow value lives
@@ -1037,17 +1080,30 @@ fn lower_inst(
                 Src::R(r) => mov_rr(e, result, r, false),
                 Src::K(value) => mov_imm32(e, result, value as u32),
             }
-            // c1 /5 ib uniformly: the audit's custom-entry vocabulary
-            // carries the imm8 encoding only - the one-bit d1 short form
-            // is deliberately not duplicated there - so the one-bit
-            // shift pays a byte for the uniform discipline.
-            let mut bytes = Vec::new();
-            if result.high() {
-                bytes.push(rex(false, false, false, true));
-            }
-            bytes.push(0xc1);
-            bytes.push(0xC0 | (5 << 3) | result.low3());
-            bytes.push(*amount as u8);
+            // The canonical encoding is register-dependent at count one:
+            // the vocabulary carries the two-byte d1 short form real
+            // assemblers prefer for the exact texts shr eax/ecx/edx, 1 -
+            // the hand-written migrations were assembled that way - and
+            // the exact-encoding resolution reaches those literal forms
+            // before the generic imm8 assembler, so any other bytes for
+            // the same text are not the artifact's canonical encoding.
+            // Every other register or count rides the generic c1 /5 ib
+            // form.  The backend speaks the vocabulary exactly as it
+            // stands: the annotation is checked byte-for-byte against
+            // the canonical encoding, and "a valid x86 encoding" is not
+            // the same thing as the canonical one.
+            let bytes = if *amount == 1 && !result.high() && result.low3() <= 2 {
+                vec![0xd1, 0xC0 | (5 << 3) | result.low3()]
+            } else {
+                let mut bytes = Vec::new();
+                if result.high() {
+                    bytes.push(rex(false, false, false, true));
+                }
+                bytes.push(0xc1);
+                bytes.push(0xC0 | (5 << 3) | result.low3());
+                bytes.push(*amount as u8);
+                bytes
+            };
             e.ins(
                 &bytes,
                 format!("shr {}, {}", reg_name(result, false), amount),
@@ -1815,6 +1871,90 @@ mod tests {
     /// selecting the backward difference on the negative case, and the
     /// data dependence never becomes control flow.
     #[test]
+    /// The average scan lowers the recurrence step exactly as the
+    /// hand-written migration's machine does: mask the accumulator at
+    /// width 32 with the long 81 form - the byte extraction, never the
+    /// sign-extending short form - halve at count one in the canonical
+    /// encoding for whichever register the allocator chose, and add
+    /// the input byte.  The shr encoding pin is the artifact
+    /// vocabulary's own register-dependent discipline: count-one
+    /// shifts in eax/ecx/edx canonicalize to the two-byte d1 short
+    /// form real assemblers prefer (the hand-written migrations were
+    /// assembled that way), every other register or count rides the
+    /// generic c1 form - the exact-encoding check resolves the text
+    /// to exactly one byte string, and the backend must speak it.
+    #[test]
+    fn avgscan_lowers_the_masked_halved_accumulator() {
+        let f = crate::coreir::avgscan_example();
+        type_check(&f).expect("avgscan type-checks");
+        let lowered = lower(&f).expect("avgscan lowers");
+        let mut saw_mask = false;
+        let mut saw_shr = false;
+        for line in &lowered.lines {
+            if let Line::Inst { text, bytes } = line {
+                if text.starts_with("and ") && text.ends_with(", 255") {
+                    // the byte-extraction mask: the long 81 form
+                    // exactly, because the short 83 form would
+                    // sign-extend 0xff to the identity mask - a
+                    // different operation answering a different
+                    // question
+                    let opcode_at = bytes.len() - 6;
+                    assert_eq!(
+                        bytes[opcode_at], 0x81,
+                        "the byte mask is the long imm32 form: {text} @ {bytes:x?}"
+                    );
+                    assert_eq!(&bytes[bytes.len() - 4..], &[0xff, 0, 0, 0]);
+                    saw_mask = true;
+                }
+                if text.starts_with("shr ") && text.ends_with(", 1") {
+                    // count-one canonical discipline: the d1 short
+                    // form exactly for eax/ecx/edx - the registers
+                    // the legacy literal forms cover - the c1 form
+                    // for every other register
+                    let low = text.starts_with("shr eax")
+                        || text.starts_with("shr ecx")
+                        || text.starts_with("shr edx");
+                    let reg_low3: u8 = if text.starts_with("shr eax") {
+                        0
+                    } else if text.starts_with("shr ecx") {
+                        1
+                    } else if text.starts_with("shr edx") {
+                        2
+                    } else {
+                        9
+                    };
+                    let high = text.starts_with("shr r8d")
+                        || text.starts_with("shr r9d")
+                        || text.starts_with("shr r10d")
+                        || text.starts_with("shr r11d")
+                        || text.starts_with("shr r12d")
+                        || text.starts_with("shr r13d")
+                        || text.starts_with("shr r14d")
+                        || text.starts_with("shr r15d");
+                    if low {
+                        assert_eq!(
+                            bytes.len(),
+                            2,
+                            "the count-one shift in a legacy literal register is the d1 short form: {text} @ {bytes:x?}"
+                        );
+                        assert_eq!(bytes[0], 0xd1);
+                        assert_eq!(bytes[1], 0xe8 | reg_low3);
+                    } else {
+                        let base = usize::from(high);
+                        assert_eq!(
+                            bytes[base], 0xc1,
+                            "the count-one shift outside the legacy literal registers is the c1 form: {text} @ {bytes:x?}"
+                        );
+                        assert_eq!(bytes[bytes.len() - 1], 1);
+                    }
+                    saw_shr = true;
+                }
+            }
+        }
+        assert!(saw_mask, "the recurrence step masks the accumulator");
+        assert!(saw_shr, "the recurrence step halves the masked accumulator");
+    }
+
     fn absmap_lowers_through_test32_and_cmovs() {
         let f = crate::coreir::absmap_example();
         type_check(&f).expect("absmap type-checks");

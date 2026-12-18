@@ -651,6 +651,47 @@ cumulative sum, and the subtracting recurrence and the understated
 frontier are pinned as semantic negatives exactly as at unit
 stride.
 
+The avgscan is the first non-telescoping recurrence: the arithmetic
+heart of the PNG average predictor, exactly the certificate shape the
+hand-written avg migration carries.  Every recurrence before it
+telescopes - the scan folds sum input positions only, so the
+recurrence step is the fold-unfolding congruence exactly.  The
+average's fold step mixes the input byte with the accumulator's own
+halved value, shr32one(and32(acc, 255)), and nothing about it is a
+sum.  The machine is the register-carried shape of the scan map: the
+accumulator lives in a register across the loop, masked and halved at
+width 32 each iteration exactly as the spec step reads, and only the
+stored byte is truncated.  Because the mask narrows the accumulator
+BEFORE the halve, no truncation ever sits inside the recurrence path
+and the fold-unfolding congruence closes syntactically - the mask
+placement is exactly the spec design the hand-written migration
+validates.  The memory-carried shape does not close for the average
+the way it does for the scan, and the reason is arithmetic, not
+machinery: the shift does not commute with truncation - bit eight of
+the accumulator is bit seven after the halve, inside the low byte the
+memory readback carries - so a readback byte cannot substitute for
+the accumulator without a byte-boundedness lemma the audit does not
+carry.  Even the hand-written corpus never closes that shape
+inductively: the multi-row stream certificates unroll the recurrence
+positionally instead, their specs carrying one inline fold per output
+position.  The register-carried shape is the honest one, and the
+probe that established this boundary is why the increment exists in
+this form.  Two backend additions serve it: and-with-immediate
+lowering mirrors the artifact vocabulary's mask-dependent canonical
+encoding discipline - the sign-extending short form is a different
+operation for byte extraction, so the long form is canonical exactly
+there - and the count-one shift emission mirrors the
+register-dependent canonical encoding the exact-encoding check
+resolves, the two-byte short form real assemblers prefer existing in
+the vocabulary for exactly the registers the hand-written migrations
+were assembled with.  Compiler-derived evidence certifies and
+independently audits solver-less, the concrete instruction model
+answers the exact masked-halved recurrence byte-for-byte, and the
+bit-dropping mask, the quartering shift, and the off-by-one fold
+bound are pinned as semantic negatives - the mask mutation the pin
+unique to the non-telescoping shape, since the scan recurrences carry
+no mask in the recurrence path at all.
+
 The deliberately honest limitations of the initial backend - no
 spilling, no general truncation lowering, entry ABI of at most the
 contract-bounded parameters described in the module header - are
