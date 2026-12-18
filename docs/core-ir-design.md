@@ -558,6 +558,32 @@ verifies, compiler-derived evidence certifies and independently
 audits, and the concrete instruction model answers the exact absolute
 difference across every sign boundary case.
 
+The scan map is the first recurrence the compiler emits: output byte k
+is the cumulative byte sum of input positions 0..=k, the PNG sub
+filter at unit stride stripped to its arithmetic heart.  The scan is
+the shape the pointwise maps cannot express - every output depends on
+every earlier input - yet it entered the pipeline with no new evidence
+machinery at all, because the recurrence rides a register: the loop
+carries the running width-32 sum exactly as the contract's own fold
+accumulates it, and nothing reads the output back, so the memory
+discipline is the pointwise maps' own unchanged.  The spec writes the
+scan as the stride-one shape of the hand-written sub4 certificate, a
+named fold whose bound is the map position plus one - the output at k
+IS the recurrence taken to k+1 - and the two loop correspondences the
+evidence language already had meet in it: the accumulator partial
+fold of sum32 and the positional output map of mapinc share one
+recurrence key, the audit's fold-unfolding congruence closing the
+recurrence step exactly as it does for the hand-written scan
+certificates.  The derivation resolves the accumulator template out
+of the contract's own map postcondition - the definition cannot
+translate at empty scope precisely because its bound is the map
+binder's arithmetic - generation-side reuse, never trust.  Its
+bounded audit verifies, compiler-derived evidence certifies and
+independently audits, the concrete instruction model answers the
+exact modular cumulative sum across repeated byte-width wraps, and
+both the sign-flipped accumulation and the off-by-one fold bound are
+pinned as semantic negatives in the acceptance harness.
+
 The deliberately honest limitations of the initial backend - no
 spilling, no general truncation lowering, entry ABI of at most the
 contract-bounded parameters described in the module header - are

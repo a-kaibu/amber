@@ -2471,6 +2471,214 @@ output[0..len] = map(k, trunc8(select32(shr32(sub32(zext32(input(k)), zext32(pre
 }
 
 // ---------------------------------------------------------------------------
+// The scanmap example: the first recurrence the compiler emits - output
+// byte k is the cumulative byte sum of input positions 0..=k, the PNG
+// sub filter at unit stride stripped to its arithmetic heart.  The
+// recurrence rides a register: the loop carries the running width-32 sum
+// exactly as the contract's own fold accumulates it, storing the low
+// byte each iteration.  Nothing reads the output back - the register
+// already holds what the sub filter's memory readback would reconstruct,
+// so the memory discipline is the pointwise maps' own unchanged.  The
+// spec writes the scan as the stride-one shape of the hand-written sub4
+// certificate: a named fold whose bound is the map position plus one,
+// the byte truncation applied once at the output fact.  The accumulator
+// correspondence is the contract's own recurrence at the partial range,
+// and the map correspondence is the contract's own output fact at the
+// completed-iteration count - the sum32 and mapinc annotations in one
+// loop, no new evidence shape anywhere.
+// ---------------------------------------------------------------------------
+
+pub fn scanmap_example() -> Function {
+    let dst_in = 0u32;
+    let src_in = 1u32;
+    let len_in = 2u32;
+    let zero32 = 3u32;
+    let zero64 = 4u32;
+    let one64 = 5u32;
+    let dst_p = 6u32;
+    let src_p = 7u32;
+    let len_p = 8u32;
+    let acc_p = 9u32;
+    let is_zero = 10u32;
+    let dst_b = 11u32;
+    let src_b = 12u32;
+    let len_b = 13u32;
+    let acc_b = 14u32;
+    let byte_v = 15u32;
+    let byte32 = 16u32;
+    let sum32v = 17u32;
+    let out8 = 18u32;
+    let store_tok = 19u32;
+    let dst2 = 20u32;
+    let src2 = 21u32;
+    let len2 = 22u32;
+    let acc_done = 23u32;
+
+    let mut invariants = std::collections::HashMap::new();
+    // The cursor/countdown correspondences of mapinc: both cursors
+    // advance exactly as the countdown decreases.
+    for (blk, (d, sr, l)) in [(1u32, (dst_p, src_p, len_p)), (2u32, (dst_b, src_b, len_b))] {
+        invariants.insert(
+            blk,
+            vec![
+                InvFact::Eq(
+                    AffineExpr::Add(
+                        Box::new(AffineExpr::Value(sr)),
+                        Box::new(AffineExpr::Value(l)),
+                    ),
+                    AffineExpr::Add(
+                        Box::new(AffineExpr::Value(src_in)),
+                        Box::new(AffineExpr::Value(len_in)),
+                    ),
+                ),
+                InvFact::Eq(
+                    AffineExpr::Add(
+                        Box::new(AffineExpr::Value(d)),
+                        Box::new(AffineExpr::Value(l)),
+                    ),
+                    AffineExpr::Add(
+                        Box::new(AffineExpr::Value(dst_in)),
+                        Box::new(AffineExpr::Value(len_in)),
+                    ),
+                ),
+                InvFact::Le(AffineExpr::Value(l), AffineExpr::Value(len_in)),
+            ],
+        );
+    }
+    Function {
+        name: "scanmap".into(),
+        result_ty: Ty::I32,
+        mem: vec![
+            MemDecl {
+                obj: MemObj("mem0"),
+                base: RegionTerm::Param(src_in),
+                length: RegionTerm::Param(len_in),
+                readable: true,
+                writable: false,
+                initialized: true,
+            },
+            MemDecl {
+                obj: MemObj("mem1"),
+                base: RegionTerm::Param(dst_in),
+                length: RegionTerm::Param(len_in),
+                readable: false,
+                writable: true,
+                initialized: false,
+            },
+        ],
+        invariants,
+        contract: Some(
+            "length 64..=64
+abi output-input-len
+def scanpart = fold(i, 0, k + 1, const32(0), add32(acc, zext32(input(i))))
+output[0..len] = map(k, trunc8(scanpart))"
+                .into(),
+        ),
+        loop_annotations: std::collections::HashMap::from([(
+            1u32,
+            LoopAnnotation {
+                clock: LoopClock::Countdown(len_p),
+                accumulator: Some((acc_p, "scanpart".into())),
+                copies: vec![],
+                maps: vec![MemObj("mem1")],
+            },
+        )]),
+        blocks: vec![
+            // block 0 - entry: hoist constants, enter the loop check with
+            // a zero running sum.
+            Block {
+                params: vec![(dst_in, Ty::I64), (src_in, Ty::I64), (len_in, Ty::I64)],
+                insts: vec![
+                    Inst {
+                        result: zero32,
+                        op: Op::Const(Ty::I32, 0),
+                    },
+                    Inst {
+                        result: zero64,
+                        op: Op::Const(Ty::I64, 0),
+                    },
+                    Inst {
+                        result: one64,
+                        op: Op::Const(Ty::I64, 1),
+                    },
+                ],
+                term: Terminator::Br(1, vec![dst_in, src_in, len_in, zero32]),
+            },
+            // block 1 - the loop check.
+            Block {
+                params: vec![
+                    (dst_p, Ty::I64),
+                    (src_p, Ty::I64),
+                    (len_p, Ty::I64),
+                    (acc_p, Ty::I32),
+                ],
+                insts: vec![Inst {
+                    result: is_zero,
+                    op: Op::Eq(Ty::I64, len_p, zero64),
+                }],
+                term: Terminator::Cbr(
+                    is_zero,
+                    3,
+                    vec![zero32],
+                    2,
+                    vec![dst_p, src_p, len_p, acc_p],
+                ),
+            },
+            // block 2 - the loop body: load the input byte, accumulate at
+            // width 32, store the low byte, carry the wide sum forward.
+            Block {
+                params: vec![
+                    (dst_b, Ty::I64),
+                    (src_b, Ty::I64),
+                    (len_b, Ty::I64),
+                    (acc_b, Ty::I32),
+                ],
+                insts: vec![
+                    Inst {
+                        result: byte_v,
+                        op: Op::Load8(MemObj("mem0"), src_b),
+                    },
+                    Inst {
+                        result: byte32,
+                        op: Op::Zext(Ty::I32, byte_v),
+                    },
+                    Inst {
+                        result: sum32v,
+                        op: Op::Add(Ty::I32, acc_b, byte32),
+                    },
+                    Inst {
+                        result: out8,
+                        op: Op::Trunc(Ty::I8, sum32v),
+                    },
+                    Inst {
+                        result: store_tok,
+                        op: Op::Store8(MemObj("mem1"), dst_b, out8),
+                    },
+                    Inst {
+                        result: dst2,
+                        op: Op::Add(Ty::I64, dst_b, one64),
+                    },
+                    Inst {
+                        result: src2,
+                        op: Op::Add(Ty::I64, src_b, one64),
+                    },
+                    Inst {
+                        result: len2,
+                        op: Op::Sub(Ty::I64, len_b, one64),
+                    },
+                ],
+                term: Terminator::Br(1, vec![dst2, src2, len2, sum32v]),
+            },
+            Block {
+                params: vec![(acc_done, Ty::I32)],
+                insts: vec![],
+                term: Terminator::Ret(acc_done),
+            },
+        ],
+    }
+}
+
+// ---------------------------------------------------------------------------
 // The clamp8 example: the first data-dependent value computation in the
 // initial scope - output[k] = min(input(k), 200) positionally, a map
 // whose body selects on an unsigned comparison.  The selection is

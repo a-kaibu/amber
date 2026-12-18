@@ -325,6 +325,17 @@ check(
     "the sign test must lower only as slt(x, 0) at width 32 through the width-32 test plus cmovs chain - the width is the semantics - with fused comparisons outside the register pool",
 )
 check(
+    "coreir-scan-recurrence-discipline",
+    "scanmap_example" in coreir
+    and 'def scanpart = fold(i, 0, k + 1,' in coreir
+    and 'output[0..len] = map(k, trunc8(scanpart))' in coreir
+    and 'accumulator: Some((acc_p, "scanpart".into()))' in coreir
+    and "the trunc8-wrapped output fact" in coreir_evidence
+    and "does not key the output recurrence" in coreir_evidence
+    and "scanmap_derives_the_recurrence_correspondences" in coreir_evidence,
+    "the scan must carry the contract's own recurrence in one register-carried fold, the accumulator template extracted exactly from the map postcondition",
+)
+check(
     "certgen-exact-length-domain-fallback",
     "audit_with_length_domain_fallback" in certgen
     and "spec_derived_contract" in certgen

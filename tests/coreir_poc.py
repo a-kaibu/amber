@@ -1359,6 +1359,157 @@ def main():
     assert not polarity_cert.exists(), "certificate emitted for the flipped selection"
     print("clamp negative: cmovae-to-cmovnz semantic mutation never certifies")
 
+    # --- The recurrence capstone: the scan map - output byte k is the
+    # cumulative byte sum of input positions 0..=k, the PNG sub filter
+    # at unit stride stripped to its arithmetic heart.  The compiler
+    # carries the running width-32 sum in a register exactly as the
+    # contract's own fold accumulates it, storing the low byte each
+    # iteration; nothing reads the output back.  The spec writes the
+    # scan as the stride-one shape of the hand-written sub4 certificate
+    # - a named fold whose bound is the map position plus one - and the
+    # evidence derivation resolves the accumulator correspondence
+    # through the contract's own recurrence, so artifact and contract
+    # share one recurrence key with no new evidence machinery anywhere.
+    scan_source = out / "coreir-scanmap.amber"
+    result = subprocess.run(
+        [str(gen_binary()), "--scanmap", str(scan_source)],
+        capture_output=True, text=True, timeout=60,
+    )
+    assert result.returncode == 0, f"coreirgen --scanmap failed: {result.stderr.strip()}"
+    scan_lock = Path(str(scan_source) + ".contract-set.json")
+    assert scan_lock.exists(), "scanmap mode must emit the contract-set draft"
+
+    scan_artifact = out / "scanmap.elf"
+    report = cli(args.tool, "build", str(scan_source), "x86-64-linux", str(scan_artifact), timeout=60)
+    assert report["proof"] == "unknown", f"scanmap build failed: {report}"
+    report = cli(
+        args.tool, "verify", str(scan_artifact), str(layout_for(out, scan_artifact)),
+        str(scan_lock), args.prover, str(out / "scanmap-proof.json"), timeout=300,
+    )
+    assert report["proof"] == "verified", (
+        f"scanmap artifact not verified: {json.dumps(report)[:400]}"
+    )
+    print(f"scanmap x86-64-linux: verified ({report['detail']['obligations']} obligations)")
+
+    scan_evidence = out / "coreir-scanmap-evidence.cbor"
+    result = subprocess.run(
+        [str(gen_binary()), "--scanmap-evidence", str(scan_evidence)],
+        capture_output=True, text=True, timeout=60,
+    )
+    assert result.returncode == 0, (
+        f"coreirgen --scanmap-evidence failed: {result.stderr.strip()}"
+    )
+    scan_cert = out / "coreir-scanmap-certificate.cbor"
+    scan_contract = out / "coreir-scanmap-contract.cbor"
+    result = run_certgen(
+        gen, "custom", "scanmap", str(scan_source),
+        str(scan_evidence), str(scan_cert), str(scan_contract),
+    )
+    assert result.returncode == 0, (
+        f"certgen refused the compiler-derived scanmap evidence: {result.stderr.strip()}"
+    )
+    scdoc = certdoc.decode_any(scan_evidence.read_bytes())
+    assert len(scdoc["evidence"]["maps"]) == 1, (
+        "the scanmap evidence must carry exactly one ranged-map fact"
+    )
+    sclayout = json.loads(Path(layout_for(out, scan_artifact)).read_bytes())
+    scstart, scend = sclayout["entries"]["scanmap"]
+    scan_body = out / "coreir-scanmap-body.bin"
+    scan_body.write_bytes(scan_artifact.read_bytes()[scstart:scend])
+    audit = cli(args.tool, "audit-cert", scan_body, scan_contract, scan_cert)
+    assert audit["proof"] == "verified", (
+        f"compiler-derived scanmap certificate did not audit: {audit}"
+    )
+    print("scanmap inductive x86-64-linux: verified (compiler-derived evidence)")
+
+    # --- The execution leg: the concrete instruction model runs the
+    # compiled scan over input bytes whose cumulative sums wrap the byte
+    # width repeatedly - heavy 255 regions accumulate far past one full
+    # wrap - and the output must be the exact modular cumulative sum at
+    # every position, the preserved tail untouched.
+    scan_len = 64
+    scan_source_bytes = [(i * 7 + 3) & 0xFF for i in range(scan_len)]
+    # pin the wrap boundary cases explicitly: position 0 is the lone
+    # first byte, the 255 run wraps the accumulator repeatedly, and the
+    # tail bytes re-wrap small sums.
+    scan_source_bytes[0] = 200
+    scan_source_bytes[1] = 100     # cumulative 300 -> 44, the first wrap
+    scan_source_bytes[2] = 255
+    scan_source_bytes[3] = 255
+    scan_source_bytes[4] = 1
+    scan_input = out / "scanmap-model-input.json"
+    scan_input.write_text(json.dumps({
+        "input": "custom", "entry": "scanmap", "len": scan_len,
+        "source": scan_source_bytes, "prior_output": [0x93] * 64,
+    }), encoding="utf-8")
+    scan_model = cli(
+        args.tool, "model", str(scan_artifact), str(out / "scanmap.elf.layout.json"),
+        str(scan_lock), str(scan_input), timeout=120,
+    )["detail"]
+    scan_output = scan_model["output"]
+    scan_want = []
+    scan_acc = 0
+    for b in scan_source_bytes:
+        scan_acc = (scan_acc + b) & 0xFF
+        scan_want.append(scan_acc)
+    assert scan_output[:scan_len] == scan_want, (
+        f"scanmap output is not the cumulative byte sum: "
+        f"{scan_output[:8]} vs {scan_want[:8]}"
+    )
+    assert all(b == 0x93 for b in scan_output[scan_len:]), (
+        "scanmap disturbed the preserved output tail"
+    )
+    print("scanmap bounded execution x86-64-linux: output is the cumulative byte sum")
+
+    # --- Negative, the recurrence arithmetic itself: relink a source
+    # package whose accumulation adds with the wrong sign - add becomes
+    # sub, a perfectly decodable instruction of the exact vocabulary
+    # computing a perfectly wrong function (the running difference, not
+    # the running sum) - then ask certgen to certify the correct
+    # compiler-derived evidence against those exact bytes.  Generation
+    # must refuse before any certificate exists: the certificate binds
+    # the ACCUMULATION SEMANTICS, not merely the presence of arithmetic.
+    # The byte annotation flips with the mnemonic so the mutated
+    # artifact assembles cleanly.
+    scan_text = scan_source.read_text(encoding="utf-8")
+    assert scan_text.count("add r8d, edx") == 1, "exactly one accumulation add in the scanmap body"
+    assert scan_text.count("4101d0") == 1, "the accumulation encoding rides exactly one annotation"
+    subscan_source = out / "coreir-scanmap-sub.amber"
+    subscan_source.write_text(
+        scan_text.replace("add r8d, edx", "sub r8d, edx", 1).replace("4101d0", "4129d0", 1),
+        encoding="utf-8",
+    )
+    subscan_cert = out / "coreir-scanmap-sub-certificate.cbor"
+    result = run_certgen(
+        gen, "custom", "scanmap", str(subscan_source),
+        str(scan_evidence), str(subscan_cert), out / "coreir-scanmap-sub-contract.cbor",
+    )
+    assert result.returncode != 0, "a subtracting recurrence was certified as the cumulative scan"
+    assert not subscan_cert.exists(), "certificate emitted for the subtracting recurrence"
+    print("scanmap negative: the subtracting recurrence never certifies")
+
+    # --- Negative, the fold bound itself: shift the spec rather than
+    # the machine - present the correct evidence against a contract
+    # whose scan misses the current byte, the fold bound k+1 becoming k
+    # - and certgen must refuse before any certificate exists: at every
+    # position the machine accumulates input(k) into output k, the
+    # contract would demand the prefix WITHOUT it, and no proof can
+    # equate them.  This pins the exact recurrence arithmetic the
+    # fold-unfolding congruence certifies.
+    offbyone_source = out / "coreir-scanmap-offbyone.amber"
+    assert scan_text.count("fold(i, 0, k + 1,") == 1, "exactly one scan fold in the spec"
+    offbyone_text = scan_text.replace("fold(i, 0, k + 1,", "fold(i, 0, k,", 1)
+    assert offbyone_text != scan_text, "the spec mutation must apply"
+    offbyone_source.write_text(offbyone_text, encoding="utf-8")
+    offbyone_cert = out / "coreir-scanmap-offbyone-certificate.cbor"
+    result = run_certgen(
+        gen, "custom", "scanmap", str(offbyone_source),
+        str(scan_evidence), str(offbyone_cert), out / "coreir-scanmap-offbyone-contract.cbor",
+    )
+    assert result.returncode != 0, "an off-by-one scan contract was certified against the true scan"
+    assert not offbyone_cert.exists(), "certificate emitted for the off-by-one scan contract"
+    print("scanmap negative: the off-by-one scan contract never certifies")
+
     # --- The hierarchical capstone: the matrix copy - an outer loop
     # counting rows down and an inner loop copying each row's two bytes,
     # the first nested machine code the compiler emits.  The evidence

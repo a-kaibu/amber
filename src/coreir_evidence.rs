@@ -14,7 +14,14 @@
 //! and the accumulator correspondence instantiates the contract's own
 //! fold at the partial range - the same recurrence the contract
 //! postcondition carries, derived through the same translation the
-//! contract derivation uses, never a paraphrase.
+//! contract derivation uses, never a paraphrase.  When the recurrence
+//! is a scan - the output at position k IS the fold taken to k+1, so
+//! the definition's bound mentions the map position binder and cannot
+//! translate at the empty definition scope - the template comes out of
+//! the contract derivation's own map postcondition instead, the
+//! trunc8-wrapped fold already translated inside the binder scope; the
+//! partial-range rebuild discards that bound wholesale, and extraction
+//! is exact about the wrapper, the fold node, and the recurrence key.
 
 use crate::arena::{Arena, TermId};
 use crate::coreir::{AffineExpr, Function, InvFact, ValueId};
@@ -1119,7 +1126,61 @@ pub(crate) fn derive_loop_evidence(
         let spec = spec
             .as_ref()
             .ok_or("accumulator annotation without a contract annotation")?;
-        let full = crate::spec_audit::definition_fold_term(arena, spec, def)?;
+        let full = match crate::spec_audit::definition_fold_term(arena, spec, def) {
+            Ok(term) => term,
+            Err(original) => {
+                // A definition that does not exist, or is not a fold at
+                // all, is the translation's own precise error - never
+                // the extraction path.
+                let body = spec
+                    .definition(def)
+                    .ok_or_else(|| format!("unknown definition reference {def}"))?;
+                if !matches!(body, crate::spec::Expr::Fold { .. }) {
+                    return Err(original);
+                }
+                // The scan correspondence: the definition's fold bound
+                // references the map position binder - the output at
+                // position k IS the recurrence taken to k+1 - so the
+                // definition cannot translate at the empty definition
+                // scope.  The contract derivation nevertheless already
+                // produced exactly this recurrence: the map postcondition
+                // is the trunc8-wrapped fold, translated inside the map
+                // binder scope where the bound resolves.  The template
+                // inside that wrapper is the recurrence the accumulator
+                // carries, and the partial-range rebuild discards the
+                // binder-referencing high wholesale, so the unresolvable
+                // bound never survives into the correspondence.  Extraction
+                // is exact: one map rule, the trunc wrapper of the output
+                // fact, a fold node keyed on this very definition.
+                let derived = crate::spec_audit::derive(arena, spec).map_err(|e| {
+                    format!("contract does not derive for accumulator evidence: {e}")
+                })?;
+                if derived.map_postcondition.len() != 1 {
+                    return Err(format!(
+                        "scan accumulator extraction covers exactly one contract map rule, {} present",
+                        derived.map_postcondition.len()
+                    ));
+                }
+                let fact = &derived.map_postcondition[0];
+                let crate::arena::Node::Trunc(Sort::Bv8, inner) = arena.node(fact.expr) else {
+                    return Err(
+                        "scan accumulator extraction expects the trunc8-wrapped output fact".into(),
+                    );
+                };
+                let crate::arena::Node::Fold { recurrence, .. } = arena.node(inner) else {
+                    return Err(
+                        "scan accumulator extraction expects a fold inside the output truncation"
+                            .into(),
+                    );
+                };
+                if arena.symbol_text(recurrence) != format!("{def}32") {
+                    return Err(format!(
+                        "scan accumulator definition {def} does not key the output recurrence"
+                    ));
+                }
+                inner
+            }
+        };
         // rebuild at the partial range: same recurrence, high = src + i
         let high = arena.nat_add(arena.var("src", Sort::Nat), arena.var(nest.iter, Sort::Nat));
         let partial = rebuild_fold_high(arena, full, high)?;
@@ -1556,6 +1617,61 @@ mod tests {
         assert!(
             matches!(arena.node(ev.measure), Node::NatSub(..)),
             "the measure counts head visits by subtraction"
+        );
+    }
+
+    /// The scan correspondence: the running-sum register carries the
+    /// contract's own recurrence at the partial range, and the output
+    /// map fact is the contract's own scan expression - one recurrence
+    /// key shared by both facts, exactly the invariant the hand-written
+    /// sub-filter certificates prove positionally.
+    #[test]
+    fn scanmap_derives_the_recurrence_correspondences() {
+        let arena = crate::arena::garena();
+        let scan = crate::coreir::scanmap_example();
+        type_check(&scan).unwrap();
+        let lowered = lower(&scan).unwrap();
+        let bytes = super::derive_evidence_input(&arena, &scan, &lowered).unwrap();
+        let doc = crate::certcbor::decode_evidence_input(&arena, &bytes).unwrap();
+        assert_eq!(doc.evidence.maps.len(), 1, "exactly one map fact derives");
+        let fact = &doc.evidence.maps[0];
+        let spec = crate::spec::parse_spec(
+            crate::coreir::scanmap_example()
+                .contract
+                .as_deref()
+                .unwrap(),
+        )
+        .unwrap();
+        let derived = crate::spec_audit::derive(&arena, &spec).unwrap();
+        assert_eq!(
+            fact.expr, derived.map_postcondition[0].expr,
+            "the invariant expression is the contract's own scan idiom, never a paraphrase"
+        );
+        assert_eq!(
+            doc.evidence.bvs.len(),
+            1,
+            "exactly one accumulator correspondence derives"
+        );
+        let bv = &doc.evidence.bvs[0];
+        let crate::arena::Node::Fold {
+            recurrence, high, ..
+        } = arena.node(bv.value)
+        else {
+            panic!("the accumulator correspondence must be a fold term");
+        };
+        assert_eq!(
+            arena.symbol_text(recurrence),
+            "scanpart32",
+            "the accumulator carries the contract recurrence itself"
+        );
+        let rendered = crate::arena_logic::display_render(&arena, high);
+        assert!(
+            rendered.contains("i:Nat"),
+            "the accumulator range is the partial iteration count, got {rendered}"
+        );
+        assert!(
+            !rendered.contains("k:Nat"),
+            "the map position binder never survives into the accumulator range"
         );
     }
 
@@ -2033,6 +2149,48 @@ mod tests {
         assert_eq!(
             fact.expr, derived.map_postcondition[0].expr,
             "the invariant expression is the contract's own sign-test idiom, never a paraphrase"
+        );
+    }
+
+    /// Error discipline: an accumulator annotation naming a definition
+    /// that does not key the output recurrence fails honestly - the
+    /// extraction never guesses a recurrence, even when the named fold
+    /// is itself a scan-shaped definition of the same contract.
+    #[test]
+    fn scan_accumulator_with_wrong_definition_fails_honestly() {
+        let arena = crate::arena::garena();
+        let mut scan = crate::coreir::scanmap_example();
+        let contract = scan.contract.as_deref().unwrap().replace(
+            "output[0..len] = map",
+            "def other = fold(i, 0, k + 1, const32(0), add32(acc, zext32(input(i))))
+output[0..len] = map",
+        );
+        scan.contract = Some(contract);
+        scan.loop_annotations.get_mut(&1u32).unwrap().accumulator = Some((9u32, "other".into()));
+        type_check(&scan).unwrap();
+        let lowered = lower(&scan).unwrap();
+        let err = super::derive_evidence_input(&arena, &scan, &lowered).unwrap_err();
+        assert!(
+            err.contains("does not key the output recurrence"),
+            "unexpected error: {err}"
+        );
+    }
+
+    /// Error discipline: an accumulator annotation naming a definition
+    /// the contract does not carry at all fails with the translation's
+    /// own precise error, never the extraction path.
+    #[test]
+    fn scan_accumulator_with_unknown_definition_fails_honestly() {
+        let arena = crate::arena::garena();
+        let mut scan = crate::coreir::scanmap_example();
+        scan.loop_annotations.get_mut(&1u32).unwrap().accumulator =
+            Some((9u32, "nosuchdef".into()));
+        type_check(&scan).unwrap();
+        let lowered = lower(&scan).unwrap();
+        let err = super::derive_evidence_input(&arena, &scan, &lowered).unwrap_err();
+        assert!(
+            err.contains("unknown definition reference"),
+            "unexpected error: {err}"
         );
     }
 

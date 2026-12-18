@@ -47,11 +47,13 @@
 //!    or: coreirgen --avgmap-evidence OUTPUT.cbor   (the avgmap evidence)
 //!    or: coreirgen --absmap OUTPUT.amber       (the sign-sensitive absolute-difference map)
 //!    or: coreirgen --absmap-evidence OUTPUT.cbor  (the absmap evidence)
+//!    or: coreirgen --scanmap OUTPUT.amber      (the cumulative-scan recurrence map)
+//!    or: coreirgen --scanmap-evidence OUTPUT.cbor  (the scanmap evidence)
 
 use amber_machine_poc::coreir::{
     absmap_example, avgmap_example, clamp8_example, copy8_example, cubecopy_example,
-    deptwo_example, mapinc_example, matcopy_example, sum32_example, sum32_forward_example,
-    twoloop_example, type_check, type_check_program, upfilter_example,
+    deptwo_example, mapinc_example, matcopy_example, scanmap_example, sum32_example,
+    sum32_forward_example, twoloop_example, type_check, type_check_program, upfilter_example,
 };
 use amber_machine_poc::coreir_compose::{
     check_calls, copy_wrapper_example, inline_program, wrapper_example,
@@ -153,6 +155,7 @@ fn main() -> Result<(), String> {
                 || flag == "--upfilter-evidence"
                 || flag == "--avgmap-evidence"
                 || flag == "--absmap-evidence"
+                || flag == "--scanmap-evidence"
                 || flag == "--deptwo-evidence"
                 || flag == "--matcopy-evidence"
                 || flag == "--cubecopy-evidence" =>
@@ -202,6 +205,8 @@ fn main() -> Result<(), String> {
                 avgmap_example()
             } else if flag == "--absmap-evidence" {
                 absmap_example()
+            } else if flag == "--scanmap-evidence" {
+                scanmap_example()
             } else if flag == "--deptwo-evidence" {
                 deptwo_example()
             } else if flag == "--matcopy-evidence" {
@@ -466,6 +471,26 @@ fn main() -> Result<(), String> {
                     .as_deref()
                     .expect("the absmap example carries its contract"),
                 &lowered_absm,
+            )?;
+        }
+        [_, flag, output] if flag == "--scanmap" => {
+            // the scan artifact: output byte k is the cumulative byte sum
+            // of input positions 0..=k - the first recurrence the
+            // compiler emits, the running sum riding a register exactly
+            // as the contract's own fold accumulates it
+            let scan = scanmap_example();
+            type_check(&scan)
+                .map_err(|e| format!("internal: the scanmap example must type check: {e}"))?;
+            let lowered_scan = lower(&scan)?;
+            emit_contract_package(
+                output,
+                "amber-coreir-scanmap",
+                "scanmap",
+                "scanmap.bytes.v1",
+                scan.contract
+                    .as_deref()
+                    .expect("the scanmap example carries its contract"),
+                &lowered_scan,
             )?;
         }
         [_, flag, output] if flag == "--deptwo" => {
