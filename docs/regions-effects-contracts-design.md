@@ -1164,7 +1164,10 @@ evidence connection:
     first iteration) and at sequential transitions (the source loop's
     frame plus intervening writes must be represented in the destination
     loop-entry facts), since each invariant cut re-abstracts memory to
-    the facts the destination evidence carries.
+    the facts the destination evidence carries.  Those frames are not
+    copy-only: a constant positional map can frame straight-line computed
+    bytes, which is how the filter2 checksum transitions carry the
+    transient little-endian CRC words across the following loop cuts.
 
   One latent composition-side bug fell out of the matrix shape:
   the shadow scan in byte resolution had no allocation-separation

@@ -6,7 +6,7 @@
 
 use amber_machine_poc::certcbor::{self, EvidenceInputDoc};
 use amber_machine_poc::logic::Sort;
-use amber_machine_poc::proof::{BvFact, LoopEvidence, NatFact};
+use amber_machine_poc::proof::{BvFact, LoopEvidence, MapFact, NatFact};
 
 use amber_machine_poc::arena::TermId;
 
@@ -69,6 +69,51 @@ fn fold_with_high(template: TermId, high: TermId) -> TermId {
         &amber_machine_poc::arena::gsymbol_text(step_var),
         &amber_machine_poc::arena::gsymbol_text(acc_var),
         step,
+    )
+}
+
+/// Positional content for one little-endian width-32 word written as four
+/// bytes: position 0 is the low byte, position 3 the high byte.  The
+/// nested unsigned thresholds are exact over the map domain 0..4 - the
+/// out-of-domain tail is irrelevant because the fact quantifies only
+/// below its length.
+fn little_endian_complement_map4(position: &'static str, word: TermId) -> TermId {
+    let p = amber_machine_poc::arena::gnat_to_bv(Sort::Bv32, var(position));
+    // `word` is the pre-complement CRC accumulator.  The machine executes
+    // `not` at width 32, then extracts bytes.  For the unshifted low byte
+    // its own narrowing canonical form is the byte-width complement; for
+    // shifted bytes it keeps the width-32 complement underneath the shift.
+    // Both forms are the same mathematical byte, and using the machine's
+    // exact canonical boundary keeps the extension chain inside the
+    // solverless congruence fragment.
+    let complemented32 = amber_machine_poc::arena::gbv_xor(
+        word,
+        amber_machine_poc::arena::gbv_lit(Sort::Bv32, 0xffff_ffff),
+    );
+    let byte = |shift: u32| {
+        if shift == 0 {
+            amber_machine_poc::arena::gbv_xor(
+                amber_machine_poc::arena::gbv_lit(Sort::Bv8, 0xff),
+                amber_machine_poc::arena::gtrunc(Sort::Bv8, word),
+            )
+        } else {
+            amber_machine_poc::arena::gtrunc(
+                Sort::Bv8,
+                amber_machine_poc::arena::gbv_shr(complemented32, shift),
+            )
+        }
+    };
+    let at_most = |index: u64| {
+        amber_machine_poc::arena::gbv_ule(p, amber_machine_poc::arena::gbv_lit(Sort::Bv32, index))
+    };
+    amber_machine_poc::arena::gbv_select(
+        at_most(0),
+        byte(0),
+        amber_machine_poc::arena::gbv_select(
+            at_most(1),
+            byte(8),
+            amber_machine_poc::arena::gbv_select(at_most(2), byte(16), byte(24)),
+        ),
     )
 }
 
@@ -165,7 +210,7 @@ fn run() -> Result<(), String> {
 
     let c = var("c");
     let crc2_low = srcplus(37);
-    let crc2 = evidence(
+    let mut crc2 = evidence(
         "c",
         dcrc_count.clone(),
         vec![
@@ -177,10 +222,21 @@ fn run() -> Result<(), String> {
         ],
         vec![bf(0, fold_with_high(dcrc, c.clone())), bf(11, w32)],
     );
+    // The straight-line transition into this loop wrote the IHDR CRC
+    // little-endian into output[0..4] before comparing it against the
+    // input.  The destination invariant abstracts memory at the loop
+    // head, so that frame must be explicit even though the checksum loop
+    // itself writes nothing.
+    crc2.maps.push(MapFact {
+        dst: dst(),
+        len: lit(4),
+        var: "p",
+        expr: little_endian_complement_map4("p", icrc),
+    });
 
     let a = var("a");
     let adler_low = srcplus(48);
-    let adler = evidence(
+    let mut adler = evidence(
         "a",
         scanline.clone(),
         vec![
@@ -196,6 +252,16 @@ fn run() -> Result<(), String> {
             bf(11, w53),
         ],
     );
+    // The second checksum transition overwrote the same four output
+    // bytes with the data CRC.  That newer little-endian word is the
+    // current frame at the Adler loop head; covering the identical range
+    // also accounts for the older IHDR footprint it replaced.
+    adler.maps.push(MapFact {
+        dst: dst(),
+        len: lit(4),
+        var: "p",
+        expr: little_endian_complement_map4("p", dcrc),
+    });
 
     let input = EvidenceInputDoc {
         evidence: crc1,

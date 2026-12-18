@@ -278,7 +278,22 @@ pub fn derive_evidence_input(
         f.loop_annotations.iter().collect();
     annotated.sort_by_key(|(head, _)| **head);
     let nesting = crate::coreir::analyze_ir_nesting(f);
-    let iter_atoms = ["i", "j", "k"];
+    // Iteration binders are unique per loop, not per nesting depth:
+    // sequential transitions substitute one loop's exit count into the
+    // next invariant frame, so two depth-zero loops named `i` would be
+    // capture-equivalent.  Keep the readable i/j/k spellings for the
+    // common small shapes and use numbered names past them; the audit
+    // treats the spelling as an opaque binder either way.
+    fn iteration_atom(serial: usize) -> &'static str {
+        const COMMON: [&str; 16] = [
+            "i", "j", "k", "l", "m", "p", "q", "r", "s", "t", "u", "v", "w", "x", "y", "z",
+        ];
+        if let Some(name) = COMMON.get(serial) {
+            name
+        } else {
+            Box::leak(format!("i{serial}").into_boxed_str())
+        }
+    }
     let live_in = live_in_sets(f);
     let mut by_head: HashMap<u32, LoopEvidence> = HashMap::new();
     let mut carried: Vec<MemoryFact> = Vec::new();
@@ -301,7 +316,7 @@ pub fn derive_evidence_input(
             .unwrap_or(0);
         (depth, *h)
     });
-    for head in derivation_order {
+    for (serial, head) in derivation_order.into_iter().enumerate() {
         let ann = annotated
             .iter()
             .find(|(h, _)| **h == head)
@@ -309,11 +324,7 @@ pub fn derive_evidence_input(
             .ok_or_else(|| format!("loop annotation at missing block {head}"))?;
         let ir_loop = nesting.iter().find(|l| l.head == head).cloned();
         let depth = ir_loop.as_ref().map(|l| l.depth).unwrap_or(0);
-        let Some(&iter) = iter_atoms.get(depth) else {
-            return Err(format!(
-                "loop nesting depth {depth} is outside the derivation's iteration atoms"
-            ));
-        };
+        let iter = iteration_atom(serial);
         let body: std::collections::BTreeSet<u32> = ir_loop
             .as_ref()
             .map(|l| l.body.clone())
@@ -1723,10 +1734,16 @@ mod tests {
             1,
             "two loops, one additional"
         );
-        // both evidences are the countdown shape: the same iteration
-        // variable, the test-at-top measure
+        // Both evidences are the countdown shape with DISTINCT iteration
+        // binders.  Sequential composition substitutes one loop's exit
+        // count into the next invariant frame, so reusing `i` would be
+        // capture-equivalent even though the loops are not nested.
+        let iters: Vec<_> = std::iter::once(&doc.evidence)
+            .chain(doc.additional_evidence.iter())
+            .map(|evidence| evidence.iter)
+            .collect();
+        assert_eq!(iters, ["i", "j"]);
         for evidence in std::iter::once(&doc.evidence).chain(doc.additional_evidence.iter()) {
-            assert_eq!(evidence.iter, "i");
             assert_eq!(evidence.memory.len(), 0);
             assert_eq!(evidence.bvs.len(), 0);
         }

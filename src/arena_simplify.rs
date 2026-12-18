@@ -1015,6 +1015,34 @@ mod tests {
     }
 
     #[test]
+    fn positional_threshold_select_folds_after_substitution() {
+        crate::arena::with_global(|arena| {
+            let p = arena.var("p", Sort::Nat);
+            let pbv = arena.nat_to_bv(Sort::Bv32, p);
+            let at = |index: u64| arena.bv_ule(pbv, arena.bv_lit(Sort::Bv32, index));
+            let b0 = arena.bv_lit(Sort::Bv8, 10);
+            let b1 = arena.bv_lit(Sort::Bv8, 20);
+            let b2 = arena.bv_lit(Sort::Bv8, 30);
+            let b3 = arena.bv_lit(Sort::Bv8, 40);
+            let expr = arena.bv_select(
+                at(0),
+                b0,
+                arena.bv_select(at(1), b1, arena.bv_select(at(2), b2, b3)),
+            );
+            let last = arena.nat_sub(arena.nat_lit(4), arena.nat_lit(1));
+            let instantiated = arena.substitute(expr, arena.intern_symbol("p"), Sort::Nat, last);
+            let simplified = crate::arena_simplify::simplify_arena(arena, instantiated);
+            assert_eq!(
+                simplified,
+                b3,
+                "position 3 selects the final byte: {:?} vs {:?}",
+                arena.node(simplified),
+                arena.node(b3)
+            );
+        });
+    }
+
+    #[test]
     fn shifts_and_conversions_match() {
         let x = var("x", Sort::Bv64);
         // shr(shr(x, 4), 4) joins to shr(x, 8)

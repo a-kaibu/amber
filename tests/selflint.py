@@ -48,6 +48,9 @@ cert = read("src/cert.rs")
 arena = read("src/arena.rs")
 arena_logic = read("src/arena_logic.rs")
 arena_proof = read("src/arena_proof.rs")
+arena_simplify = read("src/arena_simplify.rs")
+coreir_evidence = read("src/coreir_evidence.rs")
+evidencegen = read("src/bin/evidencegen.rs")
 
 # --- Issue 1a: sign extension of mov r64,imm32 -------------------------
 check(
@@ -222,6 +225,21 @@ check(
     "loop evidence reuses iteration variable" in stage3
     and "audit_rejects_sequential_iteration_variable_collision" in stage3,
     "all loop iteration binders in one entry must be distinct, including sequential loops",
+)
+check(
+    "coreir-iteration-binders-unique",
+    "fn iteration_atom" in coreir_evidence
+    and "for (serial, head) in derivation_order.into_iter().enumerate()" in coreir_evidence
+    and 'assert_eq!(iters, ["i", "j"]);' in coreir_evidence,
+    "compiler-derived evidence must allocate globally unique iteration binders, not reuse depth names across sequential loops",
+)
+check(
+    "filter2-transition-memory-frames",
+    "fn little_endian_complement_map4" in evidencegen
+    and "crc2.maps.push(MapFact" in evidencegen
+    and "adler.maps.push(MapFact" in evidencegen
+    and "positional_threshold_select_folds_after_substitution" in arena_simplify,
+    "filter2 evidence must carry the transient checksum writes as positional-map frames across loop transitions",
 )
 
 # --- Issue 2: loop-free entries answer exit goals -----------------------
