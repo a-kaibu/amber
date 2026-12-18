@@ -300,6 +300,17 @@ check(
     "select must lower only through the adjacent single-use cmp+cmov chain, never as a data-dependent branch, with i64 rejected",
 )
 check(
+    "shr-decode-count-discipline",
+    "(1..32).contains(shift)" in native
+    and "shift == 0 || shift >= 32" in native
+    and "shift == 0 || shift >= 64" in native
+    and "shr32_rex_b" in native
+    and "out_of_range_shift_counts_never_decode" in native
+    and "count masking would answer a different question" in coreir_x86
+    and "avgmap_example" in coreir,
+    "shift decodes must reject masked counts on every path and reach extended registers; the backend emits only exact counts",
+)
+check(
     "certgen-exact-length-domain-fallback",
     "audit_with_length_domain_fallback" in certgen
     and "spec_derived_contract" in certgen

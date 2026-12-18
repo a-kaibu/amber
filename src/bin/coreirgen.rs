@@ -45,9 +45,9 @@
 //!    or: coreirgen --clamp-evidence OUTPUT.cbor   (the clamp map evidence)
 
 use amber_machine_poc::coreir::{
-    clamp8_example, copy8_example, cubecopy_example, deptwo_example, mapinc_example,
-    matcopy_example, sum32_example, sum32_forward_example, twoloop_example, type_check,
-    type_check_program, upfilter_example,
+    avgmap_example, clamp8_example, copy8_example, cubecopy_example, deptwo_example,
+    mapinc_example, matcopy_example, sum32_example, sum32_forward_example, twoloop_example,
+    type_check, type_check_program, upfilter_example,
 };
 use amber_machine_poc::coreir_compose::{
     check_calls, copy_wrapper_example, inline_program, wrapper_example,
@@ -147,6 +147,7 @@ fn main() -> Result<(), String> {
                 || flag == "--mapinc-evidence"
                 || flag == "--clamp-evidence"
                 || flag == "--upfilter-evidence"
+                || flag == "--avgmap-evidence"
                 || flag == "--deptwo-evidence"
                 || flag == "--matcopy-evidence"
                 || flag == "--cubecopy-evidence" =>
@@ -192,6 +193,8 @@ fn main() -> Result<(), String> {
                 clamp8_example()
             } else if flag == "--upfilter-evidence" {
                 upfilter_example()
+            } else if flag == "--avgmap-evidence" {
+                avgmap_example()
             } else if flag == "--deptwo-evidence" {
                 deptwo_example()
             } else if flag == "--matcopy-evidence" {
@@ -417,6 +420,25 @@ fn main() -> Result<(), String> {
                     .as_deref()
                     .expect("the upfilter example carries its contract"),
                 &lowered_upf,
+            )?;
+        }
+        [_, flag, output] if flag == "--avgmap" => {
+            // the average-map artifact: output byte k is the floored
+            // half of input(k) + previous(k) - the first shift the
+            // compiler emits, through the exact shr32 vocabulary
+            let avg = avgmap_example();
+            type_check(&avg)
+                .map_err(|e| format!("internal: the avgmap example must type check: {e}"))?;
+            let lowered_avg = lower(&avg)?;
+            emit_contract_package(
+                output,
+                "amber-coreir-avgmap",
+                "avgmap",
+                "avgmap.bytes.v1",
+                avg.contract
+                    .as_deref()
+                    .expect("the avgmap example carries its contract"),
+                &lowered_avg,
             )?;
         }
         [_, flag, output] if flag == "--deptwo" => {

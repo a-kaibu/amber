@@ -1128,43 +1128,51 @@ fn encode_custom_family(text: &str, role: Role) -> Option<Vec<u8>> {
         return Some(bytes);
     }
     if mnemonic == "shr" {
-        // shr r32, imm8 - the c1 /5 group the audit decoder recognizes
-        // generically.  Strided shapes need the division this computes
-        // (rowsum's len/4 row count is two bits); the one-bit d1 form is
-        // deliberately not duplicated here because the audit vocabulary
-        // only carries the imm8 encoding.
-        let (reg, modrm) = match operands.split_once(',') {
-            Some((reg, imm)) => {
-                let (modrm, wide) = match reg {
-                    "eax" => (0xe8u8, false),
-                    "ecx" => (0xe9, false),
-                    "edx" => (0xea, false),
-                    "ebx" => (0xeb, false),
-                    "rax" => (0xe8, true),
-                    "rcx" => (0xe9, true),
-                    "rdx" => (0xea, true),
-                    "rbx" => (0xeb, true),
-                    _ => return None,
-                };
-                let shift: u8 = match imm.trim().parse() {
-                    Ok(value) => value,
-                    Err(_) => return None,
-                };
-                let limit = if wide { 64 } else { 32 };
-                if shift == 0 || shift >= limit {
-                    return None;
-                }
-                (reg, (modrm, shift, wide))
-            }
-            None => return None,
+        // shr r32/r64, imm8 - the c1 /5 group the audit decoder
+        // recognizes generically, extended registers riding the REX.B
+        // prefix exactly as the decoder reads them.  Strided shapes need
+        // the division this computes (rowsum's len/4 row count is two
+        // bits); the one-bit d1 form is deliberately not duplicated here
+        // because the audit vocabulary only carries the imm8 encoding.
+        let (reg_text, imm) = operands.split_once(',')?;
+        let reg = reg_from_text(reg_text)?;
+        let index = reg_encoding(reg)?;
+        let wide = matches!(
+            reg_text,
+            "rax"
+                | "rcx"
+                | "rdx"
+                | "rbx"
+                | "rsi"
+                | "rdi"
+                | "r8"
+                | "r9"
+                | "r10"
+                | "r11"
+                | "r12"
+                | "r13"
+                | "r14"
+                | "r15"
+        );
+        let shift: u8 = match imm.trim().parse() {
+            Ok(value) => value,
+            Err(_) => return None,
         };
-        let _ = reg;
-        let (modrm, shift, wide) = modrm;
-        return Some(if wide {
-            vec![0x48, 0xc1, modrm, shift]
-        } else {
-            vec![0xc1, modrm, shift]
-        });
+        let limit = if wide { 64 } else { 32 };
+        if shift == 0 || shift >= limit {
+            return None;
+        }
+        let modrm = 0xc0 | (5 << 3) | (index & 7);
+        let mut bytes = Vec::new();
+        if wide {
+            bytes.push(0x48 | if index >= 8 { 1 } else { 0 });
+        } else if index >= 8 {
+            bytes.push(0x41);
+        }
+        bytes.push(0xc1);
+        bytes.push(modrm);
+        bytes.push(shift);
+        return Some(bytes);
     }
     if mnemonic == "push" || mnemonic == "pop" {
         let index = reg_encoding(reg_from_text(operands)?)?;
@@ -1567,24 +1575,47 @@ fn decode_custom_family(bytes: &[u8], role: Role) -> Option<(Op, usize)> {
     }
     // shr r32, imm8: c1 /5 with the register in the rm field - the
     // division form strided shapes assemble (rowsum's len/4 row count).
-    if bytes.first() == Some(&0xc1) && bytes.len() >= 3 {
-        let modrm = bytes[1];
+    // The REX.B prefix reaches the extended registers exactly as the
+    // and-with-immediate decode already decides; the count range is the
+    // flat decoder's own discipline, because the natural-number
+    // correspondence divides by two to the count - a count the machine
+    // would mask away is not the shift the proof arithmetic describes,
+    // so the decode fails closed exactly where the flat decoder does.
+    let (shr32_rex_b, shr32_rest, shr32_rex_len) = if bytes.first() == Some(&0xc1) {
+        (false, bytes, 0usize)
+    } else if bytes.len() > 1 && bytes[0] == 0x41 && bytes[1] == 0xc1 {
+        (true, &bytes[1..], 1usize)
+    } else {
+        (false, &[][..], 0usize)
+    };
+    if shr32_rest.len() >= 3 && shr32_rest[0] == 0xc1 {
+        let modrm = shr32_rest[1];
         if modrm & 0xc0 == 0xc0 && (modrm >> 3) & 7 == 5 {
-            if let Some(at) = reg_from_encoding(modrm & 7) {
-                let shift = bytes[2];
+            if let Some(at) = reg_from_encoding((modrm & 7) | if shr32_rex_b { 8 } else { 0 }) {
+                let shift = shr32_rest[2];
+                if shift == 0 || shift >= 32 {
+                    return None;
+                }
                 if declare(format!("shr {}, {}", reg_text(at), shift)) {
-                    return Some((Op::Shr32(at, shift), 3));
+                    return Some((Op::Shr32(at, shift), shr32_rex_len + 3));
                 }
             }
         }
     }
     // shr r64, imm8: REX.W c1 /5 - the full-width form whose natural
-    // correspondence needs no range premise.
-    if bytes.first() == Some(&0x48) && bytes.len() >= 4 && bytes[1] == 0xc1 {
+    // correspondence needs no range premise.  The count discipline is
+    // the width-32 one's own reasoning: the unconditional natural
+    // correspondence divides by two to the count, so a count the machine
+    // masks to nothing is not the division the proof performs.
+    if bytes.len() >= 4 && matches!(bytes.first(), Some(&0x48) | Some(&0x49)) && bytes[1] == 0xc1 {
         let modrm = bytes[2];
         if modrm & 0xc0 == 0xc0 && (modrm >> 3) & 7 == 5 {
-            if let Some(at) = reg_from_encoding(modrm & 7) {
+            if let Some(at) = reg_from_encoding((modrm & 7) | if bytes[0] == 0x49 { 8 } else { 0 })
+            {
                 let shift = bytes[3];
+                if shift == 0 || shift >= 64 {
+                    return None;
+                }
                 if declare(format!("shr {}, {}", reg_text64(at), shift)) {
                     return Some((Op::Shr64(at, shift), 4));
                 }
@@ -1887,9 +1918,10 @@ fn decode(bytes: &[u8], start: usize, end: usize, role: Role, sse2: bool) -> Ans
             [0xd1, 0xe9, ..] if custom_form(role, "shr ecx, 1") => (Op::Shr32(Reg::C, 1), 2),
             [0xd1, 0xea, ..] if custom_form(role, "shr edx, 1") => (Op::Shr32(Reg::N, 1), 2),
             [0xc1, 0xe8, shift, ..]
-                if role.is_crc32()
-                    || (role.is_png_idat() || role.is_png_zlib_family())
-                    || custom_form(role, "shr eax, imm8") =>
+                if (1..32).contains(shift)
+                    && (role.is_crc32()
+                        || (role.is_png_idat() || role.is_png_zlib_family())
+                        || custom_form(role, "shr eax, imm8")) =>
             {
                 (Op::Shr32(Reg::A, *shift), 3)
             }
@@ -2845,6 +2877,22 @@ mod tests {
                 forms.push(format!("{mnemonic} {reg}"));
             }
         }
+        for reg in narrow32.iter().chain(wide64.iter()) {
+            let count = if reg.ends_with('d')
+                || matches!(*reg, "eax" | "ecx" | "edx" | "ebx" | "esi" | "edi")
+            {
+                31
+            } else {
+                63
+            };
+            forms.push(format!("shr {reg}, 1"));
+            forms.push(format!("shr {reg}, {count}"));
+        }
+        // eax shift counts above one normalize to the imm8 wildcard -
+        // the historical declared shape the pipeline derives - so the
+        // declaration list carries the wildcard exactly as a real
+        // contract set would.
+        forms.push("shr eax, imm8".to_string());
         let movzx_cases: &[&str] = &[
             "movzx eax, byte [rsi]",
             "movzx eax, byte [rsi+1]",
@@ -2905,10 +2953,9 @@ output[0] = trunc8(const32(0))
             out
         }
         let mut checked = 0;
-        for form in forms
-            .iter()
-            .filter(|form| !form.contains("[r12]") && !form.contains("[r12+"))
-        {
+        for form in forms.iter().filter(|form| {
+            !form.contains("[r12]") && !form.contains("[r12+") && !form.contains("imm8")
+        }) {
             let bytes = encode_custom_family(form, role)
                 .unwrap_or_else(|| panic!("{form}: custom encoder accepts the declared form"));
             let mut decoder = Decoder::new(64, &bytes, DecoderOptions::NONE);
@@ -2947,6 +2994,67 @@ output[0] = trunc8(const32(0))
             assert_eq!(encode_custom_family(rejected, role), None, "{rejected}");
         }
         assert!(checked >= 60, "cross-checked {checked} custom encodings");
+    }
+
+    /// Shift counts outside the width's unmasked range must never
+    /// decode - even when a hostile contract-set declares them.  The
+    /// machine masks the count field, so such bytes are not the division
+    /// the natural-number correspondence describes: admitting them
+    /// proves facts about a machine that does not exist.  The rejection
+    /// is the flat decoder's own discipline, exactly mirrored.
+    #[test]
+    fn out_of_range_shift_counts_never_decode() {
+        let spec_text = "length 4..=8
+abi output-input-len
+output[0] = trunc8(const32(0))
+";
+        let forms = vec![
+            "shr eax, 1".to_string(),
+            "shr r8d, 1".to_string(),
+            "shr eax, 32".to_string(),
+            "shr rax, 64".to_string(),
+            "shr r8d, 0".to_string(),
+        ];
+        let package = crate::registry::CustomPackage {
+            name: "amber-shift-range-fixture",
+            entries: vec![crate::registry::CustomEntry {
+                name: "shift_range_fixture",
+                contract: "shift.range.fixture.v1",
+                spec: crate::spec::parse_spec(spec_text).expect("fixture spec parses"),
+                spec_text: spec_text.to_string(),
+                native_forms: forms,
+                wasm_forms: Vec::new(),
+            }],
+            targets: vec![crate::common::Target::Native],
+        };
+        crate::registry::register_package(package).expect("fixture registers");
+        let role = Role::Custom("shift_range_fixture");
+        // the valid form decodes, REX.B reaches the extended registers,
+        // and every out-of-range count fails closed - declared or not
+        assert_eq!(
+            decode_custom_family(&[0xc1, 0xe8, 1], role),
+            Some((Op::Shr32(Reg::A, 1), 3))
+        );
+        assert_eq!(
+            decode_custom_family(&[0x41, 0xc1, 0xe8, 1], role),
+            Some((Op::Shr32(Reg::R8, 1), 4)),
+            "REX.B extends the shr32 register file"
+        );
+        for bytes in [
+            &[0xc1, 0xe8, 0][..],   // count zero is a hardware no-op the flags dispute
+            &[0xc1, 0xe8, 32][..],  // the first count the machine masks away
+            &[0xc1, 0xe8, 255][..], // every larger count equally
+            &[0x48, 0xc1, 0xe8, 0][..],
+            &[0x48, 0xc1, 0xe8, 64][..],
+            &[0x48, 0xc1, 0xe8, 200][..],
+            &[0x41, 0xc1, 0xe8, 32][..],
+        ] {
+            assert_eq!(
+                decode_custom_family(bytes, role),
+                None,
+                "out-of-range count {bytes:?} must never decode"
+            );
+        }
     }
 
     /// The SysV custom entry ABI promise: any write to a callee-saved

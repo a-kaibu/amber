@@ -455,6 +455,18 @@ def native_phase_setup():
             prefix = [rexbyte(b=True)] if rm >= 8 else []
             seq = prefix + [0x81, modrm(3, 4, rm)] + list(value.to_bytes(4, "little"))
             add(form, seq, f"And32Imm({REGNAME[rm]}, {value})")
+    # shr r32/r64, imm8 - c1 /5 with REX.B reaching the extended registers,
+    # exactly the flat decoder's own operand routing grounded in SHR C1 /5.
+    # The custom vocabulary carries the imm8 encoding only.
+    for rm in NREGS:
+        for imm in (1, 2, 31):
+            form = f"shr {REG32[rm]}, {imm}"
+            prefix = [rexbyte(b=True)] if rm >= 8 else []
+            add(form, prefix + [0xC1, modrm(3, 5, rm), imm], f"Shr32({REGNAME[rm]}, {imm})")
+        for imm in (1, 33, 63):
+            form = f"shr {REG64[rm]}, {imm}"
+            add(form, [rexbyte(w=True, b=rm >= 8), 0xC1, modrm(3, 5, rm), imm],
+                f"Shr64({REGNAME[rm]}, {imm})")
     # inc/dec both widths - the REX.W discipline must match the declared width.
     for rm in NREGS:
         for digit, mnemonic in ((0, "inc"), (1, "dec")):
@@ -510,6 +522,10 @@ def native_phase_setup():
     # the memory source the rm field, per the spec's reversed direction
     # for the 02 opcode family.
     add("add al, byte [rdx]", [0x02, 0x02], "AddByte")
+    # eax shift counts above one normalize to the imm8 wildcard - the
+    # historical declared shape - so the declaration set carries it
+    # exactly as a derived contract set would.
+    forms.add("shr eax, imm8")
     return sorted(forms), vectors
 
 
@@ -559,6 +575,25 @@ def check_native():
     checked += 1
     if "unsupported" not in neg.stdout and "partial" not in neg.stdout:
         failures.append(f"native 884711: accepted '{neg.stdout.strip()}' but displacement 17 must reject")
+    # Shift counts outside the width's unmasked range must never decode:
+    # the hardware masks the count field, so those bytes are not the
+    # division the proof arithmetic describes.  Boundary counts exactly
+    # at the mask width (32 and 64) plus zero - declared forms or not.
+    # The trailing newline is unnecessary: the probe yields the final
+    # line at stdin close exactly like a terminated one.
+    for hexs, why in (
+        ("c1e800", "count 0 at width 32"),
+        ("c1e820", "count 32 - the first masked count at width 32"),
+        ("41c1e820", "count 32 in an extended register"),
+        ("48c1e800", "count 0 at width 64"),
+        ("48c1e840", "count 64 - the first masked count at width 64"),
+    ):
+        neg = subprocess.run(
+            [str(PROBE), str(forms_path)], input="n " + hexs, capture_output=True, text=True, timeout=60,
+        )
+        checked += 1
+        if "unsupported" not in neg.stdout and "partial" not in neg.stdout:
+            failures.append(f"native {hexs}: accepted '{neg.stdout.strip()}' but {why} must reject")
     print(f"native custom-family: {len(vectors)} vectors exercised across the register permutation space")
 
 

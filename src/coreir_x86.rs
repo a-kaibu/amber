@@ -34,10 +34,14 @@
 //!   byte loads are zero-extending, every 32-bit write zero-extends on
 //!   x86-64, and additive arithmetic below width 32 masks the carry-out
 //!   back to the IR width.  `zext` is therefore a width-32 move; `trunc`
-//!   to byte is a move plus exact mask.  Wider truncations, i64 `ult`,
-//!   i64 select (the cmov chain moves low halves only), `shr`, and
-//!   materialized comparisons are outside the initial backend and
-//!   rejected rather than approximated.  Entry parameters are i64-only
+//!   to byte is a move plus exact mask.  Width-32 logical right shift by
+//!   a constant in 1..=31 lowers to the exact c1-form machine shift -
+//!   zero-extension means no mask follows, and counts outside the range
+//!   are rejected rather than hitting the machine's count masking.
+//!   Wider truncations, i64 `ult`, i64 select (the cmov chain moves low
+//!   halves only), shifts at other widths, and materialized comparisons
+//!   are outside the initial backend and rejected rather than
+//!   approximated.  Entry parameters are i64-only
 //!   except for the contract length parameter whose declared maximum fits
 //!   the narrow width: the ABI passes that mathematical length in the full
 //!   register, so the domain itself is exactly the zero-extension proof.
@@ -936,7 +940,50 @@ fn lower_inst(
             mov_rr(e, result, SCRATCH, false);
             Ok(())
         }
-        Op::Shr(..) => Err("shr is outside the initial backend of this proof of concept".into()),
+        Op::Shr(ty, v, amount) => {
+            // Width-32 logical right shift by a constant in 1..=31 -
+            // exactly the spec language's shr32/shr32one vocabulary, so
+            // the audit's shr32 semantics answers the congruence with
+            // no new machine vocabulary.  The amount discipline is the
+            // decoder's own: counts outside 1..=31 hit the machine's
+            // five-bit count masking, where the IR's shift and the
+            // machine's shift stop agreeing - rejecting is the only
+            // honest answer.  Zero-extension makes the width exact:
+            // shifting a zero-extended value right can never
+            // manufacture high bits, so no mask follows.  Other widths
+            // are outside the slice - width 64 would be shr64's
+            // six-bit count discipline, and narrower widths have no
+            // spec-language counterpart the evidence could express.
+            if *ty != Ty::I32 {
+                return Err("shr at widths other than i32 is outside the initial backend".into());
+            }
+            if *amount == 0 || *amount >= 32 {
+                return Err(format!(
+                    "shr count {amount} is outside 1..=31 - the machine's count masking would answer a different question"
+                ));
+            }
+            let result = alloc.map[&inst.result];
+            match src_of(f, alloc, *v) {
+                Src::R(r) => mov_rr(e, result, r, false),
+                Src::K(value) => mov_imm32(e, result, value as u32),
+            }
+            // c1 /5 ib uniformly: the audit's custom-entry vocabulary
+            // carries the imm8 encoding only - the one-bit d1 short form
+            // is deliberately not duplicated there - so the one-bit
+            // shift pays a byte for the uniform discipline.
+            let mut bytes = Vec::new();
+            if result.high() {
+                bytes.push(rex(false, false, false, true));
+            }
+            bytes.push(0xc1);
+            bytes.push(0xC0 | (5 << 3) | result.low3());
+            bytes.push(*amount as u8);
+            e.ins(
+                &bytes,
+                format!("shr {}, {}", reg_name(result, false), amount),
+            );
+            Ok(())
+        }
         Op::Load8(_, addr) => {
             let result = alloc.map[&inst.result];
             let base = operand_reg(e, f, alloc, *addr);

@@ -505,6 +505,24 @@ independently audits, the concrete instruction model caps adversarial
 byte choices exactly at the boundary values, and mutating the cmov's
 opcode byte never audits.
 
+The average map is the first shift the compiler emits: output byte k is
+the floored half of `input(k) + previous(k)`, the mathematical heart of
+the PNG average filter stripped of its serial row dependency.  The
+halving lowers to the exact width-32 machine shift - the spec language's
+`shr32one` is precisely that operation, the sum of two zero-extended
+bytes cannot overflow width 32, and zero-extension means no mask follows
+the shift - so the computation is exact end to end, and the evidence
+machinery is the up filter's own: a new arithmetic operation entered the
+pipeline without one new piece of evidence machinery.  The increment did
+close a latent decoder gap the shift exposed: the custom-entry decoder
+now validates shift counts against the width's unmasked range on every
+path (a count the hardware masks away is not the division the proof
+arithmetic describes) and reads the extended-register forms the
+allocator must be free to produce.  Its bounded audit verifies,
+compiler-derived evidence certifies and independently audits, and the
+concrete instruction model floors odd sums exactly at the boundary
+values.
+
 The deliberately honest limitations of the initial backend - no
 spilling, no general truncation lowering, entry ABI of at most the
 contract-bounded parameters described in the module header - are

@@ -257,7 +257,18 @@ use std::sync::{Mutex, OnceLock};
 /// equality derivation, but the accepted machine/proof vocabulary has
 /// changed, so the model identity changes by discipline.
 ///
-pub const MODEL_ID: &str = "amber-x86-64-restricted-v18";
+/// v19: the custom-entry decoder completes its shift discipline.  shr32
+/// now reaches the extended registers through the REX.B prefix exactly
+/// as the flat decoder and the and-with-immediate custom decode already
+/// read it, and both shift widths reject counts outside the width's
+/// unmasked range (1..=31 and 1..=63) - a count the hardware masks to a
+/// different shift is not the division the natural-number correspondence
+/// performs, so admitting it described a machine that does not exist.
+/// No emitted artifact carries such counts - the assembler never
+/// produces them - so the tightening invalidates no honest input; the
+/// vocabulary widening is the extended-register form.
+///
+pub const MODEL_ID: &str = "amber-x86-64-restricted-v19";
 
 /// Intern a string as `&'static str`, deduplicated through a global pool.
 /// Certificates are few and small; the pool bounds memory to the distinct

@@ -1054,6 +1054,125 @@ def main():
     )
     print("clamp bounded execution x86-64-linux: output is the pointwise cap minimum")
 
+    # --- The shift capstone: the two-input average map - output byte k
+    # is floor((input(k) + previous(k)) / 2), the mathematical heart of
+    # the PNG average filter stripped of its serial row dependency.  The
+    # halving is the first shift the compiler emits: the spec language's
+    # shr32one is the exact width-32 machine shift the audit vocabulary
+    # already decides, and the sum of two zero-extended bytes cannot
+    # overflow width 32, so the computation is exact end to end.  The
+    # evidence machinery is the up filter's own - a new arithmetic
+    # operation enters the pipeline without one new piece of evidence.
+    avg_source = out / "coreir-avgmap.amber"
+    result = subprocess.run(
+        [str(gen_binary()), "--avgmap", str(avg_source)],
+        capture_output=True, text=True, timeout=60,
+    )
+    assert result.returncode == 0, f"coreirgen --avgmap failed: {result.stderr.strip()}"
+    avg_lock = Path(str(avg_source) + ".contract-set.json")
+    assert avg_lock.exists(), "avgmap mode must emit the contract-set draft"
+
+    avg_artifact = out / "avgmap.elf"
+    report = cli(args.tool, "build", str(avg_source), "x86-64-linux", str(avg_artifact), timeout=60)
+    assert report["proof"] == "unknown", f"avgmap build failed: {report}"
+    report = cli(
+        args.tool, "verify", str(avg_artifact), str(layout_for(out, avg_artifact)),
+        str(avg_lock), args.prover, str(out / "avgmap-proof.json"), timeout=300,
+    )
+    assert report["proof"] == "verified", (
+        f"avgmap artifact not verified: {json.dumps(report)[:400]}"
+    )
+    print(f"avgmap x86-64-linux: verified ({report['detail']['obligations']} obligations)")
+
+    avg_evidence = out / "coreir-avgmap-evidence.cbor"
+    result = subprocess.run(
+        [str(gen_binary()), "--avgmap-evidence", str(avg_evidence)],
+        capture_output=True, text=True, timeout=60,
+    )
+    assert result.returncode == 0, (
+        f"coreirgen --avgmap-evidence failed: {result.stderr.strip()}"
+    )
+    avg_cert = out / "coreir-avgmap-certificate.cbor"
+    avg_contract = out / "coreir-avgmap-contract.cbor"
+    result = run_certgen(
+        gen, "custom", "avgmap", str(avg_source),
+        str(avg_evidence), str(avg_cert), str(avg_contract),
+    )
+    assert result.returncode == 0, (
+        f"certgen refused the compiler-derived avgmap evidence: {result.stderr.strip()}"
+    )
+    avdoc = certdoc.decode_any(avg_evidence.read_bytes())
+    assert len(avdoc["evidence"]["maps"]) == 1, (
+        "the avgmap evidence must carry exactly one ranged-map fact"
+    )
+    avlayout = json.loads(Path(layout_for(out, avg_artifact)).read_bytes())
+    avstart, avend = avlayout["entries"]["avgmap"]
+    avg_body = out / "coreir-avgmap-body.bin"
+    avg_body.write_bytes(avg_artifact.read_bytes()[avstart:avend])
+    audit = cli(args.tool, "audit-cert", avg_body, avg_contract, avg_cert)
+    assert audit["proof"] == "verified", (
+        f"compiler-derived avgmap certificate did not audit: {audit}"
+    )
+    print("average-map inductive x86-64-linux: verified (compiler-derived evidence)")
+
+    # --- The execution leg: the concrete instruction model runs the
+    # compiled average over byte pairs straddling every rounding case -
+    # equal sums, odd sums (the floor must drop the half), the maximal
+    # sum - and the output must be the floored half exactly, the
+    # preserved tail untouched.
+    avg_len = 64
+    avg_source_bytes = [(i * 5 + 1) & 0xFF for i in range(avg_len)]
+    avg_prev_bytes = [(i * 3 + 2) & 0xFF for i in range(avg_len)]
+    # pin the rounding boundary cases explicitly: odd sums floor down
+    avg_source_bytes[0] = 255
+    avg_prev_bytes[0] = 255     # 510/2 = 255 exactly
+    avg_source_bytes[1] = 254
+    avg_prev_bytes[1] = 255     # 509/2 = 254 floored
+    avg_source_bytes[2] = 0
+    avg_prev_bytes[2] = 1       # 1/2 = 0 floored
+    avg_input = out / "avgmap-model-input.json"
+    avg_input.write_text(json.dumps({
+        "input": "custom", "entry": "avgmap", "len": avg_len,
+        "source": avg_source_bytes, "previous": avg_prev_bytes,
+        "prior_output": [0x93] * 64,
+    }), encoding="utf-8")
+    avg_model = cli(
+        args.tool, "model", str(avg_artifact), str(out / "avgmap.elf.layout.json"),
+        str(avg_lock), str(avg_input), timeout=120,
+    )["detail"]
+    avg_output = avg_model["output"]
+    avg_want = [(a + b) // 2 for a, b in zip(avg_source_bytes, avg_prev_bytes)]
+    assert avg_output[:avg_len] == avg_want, (
+        f"avgmap output is not the floored half-sum: "
+        f"{avg_output[:8]} vs {avg_want[:8]}"
+    )
+    assert all(b == 0x93 for b in avg_output[avg_len:]), (
+        "avgmap disturbed the preserved output tail"
+    )
+    print("average-map bounded execution x86-64-linux: output is the floored half-sum")
+
+    # --- Negative: the halving is load-bearing arithmetic, not
+    # decoration.  Shift the spec rather than the machine - present the
+    # correct evidence against a contract whose map keeps the unshifted
+    # sum - and certgen must refuse before any certificate exists: the
+    # machine halves, the contract would demand the sum, and no proof
+    # can equate them.
+    unshifted_source = out / "coreir-avgmap-unshifted.amber"
+    avg_text = avg_source.read_text(encoding="utf-8")
+    assert avg_text.count("shr32one(") == 1, "exactly one halving in the avgmap spec"
+    unshifted_text = avg_text.replace("shr32one(add32(zext32(input(k)), zext32(previous(k))))",
+                                      "add32(zext32(input(k)), zext32(previous(k)))", 1)
+    assert unshifted_text != avg_text, "the spec mutation must apply"
+    unshifted_source.write_text(unshifted_text, encoding="utf-8")
+    unshifted_cert = out / "coreir-avgmap-unshifted-certificate.cbor"
+    result = run_certgen(
+        gen, "custom", "avgmap", str(unshifted_source),
+        str(avg_evidence), str(unshifted_cert), out / "coreir-avgmap-unshifted-contract.cbor",
+    )
+    assert result.returncode != 0, "an unshifted-sum contract was certified against the halving machine"
+    assert not unshifted_cert.exists(), "certificate emitted for the unshifted contract"
+    print("average-map negative: the unshifted-sum contract never certifies")
+
     # --- Negative, semantic rather than digest binding: relink a
     # source package whose cmov condition is flipped - cmovae becomes
     # cmovnz, a perfectly decodable instruction of the exact vocabulary
