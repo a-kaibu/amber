@@ -50,6 +50,9 @@ arena_logic = read("src/arena_logic.rs")
 arena_proof = read("src/arena_proof.rs")
 arena_simplify = read("src/arena_simplify.rs")
 coreir_evidence = read("src/coreir_evidence.rs")
+coreir_x86 = read("src/coreir_x86.rs")
+x86flat = read("src/x86.rs")
+certgen = read("src/bin/certgen.rs")
 evidencegen = read("src/bin/evidencegen.rs")
 
 # --- Issue 1a: sign extension of mov r64,imm32 -------------------------
@@ -240,6 +243,55 @@ check(
     and "adler.maps.push(MapFact" in evidencegen
     and "positional_threshold_select_folds_after_substitution" in arena_simplify,
     "filter2 evidence must carry the transient checksum writes as positional-map frames across loop transitions",
+)
+check(
+    "unsigned-branch-exact-vocabulary",
+    "Jb" in x86flat
+    and "Jae" in x86flat
+    and "0x82" in x86flat
+    and "0x83" in x86flat
+    and "decodes_near_unsigned_branches_and_rejects_rel8_forms" in x86flat
+    and "AboveEqual" in native
+    and "undefined or symbolic CF at unsigned branch" in machine,
+    "near jb/jae must be exact CF branches in decode, CFG, native decode and bounded control flow while rel8 forms stay fail-closed",
+)
+check(
+    "degenerate-conditional-edge-polarity",
+    "degenerate_conditional" in proof
+    and "two architecturally distinct edge" in proof
+    and "degenerate_conditional_edges_add_no_polarity_hypothesis" in proof,
+    "a conditional jump to its own fall-through block must not acquire either polarity hypothesis",
+)
+check(
+    "unsigned-branch-natural-provenance",
+    "cf_comparison" in symexec
+    and "comparison_nats32" in symexec
+    and "unsigned_branch_outcomes_add_exact_natural_hypotheses" in proof
+    and "cmp32_unsigned_branch_provenance_requires_exact_low32_nats" in symexec,
+    "unsigned branch hypotheses must come only from exact low-width natural comparison provenance",
+)
+check(
+    "antisymmetric-exit-equality",
+    "antisymmetric" in arena_proof
+    and "antisymmetric_inequalities_join_exit_positions" in arena_proof,
+    "opposite non-strict natural inequalities must yield their exact equality consequence for unsigned loop exits",
+)
+check(
+    "coreir-forward-clock-and-ult-backend",
+    "resolve_clock" in coreir_evidence
+    and "clock_at_head" in coreir_evidence
+    and "forward_counter_derivation_has_the_test_at_top_shape" in coreir_evidence
+    and "cmp32_rr" in coreir_x86
+    and "i64 ult is outside the cmp32-backed unsigned branch slice" in coreir_x86
+    and "contract_width_exact" in coreir_x86,
+    "forward clocks must resolve limit-initial trips exactly, and narrow ult lowering must use cmp32 plus jb/jae without truncating i64",
+)
+check(
+    "certgen-exact-length-domain-fallback",
+    "audit_with_length_domain_fallback" in certgen
+    and "spec_derived_contract" in certgen
+    and "exact_length_domain" in certgen,
+    "certgen must try the stronger universal contract first and use the exact spec domain only as spec-derived generation-side proof search",
 )
 
 # --- Issue 2: loop-free entries answer exit goals -----------------------

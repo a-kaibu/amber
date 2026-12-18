@@ -2814,15 +2814,33 @@ fn native_run(
                 }
                 if branch == native::Branch::Always {
                     next = to;
-                } else {
-                    if !matches!(branch, native::Branch::Zero | native::Branch::Nonzero) {
-                        return Err(unsupported("no proof semantics for this near branch"));
-                    }
+                } else if matches!(branch, native::Branch::Zero | native::Branch::Nonzero) {
                     let zero =
                         zero.ok_or_else(|| unsupported("undefined or symbolic ZF at branch"))?;
                     if zero == (branch == native::Branch::Zero) {
                         next = to;
                     }
+                } else if matches!(role, Role::Custom(_))
+                    && matches!(branch, native::Branch::Below | native::Branch::AboveEqual)
+                {
+                    // cmp32 records CF-clear exactly as unsigned
+                    // right <= left.  Bounded control flow must be
+                    // input-independent, so the condition has to evaluate
+                    // to the comparison constructor's zero/one constant;
+                    // a genuinely symbolic unsigned branch remains
+                    // unsupported rather than case-split silently here.
+                    let clear = cmov_above_equal
+                        .as_ref()
+                        .and_then(|condition| condition.constant_value())
+                        .ok_or_else(|| {
+                            unsupported("undefined or symbolic CF at unsigned branch")
+                        })?;
+                    let above_equal = clear != 0;
+                    if above_equal == (branch == native::Branch::AboveEqual) {
+                        next = to;
+                    }
+                } else {
+                    return Err(unsupported("no proof semantics for this near branch"));
                 }
             }
             Stream(_) => {

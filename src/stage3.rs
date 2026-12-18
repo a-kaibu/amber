@@ -4048,7 +4048,7 @@ mod tests {
              outer_strict: Vec<(&'static str, crate::coreir_evidence::LinForm)>,
              seeds: HashMap<u32, crate::coreir_evidence::LinForm>| {
                 let ir_loop = nesting.iter().find(|l| l.head == head).unwrap().clone();
-                let trip = crate::coreir_evidence::resolve_trip_count(
+                let clock = crate::coreir_evidence::resolve_clock(
                     &f,
                     head,
                     &f.loop_annotations[&head],
@@ -4056,12 +4056,7 @@ mod tests {
                     &entry_subst,
                 )
                 .unwrap();
-                let nest = crate::coreir_evidence::NestCtx {
-                    iter,
-                    trip,
-                    outer_strict,
-                    seeds,
-                };
+                let nest = crate::coreir_evidence::nest_context(iter, &clock, outer_strict, seeds);
                 crate::coreir_evidence::derive_loop_evidence(
                     &arena,
                     &f,
@@ -4077,7 +4072,7 @@ mod tests {
                 .unwrap()
             };
         let trip_of = |head: u32| {
-            crate::coreir_evidence::resolve_trip_count(
+            crate::coreir_evidence::resolve_clock(
                 &f,
                 head,
                 &f.loop_annotations[&head],
@@ -4085,6 +4080,7 @@ mod tests {
                 &entry_subst,
             )
             .unwrap()
+            .trip
         };
         let seed_forms =
             |head: u32,
@@ -4221,7 +4217,7 @@ mod tests {
              outer_strict: Vec<(&'static str, crate::coreir_evidence::LinForm)>,
              seeds: HashMap<u32, crate::coreir_evidence::LinForm>| {
                 let ir_loop = nesting.iter().find(|l| l.head == head).unwrap().clone();
-                let trip = crate::coreir_evidence::resolve_trip_count(
+                let clock = crate::coreir_evidence::resolve_clock(
                     &f,
                     head,
                     &f.loop_annotations[&head],
@@ -4229,12 +4225,7 @@ mod tests {
                     &entry_subst,
                 )
                 .unwrap();
-                let nest = crate::coreir_evidence::NestCtx {
-                    iter,
-                    trip,
-                    outer_strict,
-                    seeds,
-                };
+                let nest = crate::coreir_evidence::nest_context(iter, &clock, outer_strict, seeds);
                 crate::coreir_evidence::derive_loop_evidence(
                     &arena,
                     &f,
@@ -4256,14 +4247,15 @@ mod tests {
                 seeds.insert(*v, form.clone());
             }
         }
-        let outer_trip = crate::coreir_evidence::resolve_trip_count(
+        let outer_trip = crate::coreir_evidence::resolve_clock(
             &f,
             1,
             &f.loop_annotations[&1],
             &nesting.iter().find(|l| l.head == 1).unwrap().body,
             &entry_subst,
         )
-        .unwrap();
+        .unwrap()
+        .trip;
         let (inner, _inner_solved) = derive_one(3, "j", vec![("i", outer_trip)], seeds);
 
         // the audit over the derived evidence: rows is n, regions and

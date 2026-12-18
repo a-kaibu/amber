@@ -6,10 +6,10 @@
 //! selection is deliberately simple and honest about its limitations:
 //!
 //! - comparisons are never materialized as `i1` machine state: a `cbr`
-//!   whose condition is an equality defined as the final instruction of
-//!   the branching block fuses the comparison into flags plus a
-//!   conditional jump - the only consumption shape the vocabulary
-//!   supports;
+//!   whose condition is an equality or narrow unsigned-less-than defined
+//!   as the final instruction of the branching block fuses the comparison
+//!   into flags plus a conditional jump - the only consumption shape the
+//!   vocabulary supports;
 //! - constants are rematerialized at use sites (`mov r32, imm32`, which
 //!   zero-extends into the 64-bit register exactly as the machine does);
 //!   `add/sub` of one fuse to `inc/dec` - exact value semantics;
@@ -25,11 +25,14 @@
 //!   byte loads are zero-extending, every 32-bit write zero-extends on
 //!   x86-64, and additive arithmetic below width 32 masks the carry-out
 //!   back to the IR width.  `zext` is therefore a width-32 move; `trunc`
-//!   to byte is a move plus exact mask.  Wider truncations, `ult`, `shr`,
-//!   and materialized comparisons are outside the initial backend and
-//!   rejected rather than approximated.  Entry parameters are i64-only:
-//!   the machine ABI does not guarantee the upper bits of narrow inputs,
-//!   so admitting them would break the representation invariant.
+//!   to byte is a move plus exact mask.  Wider truncations, i64 `ult`,
+//!   `shr`, and materialized comparisons are outside the initial backend
+//!   and rejected rather than approximated.  Entry parameters are i64-only
+//!   except for the contract length parameter whose declared maximum fits
+//!   the narrow width: the ABI passes that mathematical length in the full
+//!   register, so the domain itself is exactly the zero-extension proof.
+//!   Any other narrow entry input would copy or compare stray upper bits
+//!   and is rejected rather than sanitized silently.
 
 use crate::coreir::*;
 use std::collections::{HashMap, HashSet};
@@ -206,6 +209,24 @@ fn cmp_rr(e: &mut Emit, a: Reg, b: Reg) {
     e.ins(
         &bytes,
         format!("cmp {}, {}", reg_name(a, true), reg_name(b, true)),
+    );
+}
+
+/// Width-32 register comparison: no REX.W, exactly the `cmp r32,r32`
+/// instruction the audit's unsigned-branch semantics reads.  Narrow IR
+/// values are zero-extended in their register homes, so the low-half
+/// comparison is exactly their unsigned ordering.
+fn cmp32_rr(e: &mut Emit, a: Reg, b: Reg) {
+    let need_rex = a.high() || b.high();
+    let mut bytes = Vec::new();
+    if need_rex {
+        bytes.push(rex(false, b.high(), false, a.high()));
+    }
+    bytes.push(0x39);
+    bytes.push(0xC0 | (b.low3() << 3) | a.low3());
+    e.ins(
+        &bytes,
+        format!("cmp {}, {}", reg_name(a, false), reg_name(b, false)),
     );
 }
 
@@ -636,7 +657,7 @@ fn mask_to_width(e: &mut Emit, result: Reg, width: u32) {
 fn lower_inst(e: &mut Emit, f: &Function, alloc: &Allocation, inst: &Inst) -> Result<(), String> {
     match &inst.op {
         Op::Const(..) => Ok(()),
-        Op::Eq(..) => Ok(()), // fused at the consuming conditional branch
+        Op::Eq(..) | Op::Ult(..) => Ok(()), // fused at the consuming conditional branch
         Op::Add(ty, a, b) => {
             lower_binop(e, f, alloc, inst, 0x01, "add", true, *ty == Ty::I64, *a, *b)?;
             // A machine-width operation below 32 bits is performed in
@@ -715,9 +736,6 @@ fn lower_inst(e: &mut Emit, f: &Function, alloc: &Allocation, inst: &Inst) -> Re
             bytes.extend_from_slice(&0xffu32.to_le_bytes());
             e.ins(&bytes, format!("and {}, 255", reg_name(result, false)));
             Ok(())
-        }
-        Op::Ult(..) => {
-            Err("ult is outside the initial backend: only equality fuses into branches".into())
         }
         Op::Shr(..) => Err("shr is outside the initial backend of this proof of concept".into()),
         Op::Load8(_, addr) => {
@@ -815,40 +833,75 @@ fn lower_term(
                 .ok_or_else(|| format!("branch condition %{cond} is never defined"))?;
             if db != b {
                 return Err(
-                    "comparison fusion requires the equality in the branching block".into(),
+                    "comparison fusion requires the comparison in the branching block".into(),
                 );
             }
-            let (x, y) = match op {
-                Op::Eq(_, x, y) => (*x, *y),
-                _ => return Err("the initial backend fuses only equality conditions".into()),
+            #[derive(Clone, Copy, PartialEq, Eq)]
+            enum FusedComparison {
+                Eq,
+                Ult,
+            }
+            let (comparison, x, y) = match op {
+                Op::Eq(_, x, y) => (FusedComparison::Eq, *x, *y),
+                Op::Ult(ty, x, y) => {
+                    if *ty == Ty::I64 {
+                        return Err(
+                            "i64 ult is outside the cmp32-backed unsigned branch slice".into()
+                        );
+                    }
+                    (FusedComparison::Ult, *x, *y)
+                }
+                _ => {
+                    return Err(
+                        "the backend fuses only equality and unsigned-less-than conditions".into(),
+                    );
+                }
             };
             if block.insts.last().map(|i| i.result) != Some(*cond) {
                 return Err(
-                    "comparison fusion requires the equality as the block's final instruction"
+                    "comparison fusion requires the comparison as the block's final instruction"
                         .into(),
                 );
             }
             if const_of(f, x).is_some() && const_of(f, y).is_some() {
                 return Err("comparison of two constants is constant folding, a later pass".into());
             }
-            // zero-test idiom when one side is a zero constant
-            let zx = const_of(f, x) == Some(0);
-            let zy = const_of(f, y) == Some(0);
-            if zy {
-                let rx = operand_reg(e, f, alloc, x);
-                test_rr(e, rx, rx);
-            } else if zx {
-                let ry = operand_reg(e, f, alloc, y);
-                test_rr(e, ry, ry);
+            if comparison == FusedComparison::Eq {
+                // zero-test idiom when one side is a zero constant
+                let zx = const_of(f, x) == Some(0);
+                let zy = const_of(f, y) == Some(0);
+                if zy {
+                    let rx = operand_reg(e, f, alloc, x);
+                    test_rr(e, rx, rx);
+                } else if zx {
+                    let ry = operand_reg(e, f, alloc, y);
+                    test_rr(e, ry, ry);
+                } else {
+                    let rx = operand_reg(e, f, alloc, x);
+                    let ry = operand_reg(e, f, alloc, y);
+                    cmp_rr(e, rx, ry);
+                }
             } else {
                 let rx = operand_reg(e, f, alloc, x);
                 let ry = operand_reg(e, f, alloc, y);
-                cmp_rr(e, rx, ry);
+                cmp32_rr(e, rx, ry);
             }
-            // The comparison emits at width 64 regardless of the equality's
+            // Equality emits at width 64 regardless of the comparison's
             // own width: the representation invariant - every narrow value
             // lives zero-extended in its register - makes the wider test
-            // answer exactly the same zero-equality question.
+            // answer exactly the same zero-equality question.  Unsigned
+            // less-than instead emits cmp32: CF is the low-half borrow, which
+            // is exactly the narrow unsigned ordering under the same
+            // zero-extension invariant.  i64 ult is therefore rejected above
+            // rather than truncated.
+            let (jump_taken, jump_not_taken) = match comparison {
+                FusedComparison::Eq => ("jz ", "jnz "),
+                // The scoped audit vocabulary carries the unsigned branches
+                // in rel32 form only.  Emitting the near spelling uniformly
+                // keeps one exact encoding shape on both the generation and
+                // audit sides; the rel8 forms remain outside the vocabulary.
+                FusedComparison::Ult => ("jb near ", "jae near "),
+            };
             // Edge splitting through trampolines: each edge's copies
             // execute only on that edge, so the two edges can never
             // conflict over a destination register - the critical-edge
@@ -874,11 +927,11 @@ fn lower_term(
                 // else edge falls through: jump to the then-trampoline
                 // when the condition holds, else copies inline.
                 if tcopies.is_empty() {
-                    e.branch(format!("jz block{tt}"));
+                    e.branch(format!("{jump_taken}block{tt}"));
                     emit_parallel_copy(e, fcopies, true);
                 } else {
                     let tramp = format!("tramp{b}t");
-                    e.branch(format!("jz {tramp}"));
+                    e.branch(format!("{jump_taken}{tramp}"));
                     emit_parallel_copy(e, fcopies, true);
                     trampolines.push((tramp, *tt, tcopies));
                 }
@@ -889,11 +942,11 @@ fn lower_term(
                 // to the other path - so the else edge gets its own
                 // trampoline exactly like the then edge does above.
                 if fcopies.is_empty() {
-                    e.branch(format!("jnz block{ft}"));
+                    e.branch(format!("{jump_not_taken}block{ft}"));
                     emit_parallel_copy(e, tcopies, true);
                 } else {
                     let tramp = format!("tramp{b}f");
-                    e.branch(format!("jnz {tramp}"));
+                    e.branch(format!("{jump_not_taken}{tramp}"));
                     emit_parallel_copy(e, tcopies, true);
                     trampolines.push((tramp, *ft, fcopies));
                 }
@@ -902,12 +955,12 @@ fn lower_term(
                 // inline (the conditional jump bypasses them when taken),
                 // followed by the explicit jump to the else target.
                 if tcopies.is_empty() {
-                    e.branch(format!("jz block{tt}"));
+                    e.branch(format!("{jump_taken}block{tt}"));
                     emit_parallel_copy(e, fcopies, true);
                     e.branch(format!("jmp near block{ft}"));
                 } else {
                     let tramp = format!("tramp{b}t");
-                    e.branch(format!("jz {tramp}"));
+                    e.branch(format!("{jump_taken}{tramp}"));
                     emit_parallel_copy(e, fcopies, true);
                     e.branch(format!("jmp near block{ft}"));
                     trampolines.push((tramp, *tt, tcopies));
@@ -951,16 +1004,40 @@ pub fn lower(f: &Function) -> Result<Lowered, String> {
         .map_err(|e| format!("lowering requires a memory-legal function: {e}"))?;
     crate::coreir::check_contract(f)
         .map_err(|e| format!("lowering requires a consistent contract annotation: {e}"))?;
+    let spec = match &f.contract {
+        Some(text) => Some(
+            crate::spec::parse_spec(text)
+                .map_err(|e| format!("lowering requires a parseable contract annotation: {e}"))?,
+        ),
+        None => None,
+    };
     // The backend's representation invariant is that narrow values are
     // zero-extended in their register homes.  Instructions establish that
-    // invariant internally, but the machine ABI says nothing about the
-    // upper bits of a narrow entry parameter.  Until the prologue
-    // sanitizes those registers, admitting them would compare or copy
-    // stray upper bits; reject the shape rather than silently miscompile.
-    for (value, ty) in &f.blocks[0].params {
-        if *ty != Ty::I64 {
+    // invariant internally.  Entry parameters are still i64-only except
+    // for the contract's length parameter when its declared domain itself
+    // proves the upper bits zero: the ABI passes the mathematical length
+    // in the full register, so a length bounded by the narrow width is
+    // already zero-extended exactly.  Any other narrow entry value would
+    // compare or copy stray upper bits; reject it rather than sanitize
+    // silently.
+    let bounded_length_position = match (&f.contract, spec.as_ref().map(|s| s.abi)) {
+        (Some(_), Some(crate::spec::Abi::InputLen)) => Some(1usize),
+        (Some(_), Some(crate::spec::Abi::OutputInputLen)) => Some(2usize),
+        (Some(_), Some(crate::spec::Abi::OutputInputPreviousLen)) => Some(3usize),
+        _ => None,
+    };
+    for (position, (value, ty)) in f.blocks[0].params.iter().enumerate() {
+        if *ty == Ty::I64 {
+            continue;
+        }
+        let width_max = (1u64 << ty.width()) - 1;
+        let contract_width_exact = bounded_length_position == Some(position)
+            && spec
+                .as_ref()
+                .is_some_and(|s| (s.max_len as u64) <= width_max);
+        if !contract_width_exact {
             return Err(format!(
-                "entry parameter %{value} has width {} outside the initial backend's i64-only ABI",
+                "entry parameter %{value} has width {} outside the backend's contract-bounded narrow ABI",
                 ty.name()
             ));
         }
@@ -973,7 +1050,7 @@ pub fn lower(f: &Function) -> Result<Lowered, String> {
         .blocks
         .iter()
         .flat_map(|block| block.insts.iter())
-        .filter(|inst| matches!(inst.op, Op::Eq(..)))
+        .filter(|inst| matches!(inst.op, Op::Eq(..) | Op::Ult(..)))
         .map(|inst| inst.result)
         .collect();
     for block in &f.blocks {
@@ -1162,7 +1239,12 @@ fn parse_branch(text: &str) -> Result<(Vec<u8>, usize, String), String> {
     if let Some(rest) = text.strip_prefix("jmp near ") {
         return Ok((vec![0xe9u8], 4, rest.trim().to_string()));
     }
-    for (mnemonic, op) in [("jz near ", 0x84u8), ("jnz near ", 0x85u8)] {
+    for (mnemonic, op) in [
+        ("jb near ", 0x82u8),
+        ("jae near ", 0x83u8),
+        ("jz near ", 0x84u8),
+        ("jnz near ", 0x85u8),
+    ] {
         if let Some(rest) = text.strip_prefix(mnemonic) {
             return Ok((vec![0x0fu8, op], 4, rest.trim().to_string()));
         }
@@ -1241,6 +1323,184 @@ mod tests {
             Err(err) => err,
         };
         assert!(err.contains("comparison"), "unexpected error: {err}");
+    }
+
+    fn ult_fixture(true_target: u32, false_target: u32) -> Function {
+        // block0 loads one byte, zero-extends it to i32, compares it
+        // against constant ten, and branches.  The branch arm bodies are
+        // adjacent in an order the caller chooses, so the test controls
+        // which conditional sense the lowering must emit.
+        Function {
+            name: "ult_fixture".into(),
+            result_ty: Ty::I32,
+            mem: vec![MemDecl {
+                obj: MemObj("mem0"),
+                base: RegionTerm::Param(0),
+                length: RegionTerm::Const(1),
+                readable: true,
+                writable: false,
+                initialized: true,
+            }],
+            invariants: std::collections::HashMap::new(),
+            contract: None,
+            loop_annotations: std::collections::HashMap::new(),
+            blocks: vec![
+                Block {
+                    params: vec![(0, Ty::I64)],
+                    insts: vec![
+                        Inst {
+                            result: 1,
+                            op: Op::Load8(MemObj("mem0"), 0),
+                        },
+                        Inst {
+                            result: 2,
+                            op: Op::Zext(Ty::I32, 1),
+                        },
+                        Inst {
+                            result: 3,
+                            op: Op::Const(Ty::I32, 10),
+                        },
+                        Inst {
+                            result: 4,
+                            op: Op::Ult(Ty::I32, 2, 3),
+                        },
+                    ],
+                    term: Terminator::Cbr(4, true_target, vec![], false_target, vec![]),
+                },
+                Block {
+                    params: vec![],
+                    insts: vec![Inst {
+                        result: 5,
+                        op: Op::Const(Ty::I32, 1),
+                    }],
+                    term: Terminator::Ret(5),
+                },
+                Block {
+                    params: vec![],
+                    insts: vec![Inst {
+                        result: 6,
+                        op: Op::Const(Ty::I32, 0),
+                    }],
+                    term: Terminator::Ret(6),
+                },
+            ],
+        }
+    }
+
+    #[test]
+    fn narrow_ult_fuses_through_cmp32_and_unsigned_branches() {
+        // True target adjacent: the false edge needs the complementary
+        // jae.  False target adjacent: the true edge is jb.  Both use
+        // near forms, the only unsigned-branch spellings the audit
+        // vocabulary admits.
+        for (tt, ft, want) in [(1u32, 2u32, "jae near block2"), (2, 1, "jb near block2")] {
+            let f = ult_fixture(tt, ft);
+            type_check(&f).expect("ult fixture type-checks");
+            let lowered = lower(&f).expect("narrow ult lowers");
+            let text: Vec<&str> = lowered
+                .lines
+                .iter()
+                .map(|l| match l {
+                    Line::Label(n) => n.as_str(),
+                    Line::Inst { text, .. } => text.as_str(),
+                    Line::Branch { text } => text.as_str(),
+                })
+                .collect();
+            assert!(
+                text.iter().any(|line| *line == want),
+                "missing {want} in {text:?}"
+            );
+            let cmp = lowered
+                .lines
+                .iter()
+                .find_map(|line| match line {
+                    Line::Inst { text, bytes } if text.starts_with("cmp ") => Some(bytes),
+                    _ => None,
+                })
+                .expect("fused ult emits cmp");
+            assert_eq!(cmp[cmp.len() - 2], 0x39, "cmp opcode: {cmp:x?}");
+            if cmp.len() == 3 {
+                assert!(
+                    cmp[0] < 0x48,
+                    "the cmp32 form must not carry REX.W: {cmp:x?}"
+                );
+            } else {
+                assert_eq!(cmp.len(), 2, "cmp32 is opcode+modrm plus at most REX");
+            }
+        }
+    }
+
+    #[test]
+    fn sum32_forward_lowers_through_cmp32_and_jae() {
+        let f = crate::coreir::sum32_forward_example();
+        crate::coreir::type_check(&f).expect("forward example type-checks");
+        crate::coreir_region::check_memory(&f).expect("forward example passes memory discipline");
+        let lowered = lower(&f).expect("forward example lowers");
+        let text: Vec<&str> = lowered
+            .lines
+            .iter()
+            .map(|l| match l {
+                Line::Label(n) => n.as_str(),
+                Line::Inst { text, .. } => text.as_str(),
+                Line::Branch { text } => text.as_str(),
+            })
+            .collect();
+        assert!(
+            text.iter().any(|line| line.starts_with("jae near ")),
+            "forward-counter exit must use the unsigned complement branch: {text:?}"
+        );
+        let cmps: Vec<&Vec<u8>> = lowered
+            .lines
+            .iter()
+            .filter_map(|line| match line {
+                Line::Inst { text, bytes } if text.starts_with("cmp ") => Some(bytes),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(cmps.len(), 1, "exactly one fused comparison: {text:?}");
+        let cmp = cmps[0];
+        assert_eq!(cmp[cmp.len() - 2], 0x39, "cmp opcode: {cmp:x?}");
+        if cmp.len() == 3 {
+            assert!(cmp[0] < 0x48, "cmp32 must not carry REX.W: {cmp:x?}");
+        }
+    }
+
+    #[test]
+    fn i64_ult_rejects_instead_of_truncating_to_cmp32() {
+        let f = Function {
+            name: "ult64".into(),
+            result_ty: Ty::I64,
+            mem: vec![],
+            invariants: std::collections::HashMap::new(),
+            contract: None,
+            loop_annotations: std::collections::HashMap::new(),
+            blocks: vec![
+                Block {
+                    params: vec![(0, Ty::I64), (1, Ty::I64)],
+                    insts: vec![Inst {
+                        result: 2,
+                        op: Op::Ult(Ty::I64, 0, 1),
+                    }],
+                    term: Terminator::Cbr(2, 1, vec![], 2, vec![]),
+                },
+                Block {
+                    params: vec![],
+                    insts: vec![],
+                    term: Terminator::Ret(0),
+                },
+                Block {
+                    params: vec![],
+                    insts: vec![],
+                    term: Terminator::Ret(1),
+                },
+            ],
+        };
+        type_check(&f).expect("i64 ult fixture type-checks");
+        let err = match lower(&f) {
+            Ok(_) => panic!("i64 ult must not lower through cmp32"),
+            Err(err) => err,
+        };
+        assert!(err.contains("cmp32"), "unexpected error: {err}");
     }
 
     /// Copies bound on a backedge to the entry block must not execute on

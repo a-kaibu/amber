@@ -296,52 +296,63 @@ pub(crate) fn facts_for(f: &Function, b: usize) -> Vec<Inequality> {
     // edge facts: scan predecessors for terminators targeting this block
     for pred in &f.blocks {
         let transfer =
-            |cond: ValueId, nonzero_edge: bool, args: &[ValueId], out: &mut Vec<Inequality>| {
-                if !nonzero_edge {
-                    return;
-                }
-                // resolve the condition value to its defining comparison in
-                // the predecessor: an equality test against a zero constant
-                // failing means the tested operand is at least one
+            |cond: ValueId, true_edge: bool, args: &[ValueId], out: &mut Vec<Inequality>| {
+                // Resolve the condition value to its defining comparison in
+                // the predecessor.  Equality keeps the original countdown
+                // fact: failing a zero test means the tested operand is at
+                // least one.  Unsigned less-than is exact on both edges:
+                // true is right - left - 1 >= 0, false is left - right >= 0.
                 let Some(def) = pred.insts.iter().find(|i| i.result == cond) else {
                     return;
                 };
-                let Op::Eq(_, operand, other) = def.op else {
-                    return;
-                };
-                // zero constants are function-scoped SSA values - the
-                // definition may live in any dominating block, so resolve
-                // across the whole function rather than the predecessor alone
-                let defines_zero = |v: ValueId| -> bool {
-                    f.blocks
-                        .iter()
-                        .flat_map(|bl| bl.insts.iter())
-                        .any(|i| i.result == v && matches!(i.op, Op::Const(_, 0)))
-                };
-                if !defines_zero(other) && !defines_zero(operand) {
-                    return;
-                }
-                // the tested (non-constant) operand
-                let tested = if defines_zero(other) { operand } else { other };
-                // transfer through the edge arguments: if the tested value is
-                // passed to the target, the fact belongs to the parameter
-                if let Some(pos) = args.iter().position(|a| *a == tested) {
-                    let pv = f.blocks[b].params[pos].0;
-                    // pv >= 1  as  pv - 1 >= 0
-                    out.push(Affine::atom(pv).sub(&Affine::konst(1)));
+                match def.op {
+                    Op::Eq(_, operand, other) => {
+                        if true_edge {
+                            return;
+                        }
+                        // zero constants are function-scoped SSA values - the
+                        // definition may live in any dominating block, so resolve
+                        // across the whole function rather than the predecessor alone
+                        let defines_zero = |v: ValueId| -> bool {
+                            f.blocks
+                                .iter()
+                                .flat_map(|bl| bl.insts.iter())
+                                .any(|i| i.result == v && matches!(i.op, Op::Const(_, 0)))
+                        };
+                        if !defines_zero(other) && !defines_zero(operand) {
+                            return;
+                        }
+                        let tested = if defines_zero(other) { operand } else { other };
+                        if let Some(pos) = args.iter().position(|a| *a == tested) {
+                            let pv = f.blocks[b].params[pos].0;
+                            out.push(Affine::atom(pv).sub(&Affine::konst(1)));
+                        }
+                    }
+                    Op::Ult(_, left, right) => {
+                        let Some(left_pos) = args.iter().position(|a| *a == left) else {
+                            return;
+                        };
+                        let Some(right_pos) = args.iter().position(|a| *a == right) else {
+                            return;
+                        };
+                        let left = Affine::atom(f.blocks[b].params[left_pos].0);
+                        let right = Affine::atom(f.blocks[b].params[right_pos].0);
+                        if true_edge {
+                            out.push(right.sub(&left).sub(&Affine::konst(1)));
+                        } else {
+                            out.push(left.sub(&right));
+                        }
+                    }
+                    _ => {}
                 }
             };
         match &pred.term {
             Terminator::Cbr(cond, tt, targs, ft, fargs) => {
                 if *tt as usize == b {
-                    // the true edge: the comparison holds - the tested
-                    // operand IS zero; nothing affine is gained beyond
-                    // what the equality case would give, so only the
-                    // nonzero edge produces a fact today
-                    let _ = (cond, targs);
+                    transfer(*cond, true, targs, &mut hypotheses);
                 }
                 if *ft as usize == b {
-                    transfer(*cond, true, fargs, &mut hypotheses);
+                    transfer(*cond, false, fargs, &mut hypotheses);
                 }
             }
             _ => {}
@@ -495,6 +506,12 @@ mod tests {
     #[test]
     fn sum32_example_passes_memory_discipline() {
         let f = sum32_example();
+        check_memory(&f).unwrap();
+    }
+
+    #[test]
+    fn sum32_forward_example_passes_memory_discipline() {
+        let f = sum32_forward_example();
         check_memory(&f).unwrap();
     }
 

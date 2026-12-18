@@ -198,6 +198,41 @@ fn leaf_input(evidence: amber_machine_poc::proof::LoopEvidence) -> certcbor::Evi
     }
 }
 
+/// Validate an entry first under the stronger universal-natural contract.
+/// Some machines are correct only over the spec's declared bounded length
+/// domain - a narrow forward counter is the canonical shape, since its
+/// low-width increment cannot be a natural correspondence once the counter
+/// wraps.  When the universal attempt fails and the derived contract had
+/// strengthened the unit-step zero-minimum domain away, retry once with the
+/// spec's exact min/max/step domain.  The escape hatch is excluded: a
+/// hand-written contract does not tell generation which variable is the
+/// spec length.  This is generation-side proof search only: the emitted
+/// contract carries the domain explicitly, and the audit that accepts it
+/// is the same independent audit in either case.
+fn audit_with_length_domain_fallback(
+    entry_name: &str,
+    audit_input: stage3::EntryAudit,
+    spec_derived_contract: bool,
+) -> (stage3::EntryAudit, stage3::AuditReport) {
+    let report = stage3::audit(&amber_machine_poc::arena::garena(), &audit_input);
+    if matches!(report.verdict, amber_machine_poc::proof::Verdict::Verified)
+        || audit_input.length_domain.is_some()
+        || !spec_derived_contract
+    {
+        return (audit_input, report);
+    }
+    let Some(registered) = amber_machine_poc::registry::entry(entry_name) else {
+        return (audit_input, report);
+    };
+    let mut exact_input = audit_input;
+    exact_input.length_domain = Some(amber_machine_poc::spec_audit::exact_length_domain(
+        &amber_machine_poc::arena::garena(),
+        &registered.spec,
+    ));
+    let exact_report = stage3::audit(&amber_machine_poc::arena::garena(), &exact_input);
+    (exact_input, exact_report)
+}
+
 fn run() -> Result<(), String> {
     let mut args = env::args().skip(1);
     let first = args.next().ok_or(
@@ -268,7 +303,8 @@ fn run() -> Result<(), String> {
                     .expect("keyed");
                 let leaf = leaf_input(callee_evidence);
                 let callee_audit = custom_input_to_audit(body.clone(), &leaf, name)?;
-                let report = stage3::audit(&amber_machine_poc::arena::garena(), &callee_audit);
+                let (callee_audit, report) =
+                    audit_with_length_domain_fallback(name, callee_audit, true);
                 if !matches!(report.verdict, amber_machine_poc::proof::Verdict::Verified) {
                     return Err(format!(
                         "callee {name} evidence does not verify - no certificate emitted: {:?}: {}",
@@ -324,7 +360,8 @@ fn run() -> Result<(), String> {
             audit_input.entry_span = Some(caller_span);
             audit_input.callee_spans = callee_spans;
             audit_input.callee_effects = callee_effects;
-            let report = stage3::audit(&amber_machine_poc::arena::garena(), &audit_input);
+            let (audit_input, report) =
+                audit_with_length_domain_fallback(&entry, audit_input, leaf.bindings.is_none());
             if !matches!(report.verdict, amber_machine_poc::proof::Verdict::Verified) {
                 return Err(format!(
                     "caller evidence does not verify - no certificate emitted: {:?}: {}",
@@ -371,7 +408,10 @@ fn run() -> Result<(), String> {
         // Validate before certifying: the same audit the independent
         // checker runs.  Generation must never emit a certificate for
         // evidence that does not verify — fail fast with the real verdict.
-        let report = stage3::audit(&amber_machine_poc::arena::garena(), &audit_input);
+        // If the stronger universal contract is out of reach, the fallback
+        // retries the spec's explicit bounded domain before giving up.
+        let (audit_input, report) =
+            audit_with_length_domain_fallback(&entry, audit_input, input.bindings.is_none());
         if !matches!(report.verdict, amber_machine_poc::proof::Verdict::Verified) {
             return Err(format!(
                 "evidence does not verify — no certificate emitted: {:?}: {}",

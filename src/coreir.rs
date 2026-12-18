@@ -216,19 +216,35 @@ pub enum AffineExpr {
     Add(Box<AffineExpr>, Box<AffineExpr>),
 }
 
+/// How a loop head exposes iteration progress to the evidence
+/// derivation.  Both forms are ghost metadata, never trusted: the audit
+/// checks the derived correspondences against the machine bytes alone.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LoopClock {
+    /// A countdown SSA value decreasing toward zero.  If its initial
+    /// value is T, its value after i completed iterations is T - i.
+    Countdown(ValueId),
+    /// A forward-counter SSA value increasing toward its limit.  If its
+    /// initial value is C <= limit, its value after i completed
+    /// iterations is C + i, and the trip count is limit - C.  The current
+    /// evidence slice uses that exact partial subtraction; an initially
+    /// exhausted or inverted range is outside the derivation slice rather
+    /// than saturating silently.
+    Forward(ValueId),
+}
+
 /// Loop-head annotations beyond the affine invariant facts - ghost,
 /// erased, never trusted.  These are the Core IR form of the surface
-/// language's `decreases` clause and accumulator invariant: what the
-/// compile-time discipline checks for consistency, and what the
-/// evidence derivation translates into the machine-level
-/// correspondences the inductive audit validates independently.
+/// language's `decreases`/progress clause and accumulator invariant:
+/// what the compile-time discipline checks for consistency, and what the
+/// evidence derivation translates into the machine-level correspondences
+/// the inductive audit validates independently.
 #[derive(Debug, Clone)]
 pub struct LoopAnnotation {
-    /// The countdown SSA value at the loop head: iteration progress is
-    /// measured by its decrease towards zero - the surface `decreases`
-    /// clause.  The completed-iteration count is defined through it, and
-    /// every other correspondence is solved in terms of that count.
-    pub decreases: ValueId,
+    /// The iteration clock SSA value at the loop head.  The completed-
+    /// iteration count is defined through it, and every other
+    /// correspondence is solved in terms of that count.
+    pub clock: LoopClock,
     /// The accumulator correspondence: this loop-head SSA value is the
     /// partial fold of the named specification definition over the
     /// completed iterations - the surface `invariant acc == spec(xs, 0,
@@ -1082,7 +1098,7 @@ result u32 = sum"
         loop_annotations: std::collections::HashMap::from([(
             1u32,
             LoopAnnotation {
-                decreases: 7u32,
+                clock: LoopClock::Countdown(7u32),
                 accumulator: Some((5u32, "sum".into())),
                 copies: vec![],
                 maps: vec![],
@@ -1146,6 +1162,175 @@ result u32 = sum"
                 term: Terminator::Br(1, vec![acc2, ptr2, len2]),
             },
             // block 3 - exit.
+            Block {
+                params: vec![(acc_done, Ty::I32)],
+                insts: Vec::new(),
+                term: Terminator::Ret(acc_done),
+            },
+        ],
+    }
+}
+
+/// The forward-counter counterpart of `sum32_example`: the loop carries
+/// an index starting at zero and continues while `index < len`.  The
+/// length entry parameter is i32, which the backend admits only because
+/// the contract domain itself bounds the ABI length below 2^32; the
+/// machine ABI still passes the mathematical length in the full register.
+/// This is the end-to-end probe for exact unsigned-branch semantics:
+/// the loop-exit edge is `len <= index`, not equality with zero.
+pub fn sum32_forward_example() -> Function {
+    // Blocks:
+    //   0 entry(%0 ptr:i64, %1 len:i32) - hoist constants, enter the loop
+    //   1 head(%5 acc:i32, %6 ptr:i64, %7 index:i32, %8 limit:i32)
+    //   2 body(%10, %11, %12, %13) - load/zext/add/advance/increment
+    //   3 exit(%19 acc:i32) - return
+    let ptr_in = 0u32;
+    let len_in = 1u32;
+    let zero32 = 2u32;
+    let one32 = 3u32;
+    let one64 = 4u32;
+    let acc_p = 5u32;
+    let ptr_p = 6u32;
+    let idx_p = 7u32;
+    let limit_p = 8u32;
+    let in_range = 9u32;
+    let acc_b = 10u32;
+    let ptr_b = 11u32;
+    let idx_b = 12u32;
+    let limit_b = 13u32;
+    let byte_v = 14u32;
+    let byte32 = 15u32;
+    let acc2 = 16u32;
+    let ptr2 = 17u32;
+    let idx2 = 18u32;
+    let acc_done = 19u32;
+
+    let mut invariants = std::collections::HashMap::new();
+    // Cursor correspondence for a forward counter: the cursor is the
+    // input base advanced by exactly the iteration index.  The limit is
+    // the original length; the branch supplies the strict in-range fact
+    // the byte load needs.
+    let head_cursor = AffineExpr::Add(
+        Box::new(AffineExpr::Value(ptr_in)),
+        Box::new(AffineExpr::Value(idx_p)),
+    );
+    invariants.insert(
+        1u32,
+        vec![
+            InvFact::Eq(AffineExpr::Value(ptr_p), head_cursor),
+            InvFact::Eq(AffineExpr::Value(limit_p), AffineExpr::Value(len_in)),
+            InvFact::Le(AffineExpr::Value(idx_p), AffineExpr::Value(len_in)),
+        ],
+    );
+    let body_cursor = AffineExpr::Add(
+        Box::new(AffineExpr::Value(ptr_in)),
+        Box::new(AffineExpr::Value(idx_b)),
+    );
+    invariants.insert(
+        2u32,
+        vec![
+            InvFact::Eq(AffineExpr::Value(ptr_b), body_cursor),
+            InvFact::Eq(AffineExpr::Value(limit_b), AffineExpr::Value(len_in)),
+            InvFact::Le(AffineExpr::Value(idx_b), AffineExpr::Value(len_in)),
+        ],
+    );
+    Function {
+        name: "sum32_forward".into(),
+        result_ty: Ty::I32,
+        mem: vec![MemDecl {
+            obj: MemObj("mem0"),
+            base: RegionTerm::Param(ptr_in),
+            length: RegionTerm::Param(len_in),
+            readable: true,
+            writable: false,
+            initialized: true,
+        }],
+        invariants,
+        contract: Some(
+            "length 0..=64
+abi input-len
+def sum = fold(i, 0, len, const32(0), add32(acc, zext32(input(i))))
+result u32 = sum"
+                .into(),
+        ),
+        loop_annotations: std::collections::HashMap::from([(
+            1u32,
+            LoopAnnotation {
+                clock: LoopClock::Forward(idx_p),
+                accumulator: Some((acc_p, "sum".into())),
+                copies: vec![],
+                maps: vec![],
+            },
+        )]),
+        blocks: vec![
+            Block {
+                params: vec![(ptr_in, Ty::I64), (len_in, Ty::I32)],
+                insts: vec![
+                    Inst {
+                        result: zero32,
+                        op: Op::Const(Ty::I32, 0),
+                    },
+                    Inst {
+                        result: one32,
+                        op: Op::Const(Ty::I32, 1),
+                    },
+                    Inst {
+                        result: one64,
+                        op: Op::Const(Ty::I64, 1),
+                    },
+                ],
+                term: Terminator::Br(1, vec![zero32, ptr_in, zero32, len_in]),
+            },
+            Block {
+                params: vec![
+                    (acc_p, Ty::I32),
+                    (ptr_p, Ty::I64),
+                    (idx_p, Ty::I32),
+                    (limit_p, Ty::I32),
+                ],
+                insts: vec![Inst {
+                    result: in_range,
+                    op: Op::Ult(Ty::I32, idx_p, limit_p),
+                }],
+                term: Terminator::Cbr(
+                    in_range,
+                    2,
+                    vec![acc_p, ptr_p, idx_p, limit_p],
+                    3,
+                    vec![acc_p],
+                ),
+            },
+            Block {
+                params: vec![
+                    (acc_b, Ty::I32),
+                    (ptr_b, Ty::I64),
+                    (idx_b, Ty::I32),
+                    (limit_b, Ty::I32),
+                ],
+                insts: vec![
+                    Inst {
+                        result: byte_v,
+                        op: Op::Load8(MemObj("mem0"), ptr_b),
+                    },
+                    Inst {
+                        result: byte32,
+                        op: Op::Zext(Ty::I32, byte_v),
+                    },
+                    Inst {
+                        result: acc2,
+                        op: Op::Add(Ty::I32, acc_b, byte32),
+                    },
+                    Inst {
+                        result: ptr2,
+                        op: Op::Add(Ty::I64, ptr_b, one64),
+                    },
+                    Inst {
+                        result: idx2,
+                        op: Op::Add(Ty::I32, idx_b, one32),
+                    },
+                ],
+                term: Terminator::Br(1, vec![acc2, ptr2, idx2, limit_b]),
+            },
             Block {
                 params: vec![(acc_done, Ty::I32)],
                 insts: Vec::new(),
@@ -1248,7 +1433,7 @@ output[0..len] = input"
         loop_annotations: std::collections::HashMap::from([(
             1u32,
             LoopAnnotation {
-                decreases: 8u32,
+                clock: LoopClock::Countdown(8u32),
                 accumulator: None,
                 copies: vec![(MemObj("mem1"), MemObj("mem0"))],
                 maps: vec![],
@@ -1411,7 +1596,7 @@ output[0..len] = map(k, trunc8(add32(zext32(input(k)), const32(1))))"
         loop_annotations: std::collections::HashMap::from([(
             1u32,
             LoopAnnotation {
-                decreases: 9u32,
+                clock: LoopClock::Countdown(9u32),
                 accumulator: None,
                 copies: vec![],
                 maps: vec![MemObj("mem1")],
@@ -1617,7 +1802,7 @@ output[0..len] = map(k, trunc8(add32(zext32(input(k)), zext32(previous(k)))))"
         loop_annotations: std::collections::HashMap::from([(
             1u32,
             LoopAnnotation {
-                decreases: len_p,
+                clock: LoopClock::Countdown(len_p),
                 accumulator: None,
                 copies: vec![],
                 maps: vec![MemObj("mem1")],
@@ -2032,7 +2217,7 @@ output[0..len*2] = input
             (
                 1u32,
                 LoopAnnotation {
-                    decreases: oc,
+                    clock: LoopClock::Countdown(oc),
                     accumulator: None,
                     copies: vec![(MemObj("mem1"), MemObj("mem0"))],
                     maps: vec![],
@@ -2041,7 +2226,7 @@ output[0..len*2] = input
             (
                 3u32,
                 LoopAnnotation {
-                    decreases: ic,
+                    clock: LoopClock::Countdown(ic),
                     accumulator: None,
                     copies: vec![(MemObj("mem1"), MemObj("mem0"))],
                     maps: vec![],
@@ -2340,7 +2525,7 @@ output[0..len*4] = input
             (
                 1u32,
                 LoopAnnotation {
-                    decreases: pc,
+                    clock: LoopClock::Countdown(pc),
                     accumulator: None,
                     copies: vec![(MemObj("mem1"), MemObj("mem0"))],
                     maps: vec![],
@@ -2349,7 +2534,7 @@ output[0..len*4] = input
             (
                 3u32,
                 LoopAnnotation {
-                    decreases: rc,
+                    clock: LoopClock::Countdown(rc),
                     accumulator: None,
                     copies: vec![(MemObj("mem1"), MemObj("mem0"))],
                     maps: vec![],
@@ -2358,7 +2543,7 @@ output[0..len*4] = input
             (
                 5u32,
                 LoopAnnotation {
-                    decreases: bc,
+                    clock: LoopClock::Countdown(bc),
                     accumulator: None,
                     copies: vec![(MemObj("mem1"), MemObj("mem0"))],
                     maps: vec![],
@@ -2694,7 +2879,7 @@ output[0..len] = input"
             (
                 1u32,
                 LoopAnnotation {
-                    decreases: l1p,
+                    clock: LoopClock::Countdown(l1p),
                     accumulator: None,
                     copies: vec![(MemObj("mem2"), MemObj("mem0"))],
                     maps: vec![],
@@ -2703,7 +2888,7 @@ output[0..len] = input"
             (
                 4u32,
                 LoopAnnotation {
-                    decreases: l2p,
+                    clock: LoopClock::Countdown(l2p),
                     accumulator: None,
                     copies: vec![(MemObj("mem1"), MemObj("mem2"))],
                     maps: vec![],
@@ -2882,7 +3067,7 @@ result u32 = const32(0)"
             (
                 1u32,
                 LoopAnnotation {
-                    decreases: cd1,
+                    clock: LoopClock::Countdown(cd1),
                     accumulator: None,
                     copies: vec![],
                     maps: vec![],
@@ -2891,7 +3076,7 @@ result u32 = const32(0)"
             (
                 4u32,
                 LoopAnnotation {
-                    decreases: cd2,
+                    clock: LoopClock::Countdown(cd2),
                     accumulator: None,
                     copies: vec![],
                     maps: vec![],
@@ -3110,6 +3295,12 @@ result u32 = sum"
     #[test]
     fn sum32_example_is_well_formed() {
         type_check(&sum32_example()).unwrap();
+    }
+
+    #[test]
+    fn sum32_forward_example_is_well_formed() {
+        type_check(&sum32_forward_example()).unwrap();
+        check_contract(&sum32_forward_example()).unwrap();
     }
 
     /// operand width mismatch: an i64 add over an i32 value rejects.

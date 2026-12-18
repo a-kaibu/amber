@@ -367,6 +367,149 @@ def main():
         f"mutated machine code audited against the derived certificate: {audit}"
     )
 
+    # --- The forward-counter capstone: the same byte-sum contract, but
+    # iterated by index < len rather than countdown == 0.  This leg is the
+    # end-to-end test of exact unsigned-branch semantics: bounded control
+    # flow follows cmp32/CF precisely, while the inductive audit must use
+    # the complement inequality on the exit edge and the bounded length
+    # domain for the narrow counter's no-overflow correspondence.
+    forward_source = out / "coreir-forward.amber"
+    result = subprocess.run(
+        [str(gen_binary()), "--forward", str(forward_source)],
+        capture_output=True, text=True, timeout=60,
+    )
+    assert result.returncode == 0, f"coreirgen --forward failed: {result.stderr.strip()}"
+    forward_lock = Path(str(forward_source) + ".contract-set.json")
+    assert forward_lock.exists(), "forward mode must emit the contract-set draft"
+
+    forward_flat = out / "forward-flat.bin"
+    result = subprocess.run(
+        [str(gen_binary()), "--forward-bytes", str(forward_flat)],
+        capture_output=True, text=True, timeout=60,
+    )
+    assert result.returncode == 0, f"coreirgen --forward-bytes failed: {result.stderr.strip()}"
+
+    forward_artifact = out / "forward.elf"
+    report = cli(
+        args.tool, "build", str(forward_source), "x86-64-linux", str(forward_artifact), timeout=60
+    )
+    assert report["proof"] == "unknown", f"forward build failed: {report}"
+    forward_layout_path = layout_for(out, forward_artifact)
+    forward_layout = json.loads(Path(forward_layout_path).read_bytes())
+    fstart, fend = forward_layout["entries"]["sum32_forward"]
+    forward_text = forward_artifact.read_bytes()[fstart:fend]
+    assert forward_text == forward_flat.read_bytes(), (
+        "forward backend flat bytes differ from the assembler output: "
+        f"{forward_text.hex()} vs {forward_flat.read_bytes().hex()}"
+    )
+
+    forward_proof = out / "forward-proof.json"
+    report = cli(
+        args.tool, "verify", str(forward_artifact), str(forward_layout_path),
+        str(forward_lock), args.prover, str(forward_proof), timeout=300,
+    )
+    assert report["proof"] == "verified", (
+        f"forward-counter artifact not verified: {json.dumps(report)[:400]}"
+    )
+    print(f"forward bounded x86-64-linux: verified ({report['detail']['obligations']} obligations)")
+
+    forward_evidence = out / "coreir-forward-evidence.cbor"
+    result = subprocess.run(
+        [str(gen_binary()), "--forward-evidence", str(forward_evidence)],
+        capture_output=True, text=True, timeout=60,
+    )
+    assert result.returncode == 0, (
+        f"coreirgen --forward-evidence failed: {result.stderr.strip()}"
+    )
+    forward_cert = out / "coreir-forward-certificate.cbor"
+    forward_contract = out / "coreir-forward-contract.cbor"
+    forward_body = out / "coreir-forward-body.bin"
+    result = run_certgen(
+        gen, "custom", "sum32_forward", str(forward_source),
+        str(forward_evidence), str(forward_cert), str(forward_contract), str(forward_body),
+    )
+    assert result.returncode == 0, (
+        f"certgen refused the compiler-derived forward evidence: {result.stderr.strip()}"
+    )
+    forward_contract_doc = certdoc.decode_any(forward_contract.read_bytes())
+    assert forward_contract_doc.get("length_domain"), (
+        "the narrow forward counter must use the spec's explicit bounded length domain"
+    )
+    assert forward_contract_doc["length_domain"]["max_len"] == 64
+    audit = cli(args.tool, "audit-cert", forward_body, forward_contract, forward_cert)
+    assert audit["proof"] == "verified", (
+        f"compiler-derived forward certificate did not audit: {audit}"
+    )
+    print("forward inductive x86-64-linux: verified (compiler-derived evidence)")
+
+    # Negative polarity: replacing jae (0f 83) with jb (0f 82) inverts the
+    # loop-exit sense while remaining inside the exact decode vocabulary.
+    # Neither proof discipline may accept the mutated bytes.
+    assert forward_text.count(bytes.fromhex("0f83")) == 1, (
+        "the forward body must contain exactly one jae near opcode"
+    )
+    polarity = bytearray(forward_artifact.read_bytes())
+    jump_at = fstart + forward_text.index(bytes.fromhex("0f83")) + 1
+    polarity[jump_at] = 0x82
+    polarity_artifact = out / "forward-polarity.elf"
+    polarity_artifact.write_bytes(bytes(polarity))
+    polarity_layout = out / "forward-polarity.elf.layout.json"
+    polarity_layout.write_bytes(Path(forward_layout_path).read_bytes())
+    result = subprocess.run(
+        [str(Path(args.tool).resolve()), "verify", str(polarity_artifact), str(polarity_layout),
+         str(forward_lock), str(Path(args.prover).resolve()), str(out / "forward-polarity-proof.json")],
+        capture_output=True, text=True, timeout=300,
+    )
+    verdict = json.loads(result.stdout)
+    assert verdict["proof"] != "verified", (
+        f"an inverted unsigned branch must never verify, got {verdict['proof']}"
+    )
+    polarity_body = out / "forward-polarity-body.bin"
+    polarity_body.write_bytes(polarity_artifact.read_bytes()[fstart:fend])
+    audit = cli(args.tool, "audit-cert", polarity_body, forward_contract, forward_cert)
+    assert audit["proof"] != "verified", (
+        f"inverted unsigned branch audited against the forward certificate: {audit}"
+    )
+
+    # The stronger audit-side pin is semantic rather than digest binding:
+    # relink a source package whose mnemonic is inverted, then ask certgen
+    # to certify the CORRECT compiler-derived evidence against those exact
+    # bytes.  Generation must refuse before any certificate exists.
+    polarity_source = out / "coreir-forward-polarity.amber"
+    source_text = forward_source.read_text(encoding="utf-8")
+    assert source_text.count("jae near block3") == 1
+    polarity_source.write_text(
+        source_text.replace("jae near block3", "jb near block3", 1), encoding="utf-8"
+    )
+    polarity_cert = out / "coreir-forward-polarity-certificate.cbor"
+    result = run_certgen(
+        gen, "custom", "sum32_forward", str(polarity_source),
+        str(forward_evidence), str(polarity_cert), out / "coreir-forward-polarity-contract.cbor",
+    )
+    assert result.returncode != 0, "inverted unsigned branch was certified by the inductive audit"
+    assert not polarity_cert.exists(), "certificate emitted for inverted unsigned branch"
+
+    # Negative evidence: a fold one byte short must never be certified for
+    # the forward loop either.  The forward clock shape is generation
+    # metadata only; the audit still checks the invariant mathematics.
+    fdoc = certdoc.decode_any(forward_evidence.read_bytes())
+    wrong_forward = copy.deepcopy(fdoc)
+    wrong_forward["evidence"] = copy.deepcopy(fdoc["evidence"])
+    fold = wrong_forward["evidence"]["bvs"][0][1]
+    assert fold[0] == "fold", "forward invariant must be fold-shaped"
+    short_high = ("natsub", ("natadd", ("var", "src", "Nat"), ("var", "i", "Nat")), ("natlit", 1))
+    wrong_forward["evidence"]["bvs"] = [(wrong_forward["evidence"]["bvs"][0][0],
+        ("fold", fold[1], fold[2], fold[3], short_high, fold[5], fold[6], fold[7], fold[8]))]
+    wrong_forward_file = out / "coreir-forward-wrong-evidence.cbor"
+    wrong_forward_file.write_bytes(certdoc.encode_evidence_input(wrong_forward))
+    wrong_forward_cert = out / "coreir-forward-wrong-certificate.cbor"
+    result = run_certgen(
+        gen, "custom", "sum32_forward", str(forward_source),
+        str(wrong_forward_file), str(wrong_forward_cert), out / "coreir-forward-wrong-contract.cbor",
+    )
+    assert result.returncode != 0, "one-byte-short forward evidence was certified"
+    assert not wrong_forward_cert.exists(), "certificate emitted for invalid forward evidence"
+
     # --- The write-side inductive capstone: the copy loop's evidence.
     # The ghost copy annotation - the write region's prefix of length i
     # already holds the read region's prefix - derives the audit's

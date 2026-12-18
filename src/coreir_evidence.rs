@@ -329,7 +329,8 @@ pub fn derive_evidence_input(
             .as_ref()
             .map(|l| l.body.clone())
             .unwrap_or_else(|| std::collections::BTreeSet::from([head]));
-        let trip = resolve_trip_count(f, head, ann, &body, &value_subst)?;
+        let clock = resolve_clock(f, head, ann, &body, &value_subst)?;
+        let trip = clock.trip.clone();
         // the strict position facts of every enclosing loop: the outer
         // iteration counts this loop's execution sits strictly inside
         let mut outer_strict: Vec<(&'static str, LinForm)> = Vec::new();
@@ -342,12 +343,7 @@ pub fn derive_evidence_input(
             cur = nesting.iter().find(|l| l.head == p).and_then(|l| l.parent);
         }
         outer_strict.reverse();
-        let nest = NestCtx {
-            iter,
-            trip: trip.clone(),
-            outer_strict,
-            seeds: seeds.clone(),
-        };
+        let nest = nest_context(iter, &clock, outer_strict, seeds.clone());
         // carried facts are the SEQUENTIAL dependence mechanism: they
         // thread between outermost loops only.  A nested loop runs
         // while its parent is in progress, so a parent's final-form
@@ -578,23 +574,37 @@ fn propagate_value_forms(
     }
 }
 
-pub(crate) fn resolve_trip_count(
+/// The resolved iteration clock of one loop, in mathematical atoms.
+/// `initial` is the clock value on the initialization edge; `trip` is
+/// the total number of completed iterations at the exit.  For a
+/// countdown the two coincide.  For a forward counter starting at C <=
+/// limit and continuing while counter < limit, the trip is the exact
+/// natural subtraction limit - C; inverted ranges are outside this
+/// derivation slice, not saturating subtraction.
+#[derive(Debug, Clone)]
+pub(crate) struct ClockResolution {
+    pub(crate) value: ValueId,
+    pub(crate) initial: LinForm,
+    pub(crate) trip: LinForm,
+    pub(crate) forward: bool,
+}
+
+/// Resolve the source a loop-head parameter receives on its unique
+/// initialization edge: the incoming edge from outside the loop body.
+/// The demonstrated slice has exactly one such edge; multiplicity is an
+/// honest generation error rather than a merge approximation.
+fn initialization_argument(
     f: &Function,
     head: u32,
-    ann: &crate::coreir::LoopAnnotation,
     body: &std::collections::BTreeSet<u32>,
-    entry_subst: &HashMap<ValueId, LinForm>,
-) -> Result<LinForm, String> {
+    value: ValueId,
+    what: &str,
+) -> Result<ValueId, String> {
     let position = f.blocks[head as usize]
         .params
         .iter()
-        .position(|(v, _)| *v == ann.decreases)
-        .ok_or_else(|| {
-            format!(
-                "decreases value %{} is not a parameter of the loop head {head}",
-                ann.decreases
-            )
-        })?;
+        .position(|(v, _)| *v == value)
+        .ok_or_else(|| format!("{what} value %{value} is not a parameter of loop head {head}"))?;
     let mut initializers: Vec<ValueId> = Vec::new();
     for (pb, block) in f.blocks.iter().enumerate() {
         if body.contains(&(pb as u32)) {
@@ -616,7 +626,9 @@ pub(crate) fn resolve_trip_count(
         };
         for args in edges {
             let Some(&source) = args.get(position) else {
-                return Err("edge argument count mismatch at the countdown initialization".into());
+                return Err(format!(
+                    "edge argument count mismatch at the {what} initialization"
+                ));
             };
             initializers.push(source);
         }
@@ -627,10 +639,110 @@ pub(crate) fn resolve_trip_count(
             initializers.len()
         ));
     };
-    entry_subst.get(initializer).cloned().ok_or_else(|| {
+    Ok(*initializer)
+}
+
+fn logical_form_of_initialization(
+    f: &Function,
+    head: u32,
+    body: &std::collections::BTreeSet<u32>,
+    value: ValueId,
+    entry_subst: &HashMap<ValueId, LinForm>,
+    what: &str,
+) -> Result<LinForm, String> {
+    let initializer = initialization_argument(f, head, body, value, what)?;
+    entry_subst.get(&initializer).cloned().ok_or_else(|| {
         format!(
-            "countdown initializer %{initializer} has no logical substitution -              the value-mediated propagation covers the additive fragment only"
+            "{what} initializer %{initializer} has no logical substitution - \
+             the value-mediated propagation covers the additive fragment only"
         )
+    })
+}
+
+/// Build the derivation context of a resolved clock.  The clock's head
+/// form is countdown `trip - iter` or forward `initial + iter`; every
+/// other affine correspondence solves against that anchor.
+pub(crate) fn nest_context(
+    iter: &'static str,
+    clock: &ClockResolution,
+    outer_strict: Vec<(&'static str, LinForm)>,
+    seeds: HashMap<ValueId, LinForm>,
+) -> NestCtx {
+    let mut clock_at_head = if clock.forward {
+        clock.initial.clone()
+    } else {
+        clock.trip.clone()
+    };
+    *clock_at_head.coeffs.entry(iter).or_insert(0) += if clock.forward { 1 } else { -1 };
+    clock_at_head.coeffs.retain(|_, c| *c != 0);
+    NestCtx {
+        iter,
+        trip: clock.trip.clone(),
+        clock: clock.value,
+        clock_at_head,
+        outer_strict,
+        seeds,
+    }
+}
+
+/// Resolve a countdown or forward-progress clock.  The forward form is
+/// recognized mechanically from the head's fused unsigned branch: the
+/// condition must be exactly `ult(clock, limit)`, and the limit's value
+/// on the initialization edge must resolve logically.  Everything here
+/// is untrusted generation analysis; a wrong resolution simply yields
+/// evidence the independent audit rejects.
+pub(crate) fn resolve_clock(
+    f: &Function,
+    head: u32,
+    ann: &crate::coreir::LoopAnnotation,
+    body: &std::collections::BTreeSet<u32>,
+    entry_subst: &HashMap<ValueId, LinForm>,
+) -> Result<ClockResolution, String> {
+    let (value, forward) = match ann.clock {
+        crate::coreir::LoopClock::Countdown(v) => (v, false),
+        crate::coreir::LoopClock::Forward(v) => (v, true),
+    };
+    let initial = logical_form_of_initialization(f, head, body, value, entry_subst, "clock")?;
+    if !forward {
+        return Ok(ClockResolution {
+            value,
+            trip: initial.clone(),
+            initial,
+            forward,
+        });
+    }
+
+    let head_block = &f.blocks[head as usize];
+    let crate::coreir::Terminator::Cbr(cond, ..) = &head_block.term else {
+        return Err("a forward-clock loop head must end in a conditional branch".into());
+    };
+    let comparison = head_block
+        .insts
+        .iter()
+        .find(|inst| inst.result == *cond)
+        .ok_or_else(|| {
+            "forward-clock branch condition is not defined at the loop head".to_owned()
+        })?;
+    let crate::coreir::Op::Ult(_, left, right) = &comparison.op else {
+        return Err("a forward-clock loop head must branch on an unsigned less-than".into());
+    };
+    if *left != value {
+        return Err(format!(
+            "forward-clock branch compares %{left} rather than the clock %{value}"
+        ));
+    }
+    let limit = if let Some(form) = entry_subst.get(right) {
+        form.clone()
+    } else {
+        logical_form_of_initialization(f, head, body, *right, entry_subst, "clock limit")?
+    };
+    let mut trip = limit;
+    trip.sub(&initial);
+    Ok(ClockResolution {
+        value,
+        initial,
+        trip,
+        forward,
     })
 }
 
@@ -797,20 +909,21 @@ fn resolve_logical_region_term(
     out.ok_or_else(|| format!("{what} resolves to the empty form"))
 }
 
-/// Derive one loop's evidence: the decreases anchor plus the invariant
-/// equations at that loop's own head, solved against the shared entry
-/// substitution.  Everything per-loop - the carried values, the register
-/// homes, the measure - is local to the head; nothing flows between the
-/// derivations of different loops.
+/// Derive one loop's evidence: the iteration-clock anchor plus the
+/// invariant equations at that loop's own head, solved against the
+/// shared entry substitution.  Everything per-loop - the carried values,
+/// the register homes, the measure - is local to the head; nothing flows
+/// between the derivations of different loops.
 /// The nesting context one loop's derivation proceeds under: the
-/// iteration atom of this loop, the countdown's initial-value form the
-/// anchor subtracts the count from, the enclosing loops' strict
-/// position facts, the loop's body blocks for the cursor scan, and the
-/// frame seeds - the enclosing loops' solved correspondences keyed by
-/// their head parameters, which the invariant frame equations pick up.
+/// iteration atom, the trip count, the clock value's solved form at the
+/// head, the enclosing loops' strict position facts, and the frame seeds
+/// - the enclosing loops' solved correspondences keyed by their head
+/// parameters, which the invariant frame equations pick up.
 pub(crate) struct NestCtx {
     pub(crate) iter: &'static str,
     pub(crate) trip: LinForm,
+    pub(crate) clock: ValueId,
+    pub(crate) clock_at_head: LinForm,
     pub(crate) outer_strict: Vec<(&'static str, LinForm)>,
     pub(crate) seeds: HashMap<ValueId, LinForm>,
 }
@@ -839,16 +952,11 @@ pub(crate) fn derive_loop_evidence(
     for (v, form) in &nest.seeds {
         subst.insert(*v, form.clone());
     }
-    // the anchor: the completed-iteration count is defined by the
-    // decreases clause.  For the countdown shape - the decreases value
-    // decreases toward zero - the count is trip - countdown exactly,
-    // the trip being whatever the initialization edge reinitializes the
-    // countdown to: the length parameter for flat loops, the constant
-    // row width for the matrix nest's inner loop.
-    let mut anchor = nest.trip.clone();
-    *anchor.coeffs.entry(nest.iter).or_insert(0) -= 1;
-    anchor.coeffs.retain(|_, c| *c != 0);
-    subst.insert(ann.decreases, anchor);
+    // the anchor: the completed-iteration count is defined by the clock.
+    // Countdown clocks read trip - i at the head; forward clocks read
+    // initial + i.  The resolution itself happened once at the nesting
+    // level, so nested loops inherit exactly the same discipline.
+    subst.insert(nest.clock, nest.clock_at_head.clone());
 
     // collect the invariant equations at the loop head as SSA linear
     // forms equal to zero
@@ -1013,7 +1121,7 @@ pub(crate) fn derive_loop_evidence(
             .ok_or("accumulator annotation without a contract annotation")?;
         let full = crate::spec_audit::definition_fold_term(arena, spec, def)?;
         // rebuild at the partial range: same recurrence, high = src + i
-        let high = arena.nat_add(arena.var("src", Sort::Nat), arena.var("i", Sort::Nat));
+        let high = arena.nat_add(arena.var("src", Sort::Nat), arena.var(nest.iter, Sort::Nat));
         let partial = rebuild_fold_high(arena, full, high)?;
         let Some(&reg) = lowered.homes.get(value) else {
             return Err(format!(
@@ -1162,7 +1270,7 @@ pub(crate) fn derive_loop_evidence(
             }
             maps.push(crate::proof::MapFact {
                 dst: fact.dst,
-                len: arena.var("i", Sort::Nat),
+                len: arena.var(nest.iter, Sort::Nat),
                 var: fact.var,
                 expr: fact.expr,
             });
@@ -1411,6 +1519,46 @@ mod tests {
         );
     }
 
+    /// The forward-counter loop derives the same mathematical evidence
+    /// shape as the countdown slice: the iteration count is bounded by
+    /// the trip count, the forward clock/cursor/limit correspondences
+    /// are natural facts, and the measure counts head visits.  Nothing
+    /// in the audit-facing evidence records which surface clock shape
+    /// produced it.
+    #[test]
+    fn forward_counter_derivation_has_the_test_at_top_shape() {
+        let f = crate::coreir::sum32_forward_example();
+        type_check(&f).expect("forward example type checks");
+        crate::coreir_region::check_memory(&f).expect("forward example passes memory discipline");
+        let lowered = lower(&f).expect("forward example lowers");
+        let arena = crate::arena::garena();
+        let bytes = super::derive_evidence_input(&arena, &f, &lowered)
+            .expect("forward-counter evidence derives");
+        let doc = crate::certcbor::decode_evidence_input(&arena, &bytes).unwrap();
+        let ev = &doc.evidence;
+        assert_eq!(ev.iter, "i");
+        assert_eq!(ev.bounds.len(), 2, "non-strict range bounds");
+        assert!(
+            ev.bounds
+                .iter()
+                .all(|bound| matches!(bound, crate::arena_logic::ANatCmp::Le(..))),
+            "test-at-top bounds are non-strict: {:?}",
+            ev.bounds
+        );
+        assert_eq!(
+            ev.nats.len(),
+            3,
+            "forward clock, cursor, and limit correspondences"
+        );
+        assert_eq!(ev.bvs.len(), 1, "the accumulator fold correspondence");
+        assert!(ev.memory.is_empty());
+        assert!(ev.maps.is_empty());
+        assert!(
+            matches!(arena.node(ev.measure), Node::NatSub(..)),
+            "the measure counts head visits by subtraction"
+        );
+    }
+
     /// The cube end to end: three nested loops, the affine middle fact
     /// coefficient two, and the frame equations of two enclosing
     /// countdowns at the inner head - the derivation machinery is
@@ -1487,7 +1635,7 @@ mod tests {
 
         // the outer loop first: trip resolves to the rows parameter
         let outer_loop = nesting.iter().find(|l| l.head == 1).unwrap().clone();
-        let outer_trip = super::resolve_trip_count(
+        let outer_clock = super::resolve_clock(
             &f,
             1,
             &f.loop_annotations[&1],
@@ -1495,13 +1643,9 @@ mod tests {
             &entry_subst,
         )
         .unwrap();
+        let outer_trip = outer_clock.trip.clone();
         assert_eq!(outer_trip.coeffs.get("n"), Some(&1), "outer trip is n");
-        let outer_nest = super::NestCtx {
-            iter: "i",
-            trip: outer_trip.clone(),
-            outer_strict: vec![],
-            seeds: HashMap::new(),
-        };
+        let outer_nest = super::nest_context("i", &outer_clock, vec![], HashMap::new());
         let (outer_ev, outer_solved) = super::derive_loop_evidence(
             &arena,
             &f,
@@ -1528,7 +1672,7 @@ mod tests {
         // the inner loop with the frame seeds: trip resolves to the
         // constant two the countdown reinitializes to every row
         let inner_loop = nesting.iter().find(|l| l.head == 3).unwrap().clone();
-        let inner_trip = super::resolve_trip_count(
+        let inner_clock = super::resolve_clock(
             &f,
             3,
             &f.loop_annotations[&3],
@@ -1536,6 +1680,7 @@ mod tests {
             &entry_subst,
         )
         .unwrap();
+        let inner_trip = inner_clock.trip.clone();
         assert_eq!(
             inner_trip.constant, 2,
             "inner trip is the constant row width"
@@ -1550,12 +1695,8 @@ mod tests {
                 seeds.insert(*v, form.clone());
             }
         }
-        let inner_nest = super::NestCtx {
-            iter: "j",
-            trip: inner_trip.clone(),
-            outer_strict: vec![("i", outer_trip.clone())],
-            seeds,
-        };
+        let inner_nest =
+            super::nest_context("j", &inner_clock, vec![("i", outer_trip.clone())], seeds);
         let (inner_ev, _inner_solved) = super::derive_loop_evidence(
             &arena,
             &f,

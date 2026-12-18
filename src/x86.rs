@@ -161,6 +161,17 @@ pub enum Insn {
     Jnz {
         target: usize,
     },
+    /// jb/jae with absolute byte target in the decoded slice.  These are
+    /// the unsigned carry-flag branches: jb reads CF=1 (the first compare
+    /// operand is strictly below the second), jae reads CF=0 (greater or
+    /// equal).  The vocabulary admits only their rel32 forms; the rel8
+    /// spellings stay fail-closed exactly like every unlisted encoding.
+    Jb {
+        target: usize,
+    },
+    Jae {
+        target: usize,
+    },
     /// Unconditional jump.
     Jmp {
         target: usize,
@@ -283,6 +294,8 @@ impl fmt::Display for Insn {
             Self::Mov64Imm32 { reg, imm } => write!(f, "mov {}, {}", Self::reg64(*reg), imm),
             Self::Jz { target } => write!(f, "jz {target:#x}"),
             Self::Jnz { target } => write!(f, "jnz {target:#x}"),
+            Self::Jb { target } => write!(f, "jb {target:#x}"),
+            Self::Jae { target } => write!(f, "jae {target:#x}"),
             Self::Jmp { target } => write!(f, "jmp {target:#x}"),
             Self::Call { target } => write!(f, "call {target:#x}"),
             Self::Ret => write!(f, "ret"),
@@ -712,8 +725,8 @@ pub fn decode_one(at: usize, bytes: &[u8]) -> Result<(Insn, usize), Unsupported>
         }
         return fail("mov imm32 with memory operand is outside the vocabulary");
     }
-    // Branches: rel8 (eb, 74, 75) and rel32 (e9, 0f 84, 0f 85).  Targets
-    // are resolved to absolute offsets in the decoded slice.
+    // Branches: rel8 (eb, 74, 75) and rel32 (e9, 0f 82/83/84/85).
+    // Targets are resolved to absolute offsets in the decoded slice.
     let branch =
         |op_len: usize, disp: i64, kind: fn(usize) -> Insn| -> Result<(Insn, usize), Unsupported> {
             let length = rex_len + op_len;
@@ -738,6 +751,14 @@ pub fn decode_one(at: usize, bytes: &[u8]) -> Result<(Insn, usize), Unsupported>
             0xe9 if rest.len() >= 5 => {
                 let disp = i32::from_le_bytes([rest[1], rest[2], rest[3], rest[4]]) as i64;
                 return branch(5, disp, |target| Insn::Jmp { target });
+            }
+            0x0f if rest.len() >= 6 && rest[1] == 0x82 => {
+                let disp = i32::from_le_bytes([rest[2], rest[3], rest[4], rest[5]]) as i64;
+                return branch(6, disp, |target| Insn::Jb { target });
+            }
+            0x0f if rest.len() >= 6 && rest[1] == 0x83 => {
+                let disp = i32::from_le_bytes([rest[2], rest[3], rest[4], rest[5]]) as i64;
+                return branch(6, disp, |target| Insn::Jae { target });
             }
             0x0f if rest.len() >= 6 && rest[1] == 0x84 => {
                 let disp = i32::from_le_bytes([rest[2], rest[3], rest[4], rest[5]]) as i64;
@@ -826,7 +847,11 @@ pub fn build_cfg(instructions: &[Placed], total_len: usize) -> Result<Cfg, Strin
     // Validate every branch target lands exactly on an instruction boundary.
     for placed in instructions {
         let targets: Vec<usize> = match &placed.insn {
-            Insn::Jz { target } | Insn::Jnz { target } | Insn::Jmp { target } => vec![*target],
+            Insn::Jz { target }
+            | Insn::Jnz { target }
+            | Insn::Jb { target }
+            | Insn::Jae { target }
+            | Insn::Jmp { target } => vec![*target],
             _ => vec![],
         };
         for target in targets {
@@ -845,13 +870,22 @@ pub fn build_cfg(instructions: &[Placed], total_len: usize) -> Result<Cfg, Strin
     for (i, placed) in instructions.iter().enumerate() {
         let is_branch = matches!(
             placed.insn,
-            Insn::Jz { .. } | Insn::Jnz { .. } | Insn::Jmp { .. } | Insn::Ret
+            Insn::Jz { .. }
+                | Insn::Jnz { .. }
+                | Insn::Jb { .. }
+                | Insn::Jae { .. }
+                | Insn::Jmp { .. }
+                | Insn::Ret
         );
         if is_branch && i + 1 < instructions.len() {
             leaders.insert(instructions[i + 1].offset);
         }
         match &placed.insn {
-            Insn::Jz { target } | Insn::Jnz { target } | Insn::Jmp { target } => {
+            Insn::Jz { target }
+            | Insn::Jnz { target }
+            | Insn::Jb { target }
+            | Insn::Jae { target }
+            | Insn::Jmp { target } => {
                 leaders.insert(*target);
             }
             _ => {}
@@ -898,7 +932,10 @@ pub fn build_cfg(instructions: &[Placed], total_len: usize) -> Result<Cfg, Strin
         let last = block.instructions.last().expect("non-empty block");
         let fall_through = last.offset + last.length;
         match &last.insn {
-            Insn::Jz { target } | Insn::Jnz { target } => {
+            Insn::Jz { target }
+            | Insn::Jnz { target }
+            | Insn::Jb { target }
+            | Insn::Jae { target } => {
                 if fall_through < total_len {
                     edges.push((bi, block_index_of(fall_through)?));
                 }
@@ -1005,7 +1042,12 @@ pub fn build_cfg(instructions: &[Placed], total_len: usize) -> Result<Cfg, Strin
         let last = block.instructions.last().expect("non-empty");
         let defined = matches!(
             last.insn,
-            Insn::Jz { .. } | Insn::Jnz { .. } | Insn::Jmp { .. } | Insn::Ret
+            Insn::Jz { .. }
+                | Insn::Jnz { .. }
+                | Insn::Jb { .. }
+                | Insn::Jae { .. }
+                | Insn::Jmp { .. }
+                | Insn::Ret
         );
         if !defined && last.offset + last.length >= total_len {
             return Err("control falls off the end of the final bytes — not a defined exit".into());
@@ -1227,6 +1269,41 @@ mod tests {
     }
 
     #[test]
+    fn decodes_near_unsigned_branches_and_rejects_rel8_forms() {
+        let bytes = [
+            0x39, 0xd9, // cmp ecx, ebx
+            0x0f, 0x82, 0x00, 0x00, 0x00, 0x00, // jb near +0 (target 8)
+            0x0f, 0x83, 0xf4, 0xff, 0xff, 0xff, // jae near -12 (target 2)
+        ];
+        let placed = decode_all(&bytes).expect("near unsigned branches decode");
+        assert!(matches!(placed[1].insn, Insn::Jb { target: 8 }));
+        assert!(matches!(placed[2].insn, Insn::Jae { target: 2 }));
+        // The scoped vocabulary admits only the rel32 forms.  The rel8
+        // encodings remain outside it rather than acquiring a second,
+        // separately-audited branch spelling.
+        assert!(decode_all(&[0x72, 0x00]).is_err());
+        assert!(decode_all(&[0x73, 0x00]).is_err());
+    }
+
+    #[test]
+    fn cfg_classifies_unsigned_conditional_edges() {
+        let bytes = [
+            0x39, 0xd9, // 0: cmp ecx, ebx
+            0x0f, 0x83, 0x08, 0x00, 0x00, 0x00, // 2: jae near 16
+            0x48, 0xff, 0xc1, // 8: inc rcx
+            0xe9, 0xf0, 0xff, 0xff, 0xff, // 11: jmp near 0
+            0xc3, // 16: ret
+        ];
+        let placed = decode_all(&bytes).expect("unsigned loop decodes");
+        let cfg = build_cfg(&placed, bytes.len()).expect("unsigned loop cfg");
+        assert_eq!(cfg.loops.len(), 1);
+        assert_eq!(cfg.exits.len(), 1);
+        let natural = &cfg.loops[0];
+        assert_eq!(cfg.blocks[natural.head].start, 0);
+        assert_eq!(cfg.blocks[natural.latch].start, 8);
+    }
+
+    #[test]
     fn rejects_out_of_vocabulary_bytes() {
         // int3 (cc) is outside the vocabulary.
         let err = decode_all(&[0xcc]).unwrap_err();
@@ -1363,7 +1440,7 @@ impl Insn {
             }
             Insn::Mov64 { dst, src } => linear(vec![*src], Some(*dst), false),
             Insn::Mov64Imm32 { reg, .. } => linear(vec![], Some(*reg), false),
-            Insn::Jz { .. } | Insn::Jnz { .. } => Effects {
+            Insn::Jz { .. } | Insn::Jnz { .. } | Insn::Jb { .. } | Insn::Jae { .. } => Effects {
                 reads: vec![],
                 writes: None,
                 memory_read: false,

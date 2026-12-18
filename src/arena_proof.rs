@@ -233,8 +233,39 @@ fn rewrite_empty_folds_uncached(arena: &Arena, id: TermId, hypotheses: &[ANatCmp
 // ---------------------------------------------------------------------------
 
 pub fn rewrite_with_equalities(arena: &Arena, id: TermId, hypotheses: &[ANatCmp]) -> TermId {
-    let mut result = id;
+    // Natural inequality is antisymmetric: when the path basis carries
+    // both a <= b and b <= a, their equality is an exact consequence.
+    // Unsigned branch exits produce precisely this shape - the invariant
+    // upper bound plus the not-below edge - while equality branches carry
+    // the equality explicitly.  Deriving it here keeps the arithmetic
+    // consequence available to the same rewriting discipline without
+    // inventing any fact the path does not already imply.
+    let mut antisymmetric: Vec<ANatCmp> = Vec::new();
+    let mut antisymmetric_seen = std::collections::BTreeSet::new();
     for hypothesis in hypotheses {
+        let ANatCmp::Le(a, b) = hypothesis else {
+            continue;
+        };
+        if a == b {
+            continue;
+        }
+        let key = if a <= b { (*a, *b) } else { (*b, *a) };
+        if antisymmetric_seen.contains(&key) {
+            continue;
+        }
+        if hypotheses
+            .iter()
+            .any(|other| matches!(other, ANatCmp::Le(c, d) if c == b && d == a))
+        {
+            // Exactly one orientation enters the equality basis.  The
+            // solver treats equality symmetrically; adding both spellings
+            // would let the second substitution undo the first.
+            antisymmetric_seen.insert(key);
+            antisymmetric.push(ANatCmp::Eq(*a, *b));
+        }
+    }
+    let mut result = id;
+    for hypothesis in hypotheses.iter().chain(antisymmetric.iter()) {
         let ANatCmp::Eq(a, b) = hypothesis else {
             continue;
         };
@@ -2145,5 +2176,34 @@ mod tests {
             crate::arena::gbv_to_nat(crate::arena::gload8("mem0", iplus)),
         );
         assert_eq!(out, expected, "rewrite output shape");
+    }
+
+    #[test]
+    fn antisymmetric_inequalities_join_exit_positions() {
+        // The unsigned-loop exit basis: the invariant gives i <= n and
+        // the not-below edge gives n <= i.  Congruence must use their
+        // exact equality consequence even though neither hypothesis is
+        // itself an Eq node.
+        let n = || var("n", Sort::Nat);
+        let i = || var("i", Sort::Nat);
+        let hypotheses = [
+            vec![ANatCmp::Le(i(), n()), ANatCmp::Le(n(), i())],
+            vec![ANatCmp::Le(n(), i()), ANatCmp::Le(i(), n())],
+        ];
+        for hyp in &hypotheses {
+            let src = || var("src", Sort::Nat);
+            let actual = crate::arena::gnat_add(src(), i());
+            let out = rewrite_with_equalities_global(actual, hyp);
+            // Production rewrites both sides under the same basis, so either
+            // solve orientation joins them.  Pin the joined result rather
+            // than the incidental coefficient order inside the solver.
+            let expected = crate::arena::gnat_add(src(), n());
+            let expected = rewrite_with_equalities_global(expected, hyp);
+            assert_eq!(
+                ANatCmp::Eq(out, expected).decide_under_global(&[]),
+                Ok(Decision::True),
+                "the rewrite must join the antisymmetric positions up to linear equality"
+            );
+        }
     }
 }

@@ -283,6 +283,20 @@ impl Concrete {
                         *target
                     };
                 }
+                Insn::Jb { target } => {
+                    pc = if self.cf {
+                        *target
+                    } else {
+                        pc + placed_insn.length
+                    };
+                }
+                Insn::Jae { target } => {
+                    pc = if self.cf {
+                        pc + placed_insn.length
+                    } else {
+                        *target
+                    };
+                }
                 Insn::Jmp { target } => pc = *target,
                 Insn::Call { target } => {
                     // Concrete execution does not need the compositional
@@ -388,6 +402,32 @@ mod tests {
                 output[4..].iter().all(|b| *b == 0x93),
                 "len {len} preserves output tail"
             );
+        }
+    }
+
+    #[test]
+    fn unsigned_branches_follow_carry_polarity() {
+        // cmp ecx,ebx; jcc +5; mov eax,1; ret.  A taken jump skips the
+        // mov, so the two conditional senses must produce opposite
+        // results for the same comparison.
+        for (opcode, below_result, above_result) in [(0x82u8, 0u64, 1u64), (0x83, 1, 0)] {
+            let body = [
+                0x39, 0xd9, // cmp ecx, ebx
+                0x0f, opcode, 0x05, 0, 0, 0, // jb/jae near +5
+                0xb8, 1, 0, 0, 0, // mov eax, 1
+                0xc3,
+            ];
+            let mut machine = Concrete::entry(0, 0, 0, vec![]);
+            machine.regs[1] = 3;
+            machine.regs[3] = 7;
+            assert!(matches!(machine.run(&body, 100), Outcome::Returned { .. }));
+            assert_eq!(machine.regs[0], below_result, "opcode {opcode:#x} below");
+
+            let mut machine = Concrete::entry(0, 0, 0, vec![]);
+            machine.regs[1] = 7;
+            machine.regs[3] = 3;
+            assert!(matches!(machine.run(&body, 100), Outcome::Returned { .. }));
+            assert_eq!(machine.regs[0], above_result, "opcode {opcode:#x} above");
         }
     }
 

@@ -970,7 +970,12 @@ pub fn execute_path_crossing(
             let mut count = 0usize;
             for placed in instructions {
                 match &placed.insn {
-                    Insn::Jz { .. } | Insn::Jnz { .. } | Insn::Jmp { .. } | Insn::Ret => {}
+                    Insn::Jz { .. }
+                    | Insn::Jnz { .. }
+                    | Insn::Jb { .. }
+                    | Insn::Jae { .. }
+                    | Insn::Jmp { .. }
+                    | Insn::Ret => {}
                     other => {
                         count += 1;
                         if debug && count % 50 == 0 {
@@ -994,13 +999,29 @@ pub fn execute_path_crossing(
                 .iter()
                 .position(|b| b.start == fall_through)
                 .unwrap_or(usize::MAX);
+            // A conditional jump whose target equals its fall-through is
+            // one block successor but two architecturally distinct edge
+            // outcomes.  The successor block alone cannot tell them apart
+            // (the jump itself does not mutate state), so neither polarity
+            // is a hypothesis of that path.
+            let degenerate_conditional = match &last.insn {
+                Insn::Jz { target }
+                | Insn::Jnz { target }
+                | Insn::Jb { target }
+                | Insn::Jae { target } => *target == fall_through,
+                _ => false,
+            };
             // jz taken / jnz fall-through mean the zero-test holds;
             // jz fall-through / jnz taken mean it does not.  The natural
             // reading makes both exact: zero is equality, nonzero is 0 < x.
-            let outcome_zero = match &last.insn {
-                Insn::Jz { .. } => Some(next_block != fall_block),
-                Insn::Jnz { .. } => Some(next_block == fall_block),
-                _ => None,
+            let outcome_zero = if degenerate_conditional {
+                None
+            } else {
+                match &last.insn {
+                    Insn::Jz { .. } => Some(next_block != fall_block),
+                    Insn::Jnz { .. } => Some(next_block == fall_block),
+                    _ => None,
+                }
             };
             if let Some(zero) = outcome_zero {
                 if let Some(zf) = &state.zf {
@@ -1015,6 +1036,34 @@ pub fn execute_path_crossing(
                     // inexpressible; execution is still exact, downstream
                     // decisions may be Unknown — sound.
                 }
+            }
+            // jb taken / jae fall-through mean the unsigned strict
+            // comparison holds; jb fall-through / jae taken mean its
+            // complement.  The comparison operands' natural readings make
+            // both exact in the linear fragment.  The flag provenance is
+            // attached only when the width truncation is itself exact, so
+            // these hypotheses are the machine's unsigned ordering, never
+            // a wraparound guess.
+            let outcome_below = if degenerate_conditional {
+                None
+            } else {
+                match &last.insn {
+                    Insn::Jb { .. } => Some(next_block != fall_block),
+                    Insn::Jae { .. } => Some(next_block == fall_block),
+                    _ => None,
+                }
+            };
+            if let Some(below) = outcome_below {
+                if let Some((left, right)) = &state.cf_comparison {
+                    accumulated.push(if below {
+                        ANatCmp::Lt(*left, *right)
+                    } else {
+                        ANatCmp::Le(*right, *left)
+                    });
+                }
+                // As with ZF, absent natural provenance is precision loss
+                // only: symbolic execution remains exact and downstream
+                // obligations fail closed as Unknown.
             }
         }
     }
@@ -1205,6 +1254,7 @@ pub fn apply_loop_summary(
     state.zf = None;
     state.sf = None;
     state.cf_clear = None;
+    state.cf_comparison = None;
     for fact in evidence.instantiate_nats(arena, iter) {
         state.nats[fact.reg as usize] = Some(fact.value);
         // The bitvector value is the correspondence made literal: the
@@ -1955,6 +2005,130 @@ mod tests {
     /// both collapse to the id itself.
     fn imp<T: std::borrow::Borrow<crate::arena::TermId>>(t: T) -> crate::arena::TermId {
         *t.borrow()
+    }
+
+    #[test]
+    fn degenerate_conditional_edges_add_no_polarity_hypothesis() {
+        // A conditional jump whose target is its own fall-through is one
+        // block edge in the CFG but two architecturally distinct control
+        // outcomes.  Because flags are unchanged by the jump and both
+        // outcomes enter the same state, the path must not infer either
+        // polarity from the successor block alone.
+        let arena_rc = crate::arena::garena();
+        let arena = arena_rc.as_ref();
+        let x = arena.var("uleft", Sort::Nat);
+        let y = arena.var("uright", Sort::Nat);
+        let max32 = arena.nat_lit(0xffff_ffff);
+        let fits = vec![ANatCmp::Le(x, max32), ANatCmp::Le(y, max32)];
+
+        // test rcx,rcx; jz/jnz +0; ret
+        for opcode in [0x84u8, 0x85] {
+            let bytes = [0x48, 0x85, 0xc9, 0x0f, opcode, 0, 0, 0, 0, 0xc3];
+            let placed = crate::x86::decode_all(&bytes).expect("fixture decodes");
+            let cfg = build_cfg(&placed, bytes.len()).expect("fixture cfg");
+            let mut state = State::entry(arena, "mem0");
+            state.nats[1] = Some(x);
+            let hypotheses =
+                execute_path(arena, &cfg, &Path { blocks: vec![0, 1] }, &mut state, &[])
+                    .expect("degenerate zero-test path executes");
+            assert!(
+                !hypotheses.contains(&ANatCmp::Eq(x, arena.nat_lit(0)))
+                    && !hypotheses.contains(&ANatCmp::Lt(arena.nat_lit(0), x)),
+                "opcode {opcode:#x} must not infer either zero-test polarity: {hypotheses:?}"
+            );
+        }
+
+        // cmp ecx,ebx; jb/jae +0; ret
+        for opcode in [0x82u8, 0x83] {
+            let bytes = [0x39, 0xd9, 0x0f, opcode, 0, 0, 0, 0, 0xc3];
+            let placed = crate::x86::decode_all(&bytes).expect("fixture decodes");
+            let cfg = build_cfg(&placed, bytes.len()).expect("fixture cfg");
+            let mut state = State::entry(arena, "mem0");
+            state.nats[1] = Some(x);
+            state.nats[3] = Some(y);
+            let hypotheses =
+                execute_path(arena, &cfg, &Path { blocks: vec![0, 1] }, &mut state, &fits)
+                    .expect("degenerate unsigned path executes");
+            assert!(
+                !hypotheses.contains(&ANatCmp::Lt(x, y))
+                    && !hypotheses.contains(&ANatCmp::Le(y, x)),
+                "opcode {opcode:#x} must not infer either unsigned polarity: {hypotheses:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn unsigned_branch_outcomes_add_exact_natural_hypotheses() {
+        // cmp ecx, ebx; jae exit; jmp exit; exit: ret.  The direct jae
+        // edge and the fall-through/jmp edge reach the same exit block,
+        // which keeps the fixture small while making both branch outcomes
+        // explicit paths.
+        let bytes = [
+            0x39, 0xd9, // 0: cmp ecx, ebx
+            0x0f, 0x83, 0x05, 0x00, 0x00, 0x00, // 2: jae near 13
+            0xe9, 0x00, 0x00, 0x00, 0x00, // 8: jmp near 13
+            0xc3, // 13: ret
+        ];
+        let placed = crate::x86::decode_all(&bytes).expect("fixture decodes");
+        let cfg = build_cfg(&placed, bytes.len()).expect("fixture cfg");
+        assert_eq!(cfg.blocks[0].start, 0);
+        assert_eq!(cfg.blocks[1].start, 8);
+        assert_eq!(cfg.blocks[2].start, 13);
+
+        let arena_rc = crate::arena::garena();
+        let arena = arena_rc.as_ref();
+        let x = arena.var("uleft", Sort::Nat);
+        let y = arena.var("uright", Sort::Nat);
+        let max32 = arena.nat_lit(0xffff_ffff);
+        let fits = vec![ANatCmp::Le(x, max32), ANatCmp::Le(y, max32)];
+        let seed = |state: &mut State| {
+            state.nats[1] = Some(x);
+            state.nats[3] = Some(y);
+        };
+
+        // jae taken is the complement of the strict unsigned comparison:
+        // right <= left.
+        let mut taken = State::entry(arena, "mem0");
+        seed(&mut taken);
+        let hypotheses = execute_path(arena, &cfg, &Path { blocks: vec![0, 2] }, &mut taken, &fits)
+            .expect("taken path executes");
+        assert!(
+            hypotheses.contains(&ANatCmp::Le(y, x)),
+            "jae taken must carry right <= left: {hypotheses:?}"
+        );
+
+        // jae fall-through is exactly left < right.
+        let mut fall = State::entry(arena, "mem0");
+        seed(&mut fall);
+        let hypotheses = execute_path(
+            arena,
+            &cfg,
+            &Path {
+                blocks: vec![0, 1, 2],
+            },
+            &mut fall,
+            &fits,
+        )
+        .expect("fall-through path executes");
+        assert!(
+            hypotheses.contains(&ANatCmp::Lt(x, y)),
+            "jae fall-through must carry left < right: {hypotheses:?}"
+        );
+
+        // Without hypotheses proving the full-register naturals fit the
+        // observed low halves, neither unsigned ordering is invented.
+        let mut unproven = State::entry(arena, "mem0");
+        seed(&mut unproven);
+        let hypotheses = execute_path(
+            arena,
+            &cfg,
+            &Path { blocks: vec![0, 2] },
+            &mut unproven,
+            &[],
+        )
+        .expect("execution is still exact without comparison provenance");
+        assert!(!hypotheses.contains(&ANatCmp::Le(y, x)));
+        assert!(!hypotheses.contains(&ANatCmp::Lt(x, y)));
     }
 
     /// The nested-loop structural fact: a hand-encoded two-level

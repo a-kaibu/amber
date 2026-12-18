@@ -331,7 +331,11 @@ def check_movimm():
 def check_branches():
     """Control-transfer encodings - ground the opcode bytes in the spec,
     then validate relative-target arithmetic including backward jumps."""
-    for xmlname, ophex in (("JMP", "EB"), ("JMP", "E9"), ("Jcc", "74"), ("Jcc", "75"), ("CALL", "E8"), ("RET", "C3")):
+    for xmlname, ophex in (
+        ("JMP", "EB"), ("JMP", "E9"), ("Jcc", "72"), ("Jcc", "73"),
+        ("Jcc", "74"), ("Jcc", "75"), ("Jcc", "0F 82"), ("Jcc", "0F 83"),
+        ("CALL", "E8"), ("RET", "C3"),
+    ):
         xml = load_xml(xmlname)
         assert re.search(rf'encoding="{ophex}', xml), f"spec lacks {xmlname} encoding {ophex}"
     vectors = [
@@ -341,6 +345,8 @@ def check_branches():
         ([0x75, 0xFE], ("Jnz", 0)),        # rel8 -2: backward to the branch itself
         ([0xE9, 0x00, 0x00, 0x00, 0x00], ("Jmp", 5)),
         ([0xE9, 0xFB, 0xFF, 0xFF, 0xFF], ("Jmp", 0)),  # rel32 -5 backward
+        ([0x0F, 0x82, 0x00, 0x00, 0x00, 0x00], ("Jb", 6)),
+        ([0x0F, 0x83, 0xFA, 0xFF, 0xFF, 0xFF], ("Jae", 0)),
         ([0x0F, 0x84, 0x00, 0x00, 0x00, 0x00], ("Jz", 6)),
         ([0x0F, 0x85, 0xFA, 0xFF, 0xFF, 0xFF], ("Jnz", 0)),
         ([0xE8, 0x00, 0x00, 0x00, 0x00], ("Call", 5)),
@@ -357,7 +363,8 @@ def check_branches():
         report([0xC3], ret[0], "Ret")
     neg = [[0x40, 0xEB, 0x00], [0x40, 0xC3]]  # REX-prefixed control transfer is meaningless
     neg.append([0x75, 0xFB])  # rel8 -5 from a 2-byte instruction targets -3: before the slice
-    expect_rejects(neg, "REX-prefixed control transfer / target before the slice")
+    neg.extend(([0x72, 0x00], [0x73, 0x00]))  # jb/jae rel8 remain outside the scoped vocabulary
+    expect_rejects(neg, "REX-prefixed control transfer / target before the slice / rel8 unsigned branch")
 
 
 # ---------------------------------------------------------------------------

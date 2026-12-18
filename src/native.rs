@@ -40,6 +40,7 @@ pub enum Branch {
     Zero,
     Nonzero,
     Above,
+    AboveEqual,
     Below,
     Always,
 }
@@ -50,6 +51,7 @@ impl Branch {
             Self::Zero => &[0x0f, 0x84],
             Self::Nonzero => &[0x0f, 0x85],
             Self::Above => &[0x0f, 0x87],
+            Self::AboveEqual => &[0x0f, 0x83],
             Self::Below => &[0x0f, 0x82],
             Self::Always => &[0xe9],
         }
@@ -1912,6 +1914,17 @@ fn decode(bytes: &[u8], start: usize, end: usize, role: Role, sse2: bool) -> Ans
             {
                 (Op::Not32(Reg::A), 2)
             }
+            [0x0f, opcode @ (0x82 | 0x83), a, b, c, d, ..] if matches!(role, Role::Custom(_)) => (
+                Op::NearJump(
+                    if *opcode == 0x82 {
+                        Branch::Below
+                    } else {
+                        Branch::AboveEqual
+                    },
+                    target(at + 6, i32::from_le_bytes([*a, *b, *c, *d]) as i64)?,
+                ),
+                6,
+            ),
             [0x0f, opcode @ (0x84 | 0x85), a, b, c, d, ..]
                 if role.is_crc32()
                     || role.is_png_nonlinear()
@@ -2232,6 +2245,12 @@ fn instruction(text: &str, role: Role, sse2: bool) -> Answer<Encoded<'_>> {
         }
         if let Some(label) = text.strip_prefix("jnz near ") {
             return Ok(Encoded::NearJump(Branch::Nonzero, label));
+        }
+        if let Some(label) = text.strip_prefix("jb near ") {
+            return Ok(Encoded::NearJump(Branch::Below, label));
+        }
+        if let Some(label) = text.strip_prefix("jae near ") {
+            return Ok(Encoded::NearJump(Branch::AboveEqual, label));
         }
         if let Some(label) = text.strip_prefix("jmp near ") {
             return Ok(Encoded::NearJump(Branch::Always, label));
@@ -2986,6 +3005,28 @@ output[0] = trunc8(const32(0))
             );
             assert_eq!(reg_from_encoding(reg), Some(reg_field));
             assert_eq!(reg_from_encoding(rm), Some(rm_field));
+        }
+    }
+
+    #[test]
+    fn custom_near_unsigned_branches_encode_and_decode() {
+        let role = Role::Custom(crate::common::intern("unsigned-branch-test"));
+        for (text, opcode, branch) in [
+            ("jb near done", 0x82u8, Branch::Below),
+            ("jae near done", 0x83u8, Branch::AboveEqual),
+        ] {
+            let encoded = instruction(text, role, false).expect("unsigned branch encodes");
+            let Encoded::NearJump(got, "done") = encoded else {
+                panic!("unsigned branch must encode as a near jump");
+            };
+            assert_eq!(got, branch);
+            assert_eq!(got.encoding()[1], opcode);
+
+            // rel32 +0 targets the ret immediately after the branch, so
+            // decode-time target validation covers a real boundary.
+            let bytes = [0x0f, opcode, 0, 0, 0, 0, 0xc3];
+            let code = decode(&bytes, 0, bytes.len(), role, false).expect("decodes");
+            assert_eq!(code[&0].0, Op::NearJump(branch, 6));
         }
     }
 

@@ -300,15 +300,23 @@ fn inline_one(
         copy_invariants.insert(bshift(*bk), remapped);
     }
 
-    // the callee copy's loop annotations: same shift, and the decreases /
+    // the callee copy's loop annotations: same shift, and the clock /
     // accumulator value references ride the entry-parameter substitution
     // exactly like the invariant arithmetic does
     let mut copy_loop_annotations: HashMap<BlockId, crate::coreir::LoopAnnotation> = HashMap::new();
     for (bk, ann) in &callee.loop_annotations {
+        let clock = match ann.clock {
+            crate::coreir::LoopClock::Countdown(v) => {
+                crate::coreir::LoopClock::Countdown(subst(shift(v)))
+            }
+            crate::coreir::LoopClock::Forward(v) => {
+                crate::coreir::LoopClock::Forward(subst(shift(v)))
+            }
+        };
         copy_loop_annotations.insert(
             bshift(*bk),
             crate::coreir::LoopAnnotation {
-                decreases: subst(shift(ann.decreases)),
+                clock,
                 accumulator: ann
                     .accumulator
                     .as_ref()

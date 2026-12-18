@@ -30,18 +30,22 @@
 //! driver.
 //!
 //! Usage: coreirgen OUTPUT.amber
+//!    or: coreirgen --forward OUTPUT.amber   (the forward-counter artifact)
 //!    or: coreirgen --compose OUTPUT.amber   (the composition artifact)
 //!    or: coreirgen --copy OUTPUT.amber      (the write-side artifact)
 //!    or: coreirgen --compose-copy OUTPUT.amber   (the write composition)
 //!    or: coreirgen --bytes OUTPUT.bin       (the backend's flat machine code)
+//!    or: coreirgen --forward-bytes OUTPUT.bin    (the forward flat machine code)
 //!    or: coreirgen --evidence OUTPUT.cbor   (the derived loop evidence)
+//!    or: coreirgen --forward-evidence OUTPUT.cbor   (the forward loop evidence)
 //!    or: coreirgen --copy-evidence OUTPUT.cbor   (the copy loop evidence)
 //!    or: coreirgen --twoloop OUTPUT.amber      (the multi-loop package)
 //!    or: coreirgen --twoloop-evidence OUTPUT.cbor   (the multi-loop evidence)
 
 use amber_machine_poc::coreir::{
     copy8_example, cubecopy_example, deptwo_example, mapinc_example, matcopy_example,
-    sum32_example, twoloop_example, type_check, type_check_program, upfilter_example,
+    sum32_example, sum32_forward_example, twoloop_example, type_check, type_check_program,
+    upfilter_example,
 };
 use amber_machine_poc::coreir_compose::{
     check_calls, copy_wrapper_example, inline_program, wrapper_example,
@@ -133,6 +137,7 @@ fn main() -> Result<(), String> {
     match args.as_slice() {
         [_, flag, output]
             if flag == "--evidence"
+                || flag == "--forward-evidence"
                 || flag == "--copy-evidence"
                 || flag == "--twoloop-evidence"
                 || flag == "--compose-evidence"
@@ -174,6 +179,8 @@ fn main() -> Result<(), String> {
             }
             let example = if flag == "--evidence" {
                 sum32_example()
+            } else if flag == "--forward-evidence" {
+                sum32_forward_example()
             } else if flag == "--copy-evidence" {
                 copy8_example()
             } else if flag == "--mapinc-evidence" {
@@ -200,12 +207,17 @@ fn main() -> Result<(), String> {
             std::fs::write(output, &cbor).map_err(|e| e.to_string())?;
             println!("wrote {} evidence-input bytes to {output}", cbor.len());
         }
-        [_, flag, output] if flag == "--bytes" => {
-            std::fs::write(output, &lowered.bytes).map_err(|e| e.to_string())?;
-            println!(
-                "wrote {} flat machine bytes to {output}",
-                lowered.bytes.len()
-            );
+        [_, flag, output] if flag == "--bytes" || flag == "--forward-bytes" => {
+            let bytes = if flag == "--bytes" {
+                lowered.bytes.clone()
+            } else {
+                let forward = sum32_forward_example();
+                type_check(&forward)
+                    .map_err(|e| format!("internal: the forward example must type check: {e}"))?;
+                lower(&forward)?.bytes
+            };
+            std::fs::write(output, &bytes).map_err(|e| e.to_string())?;
+            println!("wrote {} flat machine bytes to {output}", bytes.len());
         }
         [_, flag, output] if flag == "--compose" => {
             // the composition artifact: the wrapper calls sum32, the
@@ -252,6 +264,30 @@ fn main() -> Result<(), String> {
                     .as_deref()
                     .expect("the inlined composition keeps the caller's contract"),
                 &lowered,
+            )?;
+        }
+        [_, flag, output] if flag == "--forward" => {
+            // the forward-counter artifact: the same byte-sum contract,
+            // iterated by index < len rather than countdown == 0.  Its
+            // machine code exercises the exact unsigned branch semantics
+            // the independent audit validates from the bytes alone.
+            let forward = sum32_forward_example();
+            type_check(&forward)
+                .map_err(|e| format!("internal: the forward example must type check: {e}"))?;
+            amber_machine_poc::coreir_region::check_memory(&forward).map_err(|e| {
+                format!("internal: the forward example must pass memory discipline: {e}")
+            })?;
+            let lowered_forward = lower(&forward)?;
+            emit_contract_package(
+                output,
+                "amber-coreir-sum32-forward",
+                "sum32_forward",
+                "sum32forward.words.v1",
+                forward
+                    .contract
+                    .as_deref()
+                    .expect("the forward example carries its contract"),
+                &lowered_forward,
             )?;
         }
         [_, flag, output] if flag == "--copy" => {
@@ -410,7 +446,7 @@ fn main() -> Result<(), String> {
         }
         _ => {
             return Err(
-                "usage: coreirgen OUTPUT.amber | coreirgen --compose OUTPUT.amber | coreirgen --copy OUTPUT.amber | coreirgen --compose-copy OUTPUT.amber | coreirgen --twoloop OUTPUT.amber | coreirgen --bytes OUTPUT.bin | coreirgen --evidence OUTPUT.cbor | coreirgen --copy-evidence OUTPUT.cbor | coreirgen --twoloop-evidence OUTPUT.cbor"
+                "usage: coreirgen OUTPUT.amber | coreirgen --forward OUTPUT.amber | coreirgen --compose OUTPUT.amber | coreirgen --copy OUTPUT.amber | coreirgen --compose-copy OUTPUT.amber | coreirgen --twoloop OUTPUT.amber | coreirgen --bytes OUTPUT.bin | coreirgen --forward-bytes OUTPUT.bin | coreirgen --evidence OUTPUT.cbor | coreirgen --forward-evidence OUTPUT.cbor | coreirgen --copy-evidence OUTPUT.cbor | coreirgen --twoloop-evidence OUTPUT.cbor"
                     .into(),
             );
         }

@@ -525,6 +525,7 @@ pub enum NativeBranchCondition {
     Zero,
     Nonzero,
     Above,
+    AboveEqual,
     Below,
     Always,
 }
@@ -2925,6 +2926,13 @@ fn run_native(
                             }
                             _ => return Err("unsigned jump has no comparison".into()),
                         },
+                        Branch::AboveEqual => match flags {
+                            Some(Flags::Compare { left, right, width }) => {
+                                check_flag_width(width)?;
+                                !case.below(left, right)?
+                            }
+                            _ => return Err("unsigned jump has no comparison".into()),
+                        },
                         Branch::Below => match flags {
                             Some(Flags::Compare { left, right, width }) => {
                                 check_flag_width(width)?;
@@ -4908,6 +4916,7 @@ fn native_branch_condition(branch: native::Branch) -> NativeBranchCondition {
         native::Branch::Zero => NativeBranchCondition::Zero,
         native::Branch::Nonzero => NativeBranchCondition::Nonzero,
         native::Branch::Above => NativeBranchCondition::Above,
+        native::Branch::AboveEqual => NativeBranchCondition::AboveEqual,
         native::Branch::Below => NativeBranchCondition::Below,
         native::Branch::Always => NativeBranchCondition::Always,
     }
@@ -4929,6 +4938,13 @@ fn check_native_branch(
             Some(Flags::Compare { left, right, width }) => {
                 check_flag_width(width)?;
                 case.above(left, right)?
+            }
+            _ => return Err("unsigned jump has no comparison".into()),
+        },
+        NativeBranchCondition::AboveEqual => match flags {
+            Some(Flags::Compare { left, right, width }) => {
+                check_flag_width(width)?;
+                !case.below(left, right)?
             }
             _ => return Err("unsigned jump has no comparison".into()),
         },

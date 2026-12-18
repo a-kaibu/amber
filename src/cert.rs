@@ -235,7 +235,29 @@ use std::sync::{Mutex, OnceLock};
 /// outputs, so they re-check identically; the bump is the validation
 /// discipline, not an incompatibility.
 ///
-pub const MODEL_ID: &str = "amber-x86-64-restricted-v17";
+/// v18: the exact branch vocabulary gains the near rel32 unsigned
+/// carry-flag forms jb (`0f 82`) and jae (`0f 83`); their rel8 spellings
+/// remain outside the stage-3 vocabulary.  Concrete, bounded, stream and
+/// symbolic control flow agree on the CF polarity.
+/// Flag-writing comparisons and subtractions now carry natural unsigned
+/// comparison provenance only when the operands' exact natural readings
+/// are proven to fit the width the instruction observes; inc/dec preserve
+/// that provenance exactly because they preserve CF, while other flag
+/// writes invalidate or replace it fail-closed.  Unsigned branch edges add
+/// the strict inequality or its complement as natural hypotheses only from
+/// that exact provenance, never from a wraparound guess.  A conditional
+/// edge whose target is also its fall-through block is degenerate in the
+/// block graph: because the two architecturally distinct outcomes are
+/// indistinguishable there, it carries neither zero-test nor unsigned
+/// polarity as a path hypothesis.  Congruence rewriting also uses the
+/// exact equality consequence of antisymmetric natural inequalities
+/// (`a <= b` and `b <= a`), the shape produced by a
+/// forward counter's invariant upper bound and unsigned exit edge.
+/// Existing countdown certificates do not use the added branch forms or
+/// equality derivation, but the accepted machine/proof vocabulary has
+/// changed, so the model identity changes by discipline.
+///
+pub const MODEL_ID: &str = "amber-x86-64-restricted-v18";
 
 /// Intern a string as `&'static str`, deduplicated through a global pool.
 /// Certificates are few and small; the pool bounds memory to the distinct

@@ -1097,6 +1097,23 @@ fn validate_term_variables(
     Ok(())
 }
 
+/// The spec's exact declared length domain as an audit assumption.
+/// Ordinary derivation intentionally strengthens zero-minimum unit-step
+/// machines to the universal-natural contract when that proof is within
+/// reach; generation-side proof search can use this exact form as its
+/// fallback without duplicating the encoding of min/max/step.
+pub fn exact_length_domain(
+    arena: &crate::arena::Arena,
+    spec: &Spec,
+) -> crate::stage3::LengthDomain {
+    crate::stage3::LengthDomain {
+        min_len: spec.min_len as u64,
+        max_len: spec.max_len as u64,
+        len_step: spec.len_step as u64,
+        length: n(arena),
+    }
+}
+
 fn validate_derived_contract(
     arena: &crate::arena::Arena,
     spec: &Spec,
@@ -1251,14 +1268,13 @@ pub fn derive(arena: &crate::arena::Arena, spec: &Spec) -> Result<DerivedContrac
     // and says so.  A nonzero minimum or stepped domain is different - the
     // proof may depend on those positions existing or aligning, so the
     // contract must carry the exact domain rather than silently strengthen
-    // the spec into an unverifiable universal claim.
+    // the spec into an unverifiable universal claim.  A finite maximum can
+    // be load-bearing too (the narrow forward counter is the canonical
+    // case), but whether it is needed is a proof-search fact rather than a
+    // syntactic one; certgen retries with `exact_length_domain` only after
+    // the stronger universal attempt fails.
     let length_domain = if spec.min_len > 0 || spec.len_step > 1 {
-        Some(crate::stage3::LengthDomain {
-            min_len: spec.min_len as u64,
-            max_len: spec.max_len as u64,
-            len_step: spec.len_step as u64,
-            length: n(arena),
-        })
+        Some(exact_length_domain(arena, spec))
     } else {
         None
     };

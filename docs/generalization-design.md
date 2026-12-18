@@ -1218,10 +1218,17 @@ obligations and loop-free compositional paths - they are caller-domain
 facts, not evidence obligations.  Spec derivation emits the domain exactly
 when the symbolic proof may depend on it (nonzero minimum or nontrivial
 step); a length-0-based unit-step machine that proves the stronger
-universal statement keeps the stronger contract.  The bpp>1 peel needs no
-divisibility at all: positions k >= bpp satisfy the edge recurrence for
-every length, so len >= bpp suffices.  Focused tests pin both the derived
-domain and the discharge of the strided floor-shift guard from len >= 4.
+universal statement keeps the stronger contract.  Finite maxima are
+proof-search dependent rather than syntactic: certgen first tries the
+universal-natural statement and retries with the exact declared min/max/
+step domain only when that stronger audit fails.  The narrow forward
+counter is the canonical consumer - its low-width increment cannot be a
+mathematical natural correspondence once the counter wraps, while the
+declared small length domain makes the no-overflow guard exact.  The
+bpp>1 peel needs no divisibility at all: positions k >= bpp satisfy the
+edge recurrence for every length, so len >= bpp suffices.  Focused tests
+pin both the derived domain and the discharge of the strided floor-shift
+guard from len >= 4.
 
 The first readback probe then isolated the remaining verifier gap precisely.
 The width half already holds: trunc8(zext32(input) +32 zext32(trunc8(lane)))

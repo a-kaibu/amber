@@ -710,6 +710,14 @@ pub struct State {
     /// CF-clear provenance: a bitvector term nonzero exactly when CF=0.
     /// None means unknown; conditional moves depending on it fail closed.
     pub cf_clear: Option<TermId>,
+    /// Natural comparison provenance of CF: `(left, right)` means CF=1
+    /// exactly when `left < right` as naturals and CF=0 exactly when
+    /// `right <= left`.  This is attached only when the machine operands'
+    /// natural readings are exact at the width the flag-writing
+    /// instruction observes; otherwise the field is absent and unsigned
+    /// branch outcomes carry no arithmetic hypothesis, never a guessed
+    /// one.  inc/dec deliberately preserve it because they preserve CF.
+    pub cf_comparison: Option<(TermId, TermId)>,
     /// Ordered write log, newest last.  Entries here are exact forwarding
     /// facts about current memory.
     pub writes: Vec<Write>,
@@ -871,6 +879,7 @@ impl State {
             zf: None,
             sf: None,
             cf_clear: None,
+            cf_comparison: None,
             writes: Vec::new(),
             prefixes: Vec::new(),
             map_prefixes: Vec::new(),
@@ -900,6 +909,36 @@ impl State {
         self.regs[reg as usize] = crate::arena_simplify::simplify_arena(arena, value);
     }
 
+    /// Natural operands of a 32-bit unsigned comparison.  The register
+    /// natural interpretation is for the full 64-bit register, while cmp/
+    /// sub at width 32 observes only the low half; the correspondence is
+    /// exact only when both values are proven to fit the low half under
+    /// the path hypotheses.  An undecided fit is absence of provenance,
+    /// never an assumption either way.
+    fn comparison_nats32(
+        &self,
+        arena: &crate::arena::Arena,
+        left: u8,
+        right: u8,
+        hypotheses: &[ANatCmp],
+    ) -> Result<Option<(TermId, TermId)>, String> {
+        let (Some(left_nat), Some(right_nat)) = (
+            self.nats[left as usize].clone(),
+            self.nats[right as usize].clone(),
+        ) else {
+            return Ok(None);
+        };
+        let width_max = arena.nat_lit(0xffff_ffff);
+        for nat in [&left_nat, &right_nat] {
+            if ANatCmp::Le(nat.clone(), width_max).decide_under(arena, hypotheses)?
+                != Decision::True
+            {
+                return Ok(None);
+            }
+        }
+        Ok(Some((left_nat, right_nat)))
+    }
+
     /// Execute one instruction exactly.  `at` is the byte offset, used in
     /// diagnostics and obligations.  Branch instructions and ret are not
     /// executed here — the driver resolves them against the CFG; executing
@@ -923,6 +962,7 @@ impl State {
                 self.write32(arena, *dst, value.clone());
                 self.sf = Some(value.clone());
                 self.cf_clear = Some(arena.bv_lit(Sort::Bv32, 1));
+                self.cf_comparison = None;
                 self.zf = Some(ZfSource {
                     bv: value.clone(),
                     nat: if matches!(arena.node_cloned(value), Node::BvLit(_, 0)) {
@@ -948,6 +988,7 @@ impl State {
                 };
                 self.sf = Some(value.clone());
                 self.cf_clear = Some(arena.bv_lit(Sort::Bv64, 1));
+                self.cf_comparison = None;
                 self.zf = Some(ZfSource { bv: value, nat });
             }
             Insn::Test32 { a, b } => {
@@ -973,6 +1014,7 @@ impl State {
                 };
                 self.sf = Some(value.clone());
                 self.cf_clear = Some(arena.bv_lit(Sort::Bv32, 1));
+                self.cf_comparison = None;
                 self.zf = Some(ZfSource {
                     bv: value,
                     nat: None,
@@ -986,6 +1028,7 @@ impl State {
                     arena.bv_sub(leftv.clone(), rightv.clone()),
                 );
                 self.cf_clear = Some(arena.bv_ule(rightv, leftv));
+                self.cf_comparison = self.comparison_nats32(arena, *left, *right, hypotheses)?;
                 self.sf = Some(value.clone());
                 self.zf = Some(ZfSource {
                     bv: value,
@@ -1000,6 +1043,7 @@ impl State {
                     arena.bv_sub(left.clone(), right.clone()),
                 );
                 self.cf_clear = Some(arena.bv_ule(right, left));
+                self.cf_comparison = self.comparison_nats32(arena, *dst, *src, hypotheses)?;
                 self.sf = Some(value.clone());
                 let nat = match (
                     self.nats[*dst as usize].clone(),
@@ -1139,6 +1183,7 @@ impl State {
                 self.nats[*dst as usize] = nat;
                 self.sf = Some(value.clone());
                 self.cf_clear = None;
+                self.cf_comparison = None;
                 self.zf = Some(ZfSource {
                     bv: arena.zext(Sort::Bv64, value),
                     nat: None,
@@ -1204,6 +1249,7 @@ impl State {
                 self.nats[*reg as usize] = None;
                 self.sf = Some(value.clone());
                 self.cf_clear = Some(arena.bv_lit(Sort::Bv32, 1));
+                self.cf_comparison = None;
                 self.zf = Some(ZfSource {
                     bv: arena.zext(Sort::Bv64, value),
                     nat: None,
@@ -1251,6 +1297,7 @@ impl State {
                 self.nats[*reg as usize] = None;
                 self.sf = Some(value.clone());
                 self.cf_clear = None;
+                self.cf_comparison = None;
                 self.zf = Some(ZfSource {
                     bv: arena.zext(Sort::Bv64, value),
                     nat: None,
@@ -1290,6 +1337,7 @@ impl State {
                 self.nats[*reg as usize] = nat.clone();
                 self.sf = Some(value.clone());
                 self.cf_clear = None;
+                self.cf_comparison = None;
                 self.zf = Some(ZfSource {
                     bv: arena.zext(Sort::Bv64, value),
                     nat,
@@ -1312,6 +1360,7 @@ impl State {
                 }
                 self.sf = Some(value.clone());
                 self.cf_clear = None;
+                self.cf_comparison = None;
                 self.zf = Some(ZfSource {
                     bv: value,
                     nat: self.nats[*reg as usize].clone(),
@@ -1412,6 +1461,7 @@ impl State {
                 };
                 self.sf = Some(value.clone());
                 self.cf_clear = None;
+                self.cf_comparison = None;
                 self.zf = Some(ZfSource {
                     bv: value,
                     nat: self.nats[*dst as usize].clone(),
@@ -1443,6 +1493,10 @@ impl State {
                 };
                 self.sf = Some(value.clone());
                 self.cf_clear = Some(arena.bv_ule(right, left));
+                self.cf_comparison = match (prior, subtrahend) {
+                    (Some(left_nat), Some(right_nat)) => Some((left_nat, right_nat)),
+                    _ => None,
+                };
                 self.zf = Some(ZfSource {
                     bv: value,
                     nat: self.nats[*dst as usize].clone(),
@@ -1833,8 +1887,14 @@ impl State {
                 self.zf = None;
                 self.sf = None;
                 self.cf_clear = None;
+                self.cf_comparison = None;
             }
-            Insn::Jz { .. } | Insn::Jnz { .. } | Insn::Jmp { .. } | Insn::Ret => {
+            Insn::Jz { .. }
+            | Insn::Jnz { .. }
+            | Insn::Jb { .. }
+            | Insn::Jae { .. }
+            | Insn::Jmp { .. }
+            | Insn::Ret => {
                 return Err(
                     "control-flow instructions are resolved by the driver, not executed".into(),
                 );
@@ -3366,6 +3426,46 @@ expected: {expected:?}"
             "negative natural subtraction is partial and must not saturate silently"
         );
         assert_eq!(gsimplify(gnat_div(4, lit(3))), lit(0));
+    }
+
+    #[test]
+    fn cmp32_unsigned_branch_provenance_requires_exact_low32_nats() {
+        let arena = crate::arena::garena();
+        let mut state = State::entry(&arena, "mem0");
+        state.nats[1] = Some(gnat_lit(7));
+        state.nats[3] = Some(gnat_lit(3));
+        state
+            .step(&arena, &Insn::Cmp32 { left: 1, right: 3 }, 0, &[])
+            .expect("cmp steps");
+        assert_eq!(
+            state.cf_comparison,
+            Some((gnat_lit(7), gnat_lit(3))),
+            "proven in-range natural operands are the unsigned comparison"
+        );
+
+        // inc/dec do not write CF architecturally, so the comparison
+        // provenance survives them exactly.
+        state
+            .step(&arena, &Insn::Inc64 { reg: 2 }, 2, &[])
+            .expect("inc steps");
+        assert_eq!(state.cf_comparison, Some((gnat_lit(7), gnat_lit(3))));
+
+        // A flag-writing add is not a comparison: provenance disappears
+        // rather than going stale.
+        state
+            .step(&arena, &Insn::Add32 { dst: 0, src: 0 }, 5, &[])
+            .expect("add steps");
+        assert_eq!(state.cf_comparison, None);
+
+        // Without a decision that both full-register naturals fit the low
+        // 32 bits, the branch gets no arithmetic meaning.  The machine
+        // semantics is still exact; only the natural hypothesis is absent.
+        let mut wide = State::entry(&arena, "mem0");
+        wide.nats[1] = Some(gvar("wide_left", Sort::Nat));
+        wide.nats[3] = Some(gvar("wide_right", Sort::Nat));
+        wide.step(&arena, &Insn::Cmp32 { left: 1, right: 3 }, 0, &[])
+            .expect("cmp steps");
+        assert_eq!(wide.cf_comparison, None);
     }
 
     #[test]

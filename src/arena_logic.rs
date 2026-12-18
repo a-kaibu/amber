@@ -1392,6 +1392,24 @@ mod decide_tests {
     }
 
     #[test]
+    fn bounded_counter_increment_fit32_is_decided() {
+        // The forward-loop shape: 0 <= i <= n <= 64 already implies the
+        // width-32 increment cannot overflow, regardless of the strict
+        // in-range edge fact.
+        let hyps = vec![
+            ANatCmp::Le(var("n"), lit(64)),
+            ANatCmp::Le(lit(0), var("i")),
+            ANatCmp::Le(var("i"), var("n")),
+            ANatCmp::Lt(var("i"), var("n")),
+        ];
+        expect(
+            ANatCmp::Le(add(var("i"), lit(1)), lit(0xffff_ffff)),
+            &hyps,
+            Decision::True,
+        );
+    }
+
+    #[test]
     fn randomized_verdicts_respect_partial_reference_semantics() {
         // Small-domain model checking of the decision boundary.  The
         // generator stays inside the linear natural fragment (plus the
