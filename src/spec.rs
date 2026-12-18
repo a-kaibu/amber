@@ -61,10 +61,24 @@ impl Index {
                 .get(name)
                 .copied()
                 .ok_or_else(|| format!("unbound loop variable {name}"))?,
-            Self::Add(left, right) => left.eval_raw(len, loops)? + right.eval_raw(len, loops)?,
-            Self::Sub(left, right) => left.eval_raw(len, loops)? - right.eval_raw(len, loops)?,
-            Self::Mul(base, scale) => base.eval_raw(len, loops)? * scale,
-            Self::Div(base, scale) => (base.eval_raw(len, loops)?).div_euclid(*scale),
+            Self::Add(left, right) => left
+                .eval_raw(len, loops)?
+                .checked_add(right.eval_raw(len, loops)?)
+                .ok_or_else(|| "index addition overflows the checked i64 fragment".to_string())?,
+            Self::Sub(left, right) => left
+                .eval_raw(len, loops)?
+                .checked_sub(right.eval_raw(len, loops)?)
+                .ok_or_else(|| {
+                    "index subtraction overflows the checked i64 fragment".to_string()
+                })?,
+            Self::Mul(base, scale) => base
+                .eval_raw(len, loops)?
+                .checked_mul(*scale)
+                .ok_or_else(|| "index scaling overflows the checked i64 fragment".to_string())?,
+            Self::Div(base, scale) => base
+                .eval_raw(len, loops)?
+                .checked_div_euclid(*scale)
+                .ok_or_else(|| "index division is outside the checked i64 fragment".to_string())?,
         };
         Ok(value)
     }
@@ -288,7 +302,7 @@ pub(crate) enum OutputRule {
     /// may mention `len` but no loop variables.
     Expr(Index, Expr),
     /// Bytes `low..high` copy the input byte at the same position:
-    /// `output[k] = trunc8(input(k))` for every k in the half-open range.
+    /// `output[k] = input(k)` for every k in the half-open range.
     /// The bounds may mention `len` — the symbolic-length copy shape that
     /// per-byte enumeration cannot express.
     Copy(Index, Index),
@@ -1390,6 +1404,21 @@ pub fn parse_spec(text: &str) -> Result<Spec, String> {
         // the declaration itself is meaningless nowhere.
         return Err(
             "input slack and the scratch arena overlap: both claim the bytes past len".into(),
+        );
+    }
+    if scratch.is_some()
+        && outputs.iter().any(|rule| {
+            matches!(rule, OutputRule::Copy(_, high) if copy_high_factor(high).is_some_and(|k| k > 1))
+        })
+    {
+        // A scaled copy consumes len*k input bytes, but the physical
+        // scratch arena still begins at input+len.  For k > 1 that base is
+        // inside the input extent, so the two contract regions overlap and
+        // the audit's distinct-region separation premise disappears.  The
+        // layout machinery has no shifted scratch-base representation yet;
+        // reject the declaration rather than derive an inconsistent footprint.
+        return Err(
+            "scaled copy input and the scratch arena overlap: the arena begins at input+len".into(),
         );
     }
     Ok(Spec {
@@ -2794,6 +2823,31 @@ result u32 = const32(0)
     }
 
     #[test]
+    fn scaled_copy_and_scratch_overlap_is_rejected() {
+        // The physical scratch arena begins at input+len, while
+        // output[0..len*k] = input makes the input region len*k bytes long.
+        // For k > 1 the scratch base lies inside the input extent: one byte
+        // cannot be both immutable input and mutable scratch, and the audit's
+        // allocation-separation reasoning relies on distinct regions.
+        let overlap = "length 0..=64
+abi output-input-len
+scratch len
+output[0..len * 2] = input
+";
+        let error = parse_spec(overlap).expect_err("scaled copy+scratch must fail");
+        assert!(
+            error.contains("overlap"),
+            "the rejection must name the overlap: {error}"
+        );
+        let canonical = "length 0..=64
+abi output-input-len
+scratch len
+output[0..len] = input
+";
+        parse_spec(canonical).expect("the canonical len copy is adjacent, not overlapping");
+    }
+
+    #[test]
     fn ranged_map_rule_binds_the_position() {
         // The up-filter reconstruction shape: output[k] = input[k] + previous[k]
         // byte-wise (wrapping mod 256 through zext32/add32/trunc8).
@@ -2883,6 +2937,21 @@ result u32 = const32(0)
         }
         assert!(mapped.output(4, 4).is_err());
         assert_eq!(mapped.write_prefix(4), 4);
+    }
+
+    #[test]
+    fn index_arithmetic_overflow_is_a_checked_error() {
+        let empty = BTreeMap::new();
+        for index in [
+            Index::Add(Box::new(Index::Const(i64::MAX)), Box::new(Index::Const(1))),
+            Index::Sub(Box::new(Index::Const(i64::MIN)), Box::new(Index::Const(1))),
+            Index::Mul(Box::new(Index::Const(i64::MAX)), 2),
+        ] {
+            assert!(
+                index.eval(0, &empty).is_err(),
+                "overflowing index arithmetic must be a checked specification error: {index:?}"
+            );
+        }
     }
 
     #[test]

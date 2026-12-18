@@ -995,7 +995,17 @@ evidence connection:
   bytes, pinned in-tree and in the certgen harness) - the shape
   where the copy callee writes the arena and walks cursors
   inside it, and the sum callee reads the copied bytes back,
-  all through frames declaring no scratch of their own.
+  all through frames declaring no scratch of their own.  The
+  audit side of that chain is equally explicit: a derived
+  scratch region is uninitialized at entry, and a callee read
+  range satisfies the write-before-read discipline only when
+  the caller can prove the whole range covered by write-backed
+  exact byte writes or copy/map prefixes (live or expired -
+  overwriting a byte does not erase the fact that it was once
+  initialized).  Copy/map prefixes count as write-backed here
+  because the proof system has no trivial nonzero-prefix rule:
+  universally quantified uninitialized memory cannot satisfy
+  such a fact without the writes that establish it.
 
   One semantic invariant future increments must know: copy
   prefixes state byte equality against memory as it stands, and
@@ -1139,17 +1149,22 @@ evidence connection:
     footprint: they execute in the outer path, byte-exact in the
     write log.
   - Write containment is the obligation that makes the footprint
-    complete: every write the inner loop performs must land
-    inside the memory facts' destination ranges instantiated one
-    iteration ahead, checked on the inner preservation path (the
-    universal iteration).  Without it a write escaping the facts
-    would be invisible to the outer state - the negative test's
-    escaping store verifies the machine correctly in every other
-    respect and is rejected only here.  The discipline keeping
-    the footprint exact in this increment: the fact length is
-    literally the iteration variable, so iteration ranges grow
-    monotonically into the exit instantiation; anything else is
-    an honest Unsupported, not a hole.
+    complete: every write a loop performs must land inside the union of
+    its copy and positional-map facts' destination ranges instantiated
+    one iteration ahead, checked on the preservation path (the universal
+    iteration).  Without it a write escaping the facts would be invisible
+    to the abstract post-loop state - the negative test's escaping store
+    verifies the machine correctly in every other respect and is rejected
+    only here.  Facts relied upon for per-iteration writes use the
+    monotone-affine footprint fragment, so their ranges grow (or at least
+    nest) monotonically into the exit instantiation; constant facts may
+    still appear as frames for memory written before loop entry, but they
+    are not evidence for a positional per-iteration write.  The same
+    completeness obligation applies at initialization (writes before the
+    first iteration) and at sequential transitions (the source loop's
+    frame plus intervening writes must be represented in the destination
+    loop-entry facts), since each invariant cut re-abstracts memory to
+    the facts the destination evidence carries.
 
   One latent composition-side bug fell out of the matrix shape:
   the shadow scan in byte resolution had no allocation-separation
@@ -1345,11 +1360,12 @@ evidence connection:
     substitution list accumulates down the nesting;
     variables never quantified by a summary in the current
     path stay live, which is the depth-two discipline
-    verbatim.  Because those substitutions accumulate,
-    hierarchical evidence must use distinct iteration
-    variables across loops; reusing a spelling would make
-    the same symbol denote two different binders in one
-    path and is invalid evidence.  The exit-count atom itself
+    verbatim.  Because those substitutions accumulate - and because a
+    sequential transition also frames one loop's exit count into the
+    next invariant - evidence must use distinct iteration variables
+    across all loops in one entry; reusing a spelling would make the
+    same symbol denote two different binders in one path and is invalid
+    evidence.  The exit-count atom itself
     is an internal existential, not just a generated-looking string: input
     decoding interns every certificate symbol - including
     metadata-only iteration variables and map binders -

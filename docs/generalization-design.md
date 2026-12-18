@@ -568,37 +568,55 @@ established that the audit contract IS a mechanical translation of the spec
 for the byte-processing fragment; the derivation rules are:
 
 **ABI and regions.**  `output-input-len` fixes SysV bindings
-`rdi=dst, rsi=src, rdx=n` (registers 7/6/2).  The input region is
-`[src, src+n)` read-only initialized; the output region is `[dst,
-dst+write_prefix)` write-only uninitialized, where the write prefix must be
-length-independent in the first slice (length-dependent prefixes are a
-precise error, not an approximation).
+`rdi=dst, rsi=src, rdx=n` (registers 7/6/2); `input-len` is the
+integer-returning `(input,len)` shape, and `output-input-previous-len`
+adds the initialized previous-row region.  Input memory is read-only and
+initialized over exactly the extent the output rules consume (a scaled
+`len*k` copy consumes `len*k` input bytes, plus any declared slack).
+Output memory is write-only uninitialized; fixed-position translations
+require every byte of the write prefix to have exactly one meaning, with
+gaps and overlaps rejected rather than weakened away.  A scratch arena is
+read-write uninitialized memory physically rooted at `src+n`; layouts
+whose input extent or positive slack overlap that arena are rejected at
+spec parse time.
 
 **Expression translation.**  spec expressions map onto audit terms:
 `input(i)` becomes `Load8(mem0, addr)` with `addr = src + i` as a natural
 term; arithmetic maps onto the wrapping bitvector operators; `len` is the
-natural `n` (`Len32` via `NatToBv`).  Index expressions are affine —
-`constant + i + k*len` — and anything nonlinear, negatively-scaled, or
-non-uniformly divided is outside the fragment.
+natural `n` (`Len32` via `NatToBv`).  Index expressions are the affine
+fragment with checked arithmetic; overflow, negative scales, and divisors
+outside the positive-constant fragment are precise errors.  The surface
+width discipline is checked before arena construction: `zext32` consumes
+a byte, `trunc8` consumes a width-32 value, arithmetic/comparison/select
+operands are width 32, and fold accumulators are width 32 exactly as the
+bounded evaluator requires.  Derived terms are closed over the ABI's
+contract variables - `acc`, loop-local variables, or memory bases absent
+from the ABI cannot become invented ambient inputs.
 
-**The fold domain shift.**  This is the one non-obvious rule.  spec folds
-iterate an index variable `i` over `[low, high)`; audit folds iterate an
-address variable `j` over `[src+low, src+high)`.  Because `j = src + i`,
-the occurrence of `input(i)` inside a step becomes exactly `Load8(mem0,
-j)` — the `src` offset is absorbed into the variable change.  Bare value
-uses of the iteration variable (`iter32`) do not translate under this
-correspondence and are out of the first slice.
+**The fold domain shift.**  This is the one non-obvious rule.  A fold is
+memory-indexing only when its variable occurs as the whole position of an
+input read, `input(i)`.  Such a fold iterates an address variable `j`
+over `[src+low, src+high)`; because `j = src + i`, that whole-position
+occurrence becomes exactly `Load8(mem0, j)`.  If the same variable also
+occurs inside composite or non-positional arithmetic, the translation
+rejects the shape rather than shifting that arithmetic occurrence by
+`src`.  Logical folds (rows, lanes) are unshifted, and resolution is
+lexically scoped: same-named nested folds shadow as the surface language
+specifies, while the internal memory binder is freshened whenever a
+logical binder would otherwise capture it.  Bare value uses of the
+iteration variable (`iter32`) do not translate under this correspondence
+and are out of the first slice.
 
 **Recurrence names.**  Fold terms carry a recurrence key used for
 structural equality, not semantics.  Derivation: the `def` name plus the
 accumulator width (`sum` at width 32 gives `sum32`), which reproduces the
 committed artifacts exactly.
 
-**Copy shapes.**  Contiguous `output[k] = trunc8(input(k))` enumerations
-translate to memory-prefix facts rather than per-byte equations, because
+**Copy shapes.**  An explicit contiguous `output[0..len] = input` rule
+translates to memory-prefix facts rather than per-byte equations, because
 positional byte obligations cannot match writes inside a symbolic-length
-loop.  This pattern detection is required for copy-shaped specs, not
-optional.
+loop.  Fixed enumerations are deliberately not promoted: they remain
+per-byte obligations unless the user wrote the explicit copy shape.
 
 **Failure discipline.**  Every unsupported form errors precisely; the
 hand-written-contract path (custom evidence input) remains as the escape
@@ -837,8 +855,11 @@ end - exactly in the dependency order this document laid out:
    variable is a binder local to the content expression.  The audit
    enforces that hygiene explicitly rather than by naming convention:
    crossing substitution shadows a same-named outer iteration variable,
-   and a binder escaping into its own footprint or ambient hypotheses is
-   rejected as malformed rather than given a capture-prone reading.
+   a binder escaping into its own footprint or ambient hypotheses is
+   rejected as malformed rather than given a capture-prone reading, and
+   content mentioning the evidence's own iteration variable is invalid
+   because the footprint and content would otherwise instantiate that
+   variable at different counts.
 
 The end-to-end chain, all solverless in the audit:
 examples/up.amber (spec + x86-64 implementation, encoding self-verified)

@@ -529,9 +529,11 @@ pub fn clobber_of(placed: &[crate::x86::Placed]) -> Vec<u8> {
     written
 }
 
-/// Invalidate copy-prefix facts overlapping a written extent.
-/// Conservative and sound: a fact survives only when disjointness is
-/// decidable — anything uncertain is dropped, never silently stale.
+/// Invalidate copy-prefix facts overlapping a written extent, returning
+/// the expired facts.  Exact forwarding keeps a fact only when
+/// disjointness is decidable; the caller archives the expired remainder
+/// as write-interference history rather than treating absence as proof
+/// that the write never happened.
 pub fn invalidate_prefixes_overlapping_pub(
     arena: &crate::arena::Arena,
     prefixes: &mut Vec<PrefixCopy>,
@@ -539,7 +541,7 @@ pub fn invalidate_prefixes_overlapping_pub(
     len: TermId,
     hypotheses: &[ANatCmp],
     separation: &[(TermId, TermId)],
-) {
+) -> Vec<PrefixCopy> {
     let end_sum = arena.nat_add(base, len);
     let end = crate::arena_simplify::simplify_arena(arena, end_sum);
     // The write's own contract region, when the whole range is provably
@@ -563,6 +565,7 @@ pub fn invalidate_prefixes_overlapping_pub(
     };
     let write_region = range_region(base, len);
     let mut kept = Vec::new();
+    let mut expired = Vec::new();
     for prefix in prefixes.drain(..) {
         let pend_sum = arena.nat_add(prefix.dst, prefix.len);
         let pend = crate::arena_simplify::simplify_arena(arena, pend_sum);
@@ -577,15 +580,18 @@ pub fn invalidate_prefixes_overlapping_pub(
         };
         if disjoint || region_disjoint {
             kept.push(prefix);
+        } else {
+            expired.push(prefix);
         }
     }
     *prefixes = kept;
+    expired
 }
 
 /// Invalidate map-prefix facts overlapping a written extent, the exact
-/// discipline of the copy-prefix variant: a mapped byte the execution
-/// writes newer is stale forwarding if the summary survives, and anything
-/// uncertain is dropped rather than silently stale.
+/// discipline of the copy-prefix variant: exact forwarding drops uncertain
+/// facts, while the returned expired facts remain write-interference
+/// history for the caller to archive.
 pub fn invalidate_map_prefixes_overlapping_pub(
     arena: &crate::arena::Arena,
     prefixes: &mut Vec<PrefixMap>,
@@ -593,7 +599,7 @@ pub fn invalidate_map_prefixes_overlapping_pub(
     len: TermId,
     hypotheses: &[ANatCmp],
     separation: &[(TermId, TermId)],
-) {
+) -> Vec<PrefixMap> {
     let end_sum = arena.nat_add(base, len);
     let end = crate::arena_simplify::simplify_arena(arena, end_sum);
     let range_region = |rbase: TermId, rlen: TermId| -> Option<usize> {
@@ -610,6 +616,7 @@ pub fn invalidate_map_prefixes_overlapping_pub(
     };
     let write_region = range_region(base, len);
     let mut kept = Vec::new();
+    let mut expired = Vec::new();
     for prefix in prefixes.drain(..) {
         let pend_sum = arena.nat_add(prefix.dst, prefix.len);
         let pend = crate::arena_simplify::simplify_arena(arena, pend_sum);
@@ -622,9 +629,71 @@ pub fn invalidate_map_prefixes_overlapping_pub(
         };
         if disjoint || region_disjoint {
             kept.push(prefix);
+        } else {
+            expired.push(prefix);
         }
     }
     *prefixes = kept;
+    expired
+}
+
+/// Invalidate exact write forwarding that opaque extents may overwrite.
+/// Region-positive writes in a different contract allocation survive even
+/// when point arithmetic cannot relate the symbolic bases.  Everything
+/// invalidated moves to `expired_writes`: stale as a current memory value,
+/// but still part of the interference history a later call-instant memory
+/// read may observe.  This is a free function over the individual state
+/// fields so callers holding a register-reader closure can mutate only the
+/// memory fields.
+pub fn invalidate_writes_overlapping_extents_pub(
+    arena: &crate::arena::Arena,
+    writes: &mut Vec<Write>,
+    expired_writes: &mut Vec<Write>,
+    separation: &[(TermId, TermId)],
+    extents: &[(TermId, TermId)],
+    hypotheses: &[ANatCmp],
+) -> Result<(), String> {
+    let range_region = |rbase: TermId, rlen: TermId| -> Option<usize> {
+        for (idx, (eb, el)) in separation.iter().enumerate() {
+            let low = ANatCmp::Le(*eb, rbase).decide_under(arena, hypotheses);
+            if !matches!(low, Ok(Decision::True)) {
+                continue;
+            }
+            let range_end = arena.nat_add(rbase, rlen);
+            let extent_end = arena.nat_add(*eb, *el);
+            let high = ANatCmp::Le(range_end, extent_end).decide_under(arena, hypotheses);
+            if matches!(high, Ok(Decision::True)) {
+                return Some(idx);
+            }
+        }
+        None
+    };
+    let prior_writes = std::mem::take(writes);
+    let mut kept = Vec::new();
+    for prior in prior_writes {
+        let mut shadowed = false;
+        for (base, len) in extents {
+            if let (Some(written), Some(written_to)) = (prior.region, range_region(*base, *len)) {
+                if written != written_to {
+                    continue;
+                }
+            }
+            let inside_low = ANatCmp::Le(*base, prior.address).decide_under(arena, hypotheses)?;
+            let end = arena.nat_add(*base, *len);
+            let inside_high = ANatCmp::Lt(prior.address, end).decide_under(arena, hypotheses)?;
+            match (inside_low, inside_high) {
+                (Decision::False, _) | (_, Decision::False) => {}
+                _ => shadowed = true,
+            }
+        }
+        if shadowed {
+            expired_writes.push(prior);
+        } else {
+            kept.push(prior);
+        }
+    }
+    *writes = kept;
+    Ok(())
 }
 
 /// The symbolic machine state.
@@ -641,12 +710,24 @@ pub struct State {
     /// CF-clear provenance: a bitvector term nonzero exactly when CF=0.
     /// None means unknown; conditional moves depending on it fail closed.
     pub cf_clear: Option<TermId>,
-    /// Ordered write log, newest last.
+    /// Ordered write log, newest last.  Entries here are exact forwarding
+    /// facts about current memory.
     pub writes: Vec<Write>,
     /// Copy-prefix summaries in scope (from assumed invariants).
     pub prefixes: Vec<PrefixCopy>,
     /// Map-prefix summaries in scope (from assumed invariants).
     pub map_prefixes: Vec<PrefixMap>,
+    /// Expired write facts, retained forever as interference history.
+    /// Invalidation means "not exact forwarding for current memory", never
+    /// "this write did not happen": a byte the next opaque call fails to
+    /// overwrite is still memory that a later callee reads on entry.  The
+    /// union of the live vectors above and these expired vectors is the
+    /// write-interference approximation used by strict provenance.
+    pub expired_writes: Vec<Write>,
+    /// Expired copy-prefix write footprints; see `expired_writes`.
+    pub expired_prefixes: Vec<PrefixCopy>,
+    /// Expired map-prefix write footprints; see `expired_writes`.
+    pub expired_map_prefixes: Vec<PrefixMap>,
     /// Strict write provenance: set by the compositional driver when the
     /// caller contract has read-write regions.  With only single-permission
     /// regions the ambient allocation separation keeps every copy source
@@ -721,6 +802,56 @@ fn width_mask(width: u32) -> u64 {
 }
 
 impl State {
+    /// Whether every byte of `[base, base+len)` is known to have been
+    /// written before this point.  This is initialization history, not
+    /// value forwarding: expired prefixes and byte writes count even when
+    /// a newer opaque write makes their contents stale.  Copy/map prefixes
+    /// are legitimate initialization evidence in this fragment because
+    /// they are write-backed: initial output/scratch memory is universally
+    /// quantified, the proof system has no trivial nonzero-prefix equality
+    /// rule, and write containment is exactly what keeps the summarized
+    /// footprint honest.  Coverage is deliberately exact and conservative -
+    /// an undecided comparison is simply not proof of initialization.
+    fn range_proven_written(
+        &self,
+        arena: &crate::arena::Arena,
+        base: TermId,
+        len: TermId,
+        hypotheses: &[ANatCmp],
+    ) -> Result<bool, String> {
+        let covers = |fbase: TermId, flen: TermId| -> Result<bool, String> {
+            let low = ANatCmp::Le(fbase, base).decide_under(arena, hypotheses)?;
+            let end = arena.nat_add(base, len);
+            let fend = arena.nat_add(fbase, flen);
+            let high = ANatCmp::Le(end, fend).decide_under(arena, hypotheses)?;
+            Ok(low == Decision::True && high == Decision::True)
+        };
+        for prefix in self.prefixes.iter().chain(&self.expired_prefixes) {
+            if covers(prefix.dst, prefix.len)? {
+                return Ok(true);
+            }
+        }
+        for prefix in self.map_prefixes.iter().chain(&self.expired_map_prefixes) {
+            if covers(prefix.dst, prefix.len)? {
+                return Ok(true);
+            }
+        }
+        // Byte writes are individual initialization facts.  Multi-byte
+        // coverage by a set of adjacent byte writes is intentionally not
+        // reconstructed here; prefix facts carry the composed shapes.
+        let one = arena.nat_lit(1);
+        if ANatCmp::Eq(len, one).decide_under(arena, hypotheses)? == Decision::True {
+            for write in self.writes.iter().chain(&self.expired_writes) {
+                if ANatCmp::Eq(write.address, base).decide_under(arena, hypotheses)?
+                    == Decision::True
+                {
+                    return Ok(true);
+                }
+            }
+        }
+        Ok(false)
+    }
+
     /// The entry state: every register is a fresh logical variable with no
     /// natural interpretation, flags unwritten, memory untouched.  The
     /// contract's preconditions constrain them — unconstrained registers
@@ -743,6 +874,9 @@ impl State {
             writes: Vec::new(),
             prefixes: Vec::new(),
             map_prefixes: Vec::new(),
+            expired_writes: Vec::new(),
+            expired_prefixes: Vec::new(),
+            expired_map_prefixes: Vec::new(),
             strict_provenance: false,
             accesses: Vec::new(),
             arith: Vec::new(),
@@ -1208,7 +1342,7 @@ impl State {
                 });
                 let value = arena.trunc(Sort::Bv8, self.regs[*src8 as usize]);
                 let separation = self.separation.clone();
-                invalidate_prefixes_overlapping_pub(
+                let expired_copies = invalidate_prefixes_overlapping_pub(
                     arena,
                     &mut self.prefixes,
                     address,
@@ -1216,7 +1350,8 @@ impl State {
                     hypotheses,
                     &separation,
                 );
-                invalidate_map_prefixes_overlapping_pub(
+                self.expired_prefixes.extend(expired_copies);
+                let expired_maps = invalidate_map_prefixes_overlapping_pub(
                     arena,
                     &mut self.map_prefixes,
                     address,
@@ -1224,6 +1359,7 @@ impl State {
                     hypotheses,
                     &separation,
                 );
+                self.expired_map_prefixes.extend(expired_maps);
                 let region = self.extent_index(arena, address, hypotheses)?;
                 self.writes.push(Write {
                     address,
@@ -1356,12 +1492,16 @@ impl State {
                 //    write, silently dropping the initialization
                 //    requirement the callee's reads depend on.
                 for (base_reg, len_reg) in &contract.reads {
+                    let address = nat_of(*base_reg);
+                    let length = nat_of(*len_reg);
+                    let proven_written =
+                        self.range_proven_written(arena, address, length, hypotheses)?;
                     self.accesses.push(AccessObligation {
                         memory: self.memory,
-                        address: nat_of(*base_reg),
-                        length: nat_of(*len_reg),
+                        address,
+                        length,
                         write: false,
-                        proven_written: false,
+                        proven_written,
                         hypotheses: hypotheses.to_vec(),
                         at,
                     });
@@ -1377,6 +1517,19 @@ impl State {
                         at,
                     });
                 }
+                // Memory at the call instant and memory after the call are
+                // different states.  Copy/result contracts describe the
+                // former; write-log invalidation describes the latter.
+                // Snapshot every provenance input before invalidating:
+                // dropping a post-call-stale write must not erase the fact
+                // that the callee could have read that write on entry.
+                let pre_call_writes = self.writes.clone();
+                let pre_call_shadows = self.shadows.clone();
+                let pre_call_prefixes = self.prefixes.clone();
+                let pre_call_map_prefixes = self.map_prefixes.clone();
+                let pre_call_expired_writes = self.expired_writes.clone();
+                let pre_call_expired_prefixes = self.expired_prefixes.clone();
+                let pre_call_expired_map_prefixes = self.expired_map_prefixes.clone();
                 // 2. Invalidate write-log entries that may overlap the
                 //    callee footprint — forwarding them after the call
                 //    would be stale.  Only provably-disjoint writes keep
@@ -1386,31 +1539,20 @@ impl State {
                     .iter()
                     .map(|(base_reg, len_reg)| (nat_of(*base_reg), nat_of(*len_reg)))
                     .collect();
-                let mut kept = Vec::new();
-                for prior in self.writes.iter() {
-                    let mut shadowed = false;
-                    for (base, len) in &extents {
-                        let inside_low =
-                            ANatCmp::Le(*base, prior.address).decide_under(arena, hypotheses)?;
-                        let end = arena.nat_add(*base, *len);
-                        let inside_high =
-                            ANatCmp::Lt(prior.address, end).decide_under(arena, hypotheses)?;
-                        match (inside_low, inside_high) {
-                            (Decision::False, _) | (_, Decision::False) => {}
-                            _ => shadowed = true,
-                        }
-                    }
-                    if !shadowed {
-                        kept.push(prior.clone());
-                    }
-                }
-                self.writes = kept;
+                invalidate_writes_overlapping_extents_pub(
+                    arena,
+                    &mut self.writes,
+                    &mut self.expired_writes,
+                    &self.separation,
+                    &extents,
+                    hypotheses,
+                )?;
                 // 3. Shadows make the footprint opaque: reads resolving
                 //    neither in the write log nor in a prefix are
                 //    unsupported rather than unsound.
                 for (base, len) in &extents {
                     let separation = self.separation.clone();
-                    invalidate_prefixes_overlapping_pub(
+                    let expired_copies = invalidate_prefixes_overlapping_pub(
                         arena,
                         &mut self.prefixes,
                         *base,
@@ -1418,7 +1560,8 @@ impl State {
                         hypotheses,
                         &separation,
                     );
-                    invalidate_map_prefixes_overlapping_pub(
+                    self.expired_prefixes.extend(expired_copies);
+                    let expired_maps = invalidate_map_prefixes_overlapping_pub(
                         arena,
                         &mut self.map_prefixes,
                         *base,
@@ -1426,6 +1569,7 @@ impl State {
                         hypotheses,
                         &separation,
                     );
+                    self.expired_map_prefixes.extend(expired_maps);
                 }
                 self.shadows.extend(extents);
                 // 4. Copy postcondition: the prefix fact with the caller's
@@ -1472,7 +1616,7 @@ impl State {
                         }
                     }
                     let mut anchored = None;
-                    for prefix in &self.prefixes {
+                    for prefix in &pre_call_prefixes {
                         let same_base =
                             ANatCmp::Eq(src, prefix.dst).decide_under(arena, hypotheses)?;
                         let same_len =
@@ -1502,7 +1646,7 @@ impl State {
                             let above = ANatCmp::Le(end, src).decide_under(arena, hypotheses)?;
                             Ok(below != Decision::True && above != Decision::True)
                         };
-                        for write in &self.writes {
+                        for write in pre_call_writes.iter().chain(&pre_call_expired_writes) {
                             if overlaps(write.address, arena.nat_lit(1))? {
                                 return Err(
                                     "copy source may overlap a byte the caller wrote -                                      provenance cannot resolve it"
@@ -1510,7 +1654,7 @@ impl State {
                                 );
                             }
                         }
-                        for (base, extent) in &self.shadows {
+                        for (base, extent) in &pre_call_shadows {
                             if overlaps(*base, *extent)? {
                                 return Err(
                                     "copy source may overlap memory a call wrote opaquely -                                      provenance cannot resolve it"
@@ -1518,7 +1662,7 @@ impl State {
                                 );
                             }
                         }
-                        for prefix in &self.prefixes {
+                        for prefix in pre_call_prefixes.iter().chain(&pre_call_expired_prefixes) {
                             if overlaps(prefix.dst, prefix.len)? {
                                 return Err(
                                     "copy source overlaps a callee-written region the                                      composition does not cover exactly - provenance cannot                                      resolve it"
@@ -1526,7 +1670,10 @@ impl State {
                                 );
                             }
                         }
-                        for prefix in &self.map_prefixes {
+                        for prefix in pre_call_map_prefixes
+                            .iter()
+                            .chain(&pre_call_expired_map_prefixes)
+                        {
                             if overlaps(prefix.dst, prefix.len)? {
                                 return Err(
                                     "copy source overlaps a map-written region the                                      composition does not cover exactly - provenance cannot                                      resolve it"
@@ -1591,7 +1738,7 @@ impl State {
                         arena,
                         arena.intern_symbol(self.memory),
                         substituted,
-                        &self.prefixes,
+                        &pre_call_prefixes,
                         hypotheses,
                         &mut covered_ranges,
                     )?;
@@ -1623,20 +1770,23 @@ impl State {
                             }
                             Ok(())
                         };
-                        for write in &self.writes {
+                        for write in pre_call_writes.iter().chain(&pre_call_expired_writes) {
                             threatens(write.address, arena.nat_lit(1), "a byte the caller wrote")?;
                         }
-                        for (base, extent) in &self.shadows {
+                        for (base, extent) in &pre_call_shadows {
                             threatens(*base, *extent, "memory a call wrote opaquely")?;
                         }
-                        for prefix in &self.prefixes {
+                        for prefix in pre_call_prefixes.iter().chain(&pre_call_expired_prefixes) {
                             threatens(
                                 prefix.dst,
                                 prefix.len,
                                 "a callee-written region outside the exact composition",
                             )?;
                         }
-                        for prefix in &self.map_prefixes {
+                        for prefix in pre_call_map_prefixes
+                            .iter()
+                            .chain(&pre_call_expired_map_prefixes)
+                        {
                             threatens(
                                 prefix.dst,
                                 prefix.len,
@@ -1648,7 +1798,7 @@ impl State {
                         arena,
                         arena.intern_symbol(self.memory),
                         substituted,
-                        &self.prefixes,
+                        &pre_call_prefixes,
                         hypotheses,
                     )?;
                     let instantiated = crate::arena_simplify::simplify_arena(arena, relocated);
@@ -2036,6 +2186,198 @@ mod tests {
             "the read aspect of a read-write region is a read obligation"
         );
         assert_eq!(writes, 1, "the write aspect is a write obligation");
+    }
+
+    /// A callee read of memory already covered by an in-scope copy prefix
+    /// is read-after-write from the caller's perspective.  That matters for
+    /// existential scratch: the region starts uninitialized, so a chain
+    /// copy(input -> scratch); sum(scratch) may read it only because the
+    /// first callee's verified write footprint covers the second callee's
+    /// read extent.
+    #[test]
+    fn call_read_covered_by_copy_prefix_is_proven_written() {
+        let arena = crate::arena::Arena::new();
+        let len = arena.nat_lit(10);
+        let scratch = arena.nat_lit(32);
+        let mut state = State::entry(&arena, "mem0");
+        state.nats[6] = Some(len);
+        state.nats[8] = Some(scratch);
+        state.prefixes.push(PrefixCopy {
+            dst: scratch,
+            src: arena.nat_lit(0),
+            len,
+        });
+        state.calls.insert(
+            0usize,
+            crate::symexec::CallContract {
+                reads: vec![(8, 6)],
+                writes: vec![],
+                copy_effect: None,
+                clobber: vec![],
+                result: None,
+                param_vars: vec![(6, "n"), (8, "src")],
+                length_domain: None,
+            },
+        );
+        state
+            .step(&arena, &crate::x86::Insn::Call { target: 0 }, 0, &[])
+            .expect("call steps");
+        let read = state
+            .accesses
+            .iter()
+            .find(|access| !access.write)
+            .expect("read obligation");
+        assert!(
+            read.proven_written,
+            "a read range fully covered by a copy prefix must satisfy initialization"
+        );
+    }
+
+    /// Strict copy-source provenance must be evaluated against memory as
+    /// it stood at the CALL instant.  Invalidating the post-call write log
+    /// first is the wrong order: a pre-call byte store that the callee may
+    /// overwrite is no longer exact post-call forwarding, but it is still
+    /// exactly what the callee read before it started.  Dropping it before
+    /// the pristine-source scan would make an unknown caller write invisible.
+    #[test]
+    fn copy_source_provenance_uses_the_pre_call_write_log() {
+        let arena = crate::arena::Arena::new();
+        let len = arena.nat_lit(10);
+        let dst = arena.nat_lit(100);
+        let src = arena.nat_lit(0);
+        let unknown_write = arena.var("q", Sort::Nat);
+        let mut state = State::entry(&arena, "mem0");
+        state.strict_provenance = true;
+        state.nats[6] = Some(len);
+        state.nats[7] = Some(dst);
+        state.nats[8] = Some(src);
+        state.writes.push(Write {
+            address: unknown_write,
+            value: arena.bv_lit(Sort::Bv8, 7),
+            region: None,
+        });
+        state.calls.insert(
+            0usize,
+            crate::symexec::CallContract {
+                reads: vec![(8, 6)],
+                writes: vec![(7, 6)],
+                copy_effect: Some((7, 8, 6)),
+                clobber: vec![],
+                result: None,
+                param_vars: vec![(6, "n"), (7, "dst"), (8, "src")],
+                length_domain: None,
+            },
+        );
+        let error = state
+            .step(&arena, &crate::x86::Insn::Call { target: 0 }, 0, &[])
+            .expect_err("an unresolved pre-call write must not vanish from source provenance");
+        assert!(
+            error.contains("copy source") && error.contains("caller wrote"),
+            "unexpected diagnostic: {error}"
+        );
+    }
+
+    /// Invalidation must not erase interference history.  The first call
+    /// may overwrite the unknown byte, so exact forwarding correctly drops
+    /// it; if the byte actually lay outside that footprint it is still the
+    /// memory a LATER callee reads on entry.  Source provenance needs the
+    /// union of live exact writes and expired writes, not either half alone.
+    #[test]
+    fn expired_writes_remain_copy_source_interference() {
+        let arena = crate::arena::Arena::new();
+        let len = arena.nat_lit(10);
+        let src = arena.nat_lit(0);
+        let first_write = arena.nat_lit(10);
+        let dst = arena.nat_lit(100);
+        let unknown_write = arena.var("q", Sort::Nat);
+        let mut state = State::entry(&arena, "mem0");
+        state.strict_provenance = true;
+        state.nats[6] = Some(len);
+        state.nats[7] = Some(first_write);
+        state.nats[8] = Some(src);
+        state.nats[9] = Some(dst);
+        state.writes.push(Write {
+            address: unknown_write,
+            value: arena.bv_lit(Sort::Bv8, 7),
+            region: None,
+        });
+        state.calls.insert(
+            0usize,
+            crate::symexec::CallContract {
+                reads: vec![],
+                writes: vec![(7, 6)],
+                copy_effect: None,
+                clobber: vec![],
+                result: None,
+                param_vars: vec![(6, "n"), (7, "first")],
+                length_domain: None,
+            },
+        );
+        state
+            .step(&arena, &crate::x86::Insn::Call { target: 0 }, 0, &[])
+            .expect("the first opaque call steps");
+        state.calls.insert(
+            1usize,
+            crate::symexec::CallContract {
+                reads: vec![(8, 6)],
+                writes: vec![(9, 6)],
+                copy_effect: Some((9, 8, 6)),
+                clobber: vec![],
+                result: None,
+                param_vars: vec![(6, "n"), (8, "src"), (9, "dst")],
+                length_domain: None,
+            },
+        );
+        let error = state
+            .step(&arena, &crate::x86::Insn::Call { target: 1 }, 1, &[])
+            .expect_err("the expired pre-call write must still count as source interference");
+        assert!(
+            error.contains("copy source") && error.contains("caller wrote"),
+            "unexpected diagnostic: {error}"
+        );
+    }
+
+    /// Call footprints use the same allocation separation as the read/write
+    /// scans.  A byte store already proven inside a different contract
+    /// region cannot be overwritten by the callee, even when pointwise
+    /// arithmetic cannot relate the two symbolic bases; dropping it would
+    /// make post-call memory fall through to stale initial contents.
+    #[test]
+    fn call_write_invalidation_respects_allocation_separation() {
+        let arena = crate::arena::Arena::new();
+        let len = arena.nat_lit(10);
+        let src = arena.nat_lit(0);
+        let dst = arena.nat_lit(100);
+        let write_at = arena.var("q", Sort::Nat);
+        let mut state = State::entry(&arena, "mem0");
+        state.separation = vec![(src, len), (dst, len)];
+        state.nats[6] = Some(len);
+        state.nats[7] = Some(dst);
+        state.writes.push(Write {
+            address: write_at,
+            value: arena.bv_lit(Sort::Bv8, 3),
+            region: Some(0),
+        });
+        state.calls.insert(
+            0usize,
+            crate::symexec::CallContract {
+                reads: vec![],
+                writes: vec![(7, 6)],
+                copy_effect: None,
+                clobber: vec![],
+                result: None,
+                param_vars: vec![(6, "n"), (7, "dst")],
+                length_domain: None,
+            },
+        );
+        state
+            .step(&arena, &crate::x86::Insn::Call { target: 0 }, 0, &[])
+            .expect("call steps");
+        assert_eq!(
+            state.writes.len(),
+            1,
+            "a write proven inside the disjoint input region must survive the output-region call"
+        );
     }
 
     /// Havoc'd post-call registers are internal existentials.  A

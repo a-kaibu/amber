@@ -112,6 +112,117 @@ check(
     and "refold_substitutes_step_variables_inside_nested_folds" in arena_proof,
     "refold address templates must instantiate through sorted capture-avoiding substitution, including inside nested folds",
 )
+check(
+    "map-content-own-iteration-rejected",
+    "free_vars(fact.expr)" in stage3
+    and "map fact content mentions its own iteration variable" in stage3
+    and "map_content_mentioning_own_iteration_variable_is_invalid_evidence" in stage3,
+    "positional map content must reject free occurrences of the evidence's own iteration variable",
+)
+spec = read("src/spec.rs")
+spec_audit = read("src/spec_audit.rs")
+check(
+    "scaled-copy-scratch-overlap-rejected",
+    "copy_high_factor(high).is_some_and(|k| k > 1)" in spec
+    and "scaled_copy_and_scratch_overlap_is_rejected" in spec,
+    "a scaled input copy must not coexist with the input+len-rooted scratch arena",
+)
+check(
+    "write-prefix-coverage-exact",
+    "output byte {at} has no coverage in the write prefix" in spec_audit
+    and "overlapping meanings" in spec_audit
+    and "write_prefix_gaps_and_overlaps_are_precise_errors" in spec_audit,
+    "fixed-position output translation must reject gaps and overlapping meanings inside the write prefix",
+)
+check(
+    "memory-fold-translation-capture-aware",
+    "mixed_memory_position_use" in spec_audit
+    and "enum ScopeBinding" in spec_audit
+    and "memory_step_symbol" in spec_audit
+    and "memory_indexing_fold_rejects_mixed_position_and_arithmetic_use" in spec_audit
+    and "memory_fold_step_variable_does_not_capture_a_nested_logical_j" in spec_audit
+    and "nested_same_named_logical_fold_shadows_the_memory_position" in spec_audit
+    and "memory_indexing_fold_rejects_nested_range_use" in spec_audit,
+    "memory-position fold translation must use lexical capture-aware scoping and reject mixed positional/arithmetic uses",
+)
+check(
+    "spec-index-arithmetic-checked",
+    "checked_add(right.eval_raw" in spec
+    and "checked_sub(right.eval_raw" in spec
+    and "checked_mul(*scale)" in spec
+    and "index_arithmetic_overflow_is_a_checked_error" in spec,
+    "spec index arithmetic must fail checked rather than wrap or panic on i64 overflow",
+)
+check(
+    "derived-contract-variables-abi-closed",
+    "validate_derived_contract" in spec_audit
+    and "not a contract variable for this ABI or a bound position" in spec_audit
+    and "accumulator_outside_a_binder_is_rejected" in spec_audit
+    and "abi_foreign_memory_base_is_rejected" in spec_audit,
+    "derived contracts must not invent free variables outside the ABI contract variables and structural binders",
+)
+check(
+    "spec-expression-widths-exact",
+    "require_bv32" in spec_audit
+    and "zext32 operand" in spec_audit
+    and "fold step accumulator" in spec_audit
+    and "expression_width_discipline_is_checked_before_translation" in spec_audit,
+    "spec-to-contract translation must enforce the surface bitvector width discipline explicitly",
+)
+check(
+    "derived-scratch-uninitialized",
+    "scratch_region_is_uninitialized_in_the_derived_contract" in spec_audit
+    and re.search(r"scratch_base,\s*scratch_len,\s*Permissions::READ_WRITE,\s*false", spec_audit)
+    is not None,
+    "derived scratch regions must be uninitialized read-write memory",
+)
+check(
+    "call-read-prefix-coverage-initializes",
+    "range_proven_written" in symexec
+    and "call_read_covered_by_copy_prefix_is_proven_written" in symexec
+    and "expired_prefixes" in symexec,
+    "call-site reads covered by copy/map write footprints must count as write-before-read initialization",
+)
+check(
+    "abi-binding-registers-unique",
+    "contract ABI binding register {reg} is bound more than once" in cert
+    and "entry binding register {reg} is bound more than once" in stage3
+    and "duplicate_entry_binding_register_is_invalid_evidence" in stage3
+    and "duplicate abi register" in cert,
+    "repeated ABI binding registers must be invalid in both contract and direct-evidence validation",
+)
+
+check(
+    "call-provenance-uses-pre-call-history",
+    "pre_call_writes" in symexec
+    and "pre_call_expired_writes" in symexec
+    and "copy_source_provenance_uses_the_pre_call_write_log" in symexec,
+    "copy-source provenance must scan the write history as it existed at the call instant",
+)
+check(
+    "expired-write-interference-history",
+    "expired_writes" in symexec
+    and "invalidate_writes_overlapping_extents_pub" in symexec
+    and "expired_writes_remain_copy_source_interference" in symexec
+    and "call_write_invalidation_respects_allocation_separation" in symexec,
+    "opaque write invalidation must use allocation separation while preserving expired writes as interference history",
+)
+check(
+    "loop-memory-footprint-completeness",
+    "iteration_write_extent_in_loop_facts" in stage3
+    and "write_extent_in_loop_facts" in stage3
+    and "transition frame would be incomplete" in stage3
+    and "audit_rejects_a_copy_loop_write_escaping_the_memory_fact" in stage3
+    and "audit_rejects_a_preloop_write_missing_from_memory_facts" in stage3
+    and "audit_rejects_a_transition_that_drops_the_memory_frame" in stage3,
+    "initialization, preservation, and transitions must require complete copy/map write footprints",
+)
+check(
+    "loop-iteration-binders-distinct",
+    "loop evidence reuses iteration variable" in stage3
+    and "audit_rejects_sequential_iteration_variable_collision" in stage3,
+    "all loop iteration binders in one entry must be distinct, including sequential loops",
+)
 
 # --- Issue 2: loop-free entries answer exit goals -----------------------
 check(

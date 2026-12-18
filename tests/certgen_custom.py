@@ -183,7 +183,7 @@ def main():
     assert result.returncode != 0, "partially hand-written contract was accepted"
     assert "all-or-nothing" in result.stderr, f"mixed-mode refusal should be precise: {result.stderr}"
 
-    # --- Copy shape: the contiguous output[k] = trunc8(input(k))
+    # --- Copy shape: the contiguous output[k] = input(k)
     # enumeration in copy-disjoint.amber derives memory-prefix facts, so an
     # evidence-only input reproduces the committed copy contract — the
     # symbolic-length loop shape is never expressible as per-byte equations. ---

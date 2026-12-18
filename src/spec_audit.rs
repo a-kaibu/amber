@@ -8,12 +8,16 @@
 //! The derivation rules follow docs/generalization-design.md exactly:
 //!
 //! - `output-input-len` fixes SysV bindings `rdi=dst, rsi=src, rdx=n`.
-//! - The input region is `[src, src+n+slack)` read-only initialized; the
-//!   output region is `[dst, dst+write_prefix)` write-only uninitialized,
-//!   with a length-independent write prefix in this first slice.
-//! - spec folds iterate an index variable over `[low, high)`; audit folds
-//!   iterate an address variable `j` over `[src+low, src+high)`, so
-//!   `input(i)` inside a step becomes exactly `Load8(mem0, j)`.
+//! - The input region is read-only initialized over exactly the consumed
+//!   extent (`n`, or `n*k` for a scaled copy, plus declared slack); the
+//!   output region is write-only uninitialized and fixed-position write
+//!   prefixes must be covered exactly.  Scratch is read-write uninitialized
+//!   memory rooted at `src+n`.
+//! - A memory-indexing spec fold iterates an address variable over
+//!   `[src+low, src+high)`, so its whole-position `input(i)` read becomes
+//!   exactly `Load8(mem0, j)`.  Logical folds are unshifted; mixed
+//!   positional/arithmetic uses are rejected, and binder resolution is
+//!   lexical and capture-aware.
 //! - Copies are copies because the spec says so: `output[0..len] = input`
 //!   derives memory-prefix facts, while per-byte equations - even a
 //!   contiguous copy-shaped enumeration - stay per-byte obligations.
@@ -101,21 +105,45 @@ fn gregion(
     crate::region::Region::new(arena, memory, base, length, permissions, initialized)
 }
 
+/// One lexical binder in the surface-specification scope.  Logical fold
+/// variables keep their surface names as unshifted naturals; memory-position
+/// fold variables denote the shifted address src+i and therefore carry a
+/// distinct arena symbol.  A vector plus innermost-last lookup is the point:
+/// same-named nested folds are legal surface shadowing, so resolution must
+/// be lexical rather than a flat set of names.
+#[derive(Clone)]
+enum ScopeBinding {
+    Logical(String),
+    Memory { surface: String, step: &'static str },
+}
+
+enum LoopResolution {
+    Logical,
+    Memory(&'static str),
+}
+
+fn resolve_loop(scope: &[ScopeBinding], name: &str) -> Option<LoopResolution> {
+    scope.iter().rev().find_map(|binding| match binding {
+        ScopeBinding::Logical(surface) if surface == name => Some(LoopResolution::Logical),
+        ScopeBinding::Memory { surface, step } if surface == name => {
+            Some(LoopResolution::Memory(step))
+        }
+        _ => None,
+    })
+}
+
 /// Translate an affine index expression to a natural term.  Loop variables
-/// are only meaningful inside a fold step, where the fold variable denotes
-/// the iteration address itself; everywhere else they are a precise error.
-/// Division and negative scales are outside the fragment.
+/// are meaningful only inside the fold scope that binds them.  Division and
+/// negative scales are outside the fragment.
 ///
-/// Loop variables resolve in two scopes: the innermost memory-indexing
-/// fold variable is the shifted address `j`, while enclosing non-memory
+/// Memory-indexing variables resolve to their shifted address symbol; logical
 /// fold variables (the rows of a rowsum, say) carry their spec names as
 /// unshifted natural variables - they iterate logical units, never byte
 /// addresses, so no src shift applies to them.
 fn index_term(
     arena: &crate::arena::Arena,
     index: &Index,
-    fold_variable: Option<&str>,
-    outer_variables: &[String],
+    scope: &[ScopeBinding],
 ) -> Result<TermId, String> {
     Ok(match index {
         Index::Const(value) => {
@@ -127,25 +155,23 @@ fn index_term(
             arena.nat_lit(*value as u64)
         }
         Index::Len => n(arena),
-        Index::Loop(name) => {
-            if Some(name.as_str()) == fold_variable {
-                arena.var("j", Sort::Nat)
-            } else if outer_variables.iter().any(|outer| outer == name) {
-                arena.var(name, Sort::Nat)
-            } else {
+        Index::Loop(name) => match resolve_loop(scope, name) {
+            Some(LoopResolution::Memory(step)) => arena.var(step, Sort::Nat),
+            Some(LoopResolution::Logical) => arena.var(name, Sort::Nat),
+            None => {
                 return Err(format!(
                     "loop variable {name} outside its fold step is outside the audit fragment"
                 ));
             }
-        }
+        },
         Index::Add(left, right) => nat_add(
             arena,
-            index_term(arena, left, fold_variable, outer_variables)?,
-            index_term(arena, right, fold_variable, outer_variables)?,
+            index_term(arena, left, scope)?,
+            index_term(arena, right, scope)?,
         ),
         Index::Sub(left, right) => arena.nat_sub(
-            index_term(arena, left, fold_variable, outer_variables)?,
-            index_term(arena, right, fold_variable, outer_variables)?,
+            index_term(arena, left, scope)?,
+            index_term(arena, right, scope)?,
         ),
         Index::Mul(base, scale) => {
             if *scale <= 0 {
@@ -153,7 +179,7 @@ fn index_term(
                     "index scale {scale} is outside the affine audit fragment"
                 ));
             }
-            let inner = index_term(arena, base, fold_variable, outer_variables)?;
+            let inner = index_term(arena, base, scope)?;
             if *scale == 1 {
                 inner
             } else {
@@ -166,7 +192,7 @@ fn index_term(
                     "index divisor {scale} is outside the positive-constant audit fragment"
                 ));
             }
-            let inner = index_term(arena, base, fold_variable, outer_variables)?;
+            let inner = index_term(arena, base, scope)?;
             // Floor division by a positive constant: rowsum's row count is
             // len/4.  The quotient stays an opaque linear atom in
             // normalization - sound, and exact for the multiples-of-scale
@@ -176,26 +202,22 @@ fn index_term(
     })
 }
 
-/// The address of input byte `index`: inside a fold step the iteration
-/// variable already denotes the absolute address (`j = src + i`), so the
-/// exact-variable occurrence is `j` itself; every other shape is `src`
-/// plus the affine index.
+/// The address of input byte `index`: an exact memory-position occurrence
+/// already denotes the absolute address; every other shape is `src` plus the
+/// affine index.  Resolution is lexical, so a same-named nested logical fold
+/// shadowing the memory variable cannot accidentally read at the shifted
+/// outer address.
 fn input_address(
     arena: &crate::arena::Arena,
     index: &Index,
-    fold_variable: Option<&str>,
-    outer_variables: &[String],
+    scope: &[ScopeBinding],
 ) -> Result<TermId, String> {
-    if let (Index::Loop(name), Some(variable)) = (index, fold_variable) {
-        if name == variable {
-            return Ok(arena.var("j", Sort::Nat));
+    if let Index::Loop(name) = index {
+        if let Some(LoopResolution::Memory(step)) = resolve_loop(scope, name) {
+            return Ok(arena.var(step, Sort::Nat));
         }
     }
-    Ok(nat_add(
-        arena,
-        src(arena),
-        index_term(arena, index, fold_variable, outer_variables)?,
-    ))
+    Ok(nat_add(arena, src(arena), index_term(arena, index, scope)?))
 }
 
 /// Width of a fold accumulator in bits, inferred from its initial
@@ -223,50 +245,74 @@ fn init_width(init: &Expr) -> Result<u32, String> {
     })
 }
 
-/// Translate a spec expression to an audit term.  `fold_variable` is the
-/// enclosing fold's index variable inside step expressions, and
-/// `recurrence` is the name the enclosing fold carries — both are None at
-/// the top level of an output equation.
+fn require_bv_sort(
+    arena: &crate::arena::Arena,
+    term: TermId,
+    sort: Sort,
+    what: &str,
+) -> Result<TermId, String> {
+    if arena.sort(term) != sort {
+        return Err(format!(
+            "{what} has width {:?}, expected {:?}",
+            arena.sort(term),
+            sort
+        ));
+    }
+    Ok(term)
+}
+
+fn require_bv32(arena: &crate::arena::Arena, term: TermId, what: &str) -> Result<TermId, String> {
+    require_bv_sort(arena, term, Sort::Bv32, what)
+}
+
+/// Translate a spec expression to an audit term.  `scope` is the lexical
+/// fold/map binder stack at this expression; innermost bindings win, so
+/// memory-position and logical uses of the same surface spelling resolve
+/// exactly as the surface language's shadowing specifies.
 fn expr_term(
     arena: &crate::arena::Arena,
     expr: &Expr,
     spec: &Spec,
-    fold_variable: Option<&str>,
-    outer_variables: &[String],
+    scope: &[ScopeBinding],
     depth: usize,
     memo: &mut HashMap<String, TermId>,
 ) -> Result<TermId, String> {
     if depth > 128 {
         return Err("definition expansion exceeds the depth bound".into());
     }
-    let mut recur = |inner: &Expr| {
-        expr_term(
-            arena,
-            inner,
-            spec,
-            fold_variable,
-            outer_variables,
-            depth,
-            memo,
-        )
-    };
+    let mut recur = |inner: &Expr| expr_term(arena, inner, spec, scope, depth, memo);
     Ok(match expr {
         Expr::Const32(value) => arena.bv_lit(Sort::Bv32, *value as u64),
         Expr::Const8(value) => arena.bv_lit(Sort::Bv8, *value as u64),
         Expr::Len32 => arena.nat_to_bv(Sort::Bv32, n(arena)),
-        Expr::Input(index) => arena.load8(
-            "mem0",
-            input_address(arena, index, fold_variable, outer_variables)?,
+        Expr::Input(index) => arena.load8("mem0", input_address(arena, index, scope)?),
+        Expr::Zext32(inner) => arena.zext(
+            Sort::Bv32,
+            require_bv_sort(arena, recur(inner)?, Sort::Bv8, "zext32 operand")?,
         ),
-        Expr::Zext32(inner) => arena.zext(Sort::Bv32, recur(inner)?),
-        Expr::Trunc8(inner) => arena.trunc(Sort::Bv8, recur(inner)?),
-        Expr::Shr32(inner, count) => arena.bv_shr(recur(inner)?, *count),
-        Expr::Add32(left, right) => arena.bv_add(recur(left)?, recur(right)?),
-        Expr::Sub32(left, right) => arena.bv_sub(recur(left)?, recur(right)?),
-        Expr::Xor32(left, right) => arena.bv_xor(recur(left)?, recur(right)?),
-        Expr::And32(inner, mask) => {
-            arena.bv_and(recur(inner)?, arena.bv_lit(Sort::Bv32, *mask as u64))
+        Expr::Trunc8(inner) => arena.trunc(
+            Sort::Bv8,
+            require_bv32(arena, recur(inner)?, "trunc8 operand")?,
+        ),
+        Expr::Shr32(inner, count) => {
+            arena.bv_shr(require_bv32(arena, recur(inner)?, "shr32 operand")?, *count)
         }
+        Expr::Add32(left, right) => arena.bv_add(
+            require_bv32(arena, recur(left)?, "add32 left operand")?,
+            require_bv32(arena, recur(right)?, "add32 right operand")?,
+        ),
+        Expr::Sub32(left, right) => arena.bv_sub(
+            require_bv32(arena, recur(left)?, "sub32 left operand")?,
+            require_bv32(arena, recur(right)?, "sub32 right operand")?,
+        ),
+        Expr::Xor32(left, right) => arena.bv_xor(
+            require_bv32(arena, recur(left)?, "xor32 left operand")?,
+            require_bv32(arena, recur(right)?, "xor32 right operand")?,
+        ),
+        Expr::And32(inner, mask) => arena.bv_and(
+            require_bv32(arena, recur(inner)?, "and32 operand")?,
+            arena.bv_lit(Sort::Bv32, *mask as u64),
+        ),
         Expr::Acc => arena.var("acc", Sort::Bv32),
         Expr::Ref(name) => {
             let body = spec
@@ -278,7 +324,7 @@ fn expr_term(
             // Inside fold/map binders the translation depends on the binder
             // context (`input(i)` and loop-variable arithmetic change
             // meaning), so those expansions deliberately bypass the cache.
-            let cacheable = fold_variable.is_none() && outer_variables.is_empty();
+            let cacheable = scope.is_empty();
             if cacheable {
                 if let Some(shared) = memo.get(name) {
                     return Ok(shared.clone());
@@ -293,21 +339,12 @@ fn expr_term(
                     body,
                     spec,
                     Some(name.as_str()),
-                    fold_variable,
-                    outer_variables,
+                    scope,
                     depth + 1,
                     memo,
                 )?
             } else {
-                expr_term(
-                    arena,
-                    body,
-                    spec,
-                    fold_variable,
-                    outer_variables,
-                    depth + 1,
-                    memo,
-                )?
+                expr_term(arena, body, spec, scope, depth + 1, memo)?
             };
             if cacheable {
                 memo.insert(name.clone(), expanded.clone());
@@ -336,14 +373,14 @@ fn expr_term(
             // precise rejection.  Ranged-map position variables ARE in
             // scope here: they are plain byte positions, and the map fact
             // carries exactly this read shape.
-            if let (Index::Loop(name), Some(variable)) = (index, fold_variable) {
-                if name == variable {
+            if let Index::Loop(name) = index {
+                if matches!(resolve_loop(scope, name), Some(LoopResolution::Memory(_))) {
                     return Err(
                         "previous-region reads at memory-indexing fold positions have no                          shifted address variable - use the ranged-map shape".into(),
                     );
                 }
             }
-            let address = index_term(arena, index, fold_variable, outer_variables)?;
+            let address = index_term(arena, index, scope)?;
             arena.load8("mem0", nat_add(arena, prev(arena), address))
         }
         Expr::InitialOutput(_) => {
@@ -353,17 +390,25 @@ fn expr_term(
         Expr::Shr32One(inner) => {
             // The one-bit shift is exactly the constant shift at count 1:
             // same logical-right-shift semantics, same Term form.
-            arena.bv_shr(recur(inner)?, 1)
+            arena.bv_shr(require_bv32(arena, recur(inner)?, "shr32one operand")?, 1)
         }
         Expr::Shl32(..) => return Err("left shifts are outside the first translation slice".into()),
         Expr::Absdiff32(..) => {
             return Err("absolute differences are outside the first translation slice".into());
         }
-        Expr::Ult32(left, right) => arena.bv_ult(recur(left)?, recur(right)?),
-        Expr::Ule32(left, right) => arena.bv_ule(recur(left)?, recur(right)?),
-        Expr::Select32(condition, then, otherwise) => {
-            arena.bv_select(recur(condition)?, recur(then)?, recur(otherwise)?)
-        }
+        Expr::Ult32(left, right) => arena.bv_ult(
+            require_bv32(arena, recur(left)?, "ult32 left operand")?,
+            require_bv32(arena, recur(right)?, "ult32 right operand")?,
+        ),
+        Expr::Ule32(left, right) => arena.bv_ule(
+            require_bv32(arena, recur(left)?, "ule32 left operand")?,
+            require_bv32(arena, recur(right)?, "ule32 right operand")?,
+        ),
+        Expr::Select32(condition, then, otherwise) => arena.bv_select(
+            require_bv32(arena, recur(condition)?, "select32 condition")?,
+            require_bv32(arena, recur(then)?, "select32 then branch")?,
+            require_bv32(arena, recur(otherwise)?, "select32 otherwise branch")?,
+        ),
         Expr::Signbit32(_) | Expr::Nonzero32(_) => {
             return Err(
                 "sign/nonzero boolean materialization is outside the first translation slice"
@@ -423,15 +468,7 @@ fn expr_term(
             }
             let mut value = recur(init)?;
             for _ in 0..*count {
-                let round = expr_term(
-                    arena,
-                    body,
-                    spec,
-                    fold_variable,
-                    outer_variables,
-                    depth + 1,
-                    memo,
-                )?;
+                let round = expr_term(arena, body, spec, scope, depth + 1, memo)?;
                 value = arena.substitute(round, arena.intern_symbol("acc"), Sort::Bv32, value);
             }
             value
@@ -439,32 +476,145 @@ fn expr_term(
     })
 }
 
-/// Does any input read inside `expr` mention the loop variable `variable`?
-/// The scan decides whether a fold is memory-indexing: a memory-indexing
-/// fold's audit step variable is the shifted address `j`, while a fold
-/// whose variable never touches memory keeps its spec name - the rowsum
-/// outer fold iterates rows, a logical unit with no src shift.
-fn step_reads_memory_at(expr: &Expr, spec: &Spec, variable: &str, depth: usize) -> bool {
+fn index_mentions_loop(index: &Index, variable: &str) -> bool {
+    match index {
+        Index::Loop(name) => name == variable,
+        Index::Const(_) | Index::Len => false,
+        Index::Add(left, right) | Index::Sub(left, right) => {
+            index_mentions_loop(left, variable) || index_mentions_loop(right, variable)
+        }
+        Index::Mul(inner, _) | Index::Div(inner, _) => index_mentions_loop(inner, variable),
+    }
+}
+
+fn exact_loop_index(index: &Index, variable: &str) -> bool {
+    matches!(index, Index::Loop(name) if name == variable)
+}
+
+/// Whether a memory-position fold variable occurs anywhere except as the
+/// whole index of an input read.  The audit translation represents such a
+/// variable as the shifted address j = src+i.  That representation is exact
+/// for input(i), but composite uses need the unshifted logical i; writing
+/// input(i+1) as though j were i would displace the read by src.  Nested
+/// same-named folds shadow the target exactly like the surface binder does.
+fn mixed_memory_position_use(
+    expr: &Expr,
+    spec: &Spec,
+    variable: &str,
+    active: bool,
+    depth: usize,
+) -> Result<bool, String> {
+    if depth > 128 {
+        return Err("definition expansion exceeds the mixed-use scan depth bound".into());
+    }
+    let scan_index = |index: &Index, input_position: bool| {
+        active
+            && index_mentions_loop(index, variable)
+            && !(input_position && exact_loop_index(index, variable))
+    };
+    Ok(match expr {
+        Expr::Input(index) => scan_index(index, true),
+        Expr::Previous(index) | Expr::InitialOutput(index) => scan_index(index, false),
+        Expr::Ref(name) => {
+            let body = spec
+                .definition(name)
+                .ok_or_else(|| format!("unknown definition reference {name}"))?;
+            mixed_memory_position_use(body, spec, variable, active, depth + 1)?
+        }
+        Expr::Fold {
+            variable: inner_variable,
+            low,
+            high,
+            init,
+            step,
+        } => {
+            // Fold bounds evaluate in the enclosing scope.  Even an exact
+            // occurrence there is not the positional memory read the
+            // shifted representation exists for, so keep it outside the
+            // fragment rather than guessing whether bytes or logical units
+            // were intended.
+            (active && index_mentions_loop(low, variable))
+                || (active && index_mentions_loop(high, variable))
+                || mixed_memory_position_use(init, spec, variable, active, depth + 1)?
+                || mixed_memory_position_use(
+                    step,
+                    spec,
+                    variable,
+                    active && inner_variable != variable,
+                    depth + 1,
+                )?
+        }
+        Expr::Zext32(inner)
+        | Expr::Trunc8(inner)
+        | Expr::Shr32(inner, _)
+        | Expr::Shr32One(inner)
+        | Expr::Shl32(inner, _)
+        | Expr::And32(inner, _)
+        | Expr::Signbit32(inner)
+        | Expr::Nonzero32(inner) => {
+            mixed_memory_position_use(inner, spec, variable, active, depth + 1)?
+        }
+        Expr::Add32(left, right)
+        | Expr::Sub32(left, right)
+        | Expr::Absdiff32(left, right)
+        | Expr::Xor32(left, right)
+        | Expr::Ult32(left, right)
+        | Expr::Ule32(left, right) => {
+            mixed_memory_position_use(left, spec, variable, active, depth + 1)?
+                || mixed_memory_position_use(right, spec, variable, active, depth + 1)?
+        }
+        Expr::Select32(condition, then, otherwise) => {
+            mixed_memory_position_use(condition, spec, variable, active, depth + 1)?
+                || mixed_memory_position_use(then, spec, variable, active, depth + 1)?
+                || mixed_memory_position_use(otherwise, spec, variable, active, depth + 1)?
+        }
+        Expr::Repeat32(_, init, body) => {
+            mixed_memory_position_use(init, spec, variable, active, depth + 1)?
+                || mixed_memory_position_use(body, spec, variable, active, depth + 1)?
+        }
+        Expr::Const32(_)
+        | Expr::Const8(_)
+        | Expr::Len32
+        | Expr::State(_)
+        | Expr::Acc
+        | Expr::Iter32 => false,
+    })
+}
+
+/// Does any input read use `variable` as its whole position?  The scan is
+/// scoped: a same-named nested fold shadows the target just like the surface
+/// binder does.  Only unshadowed whole-position uses make a fold
+/// memory-indexing; composite arithmetic alone stays in the logical domain.
+fn step_reads_memory_at_scoped(
+    expr: &Expr,
+    spec: &Spec,
+    variable: &str,
+    active: bool,
+    depth: usize,
+) -> bool {
     if depth > 128 {
         return false;
     }
-    // Memory-indexing means the variable IS a byte position: it appears as
-    // the whole index of some memory read.  A variable occurring only
-    // inside composite index arithmetic (the stride count m of
-    // input(k - m*bpp)) iterates logical units, not positions - shifting
-    // it to the address domain would rewrite the arithmetic to
-    // (src + m)-scaled forms, a DIFFERENT value than the spec declares.
-    // The unshifted logical translation is faithful for every usage; the
-    // shifted memory one is a congruence-alignment refinement exact only
-    // for position iterators.
-    fn whole_index_use(index: &Index, variable: &str) -> bool {
-        matches!(index, Index::Loop(name) if name == variable)
-    }
     match expr {
-        Expr::Input(index) => whole_index_use(index, variable),
-        Expr::Ref(name) => spec
-            .definition(name)
-            .is_some_and(|body| step_reads_memory_at(body, spec, variable, depth + 1)),
+        Expr::Input(index) => active && matches!(index, Index::Loop(name) if name == variable),
+        Expr::Ref(name) => spec.definition(name).is_some_and(|body| {
+            step_reads_memory_at_scoped(body, spec, variable, active, depth + 1)
+        }),
+        Expr::Fold {
+            variable: inner_variable,
+            init,
+            step,
+            ..
+        } => {
+            step_reads_memory_at_scoped(init, spec, variable, active, depth + 1)
+                || step_reads_memory_at_scoped(
+                    step,
+                    spec,
+                    variable,
+                    active && inner_variable != variable,
+                    depth + 1,
+                )
+        }
         Expr::Zext32(inner)
         | Expr::Trunc8(inner)
         | Expr::Shr32One(inner)
@@ -472,29 +622,27 @@ fn step_reads_memory_at(expr: &Expr, spec: &Spec, variable: &str, depth: usize) 
         | Expr::Nonzero32(inner)
         | Expr::Shr32(inner, _)
         | Expr::Shl32(inner, _)
-        | Expr::And32(inner, _) => step_reads_memory_at(inner, spec, variable, depth + 1),
+        | Expr::And32(inner, _) => {
+            step_reads_memory_at_scoped(inner, spec, variable, active, depth + 1)
+        }
         Expr::Add32(left, right)
         | Expr::Sub32(left, right)
         | Expr::Xor32(left, right)
         | Expr::Absdiff32(left, right)
         | Expr::Ult32(left, right)
         | Expr::Ule32(left, right) => {
-            step_reads_memory_at(left, spec, variable, depth + 1)
-                || step_reads_memory_at(right, spec, variable, depth + 1)
+            step_reads_memory_at_scoped(left, spec, variable, active, depth + 1)
+                || step_reads_memory_at_scoped(right, spec, variable, active, depth + 1)
         }
         Expr::Select32(cond, then, els) => {
-            step_reads_memory_at(cond, spec, variable, depth + 1)
-                || step_reads_memory_at(then, spec, variable, depth + 1)
-                || step_reads_memory_at(els, spec, variable, depth + 1)
+            step_reads_memory_at_scoped(cond, spec, variable, active, depth + 1)
+                || step_reads_memory_at_scoped(then, spec, variable, active, depth + 1)
+                || step_reads_memory_at_scoped(els, spec, variable, active, depth + 1)
         }
-        Expr::Fold { step, .. } => {
-            // Ranges are not memory reads: a rowsum inner range `k*4`
-            // mentions the outer row variable, but k indexes rows, not
-            // bytes - it is the fold's use inside `input()` that makes it
-            // memory-indexing.  Only the inner step can contain such reads.
-            step_reads_memory_at(step, spec, variable, depth + 1)
+        Expr::Repeat32(_, init, body) => {
+            step_reads_memory_at_scoped(init, spec, variable, active, depth + 1)
+                || step_reads_memory_at_scoped(body, spec, variable, active, depth + 1)
         }
-        Expr::Repeat32(_, inner, _) => step_reads_memory_at(inner, spec, variable, depth + 1),
         Expr::Const32(_)
         | Expr::Const8(_)
         | Expr::Len32
@@ -506,24 +654,119 @@ fn step_reads_memory_at(expr: &Expr, spec: &Spec, variable: &str, depth: usize) 
     }
 }
 
+fn step_reads_memory_at(expr: &Expr, spec: &Spec, variable: &str, depth: usize) -> bool {
+    step_reads_memory_at_scoped(expr, spec, variable, true, depth)
+}
+
+/// Does this expression introduce a nested fold binder with `name`?  The
+/// scan follows definition references because they are transparent macros in
+/// the surface language.  It is deliberately syntactic and conservative:
+/// even an unused nested binder named `j` would capture every memory-address
+/// occurrence underneath it if the memory binder were also spelled `j`.
+fn nested_fold_binder_named(
+    expr: &Expr,
+    spec: &Spec,
+    name: &str,
+    depth: usize,
+) -> Result<bool, String> {
+    if depth > 128 {
+        return Err("definition expansion exceeds the binder scan depth bound".into());
+    }
+    Ok(match expr {
+        Expr::Fold {
+            variable,
+            init,
+            step,
+            ..
+        } => {
+            variable == name
+                || nested_fold_binder_named(init, spec, name, depth + 1)?
+                || nested_fold_binder_named(step, spec, name, depth + 1)?
+        }
+        Expr::Ref(definition) => {
+            let body = spec
+                .definition(definition)
+                .ok_or_else(|| format!("unknown definition reference {definition}"))?;
+            nested_fold_binder_named(body, spec, name, depth + 1)?
+        }
+        Expr::Zext32(inner)
+        | Expr::Trunc8(inner)
+        | Expr::Shr32(inner, _)
+        | Expr::Shr32One(inner)
+        | Expr::Shl32(inner, _)
+        | Expr::And32(inner, _)
+        | Expr::Signbit32(inner)
+        | Expr::Nonzero32(inner) => nested_fold_binder_named(inner, spec, name, depth + 1)?,
+        Expr::Add32(left, right)
+        | Expr::Sub32(left, right)
+        | Expr::Absdiff32(left, right)
+        | Expr::Xor32(left, right)
+        | Expr::Ult32(left, right)
+        | Expr::Ule32(left, right) => {
+            nested_fold_binder_named(left, spec, name, depth + 1)?
+                || nested_fold_binder_named(right, spec, name, depth + 1)?
+        }
+        Expr::Select32(condition, then, otherwise) => {
+            nested_fold_binder_named(condition, spec, name, depth + 1)?
+                || nested_fold_binder_named(then, spec, name, depth + 1)?
+                || nested_fold_binder_named(otherwise, spec, name, depth + 1)?
+        }
+        Expr::Repeat32(_, init, body) => {
+            nested_fold_binder_named(init, spec, name, depth + 1)?
+                || nested_fold_binder_named(body, spec, name, depth + 1)?
+        }
+        Expr::Const32(_)
+        | Expr::Const8(_)
+        | Expr::Len32
+        | Expr::Input(_)
+        | Expr::Previous(_)
+        | Expr::InitialOutput(_)
+        | Expr::State(_)
+        | Expr::Acc
+        | Expr::Iter32 => false,
+    })
+}
+
+/// Pick the arena symbol for a shifted memory-position variable.  `j` is the
+/// historical, readable name and is exact whenever no logical fold binder in
+/// scope uses it.  When one does, use a symbol the surface lexer cannot
+/// produce; the representation stays deterministic while capture becomes
+/// impossible.  If the memory variable itself is surface-named `j`, the
+/// historical spelling already tracks the surface shadowing exactly.
+fn memory_step_symbol(
+    step: &Expr,
+    spec: &Spec,
+    variable: &str,
+    scope: &[ScopeBinding],
+) -> Result<&'static str, String> {
+    if variable == "j" {
+        return Ok("j");
+    }
+    if scope
+        .iter()
+        .any(|binding| matches!(binding, ScopeBinding::Logical(surface) if surface == "j"))
+        || nested_fold_binder_named(step, spec, "j", 0)?
+    {
+        Ok("$j")
+    } else {
+        Ok("j")
+    }
+}
+
 /// Translate a fold body.  `name` is the defining `def` the recurrence key
 /// is derived from; `iter32` uses of the fold variable itself are rejected
-/// by `expr_term`, while `input(i)` at exactly the iteration variable
-/// becomes `Load8(mem0, j)` under the domain shift.
+/// by `expr_term`, while an exact positional `input(i)` reads at the shifted
+/// memory-address binder under the domain shift.
 ///
-/// Variable scoping for nested folds: `enclosing` is the innermost
-/// enclosing memory-indexing fold variable if one is in scope, and
-/// `outer_variables` are the non-memory fold variables enclosing this
-/// fold.  This fold's own variable joins `outer_variables` while its
-/// step is translated exactly when the fold is non-memory - a
-/// memory-indexing fold rebinds the innermost memory scope instead.
+/// Variable scoping is lexical: each fold pushes its own binder only while
+/// its step is translated, and innermost bindings win.  That is what makes
+/// same-named nested surface folds meaningful rather than capture-prone.
 fn fold_term(
     arena: &crate::arena::Arena,
     fold: &Expr,
     spec: &Spec,
     name: Option<&str>,
-    enclosing: Option<&str>,
-    outer_variables: &[String],
+    scope: &[ScopeBinding],
     depth: usize,
     memo: &mut HashMap<String, TermId>,
 ) -> Result<TermId, String> {
@@ -550,6 +793,11 @@ fn fold_term(
         }
     };
     let memory_indexing = step_reads_memory_at(step, spec, variable, 0);
+    if memory_indexing && mixed_memory_position_use(step, spec, variable, true, 0)? {
+        return Err(
+            "a memory-position fold variable occurs in composite or non-positional arithmetic - the shifted audit representation would change its address".into(),
+        );
+    }
     // Ranges never belong to this fold's own variable scope, but enclosing
     // variables are legitimate - a rowsum inner range is `k*4 .. k*4+4`
     // with k the outer row variable.  The src shift applies exactly when
@@ -564,27 +812,43 @@ fn fold_term(
             term
         }
     };
-    let low_term = shift(index_term(arena, low, enclosing, outer_variables)?);
-    let high_term = shift(index_term(arena, high, enclosing, outer_variables)?);
-    let init_term = expr_term(arena, init, spec, enclosing, outer_variables, depth, memo)?;
-    let (step_var, step_memory, step_outer) = if memory_indexing {
-        // The memory-indexing fold rebinds the innermost scope: inside its
-        // step the shifted address is `j`, and any enclosing memory fold
-        // variable would shadow - nested memory-indexing folds are outside
-        // the fragment since one memory variable `j` cannot name two
-        // distinct shifted addresses.
-        if enclosing.is_some() {
+    let low_term = shift(index_term(arena, low, scope)?);
+    let high_term = shift(index_term(arena, high, scope)?);
+    let init_term = require_bv32(
+        arena,
+        expr_term(arena, init, spec, scope, depth, memo)?,
+        "fold initial accumulator",
+    )?;
+    let mut step_scope = scope.to_vec();
+    let step_var: &str = if memory_indexing {
+        // Nested memory-indexing folds are outside the fragment since one
+        // memory variable cannot name two distinct shifted addresses.  The
+        // arena symbol itself is chosen capture-aware: a logical surface
+        // binder named j must not capture the shifted address of an i-fold
+        // merely because both representations use the same namespace.
+        if scope
+            .iter()
+            .any(|binding| matches!(binding, ScopeBinding::Memory { .. }))
+        {
             return Err(
                 "nested memory-indexing folds are outside the audit translation fragment".into(),
             );
         }
-        ("j", Some(variable.as_str()), outer_variables.to_vec())
+        let symbol = memory_step_symbol(step, spec, variable, scope)?;
+        step_scope.push(ScopeBinding::Memory {
+            surface: variable.clone(),
+            step: symbol,
+        });
+        symbol
     } else {
-        let mut outer = outer_variables.to_vec();
-        outer.push(variable.clone());
-        (variable.as_str(), enclosing, outer)
+        step_scope.push(ScopeBinding::Logical(variable.clone()));
+        variable.as_str()
     };
-    let step_term = expr_term(arena, step, spec, step_memory, &step_outer, depth, memo)?;
+    let step_term = require_bv32(
+        arena,
+        expr_term(arena, step, spec, &step_scope, depth, memo)?,
+        "fold step accumulator",
+    )?;
     Ok(arena.fold(
         &recurrence,
         "mem0",
@@ -708,7 +972,7 @@ fn copy_shape(spec: &Spec) -> Result<Option<u64>, String> {
         return Ok(Some(factor));
     }
     // No implicit copy detection: a contiguous enumeration of per-byte
-    // equations `output[k] = trunc8(input(k))` is NOT silently rewritten
+    // equations `output[k] = input(k)` is NOT silently rewritten
     // into a length-dependent copy prefix.  The enumeration assigns fixed
     // constant positions; the copy prefix is a claim about every position
     // below the symbolic length, and the two are equivalent only under a
@@ -774,9 +1038,9 @@ pub fn definition_term(
         .ok_or_else(|| format!("unknown definition reference {name}"))?;
     let mut memo = HashMap::new();
     if let Expr::Fold { .. } = body {
-        fold_term(arena, body, spec, Some(name), None, &[], 0, &mut memo)
+        fold_term(arena, body, spec, Some(name), &[], 0, &mut memo)
     } else {
-        expr_term(arena, body, spec, None, &[], 0, &mut memo)
+        expr_term(arena, body, spec, &[], 0, &mut memo)
     }
 }
 
@@ -798,7 +1062,76 @@ pub fn definition_fold_term(
         return Err(format!("definition {name} is not a fold"));
     }
     let mut memo = HashMap::new();
-    fold_term(arena, body, spec, Some(name), None, &[], 0, &mut memo)
+    fold_term(arena, body, spec, Some(name), &[], 0, &mut memo)
+}
+
+fn allowed_contract_variables(abi: Abi) -> &'static [&'static str] {
+    match abi {
+        Abi::InputLen => &["n", "src"],
+        Abi::OutputInputLen => &["n", "src", "dst"],
+        Abi::OutputInputPreviousLen => &["n", "src", "dst", "prev"],
+    }
+}
+
+/// Validate that a derived term mentions only the ABI's contract variables
+/// plus binders that are structurally closed inside the term.  This is not a
+/// convenience check: `acc`, loop indices, or a memory base absent from the
+/// ABI are not ambient contract inputs.  Emitting them as free variables
+/// would give the contract a different meaning from the surface spec.
+fn validate_term_variables(
+    arena: &crate::arena::Arena,
+    term: TermId,
+    abi: Abi,
+    extra: &[&str],
+    what: &str,
+) -> Result<(), String> {
+    let allowed = allowed_contract_variables(abi);
+    for (symbol, _) in arena.free_vars(term) {
+        let name = arena.symbol_text(symbol);
+        if !allowed.contains(&name.as_str()) && !extra.contains(&name.as_str()) {
+            return Err(format!(
+                "{what} mentions {name}, which is not a contract variable for this ABI or a bound position"
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn validate_derived_contract(
+    arena: &crate::arena::Arena,
+    spec: &Spec,
+    derived: &DerivedContract,
+) -> Result<(), String> {
+    for (_, value) in &derived.bindings {
+        validate_term_variables(arena, *value, spec.abi, &[], "ABI binding")?;
+    }
+    if let Some(domain) = &derived.length_domain {
+        validate_term_variables(arena, domain.length, spec.abi, &[], "length domain")?;
+    }
+    for region in &derived.regions {
+        validate_term_variables(arena, region.base, spec.abi, &[], "region base")?;
+        validate_term_variables(arena, region.length, spec.abi, &[], "region length")?;
+    }
+    validate_term_variables(arena, derived.output_base, spec.abi, &[], "output base")?;
+    if let Some(bytes) = &derived.postcondition {
+        for (_, value) in bytes {
+            validate_term_variables(arena, *value, spec.abi, &[], "output byte")?;
+        }
+    }
+    for fact in &derived.memory_postcondition {
+        validate_term_variables(arena, fact.dst, spec.abi, &[], "copy destination")?;
+        validate_term_variables(arena, fact.src, spec.abi, &[], "copy source")?;
+        validate_term_variables(arena, fact.len, spec.abi, &[], "copy length")?;
+    }
+    for fact in &derived.map_postcondition {
+        validate_term_variables(arena, fact.dst, spec.abi, &[], "map destination")?;
+        validate_term_variables(arena, fact.len, spec.abi, &[], "map length")?;
+        validate_term_variables(arena, fact.expr, spec.abi, &[fact.var], "map content")?;
+    }
+    for (_, value) in &derived.register_postcondition {
+        validate_term_variables(arena, *value, spec.abi, &[], "register result")?;
+    }
+    Ok(())
 }
 
 pub fn derive(arena: &crate::arena::Arena, spec: &Spec) -> Result<DerivedContract, String> {
@@ -882,7 +1215,7 @@ pub fn derive(arena: &crate::arena::Arena, spec: &Spec) -> Result<DerivedContrac
     // results there; the strict-provenance composition checks are
     // linear-decidable exactly because the layout is structural.
     if let Some(scratch_index) = spec.scratch() {
-        let scratch_len = index_term(arena, scratch_index, None, &[])?;
+        let scratch_len = index_term(arena, scratch_index, &[])?;
         let scratch_base = nat_add(arena, src(arena), n(arena));
         regions.push(
             gregion(
@@ -891,7 +1224,7 @@ pub fn derive(arena: &crate::arena::Arena, spec: &Spec) -> Result<DerivedContrac
                 scratch_base,
                 scratch_len,
                 Permissions::READ_WRITE,
-                true,
+                false,
             )
             .map_err(|e| format!("scratch region: {e}"))?,
         );
@@ -908,7 +1241,7 @@ pub fn derive(arena: &crate::arena::Arena, spec: &Spec) -> Result<DerivedContrac
             .expect("input-len specs carry a result declaration");
         vec![(
             0u8,
-            expr_term(arena, expr, spec, None, &[], 0, &mut definition_memo)?,
+            expr_term(arena, expr, spec, &[], 0, &mut definition_memo)?,
         )]
     } else {
         Vec::new()
@@ -939,22 +1272,15 @@ pub fn derive(arena: &crate::arena::Arena, spec: &Spec) -> Result<DerivedContrac
         // plain byte position - input(k) translates to src+k, previous(k)
         // to prev+k - never the shifted memory-indexing j.
         let leaked: &'static str = Box::leak(variable.clone().into_boxed_str());
-        let term = expr_term(
-            arena,
-            map_expr,
-            spec,
-            None,
-            &[variable.clone()],
-            0,
-            &mut definition_memo,
-        )?;
+        let map_scope = [ScopeBinding::Logical(variable.clone())];
+        let term = expr_term(arena, map_expr, spec, &map_scope, 0, &mut definition_memo)?;
         let fact = crate::proof::MapFact {
             dst: dst(arena),
             len: n(arena),
             var: leaked,
             expr: term,
         };
-        return Ok(DerivedContract {
+        let derived = DerivedContract {
             length_domain,
             bindings,
             regions,
@@ -963,7 +1289,9 @@ pub fn derive(arena: &crate::arena::Arena, spec: &Spec) -> Result<DerivedContrac
             memory_postcondition: Vec::new(),
             map_postcondition: vec![fact],
             register_postcondition,
-        });
+        };
+        validate_derived_contract(arena, spec, &derived)?;
+        return Ok(derived);
     } else if let Some(k) = copy {
         (
             None,
@@ -974,13 +1302,56 @@ pub fn derive(arena: &crate::arena::Arena, spec: &Spec) -> Result<DerivedContrac
             }],
         )
     } else {
+        // The physical write prefix is exactly the output region this
+        // slice derives.  Every byte inside it must have one meaning -
+        // expression, zero fill, or preservation - because the bounded
+        // spec semantics rejects gaps and overlaps rather than leaving
+        // them unspecified.  Check that contract before enumerating the
+        // byte postconditions: without it the inductive audit would prove
+        // a strictly weaker specification whenever a gap was never turned
+        // into an obligation.
+        let mut covered = vec![false; prefix as usize];
+        let mut cover = |at: u64, what: &str| -> Result<(), String> {
+            if at >= prefix {
+                return Ok(());
+            }
+            let slot = &mut covered[at as usize];
+            if *slot {
+                return Err(format!(
+                    "output byte {at} has overlapping meanings ({what} reaches an already-covered byte)"
+                ));
+            }
+            *slot = true;
+            Ok(())
+        };
+        for rule in spec.output_rules() {
+            match rule {
+                OutputRule::Expr(Index::Const(at), _) if *at >= 0 => {
+                    cover(*at as u64, "expression")?;
+                }
+                OutputRule::Zero(low, high) | OutputRule::Preserve(low, high) => {
+                    if *low < 0 || high < low {
+                        return Err("malformed output fill range".into());
+                    }
+                    for at in *low..*high {
+                        cover(at as u64, "range fill")?;
+                    }
+                }
+                _ => {}
+            }
+        }
+        if let Some(at) = covered.iter().position(|covered| !covered) {
+            return Err(format!(
+                "output byte {at} has no coverage in the write prefix - the spec semantics is undefined there"
+            ));
+        }
         let mut bytes = Vec::new();
         for rule in spec.output_rules() {
             match rule {
                 OutputRule::Expr(Index::Const(at), expr) if *at >= 0 => {
                     bytes.push((
                         *at as u64,
-                        expr_term(arena, expr, spec, None, &[], 0, &mut definition_memo)?,
+                        expr_term(arena, expr, spec, &[], 0, &mut definition_memo)?,
                     ));
                 }
                 OutputRule::Expr(..) => {
@@ -1050,7 +1421,7 @@ pub fn derive(arena: &crate::arena::Arena, spec: &Spec) -> Result<DerivedContrac
         bytes.sort_by_key(|(at, _)| *at);
         (Some(bytes), Vec::new())
     };
-    Ok(DerivedContract {
+    let derived = DerivedContract {
         length_domain,
         bindings,
         regions,
@@ -1063,7 +1434,9 @@ pub fn derive(arena: &crate::arena::Arena, spec: &Spec) -> Result<DerivedContrac
         },
         memory_postcondition,
         register_postcondition,
-    })
+    };
+    validate_derived_contract(arena, spec, &derived)?;
+    Ok(derived)
 }
 
 #[cfg(test)]
@@ -1072,6 +1445,290 @@ mod tests {
 
     fn spec_of(text: &str) -> Spec {
         crate::spec::parse_spec(text).expect("spec parses")
+    }
+
+    #[test]
+    fn memory_indexing_fold_rejects_mixed_position_and_arithmetic_use() {
+        // `input(i)` makes i a memory-position iterator, so the audit
+        // domain shift represents it as j = src+i.  The SAME i occurring
+        // inside composite arithmetic cannot be replaced by j: input(i+1)
+        // would otherwise land at src+j+1 rather than src+i+1.  The slice
+        // must reject the mixed shape instead of translating the two
+        // occurrences at different byte positions.
+        let spec = spec_of(
+            "length 4..=8
+             abi input-len
+             def mixed = fold(i, 0, len - 1, const32(0), add32(acc, add32(zext32(input(i)), zext32(input((len - i) - 1)))))
+             result u32 = mixed
+",
+        );
+        let error = match derive(&crate::arena::garena(), &spec) {
+            Err(error) => error,
+            Ok(_) => panic!("mixed positional/arithmetic fold-index use must not derive"),
+        };
+        assert!(
+            error.contains("memory-position") || error.contains("composite"),
+            "unexpected diagnostic: {error}"
+        );
+    }
+
+    #[test]
+    fn memory_fold_step_variable_does_not_capture_a_nested_logical_j() {
+        // The audit historically spells the shifted memory-position binder
+        // as j.  Surface scopes are different: here i is the outer memory
+        // position while j is a nested logical repetition count.  If both
+        // lower to the same arena variable, input(i) inside the inner fold
+        // is captured by the inner binder and counts input positions 0,1
+        // instead of repeating the outer byte input(i).
+        let spec = spec_of(
+            "length 1..=4
+             abi input-len
+             def twice = fold(j, 0, 2, const32(0), add32(acc, zext32(input(i))))
+             def outer = fold(i, 0, len, const32(0), add32(acc, twice))
+             result u32 = outer
+",
+        );
+        let derived = match derive(&crate::arena::garena(), &spec) {
+            Err(error) => panic!(
+                "the capture shape should remain translatable with a fresh memory binder: {error}"
+            ),
+            Ok(derived) => derived,
+        };
+        // The pin is structural: the inner logical fold must not bind the
+        // same symbol that the outer memory scan uses for input(i).
+        fn collect_folds(
+            arena: &crate::arena::Arena,
+            at: crate::arena::TermId,
+            out: &mut Vec<(String, String)>,
+            seen: &mut std::collections::HashSet<crate::arena::TermId>,
+        ) {
+            if !seen.insert(at) {
+                return;
+            }
+            if let crate::arena::Node::Fold {
+                step_var,
+                acc_var,
+                step,
+                low,
+                high,
+                init,
+                ..
+            } = arena.node(at).clone()
+            {
+                out.push((arena.symbol_text(step_var), arena.symbol_text(acc_var)));
+                for child in [low, high, init, step] {
+                    collect_folds(arena, child, out, seen);
+                }
+            } else {
+                for child in crate::arena::node_children(&arena.node(at).clone()) {
+                    collect_folds(arena, child, out, seen);
+                }
+            }
+        }
+        let mut folds = Vec::new();
+        collect_folds(
+            &crate::arena::garena(),
+            derived.register_postcondition[0].1,
+            &mut folds,
+            &mut std::collections::HashSet::new(),
+        );
+        let step_vars: Vec<&str> = folds.iter().map(|(step, _)| step.as_str()).collect();
+        assert_eq!(
+            step_vars.len(),
+            step_vars
+                .iter()
+                .collect::<std::collections::BTreeSet<_>>()
+                .len(),
+            "nested translation must not reuse one step binder for two meanings: {folds:?}"
+        );
+    }
+
+    #[test]
+    fn nested_same_named_logical_fold_shadows_the_memory_position() {
+        // Surface shadowing is lexical: the inner fold's i is a logical
+        // repetition count and hides the outer memory-position i.  Its
+        // input(i+1) must therefore be src+i+1, never src+j+1 where j is
+        // the outer shifted memory address.
+        let spec = spec_of(
+            "length 2..=4
+             abi input-len
+             def inner = fold(i, 0, 2, const32(0), add32(acc, zext32(input(i + 1))))
+             def outer = fold(i, 0, len, const32(0), add32(acc, add32(zext32(input(i)), inner)))
+             result u32 = outer
+",
+        );
+        let derived = derive(&crate::arena::garena(), &spec)
+            .expect("shadowed logical/memory fold shape derives");
+        let root = derived.register_postcondition[0].1;
+        let arena = crate::arena::garena();
+        let mut inner_step = None;
+        let mut stack = vec![root];
+        let mut seen = std::collections::HashSet::new();
+        while let Some(at) = stack.pop() {
+            if !seen.insert(at) {
+                continue;
+            }
+            if let crate::arena::Node::Fold { step_var, step, .. } = arena.node(at).clone() {
+                if arena.symbol_text(step_var) == "i" {
+                    inner_step = Some(step);
+                }
+            }
+            stack.extend(crate::arena::node_children(&arena.node(at).clone()));
+        }
+        let inner_step = inner_step.expect("the nested logical i-fold is present");
+        let mut symbols = std::collections::BTreeSet::new();
+        let mut stack = vec![inner_step];
+        let mut seen = std::collections::HashSet::new();
+        while let Some(at) = stack.pop() {
+            if !seen.insert(at) {
+                continue;
+            }
+            if let crate::arena::Node::Var(symbol, _) = arena.node(at).clone() {
+                symbols.insert(arena.symbol_text(symbol));
+            }
+            stack.extend(crate::arena::node_children(&arena.node(at).clone()));
+        }
+        assert!(
+            symbols.contains("i"),
+            "inner logical position missing: {symbols:?}"
+        );
+        assert!(
+            symbols.contains("src"),
+            "input read missing its source base: {symbols:?}"
+        );
+        assert!(
+            !symbols.contains("j") && !symbols.contains("$j"),
+            "outer memory binder leaked into the shadowed inner scope: {symbols:?}"
+        );
+    }
+
+    #[test]
+    fn accumulator_outside_a_binder_is_rejected() {
+        // The bounded evaluator rejects acc outside a fold/repeat frame.
+        // The audit translation must not silence that error by emitting an
+        // unbound accumulator variable into the contract: contract variables
+        // are n/src/dst/prev, while acc exists only as a fold binder.
+        let spec = spec_of(
+            "length 0..=4
+             abi input-len
+             result u32 = acc
+",
+        );
+        let error = match derive(&crate::arena::garena(), &spec) {
+            Err(error) => error,
+            Ok(_) => panic!("an unbound accumulator must not derive"),
+        };
+        assert!(
+            error.contains("accumulator") || error.contains("acc"),
+            "unexpected diagnostic: {error}"
+        );
+    }
+
+    #[test]
+    fn abi_foreign_memory_base_is_rejected() {
+        // output-input-len has no previous region and no prev ABI binding.
+        // A previous(k) read must not become an unbound contract variable:
+        // the resulting contract would mean something different from the
+        // two-argument machine ABI the spec declares.
+        let spec = spec_of(
+            "length 1..=4
+             abi output-input-len
+             output[0] = trunc8(zext32(previous(0)))
+",
+        );
+        let error = match derive(&crate::arena::garena(), &spec) {
+            Err(error) => error,
+            Ok(_) => panic!("an ABI-foreign memory base must not derive"),
+        };
+        assert!(
+            error.contains("contract variable") || error.contains("ABI") || error.contains("prev"),
+            "unexpected diagnostic: {error}"
+        );
+    }
+
+    #[test]
+    fn expression_width_discipline_is_checked_before_translation() {
+        // The bounded bitvector constructors are narrow: zext32 consumes
+        // exactly width 8, trunc8 consumes exactly width 32, and every
+        // arithmetic/comparison/select32 operand is width 32.  The arena's
+        // type checker deliberately allows non-widening coercions as rewrite
+        // intermediates, so the spec translator must enforce the surface
+        // discipline itself rather than accepting identity coercions the
+        // bounded semantics rejects.
+        for (expr, why) in [
+            ("trunc8(zext32(len32))", "zext32 of width 32"),
+            ("trunc8(trunc8(len32))", "trunc8 of width 8"),
+            (
+                "trunc8(add32(zext32(input(0)), input(0)))",
+                "width-8 add32 operand",
+            ),
+        ] {
+            let text = format!(
+                "length 1..=4
+abi output-input-len
+output[0] = {expr}
+"
+            );
+            let spec = spec_of(&text);
+            let error = match derive(&crate::arena::garena(), &spec) {
+                Err(error) => error,
+                Ok(_) => panic!("{why} must not derive"),
+            };
+            assert!(
+                error.contains("width") || error.contains("sort"),
+                "{why}: unexpected diagnostic: {error}"
+            );
+        }
+    }
+
+    #[test]
+    fn scratch_region_is_uninitialized_in_the_derived_contract() {
+        // Scratch is an existential arena: bytes may be written and then
+        // read, but reading before initialization faults in the bounded
+        // machine.  Marking the audit region initialized would erase that
+        // obligation and permit fabricated initial scratch contents.
+        let spec = spec_of(
+            "length 0..=64
+             abi input-len
+             scratch len
+             result u32 = const32(0)
+",
+        );
+        let derived = derive(&crate::arena::garena(), &spec).expect("scratch spec derives");
+        let scratch = derived
+            .regions
+            .iter()
+            .find(|region| region.permissions.writable && region.permissions.readable)
+            .expect("scratch region");
+        assert!(
+            !scratch.initialized,
+            "derived scratch memory must start uninitialized"
+        );
+    }
+
+    #[test]
+    fn memory_indexing_fold_rejects_nested_range_use() {
+        // A nested fold's range is outside its own binder but inside the
+        // enclosing step.  If the enclosing memory-position variable i
+        // bounds that range, the occurrence is arithmetic in the logical
+        // byte-index domain, not a shifted memory address.  Treating it as
+        // j=src+i would add the input base to the trip count.
+        let spec = spec_of(
+            "length 1..=4
+             abi input-len
+             def inner = fold(k, 0, i, const32(0), add32(acc, const32(1)))
+             def outer = fold(i, 0, len, const32(0), add32(add32(acc, zext32(input(i))), inner))
+             result u32 = outer
+",
+        );
+        let error = match derive(&crate::arena::garena(), &spec) {
+            Err(error) => error,
+            Ok(_) => panic!("a memory variable in a nested fold range must not derive"),
+        };
+        assert!(
+            error.contains("composite") || error.contains("non-positional"),
+            "unexpected diagnostic: {error}"
+        );
     }
 
     /// The byte-sum spec derives exactly the hand-written contract pieces
@@ -1402,7 +2059,7 @@ abi output-input-len
         );
         for k in 0..64 {
             text.push_str(&format!(
-                "output[{k}] = trunc8(input({k}))
+                "output[{k}] = input({k})
 "
             ));
         }
@@ -1419,11 +2076,8 @@ abi output-input-len
         assert_eq!(bytes.len(), 64);
         for (at, term) in bytes {
             use crate::arena::Node;
-            let Node::Trunc(_, inner) = crate::arena::gnode(*term) else {
-                panic!("byte {at} must stay a trunc8 equation");
-            };
-            let Node::Load8(memory, index) = crate::arena::gnode(inner) else {
-                panic!("byte {at} must read input memory");
+            let Node::Load8(memory, index) = crate::arena::gnode(*term) else {
+                panic!("byte {at} must stay a direct input-byte equation");
             };
             assert_eq!(crate::arena::gsymbol_text(memory), "mem0");
             let expected_index = nat_add(
@@ -1445,13 +2099,45 @@ abi output-input-len
         let spec = spec_of(
             "length 0..=64\n\
              abi output-input-len\n\
-             output[0] = trunc8(input(0))\n\
+             output[0] = input(0)\n\
              output[len] = trunc8(const32(0))\n",
         );
         let error = derive(&crate::arena::garena(), &spec)
             .err()
             .expect("length-dependent prefix rejected");
         assert!(error.contains("write prefix"), "{error}");
+    }
+
+    #[test]
+    fn write_prefix_gaps_and_overlaps_are_precise_errors() {
+        // The bounded spec semantics requires every byte of the physical
+        // write prefix to have exactly one meaning.  Byte 1 below is
+        // assigned, so the prefix is two bytes wide; byte 0 has no rule at
+        // all.  Dropping that fact would certify a strictly weaker contract
+        // than the spec the user wrote.
+        let gap = spec_of(
+            "length 0..=64
+             abi output-input-len
+             output[1] = input(1)
+",
+        );
+        let error = derive(&crate::arena::garena(), &gap)
+            .err()
+            .expect("a write-prefix gap must reject derivation");
+        assert!(error.contains("coverage"), "{error}");
+        // An overlapping zero fill gives byte 0 two meanings; even when the
+        // meanings happen to agree, the spec itself is ambiguous and invalid.
+        let overlap = spec_of(
+            "length 0..=64
+             abi output-input-len
+             output[0] = trunc8(const32(0))
+             output[0..1] = zero
+",
+        );
+        let error = derive(&crate::arena::garena(), &overlap)
+            .err()
+            .expect("an overlapping write-prefix rule must reject derivation");
+        assert!(error.contains("overlap"), "{error}");
     }
 
     /// Integer-returning entries derive the input-len bindings, a single

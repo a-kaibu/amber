@@ -1124,30 +1124,19 @@ pub fn apply_loop_summary(
         }))
         .collect();
     if !extents.is_empty() {
-        // Write-log entries the footprint may overlap are stale
-        // forwarding - the inner loop's write is newer and opaque, so
-        // only provably-disjoint entries keep their exact forwarding.
-        // The point-in-range test is the callee discipline exactly:
-        // anything short of provable disjointness shadows.
-        let mut kept = Vec::new();
-        for prior in state.writes.iter() {
-            let mut shadowed = false;
-            for (base, len) in &extents {
-                let inside_low =
-                    ANatCmp::Le(*base, prior.address).decide_under(arena, hypotheses)?;
-                let end = arena.nat_add(*base, *len);
-                let inside_high =
-                    ANatCmp::Lt(prior.address, end).decide_under(arena, hypotheses)?;
-                match (inside_low, inside_high) {
-                    (Decision::False, _) | (_, Decision::False) => {}
-                    _ => shadowed = true,
-                }
-            }
-            if !shadowed {
-                kept.push(prior.clone());
-            }
-        }
-        state.writes = kept;
+        // Write-log entries the footprint may overlap are stale exact
+        // forwarding - the inner loop's write is newer and opaque.  The
+        // shared invalidation archive keeps them as interference history:
+        // stale is not the same as never written, and later call-instant
+        // provenance depends on that distinction.
+        crate::symexec::invalidate_writes_overlapping_extents_pub(
+            arena,
+            &mut state.writes,
+            &mut state.expired_writes,
+            &state.separation,
+            &extents,
+            hypotheses,
+        )?;
         // In-scope prefixes overlapping the footprint must not survive:
         // the inner loop writes those bytes opaquely, and a stale prefix
         // is a silent strengthening.  Adjacent-nonoverlapping prefixes -
@@ -1156,7 +1145,7 @@ pub fn apply_loop_summary(
         // sequential shapes.
         for (base, len) in &extents {
             let separation = state.separation.clone();
-            crate::symexec::invalidate_prefixes_overlapping_pub(
+            let expired_copies = crate::symexec::invalidate_prefixes_overlapping_pub(
                 arena,
                 &mut state.prefixes,
                 *base,
@@ -1164,7 +1153,8 @@ pub fn apply_loop_summary(
                 hypotheses,
                 &separation,
             );
-            crate::symexec::invalidate_map_prefixes_overlapping_pub(
+            state.expired_prefixes.extend(expired_copies);
+            let expired_maps = crate::symexec::invalidate_map_prefixes_overlapping_pub(
                 arena,
                 &mut state.map_prefixes,
                 *base,
@@ -1172,6 +1162,7 @@ pub fn apply_loop_summary(
                 hypotheses,
                 &separation,
             );
+            state.expired_map_prefixes.extend(expired_maps);
         }
         // Shadows make the footprint opaque: reads resolving neither in
         // the write log nor in a prefix are unsupported rather than

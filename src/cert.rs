@@ -179,7 +179,63 @@ use std::sync::{Mutex, OnceLock};
 /// identically; the bump is the fold-instantiation discipline, not an
 /// incompatibility.
 ///
-pub const MODEL_ID: &str = "amber-x86-64-restricted-v16";
+/// v17: positional map evidence is validated against its binder discipline:
+/// the content expression may mention enclosing iteration variables (which
+/// crossing substitution instantiates, subject to position-binder
+/// shadowing) but never the evidence's own iteration variable.  Invariant
+/// instantiation substitutes that variable throughout the footprint while
+/// deliberately leaving the positional content uninstantiated; admitting
+/// it in the content would evaluate footprint and content at different
+/// iteration counts.  The spec-to-contract boundary also closes two
+/// footprint/coverage validation gaps: a scaled input copy len*k (k > 1)
+/// cannot coexist with a scratch arena physically rooted at input+len,
+/// and fixed-position output translations require every byte in the
+/// write prefix to have exactly one expression/zero/preserve meaning.
+/// Memory-position fold translation is lexically scoped and capture-aware:
+/// a variable used both as input(i) and inside composite index arithmetic
+/// is rejected rather than shifting the arithmetic occurrence by src, the
+/// internal memory binder is freshened when a logical surface binder uses
+/// its spelling, and same-named nested logical folds shadow it exactly as
+/// the surface language specifies.  Spec index arithmetic is checked i64
+/// arithmetic rather than release-mode wrapping, and every derived term is
+/// closed over the ABI's contract variables: accumulator, loop-local, or
+/// ABI-foreign memory-base variables cannot leak into a contract as
+/// invented ambient inputs.  Surface bitvector coercions and arithmetic
+/// are width-checked at translation time rather than inheriting the
+/// arena's deliberately permissive rewrite intermediates, and fold
+/// accumulators remain width 32 exactly as the bounded evaluator requires.
+/// Derived scratch arenas are uninitialized read-write memory, matching
+/// the machine's read-before-write fault discipline instead of inventing
+/// initialized scratch contents.  Call-site read extents covered by live
+/// or expired copy/map write footprints carry write-before-read
+/// initialization evidence, so compositional scratch chains remain exact
+/// without weakening the uninitialized-region rule.  ABI binding registers
+/// are unique in both contracts and direct entry
+/// evidence: a repeated register cannot be a conjunction because state
+/// construction assigns registers positionally.  Loop iteration binders
+/// are distinct across every loop in one entry, not only nested loops:
+/// sequential composition frames one loop's exit count into the next
+/// invariant and same-spelled binders would be capture-equivalent.
+///
+/// Composition memory provenance is now evaluated at the call instant
+/// rather than after call-site invalidation, over both live exact writes
+/// and the archived expired-write history.  Opaque call/loop write
+/// invalidation respects proven allocation separation, but invalidated
+/// writes remain interference history: being stale as a current value is
+/// not evidence that the memory was pristine when a callee read it.
+/// Loop memory facts are complete write frames at every invariant cut.
+/// Initialization, preservation, and sequential transitions require all
+/// direct writes and crossed footprints to land inside the union of copy
+/// and positional-map facts; facts relied upon for per-iteration writes
+/// use the monotone-affine footprint fragment, while constant frame facts
+/// may carry memory written before the loop.
+///
+/// Generated certificates already use positional content, canonical
+/// non-overlapping layouts, distinct iteration binders and fully-covered
+/// outputs, so they re-check identically; the bump is the validation
+/// discipline, not an incompatibility.
+///
+pub const MODEL_ID: &str = "amber-x86-64-restricted-v17";
 
 /// Intern a string as `&'static str`, deduplicated through a global pool.
 /// Certificates are few and small; the pool bounds memory to the distinct
@@ -421,9 +477,15 @@ fn contract_semantics(
         Ok(())
     };
     let mut bindings = Vec::new();
+    let mut bound_registers = std::collections::HashSet::new();
     for (reg, value) in &goal.abi {
         require_reg(*reg, "contract ABI binding")?;
         require_sort(*value, Sort::Nat, "contract ABI binding")?;
+        if !bound_registers.insert(*reg) {
+            return Err(format!(
+                "contract ABI binding register {reg} is bound more than once"
+            ));
+        }
         bindings.push((*reg, *value));
     }
     require_sort(goal.output_base, Sort::Nat, "contract output base")?;
@@ -782,6 +844,11 @@ mod tests {
             ("abi sort", {
                 let mut doc = base();
                 doc.abi = vec![(0, zero32)];
+                doc
+            }),
+            ("duplicate abi register", {
+                let mut doc = base();
+                doc.abi = vec![(0, n), (0, n)];
                 doc
             }),
             ("result register", {

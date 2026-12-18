@@ -139,6 +139,8 @@ map-fact    = [dst: node, len: node, var: sym, expr: node]
 
 ; Semantic payload discipline beyond local node sortedness:
 ; - register indexes are architectural registers 0..15;
+; - ABI binding registers are unique: a repeated register key cannot be
+;   read as a conjunction because entry-state construction is positional;
 ; - nat facts, memory fact positions/lengths, measures and natcmp operands
 ;   are Nat;
 ; - bv register facts/results are Bv32;
@@ -149,9 +151,13 @@ map-fact    = [dst: node, len: node, var: sym, expr: node]
 ;   that accumulator type.
 ; - compositional contract variables are distinct: one logical variable
 ;   may not be the parameter of two different registers.
-; - whenever loop evidence is hierarchical, iteration variables are
-;   distinct across the loops so exit-count substitution cannot confuse
-;   two invariant binders.
+; - iteration variables are distinct across all loops in one entry, so
+;   exit-count substitution cannot confuse two invariant binders (including
+;   when a sequential transition frames one count into the next invariant);
+; - positional-map content never mentions the evidence's own iteration
+;   variable.  Enclosing iteration variables may occur and are instantiated
+;   by crossing substitution, subject to position-binder shadowing; the
+;   content's own lattice index is not part of a positional fact.
 ; Documents violating these payload disciplines are invalid inputs, not
 ; merely unproved goals.
 
@@ -218,6 +224,13 @@ region = {
   6: bool,                    ; initialized
 }
 ```
+
+Distinct region entries in one memory denote disjoint allocations.  Layouts
+in which two contract regions overlap are outside the contract's domain:
+the audit uses that separation both for write/read aliasing and for
+copy-source provenance.  Permissions still govern every access inside the
+footprint; separation is the allocation precondition, not an additional
+memory access permission.
 
 ## The evidence input document
 

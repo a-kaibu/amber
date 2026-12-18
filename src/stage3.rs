@@ -147,7 +147,8 @@ fn fail(verdict: Verdict, detail: impl Into<String>) -> AuditReport {
 /// approximation.
 fn nested_fact_footprint_shape(
     arena: &crate::arena::Arena,
-    fact: &crate::proof::MemoryFact,
+    fact_dst: crate::arena::TermId,
+    fact_len: crate::arena::TermId,
     iter: crate::arena::TermId,
     iter_sym: crate::arena::SymbolId,
 ) -> Result<(), String> {
@@ -155,7 +156,7 @@ fn nested_fact_footprint_shape(
         let probe = arena.nat_lit(u64::MAX);
         arena.substitute(term, iter_sym, Sort::Nat, probe) != term
     };
-    if mentions_iter(fact.dst) {
+    if mentions_iter(fact_dst) {
         return Err(
             "nested memory fact bases must be constant in the iteration variable - the crossing ranges would shift"
                 .into(),
@@ -184,7 +185,7 @@ fn nested_fact_footprint_shape(
             _ => Ok(0),
         }
     }
-    match bare_iter_leaves(arena, fact.len, iter, &mentions_iter) {
+    match bare_iter_leaves(arena, fact_len, iter, &mentions_iter) {
         Ok(c) if c >= 1 => Ok(()),
         Ok(_) => Err(
             "nested memory fact lengths must grow with the iteration variable - the exit footprint would not cover the writes"
@@ -192,6 +193,108 @@ fn nested_fact_footprint_shape(
         ),
         Err(reason) => Err(reason),
     }
+}
+
+/// Coverage of one write extent by the loop invariant's write footprint.
+/// Copy facts and positional map facts are both footprints.  Shape
+/// validity is tracked only for facts that actually cover the write:
+/// constant frame facts may coexist with the loop's growing write facts,
+/// while a fact relied upon to contain per-iteration writes must satisfy
+/// the monotone-affine discipline.
+struct FootprintCoverage {
+    covered: bool,
+    shape_valid: bool,
+    shape_error: Option<String>,
+}
+
+fn loop_fact_write_coverage(
+    arena: &crate::arena::Arena,
+    evidence: &LoopEvidence,
+    iter_sym: crate::arena::SymbolId,
+    count: crate::arena::TermId,
+    write_base: crate::arena::TermId,
+    write_len: crate::arena::TermId,
+    hypotheses: &[ANatCmp],
+) -> FootprintCoverage {
+    let iter = arena.var(evidence.iter, Sort::Nat);
+    let mut coverage = FootprintCoverage {
+        covered: false,
+        shape_valid: false,
+        shape_error: None,
+    };
+    for (fact_dst, fact_len) in evidence
+        .memory
+        .iter()
+        .map(|fact| (fact.dst, fact.len))
+        .chain(evidence.maps.iter().map(|fact| (fact.dst, fact.len)))
+    {
+        let base = arena.substitute(fact_dst, iter_sym, Sort::Nat, count);
+        let len = arena.substitute(fact_len, iter_sym, Sort::Nat, count);
+        let low = ANatCmp::Le(base, write_base).decide_under(arena, hypotheses);
+        let end = arena.nat_add(base, len);
+        let write_end = arena.nat_add(write_base, write_len);
+        let high = ANatCmp::Le(write_end, end).decide_under(arena, hypotheses);
+        if !(matches!(low, Ok(Decision::True)) && matches!(high, Ok(Decision::True))) {
+            continue;
+        }
+        coverage.covered = true;
+        match nested_fact_footprint_shape(arena, fact_dst, fact_len, iter, iter_sym) {
+            Ok(()) => coverage.shape_valid = true,
+            Err(reason) => {
+                if coverage.shape_error.is_none() {
+                    coverage.shape_error = Some(reason);
+                }
+            }
+        }
+    }
+    coverage
+}
+
+/// Whether one write extent is contained in any copy/map footprint at
+/// `count` iterations, without imposing the per-iteration growth shape.
+/// Initialization and transition frame checks use this form: a constant
+/// frame fact is a complete account of writes that happened before the
+/// loop and do not themselves recur inside it.
+fn write_extent_in_loop_facts(
+    arena: &crate::arena::Arena,
+    evidence: &LoopEvidence,
+    iter_sym: crate::arena::SymbolId,
+    count: crate::arena::TermId,
+    write_base: crate::arena::TermId,
+    write_len: crate::arena::TermId,
+    hypotheses: &[ANatCmp],
+) -> bool {
+    loop_fact_write_coverage(
+        arena, evidence, iter_sym, count, write_base, write_len, hypotheses,
+    )
+    .covered
+}
+
+/// Whether one write performed by an iteration is contained in a
+/// shape-valid footprint.  A covering constant fact alone is not enough
+/// evidence for a positional loop write; if another monotone-affine fact
+/// covers it, that fact is the one the induction relies on.
+fn iteration_write_extent_in_loop_facts(
+    arena: &crate::arena::Arena,
+    evidence: &LoopEvidence,
+    iter_sym: crate::arena::SymbolId,
+    count: crate::arena::TermId,
+    write_base: crate::arena::TermId,
+    write_len: crate::arena::TermId,
+    hypotheses: &[ANatCmp],
+) -> Result<bool, String> {
+    let coverage = loop_fact_write_coverage(
+        arena, evidence, iter_sym, count, write_base, write_len, hypotheses,
+    );
+    if coverage.shape_valid {
+        return Ok(true);
+    }
+    if coverage.covered {
+        return Err(coverage.shape_error.unwrap_or_else(|| {
+            "the covering memory fact is outside the monotone-affine footprint slice".into()
+        }));
+    }
+    Ok(false)
 }
 
 pub fn audit(arena: &crate::arena::Arena, entry: &EntryAudit) -> AuditReport {
@@ -316,21 +419,19 @@ pub fn audit(arena: &crate::arena::Arena, entry: &EntryAudit) -> AuditReport {
         Err(reason) => return fail(Verdict::Unsupported, reason),
     };
     // Iteration variables are the binders of their loop invariants.  The
-    // crossing substitution list accumulates as a hierarchical path
-    // crosses loops, and the evidence format has no lexical renaming
-    // discipline that could distinguish two same-spelled binders reached
-    // in one such path.  Whenever the entry truly uses nesting, require
-    // every loop invariant's iteration spelling to be distinct.  Flat or
-    // merely sequential loops are unaffected: no crossing substitution
-    // ever accumulates there.
-    if nesting.depth.iter().any(|depth| *depth > 0) {
+    // evidence format has no lexical renaming discipline that could
+    // distinguish two same-spelled binders once one loop's exit count is
+    // framed into the next invariant.  That capture is not limited to
+    // nesting - a sequential transition carries exactly such a count - so
+    // every loop invariant in one entry must use a distinct spelling.
+    {
         let mut seen_iters = std::collections::HashSet::new();
         for evidence in evidences.values() {
             if !seen_iters.insert(evidence.iter) {
                 return fail(
                     Verdict::InvalidEvidence,
                     format!(
-                        "hierarchical loop evidence reuses iteration variable '{}' - exit-count substitution would be ambiguous",
+                        "loop evidence reuses iteration variable '{}' - exit-count substitution would be ambiguous",
                         evidence.iter
                     ),
                 );
@@ -530,6 +631,44 @@ pub fn audit(arena: &crate::arena::Arena, entry: &EntryAudit) -> AuditReport {
                     }
                     Err(reason) => return fail(Verdict::Unsupported, reason),
                 }
+                // Initialization must establish the COMPLETE memory
+                // footprint, not merely the facts the evidence chose to
+                // claim.  Otherwise a write before the first iteration is
+                // present on this path but absent from the abstract state
+                // the universal iteration assumes - the same silent
+                // strengthening write containment prevents inside the
+                // loop body.  Facts at iteration zero are the footprint
+                // available at loop entry, so every direct write and every
+                // already-crossed nested-loop footprint must land inside
+                // their copy/map union.
+                let iter_sym = arena.intern_symbol(evidence.iter);
+                let zero = arena.nat_lit(0);
+                for access in state.accesses.iter().filter(|a| a.write) {
+                    if !write_extent_in_loop_facts(
+                        arena,
+                        evidence,
+                        iter_sym,
+                        zero,
+                        access.address,
+                        access.length,
+                        &access.hypotheses,
+                    ) {
+                        return fail(
+                            Verdict::Unproved,
+                            "a pre-loop write is not contained in the loop-entry memory facts - the invariant footprint would be incomplete",
+                        );
+                    }
+                }
+                for (fbase, flen, _fhypotheses) in &state.crossing_footprints {
+                    if !write_extent_in_loop_facts(
+                        arena, evidence, iter_sym, zero, *fbase, *flen, &arrival,
+                    ) {
+                        return fail(
+                            Verdict::Unproved,
+                            "a pre-loop crossing footprint is not contained in the loop-entry memory facts - the invariant footprint would be incomplete",
+                        );
+                    }
+                }
                 all_accesses.extend(state.accesses.clone());
                 all_arith.extend(state.arith.clone());
             }
@@ -578,54 +717,42 @@ pub fn audit(arena: &crate::arena::Arena, entry: &EntryAudit) -> AuditReport {
                     }
                     Err(reason) => return fail(Verdict::Unsupported, reason),
                 }
-                // Write containment for memory-writing nested loops: the
+                // Write containment for memory-writing loops: the
                 // crossing's shadow footprint is exactly the invariant's
                 // memory-fact destination ranges at the exit count, so
-                // every write the inner loop performs must land inside
-                // them - a write escaping the facts would be invisible
-                // to the outer state, the silent strengthening the
+                // every write the loop performs must land inside them.
+                // A write escaping the facts would be invisible to the
+                // abstract post-loop state, the silent strengthening the
                 // callee shadows exist to prevent.  The discipline that
-                // keeps the footprint exact in this increment: the fact
-                // length is literally the iteration variable, so the
-                // range at iteration j+1 covers iteration j's writes
-                // exactly and the ranges grow monotonically into the
-                // exit instantiation.  The preservation path is the
+                // keeps the footprint exact in this slice: the fact
+                // length is monotone affine in the iteration variable,
+                // so the range at iteration j+1 covers iteration j's
+                // writes exactly and the ranges grow monotonically into
+                // the exit instantiation.  The preservation path is the
                 // universal iteration, so checking its writes covers
                 // every iteration the loop can perform.
                 let writes_in_iteration =
                     body.accesses.iter().any(|a| a.write) || !body.crossing_footprints.is_empty();
-                if depth_of(head) > 0 && writes_in_iteration {
+                if writes_in_iteration {
                     let iter_sym = arena.intern_symbol(evidence.iter);
-                    for fact in &evidence.memory {
-                        if let Err(reason) =
-                            nested_fact_footprint_shape(arena, fact, iter, iter_sym)
-                        {
-                            return fail(Verdict::Unsupported, reason);
-                        }
-                    }
                     for access in body.accesses.iter().filter(|a| a.write) {
-                        let mut covered = false;
-                        for fact in &evidence.memory {
-                            let base = arena.substitute(fact.dst, iter_sym, Sort::Nat, next);
-                            let len = arena.substitute(fact.len, iter_sym, Sort::Nat, next);
-                            let low = ANatCmp::Le(base, access.address)
-                                .decide_under(arena, &access.hypotheses);
-                            let end = arena.nat_add(base, len);
-                            let addr_end = arena.nat_add(access.address, access.length);
-                            let high =
-                                ANatCmp::Le(addr_end, end).decide_under(arena, &access.hypotheses);
-                            if matches!(low, Ok(Decision::True))
-                                && matches!(high, Ok(Decision::True))
-                            {
-                                covered = true;
-                                break;
+                        match iteration_write_extent_in_loop_facts(
+                            arena,
+                            evidence,
+                            iter_sym,
+                            next,
+                            access.address,
+                            access.length,
+                            &access.hypotheses,
+                        ) {
+                            Ok(true) => {}
+                            Ok(false) => {
+                                return fail(
+                                    Verdict::Unproved,
+                                    "a loop write is not contained in the memory facts it summarizes - the crossing footprint would be incomplete",
+                                );
                             }
-                        }
-                        if !covered {
-                            return fail(
-                                Verdict::Unproved,
-                                "an inner-loop write is not contained in the memory facts it summarizes - the crossing footprint would be incomplete",
-                            );
+                            Err(reason) => return fail(Verdict::Unsupported, reason),
                         }
                     }
                     // Transitive containment: writes performed inside a
@@ -642,26 +769,17 @@ pub fn audit(arena: &crate::arena::Arena, entry: &EntryAudit) -> AuditReport {
                     // fact the containment needs, and it lands only at
                     // the end of the pass.
                     for (fbase, flen, _fhypotheses) in &body.crossing_footprints {
-                        let mut covered = false;
-                        for fact in &evidence.memory {
-                            let base = arena.substitute(fact.dst, iter_sym, Sort::Nat, next);
-                            let len = arena.substitute(fact.len, iter_sym, Sort::Nat, next);
-                            let low = ANatCmp::Le(base, *fbase).decide_under(arena, &arrival);
-                            let end = arena.nat_add(base, len);
-                            let fend = arena.nat_add(*fbase, *flen);
-                            let high = ANatCmp::Le(fend, end).decide_under(arena, &arrival);
-                            if matches!(low, Ok(Decision::True))
-                                && matches!(high, Ok(Decision::True))
-                            {
-                                covered = true;
-                                break;
+                        match iteration_write_extent_in_loop_facts(
+                            arena, evidence, iter_sym, next, *fbase, *flen, &arrival,
+                        ) {
+                            Ok(true) => {}
+                            Ok(false) => {
+                                return fail(
+                                    Verdict::Unproved,
+                                    "a nested crossing footprint is not contained in this loop's memory facts - writes two levels down would escape the outer crossing shadow",
+                                );
                             }
-                        }
-                        if !covered {
-                            return fail(
-                                Verdict::Unproved,
-                                "a nested crossing footprint is not contained in this loop's memory facts - writes two levels down would escape the outer crossing shadow",
-                            );
+                            Err(reason) => return fail(Verdict::Unsupported, reason),
                         }
                     }
                 }
@@ -720,6 +838,74 @@ pub fn audit(arena: &crate::arena::Arena, entry: &EntryAudit) -> AuditReport {
                         );
                     }
                     Err(reason) => return fail(Verdict::Unsupported, reason),
+                }
+                // A transition is a memory-frame cut as well as a value
+                // cut.  The destination loop is verified from a fresh
+                // state containing only its own invariant facts, so those
+                // facts must account for every write footprint reaching
+                // the transition: the source loop's complete invariant
+                // footprint at its exit count, direct writes on the
+                // intervening path, and any nested crossings there.  An
+                // omitted footprint is not a frame we may weaken away -
+                // it would silently reset written memory back to mem0 in
+                // the destination proof.
+                let zero = arena.nat_lit(0);
+                let destination_iter_sym = arena.intern_symbol(destination.iter);
+                let source_iter_sym = arena.intern_symbol(source.iter);
+                for (fact_dst, fact_len) in source
+                    .memory
+                    .iter()
+                    .map(|fact| (fact.dst, fact.len))
+                    .chain(source.maps.iter().map(|fact| (fact.dst, fact.len)))
+                {
+                    let base = arena.substitute(fact_dst, source_iter_sym, Sort::Nat, iter);
+                    let len = arena.substitute(fact_len, source_iter_sym, Sort::Nat, iter);
+                    if !write_extent_in_loop_facts(
+                        arena,
+                        destination,
+                        destination_iter_sym,
+                        zero,
+                        base,
+                        len,
+                        &arrival,
+                    ) {
+                        return fail(
+                            Verdict::Unproved,
+                            "a source-loop memory footprint is not contained in the destination loop-entry facts - the transition frame would be incomplete",
+                        );
+                    }
+                }
+                for access in state.accesses.iter().filter(|a| a.write) {
+                    if !write_extent_in_loop_facts(
+                        arena,
+                        destination,
+                        destination_iter_sym,
+                        zero,
+                        access.address,
+                        access.length,
+                        &access.hypotheses,
+                    ) {
+                        return fail(
+                            Verdict::Unproved,
+                            "a transition write is not contained in the destination loop-entry memory facts - the invariant footprint would be incomplete",
+                        );
+                    }
+                }
+                for (fbase, flen, _fhypotheses) in &state.crossing_footprints {
+                    if !write_extent_in_loop_facts(
+                        arena,
+                        destination,
+                        destination_iter_sym,
+                        zero,
+                        *fbase,
+                        *flen,
+                        &arrival,
+                    ) {
+                        return fail(
+                            Verdict::Unproved,
+                            "a transition crossing footprint is not contained in the destination loop-entry memory facts - the invariant footprint would be incomplete",
+                        );
+                    }
                 }
                 all_accesses.extend(state.accesses.clone());
                 all_arith.extend(state.arith.clone());
@@ -1496,11 +1682,22 @@ fn validate_loop_evidence_semantics(
         require_nat(fact.src, "memory fact source")?;
         require_nat(fact.len, "memory fact length")?;
     }
+    let iter_sym = arena.intern_symbol(evidence.iter);
     for fact in &evidence.maps {
         require_nat(fact.dst, "map fact destination")?;
         require_nat(fact.len, "map fact length")?;
         if arena.sort(fact.expr) != Sort::Bv8 {
             return Err("map fact content is not a byte".into());
+        }
+        if arena
+            .free_vars(fact.expr)
+            .iter()
+            .any(|(sym, sort)| *sym == iter_sym && *sort == Sort::Nat)
+        {
+            return Err(
+                "map fact content mentions its own iteration variable - positional content must be independent of the lattice index"
+                    .into(),
+            );
         }
     }
     require_nat(evidence.measure, "loop termination measure")
@@ -1513,9 +1710,15 @@ fn validate_entry_semantics(arena: &crate::arena::Arena, entry: &EntryAudit) -> 
         }
         Ok(())
     };
+    let mut bound_registers = std::collections::HashSet::new();
     for (reg, value) in &entry.bindings {
         if *reg >= 16 {
             return Err(format!("entry binding uses invalid register {reg}"));
+        }
+        if !bound_registers.insert(*reg) {
+            return Err(format!(
+                "entry binding register {reg} is bound more than once"
+            ));
         }
         require_nat(*value, "entry binding")?;
     }
@@ -2034,6 +2237,185 @@ mod tests {
         );
     }
 
+    fn positional_copy_evidence(
+        iter: &'static str,
+        source: &'static str,
+        destination: &'static str,
+    ) -> LoopEvidence {
+        let arena = &crate::arena::garena();
+        let i = arena.var(iter, Sort::Nat);
+        let n = arena.var("n", Sort::Nat);
+        let src = arena.var(source, Sort::Nat);
+        let dst = arena.var(destination, Sort::Nat);
+        let remaining = arena.nat_sub(n, i);
+        LoopEvidence {
+            head: usize::MAX,
+            iter,
+            bounds: vec![
+                crate::arena_logic::ANatCmp::Le(arena.nat_lit(0), i),
+                crate::arena_logic::ANatCmp::Lt(i, n),
+            ],
+            nats: vec![
+                NatFact {
+                    reg: 2,
+                    value: remaining,
+                },
+                NatFact {
+                    reg: 6,
+                    value: arena.nat_add(src, i),
+                },
+                NatFact {
+                    reg: 7,
+                    value: arena.nat_add(dst, i),
+                },
+            ],
+            bvs: vec![],
+            memory: vec![MemoryFact { dst, src, len: i }],
+            maps: vec![],
+            measure: remaining,
+            measure_lower: crate::arena_logic::ANatCmp::Le(arena.nat_lit(0), remaining),
+        }
+    }
+
+    /// Two dependent positional copies in one entry: first src -> tmp,
+    /// then tmp -> dst.  The transition reinitializes the second loop's
+    /// cursors from entry-pinned registers, exactly the shape in which the
+    /// destination invariant must carry the first loop's memory frame.
+    fn chained_copy_fragment() -> Vec<u8> {
+        let mut first = copy_fragment();
+        first.pop().expect("first copy ret");
+        let mut bytes = first;
+        bytes.extend([
+            0x48, 0x89, 0xca, // mov rdx, rcx
+            0x4c, 0x89, 0xd6, // mov rsi, r10
+            0x4c, 0x89, 0xdf, // mov rdi, r11
+        ]);
+        bytes.extend(copy_fragment());
+        bytes
+    }
+
+    fn chained_copy_audit(include_frame: bool, post_src: &'static str) -> EntryAudit {
+        let arena = &crate::arena::garena();
+        let n = arena.var("n", Sort::Nat);
+        let src = arena.var("src", Sort::Nat);
+        let tmp = arena.var("tmp", Sort::Nat);
+        let dst = arena.var("dst", Sort::Nat);
+        let mut first = positional_copy_evidence("i", "src", "tmp");
+        first.nats.extend([
+            NatFact { reg: 1, value: n },
+            NatFact {
+                reg: 10,
+                value: tmp,
+            },
+            NatFact {
+                reg: 11,
+                value: dst,
+            },
+        ]);
+        let mut second = positional_copy_evidence("j", "tmp", "dst");
+        if include_frame {
+            // The frame fact is tmp = initial(src).  Once that frame is
+            // present, the byte the second loop stores at iteration j is
+            // exactly initial(src+j), so the loop-carried write fact is
+            // dst <- src.  Copy facts are initial-memory anchored: writing
+            // dst <- tmp here would state a fact about untouched initial
+            // tmp that the real machine never satisfies.
+            second.memory[0].src = src;
+            second.memory.insert(
+                0,
+                MemoryFact {
+                    dst: tmp,
+                    src,
+                    len: n,
+                },
+            );
+        }
+        EntryAudit {
+            bytes: chained_copy_fragment(),
+            evidence: first,
+            additional_evidence: vec![second],
+            length_domain: None,
+            bindings: vec![(2, n), (1, n), (6, src), (7, tmp), (10, tmp), (11, dst)],
+            regions: vec![
+                Region::new(arena, "mem0", src, n, Permissions::READ, true).expect("src region"),
+                Region::new(arena, "mem0", tmp, n, Permissions::READ_WRITE, false)
+                    .expect("tmp region"),
+                Region::new(arena, "mem0", dst, n, Permissions::WRITE, false).expect("dst region"),
+            ],
+            postcondition: None,
+            output_base: dst,
+            text: None,
+            entry_span: None,
+            callee_spans: Vec::new(),
+            callee_effects: Vec::new(),
+            memory_postcondition: vec![MemoryFact {
+                dst,
+                src: arena.var(post_src, Sort::Nat),
+                len: n,
+            }],
+            map_postcondition: Vec::new(),
+            register_postcondition: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn audit_composes_dependent_sequential_copies_with_the_memory_frame() {
+        let report = audit(&crate::arena::garena(), &chained_copy_audit(true, "src"));
+        assert_eq!(
+            report.verdict,
+            Verdict::Verified,
+            "the second loop must carry the first copy frame and compose src -> tmp -> dst: {}",
+            report.detail
+        );
+    }
+
+    #[test]
+    fn audit_rejects_a_transition_that_drops_the_memory_frame() {
+        // Without the first loop's [tmp,src,n] frame, the abstract second
+        // loop treats tmp as initial memory.  It then appears to prove
+        // dst = initial(tmp), while the machine actually copies src into
+        // tmp first.  That is precisely the false verification transition
+        // memory-frame completeness must prevent.
+        let report = audit(&crate::arena::garena(), &chained_copy_audit(false, "tmp"));
+        assert!(
+            !matches!(report.verdict, Verdict::Verified),
+            "dropping the first copy frame must not verify the initial-tmp postcondition, got {:?}: {}",
+            report.verdict,
+            report.detail
+        );
+        assert!(
+            report
+                .detail
+                .contains("transition frame would be incomplete"),
+            "the rejection must be the memory-frame obligation, not an incidental incompleteness: {}",
+            report.detail
+        );
+    }
+
+    #[test]
+    fn audit_rejects_sequential_iteration_variable_collision() {
+        // Sequential invariants are instantiated in one another's frame:
+        // a value counted by the first loop may occur inside the second
+        // invariant.  Reusing the same spelling makes those two binders
+        // indistinguishable to substitution even though the loops are not
+        // nested.
+        let report = audit(
+            &crate::arena::garena(),
+            &two_loop_audit(vec![countdown_evidence("i", 1, "m")]),
+        );
+        assert_eq!(
+            report.verdict,
+            Verdict::InvalidEvidence,
+            "sequential iteration-variable collision must be invalid evidence: {}",
+            report.detail
+        );
+        assert!(
+            report.detail.contains("reuses iteration variable"),
+            "{}",
+            report.detail
+        );
+    }
+
     #[test]
     fn audit_rejects_byte_sum_without_output_writes() {
         let (evidence, bindings, regions, postcondition, dst) =
@@ -2179,6 +2561,126 @@ mod tests {
         assert!(
             !matches!(report.verdict, Verdict::Verified),
             "an inverted loop copying one byte must not verify, got {:?}: {}",
+            report.verdict,
+            report.detail
+        );
+    }
+
+    #[test]
+    fn audit_rejects_a_copy_loop_write_escaping_the_memory_fact() {
+        // Same copy loop, plus mov [r9], r8b before the copy write in
+        // every iteration (so the proof's newest-write extension rule is
+        // not itself the deciding incompleteness).  r9
+        // names a separate one-byte scratch allocation, so memory safety
+        // and allocation separation are both satisfied: the write neither
+        // faults nor aliases the copy.  What it violates is completeness
+        // of the loop summary itself - the memory facts say nothing about
+        // the scratch byte, while a crossing summary must not silently
+        // forget a write the loop can perform.
+        let mut bytes = copy_fragment();
+        assert_eq!(bytes[4], 18, "copy layout assumption");
+        bytes[4] = 21;
+        bytes.splice(9..9, [0x45, 0x88, 0x01]);
+        assert_eq!(bytes[24], 0x75, "shifted branch layout");
+        bytes[25] = (-21i8) as u8;
+        let (mut evidence, mut bindings, mut regions) = copy_evidence(&crate::arena::garena());
+        let arena = &crate::arena::garena();
+        let scratch = arena.var("scratch", Sort::Nat);
+        evidence.nats.push(crate::proof::NatFact {
+            reg: 9,
+            value: scratch,
+        });
+        bindings.push((9, scratch));
+        regions.push(
+            Region::new(
+                arena,
+                "mem0",
+                scratch,
+                arena.nat_lit(1),
+                Permissions::WRITE,
+                false,
+            )
+            .expect("scratch region"),
+        );
+        let report = audit(
+            arena,
+            &EntryAudit {
+                bytes,
+                evidence,
+                additional_evidence: Vec::new(),
+                length_domain: None,
+                bindings,
+                regions,
+                postcondition: None,
+                output_base: crate::arena::gvar("dst", Sort::Nat),
+                text: None,
+                entry_span: None,
+                callee_spans: Vec::new(),
+                callee_effects: Vec::new(),
+                memory_postcondition: copy_memory_postcondition(arena),
+                map_postcondition: Vec::new(),
+                register_postcondition: Vec::new(),
+            },
+        );
+        assert!(
+            !matches!(report.verdict, Verdict::Verified),
+            "a write escaping the loop memory fact must not verify, got {:?}: {}",
+            report.verdict,
+            report.detail
+        );
+    }
+
+    #[test]
+    fn audit_rejects_a_preloop_write_missing_from_memory_facts() {
+        // mov [r9], r8b before the copy loop.  The loop memory fact
+        // [dst, dst+i) is empty at iteration zero and says nothing about
+        // this write.  Nevertheless the write belongs to the memory state
+        // in which the loop starts; if it is absent from the invariant
+        // footprint, the universal iteration forgets it entirely.
+        let mut bytes = copy_fragment();
+        bytes.splice(0..0, [0x45, 0x88, 0x01]);
+        let (mut evidence, mut bindings, mut regions) = copy_evidence(&crate::arena::garena());
+        let arena = &crate::arena::garena();
+        let scratch = arena.var("scratch", Sort::Nat);
+        evidence.nats.push(crate::proof::NatFact {
+            reg: 9,
+            value: scratch,
+        });
+        bindings.push((9, scratch));
+        regions.push(
+            Region::new(
+                arena,
+                "mem0",
+                scratch,
+                arena.nat_lit(1),
+                Permissions::WRITE,
+                false,
+            )
+            .expect("scratch region"),
+        );
+        let report = audit(
+            arena,
+            &EntryAudit {
+                bytes,
+                evidence,
+                additional_evidence: Vec::new(),
+                length_domain: None,
+                bindings,
+                regions,
+                postcondition: None,
+                output_base: crate::arena::gvar("dst", Sort::Nat),
+                text: None,
+                entry_span: None,
+                callee_spans: Vec::new(),
+                callee_effects: Vec::new(),
+                memory_postcondition: copy_memory_postcondition(arena),
+                map_postcondition: Vec::new(),
+                register_postcondition: Vec::new(),
+            },
+        );
+        assert!(
+            !matches!(report.verdict, Verdict::Verified),
+            "a pre-loop write missing from the invariant footprint must not verify, got {:?}: {}",
             report.verdict,
             report.detail
         );
@@ -3921,7 +4423,7 @@ mod tests {
                 len,
             };
         let shape = |f: &crate::proof::MemoryFact| {
-            nested_fact_footprint_shape(&arena, f, j.clone(), iter_sym)
+            nested_fact_footprint_shape(&arena, f.dst, f.len, j.clone(), iter_sym)
         };
         // the literal length passes - the coefficient-one case
         assert!(shape(&fact(j.clone(), dst.clone())).is_ok());
@@ -4338,6 +4840,74 @@ mod tests {
             !matches!(report.verdict, Verdict::Verified),
             "iteration-dependent content must never verify as a positional map: {}",
             report.detail
+        );
+    }
+
+    #[test]
+    fn duplicate_entry_binding_register_is_invalid_evidence() {
+        // Entry bindings are installed by assignment into the register
+        // array.  A repeated register cannot mean conjunction here - the
+        // later row would silently overwrite the earlier one - so it is
+        // malformed input rather than an exotic precondition.
+        let (evidence, mut bindings, regions) = up_evidence();
+        let extra = bindings[0].1;
+        bindings.push((bindings[0].0, extra));
+        let report = audit(
+            &crate::arena::garena(),
+            &EntryAudit {
+                bytes: up_fragment(),
+                evidence,
+                additional_evidence: Vec::new(),
+                length_domain: None,
+                bindings,
+                regions,
+                postcondition: None,
+                output_base: crate::arena::gvar("dst", Sort::Nat),
+                text: None,
+                entry_span: None,
+                callee_spans: Vec::new(),
+                callee_effects: Vec::new(),
+                memory_postcondition: Vec::new(),
+                map_postcondition: vec![crate::proof::MapFact {
+                    dst: crate::arena::gvar("dst", Sort::Nat),
+                    len: crate::arena::gvar("n", Sort::Nat),
+                    var: "k",
+                    expr: up_expr(),
+                }],
+                register_postcondition: Vec::new(),
+            },
+        );
+        assert!(
+            matches!(report.verdict, Verdict::InvalidEvidence),
+            "duplicate binding registers must be invalid evidence: {:?}: {}",
+            report.verdict,
+            report.detail
+        );
+    }
+
+    #[test]
+    fn map_content_mentioning_own_iteration_variable_is_invalid_evidence() {
+        // Map content is positional: outer iteration variables may describe
+        // row-dependent input positions after crossing substitution, but the
+        // fact's OWN iteration variable is the lattice index the checker
+        // instantiates.  `assume_invariant` and `apply_loop_summary` do not
+        // substitute it inside `expr`; admitting it there would instantiate
+        // the footprint at one count while silently evaluating the content
+        // at another.  That is malformed evidence, not merely an unproved
+        // goal.
+        let (mut evidence, _, _) = up_evidence();
+        let i = crate::arena::gvar("i", Sort::Nat);
+        let k = crate::arena::gvar("k", Sort::Nat);
+        let src = crate::arena::gvar("src", Sort::Nat);
+        evidence.maps[0].expr = crate::arena::gload8(
+            "mem0",
+            crate::arena::gnat_add(crate::arena::gnat_add(src, k), i),
+        );
+        let err = validate_loop_evidence_semantics(&crate::arena::garena(), &evidence)
+            .expect_err("own-iteration-dependent map content must be rejected");
+        assert!(
+            err.contains("iteration variable"),
+            "unexpected diagnostic: {err}"
         );
     }
 
