@@ -2969,6 +2969,311 @@ output[0..len] = map(k, trunc8(scanpart))"
 }
 
 // ---------------------------------------------------------------------------
+// The subscan4 example: the strided memory-carried recurrence - the PNG
+// sub filter at bytes-per-pixel four exactly as the hand-written sub4
+// certificate carries it.  Output byte k is the strided cumulative sum
+// input(k) + input(k-4) + input(k-8) + ... down the lane, computed by
+// reading the output byte four positions back.  The peel copies the
+// first four positions straight-line - on the lanes themselves the
+// scan's first step is the byte alone - and the loop trails the write
+// cursor by exactly the stride.  The contract is the lane-decomposed
+// fold of the hand-written certificate verbatim: the position k
+// decomposes into lane and step by the division arithmetic, and the
+// audit's congruence closes the recurrence step exactly as it does for
+// the hand-written machine - the compiler's part is only ever the
+// affine cursor arithmetic, which the stride does not change.
+// ---------------------------------------------------------------------------
+
+pub fn subscan4_example() -> Function {
+    let dst_in = 0u32;
+    let src_in = 1u32;
+    let len_in = 2u32;
+    let zero32 = 3u32;
+    let zero64 = 4u32;
+    let one64 = 5u32;
+    let four64 = 6u32;
+    let ld0 = 7u32;
+    let st0 = 8u32;
+    let s1 = 9u32;
+    let d1 = 10u32;
+    let ld1 = 11u32;
+    let st1 = 12u32;
+    let s2 = 13u32;
+    let d2 = 14u32;
+    let ld2 = 15u32;
+    let st2 = 16u32;
+    let s3 = 17u32;
+    let d3 = 18u32;
+    let ld3 = 19u32;
+    let st3 = 20u32;
+    let s4 = 21u32;
+    let d4 = 22u32;
+    let len1 = 23u32;
+    let dst_p = 24u32;
+    let src_p = 25u32;
+    let len_p = 26u32;
+    let rd_p = 27u32;
+    let is_zero = 28u32;
+    let dst_b = 29u32;
+    let src_b = 30u32;
+    let len_b = 31u32;
+    let rd_b = 32u32;
+    let byte_v = 33u32;
+    let byte32 = 34u32;
+    let rb_v = 35u32;
+    let rb32 = 36u32;
+    let sum32v = 37u32;
+    let out8 = 38u32;
+    let store_tok = 39u32;
+    let dst2 = 40u32;
+    let src2 = 41u32;
+    let len2 = 42u32;
+    let rd2 = 43u32;
+    let acc_done = 44u32;
+
+    let mut invariants = std::collections::HashMap::new();
+    // the entry precondition the contract's length domain guarantees:
+    // len is at least the stride, so the peeled lane positions exist
+    invariants.insert(
+        0u32,
+        vec![InvFact::Le(AffineExpr::Const(4), AffineExpr::Value(len_in))],
+    );
+    // The cursor correspondences of the unit-stride scan with the
+    // stride as the intercept: the peel advances both cursors exactly
+    // as it shortens the countdown, so both sums are preserved; the
+    // readback cursor trails by the stride exactly.
+    for (blk, (d, sr, l, rd)) in [
+        (1u32, (dst_p, src_p, len_p, rd_p)),
+        (2u32, (dst_b, src_b, len_b, rd_b)),
+    ] {
+        invariants.insert(
+            blk,
+            vec![
+                InvFact::Eq(
+                    AffineExpr::Add(
+                        Box::new(AffineExpr::Value(sr)),
+                        Box::new(AffineExpr::Value(l)),
+                    ),
+                    AffineExpr::Add(
+                        Box::new(AffineExpr::Value(src_in)),
+                        Box::new(AffineExpr::Value(len_in)),
+                    ),
+                ),
+                InvFact::Eq(
+                    AffineExpr::Add(
+                        Box::new(AffineExpr::Value(d)),
+                        Box::new(AffineExpr::Value(l)),
+                    ),
+                    AffineExpr::Add(
+                        Box::new(AffineExpr::Value(dst_in)),
+                        Box::new(AffineExpr::Value(len_in)),
+                    ),
+                ),
+                InvFact::Eq(
+                    AffineExpr::Add(
+                        Box::new(AffineExpr::Add(
+                            Box::new(AffineExpr::Value(rd)),
+                            Box::new(AffineExpr::Value(l)),
+                        )),
+                        Box::new(AffineExpr::Const(4)),
+                    ),
+                    AffineExpr::Add(
+                        Box::new(AffineExpr::Value(dst_in)),
+                        Box::new(AffineExpr::Value(len_in)),
+                    ),
+                ),
+                InvFact::Le(
+                    AffineExpr::Add(
+                        Box::new(AffineExpr::Value(l)),
+                        Box::new(AffineExpr::Const(4)),
+                    ),
+                    AffineExpr::Value(len_in),
+                ),
+            ],
+        );
+    }
+    let peel = |result: u32,
+                tok: u32,
+                src_at: u32,
+                dst_at: u32,
+                next_src: u32,
+                next_dst: u32,
+                one: u32|
+     -> Vec<Inst> {
+        vec![
+            Inst {
+                result,
+                op: Op::Load8(MemObj("mem0"), src_at),
+            },
+            Inst {
+                result: tok,
+                op: Op::Store8(MemObj("mem1"), dst_at, result),
+            },
+            Inst {
+                result: next_src,
+                op: Op::Add(Ty::I64, src_at, one),
+            },
+            Inst {
+                result: next_dst,
+                op: Op::Add(Ty::I64, dst_at, one),
+            },
+        ]
+    };
+    let mut entry_insts = vec![
+        Inst {
+            result: zero32,
+            op: Op::Const(Ty::I32, 0),
+        },
+        Inst {
+            result: zero64,
+            op: Op::Const(Ty::I64, 0),
+        },
+        Inst {
+            result: one64,
+            op: Op::Const(Ty::I64, 1),
+        },
+        Inst {
+            result: four64,
+            op: Op::Const(Ty::I64, 4),
+        },
+    ];
+    // the peel: four positions copied straight-line, the cursors
+    // advancing one position per copy exactly as the machine increments
+    entry_insts.extend(peel(ld0, st0, src_in, dst_in, s1, d1, one64));
+    entry_insts.extend(peel(ld1, st1, s1, d1, s2, d2, one64));
+    entry_insts.extend(peel(ld2, st2, s2, d2, s3, d3, one64));
+    entry_insts.extend(peel(ld3, st3, s3, d3, s4, d4, one64));
+    entry_insts.push(Inst {
+        result: len1,
+        op: Op::Sub(Ty::I64, len_in, four64),
+    });
+    Function {
+        name: "subscan4".into(),
+        result_ty: Ty::I32,
+        mem: vec![
+            MemDecl {
+                obj: MemObj("mem0"),
+                base: RegionTerm::Param(src_in),
+                length: RegionTerm::Param(len_in),
+                readable: true,
+                writable: false,
+                initialized: true,
+            },
+            MemDecl {
+                obj: MemObj("mem1"),
+                base: RegionTerm::Param(dst_in),
+                length: RegionTerm::Param(len_in),
+                readable: true,
+                writable: true,
+                initialized: false,
+            },
+        ],
+        invariants,
+        contract: Some(
+            "length 64..=64
+abi output-input-len
+def lane = fold(m, 0, k / 4 + 1, const32(0), add32(acc, zext32(input(k - (k / 4) * 4 + m * 4))))
+output[0..len] = map(k, trunc8(lane))"
+                .into(),
+        ),
+        loop_annotations: std::collections::HashMap::from([(
+            1u32,
+            LoopAnnotation {
+                clock: LoopClock::Countdown(len_p),
+                accumulator: None,
+                copies: vec![],
+                maps: vec![MemObj("mem1")],
+            },
+        )]),
+        blocks: vec![
+            Block {
+                params: vec![(dst_in, Ty::I64), (src_in, Ty::I64), (len_in, Ty::I64)],
+                insts: entry_insts,
+                term: Terminator::Br(1, vec![d4, s4, len1, dst_in]),
+            },
+            // block 1 - the loop check.
+            Block {
+                params: vec![
+                    (dst_p, Ty::I64),
+                    (src_p, Ty::I64),
+                    (len_p, Ty::I64),
+                    (rd_p, Ty::I64),
+                ],
+                insts: vec![Inst {
+                    result: is_zero,
+                    op: Op::Eq(Ty::I64, len_p, zero64),
+                }],
+                term: Terminator::Cbr(is_zero, 3, vec![zero32], 2, vec![dst_p, src_p, len_p, rd_p]),
+            },
+            // block 2 - the loop body: load the input byte, read the
+            // output byte one stride back, accumulate at width 32,
+            // store the low byte.  Every cursor advances, the countdown
+            // decreases.
+            Block {
+                params: vec![
+                    (dst_b, Ty::I64),
+                    (src_b, Ty::I64),
+                    (len_b, Ty::I64),
+                    (rd_b, Ty::I64),
+                ],
+                insts: vec![
+                    Inst {
+                        result: byte_v,
+                        op: Op::Load8(MemObj("mem0"), src_b),
+                    },
+                    Inst {
+                        result: byte32,
+                        op: Op::Zext(Ty::I32, byte_v),
+                    },
+                    Inst {
+                        result: rb_v,
+                        op: Op::Load8(MemObj("mem1"), rd_b),
+                    },
+                    Inst {
+                        result: rb32,
+                        op: Op::Zext(Ty::I32, rb_v),
+                    },
+                    Inst {
+                        result: sum32v,
+                        op: Op::Add(Ty::I32, rb32, byte32),
+                    },
+                    Inst {
+                        result: out8,
+                        op: Op::Trunc(Ty::I8, sum32v),
+                    },
+                    Inst {
+                        result: store_tok,
+                        op: Op::Store8(MemObj("mem1"), dst_b, out8),
+                    },
+                    Inst {
+                        result: dst2,
+                        op: Op::Add(Ty::I64, dst_b, one64),
+                    },
+                    Inst {
+                        result: src2,
+                        op: Op::Add(Ty::I64, src_b, one64),
+                    },
+                    Inst {
+                        result: len2,
+                        op: Op::Sub(Ty::I64, len_b, one64),
+                    },
+                    Inst {
+                        result: rd2,
+                        op: Op::Add(Ty::I64, rd_b, one64),
+                    },
+                ],
+                term: Terminator::Br(1, vec![dst2, src2, len2, rd2]),
+            },
+            Block {
+                params: vec![(acc_done, Ty::I32)],
+                insts: vec![],
+                term: Terminator::Ret(acc_done),
+            },
+        ],
+    }
+}
+
+// ---------------------------------------------------------------------------
 // The clamp8 example: the first data-dependent value computation in the
 // initial scope - output[k] = min(input(k), 200) positionally, a map
 // whose body selects on an unsigned comparison.  The selection is
@@ -4578,6 +4883,14 @@ result u32 = sum"
     #[test]
     fn subscan_example_type_checks() {
         type_check(&subscan_example()).unwrap();
+    }
+
+    /// The subscan4 example - the strided recurrence - is type-correct:
+    /// the peel is four straight-line positions of the same shape and
+    /// the readback trails by exactly the stride.
+    #[test]
+    fn subscan4_example_type_checks() {
+        type_check(&subscan4_example()).unwrap();
     }
 
     /// A select condition must be i1: selecting on the width-32 compared

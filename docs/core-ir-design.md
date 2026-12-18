@@ -629,6 +629,28 @@ register-carried implementation, and the subtracting readback
 recurrence is pinned as a semantic negative alongside the
 understated frontier.
 
+The subscan4 is the strided recurrence: the PNG sub filter at
+bytes-per-pixel four exactly as the hand-written sub4 certificate
+carries it.  The peel copies four positions straight-line - on each
+lane the scan's first step is the byte alone - the loop trails the
+write cursor by the stride, and the contract is the lane-decomposed
+fold verbatim: the position decomposes into lane and step through
+the division arithmetic, and the audit's congruence closes the
+recurrence step exactly as it does for the hand-written machine.
+Nothing in the derivation machinery is stride-aware: the stride
+lives in the affine intercepts the solver already carries, the
+write frontier is i+4 by the same store-cursor discipline, and the
+memory readback is the same documented approximation.  The stride
+is also the row width of the real filters - the vertical readback
+of the up and average predictors is this exact shape at a larger
+constant - so the increment is the recurrence machinery's
+generality proof, not another special case.  Compiler-derived
+evidence certifies and independently audits solver-less, the
+concrete instruction model answers the exact lane-wise modular
+cumulative sum, and the subtracting recurrence and the understated
+frontier are pinned as semantic negatives exactly as at unit
+stride.
+
 The deliberately honest limitations of the initial backend - no
 spilling, no general truncation lowering, entry ABI of at most the
 contract-bounded parameters described in the module header - are

@@ -1649,6 +1649,135 @@ def main():
     assert not under_cert.exists(), "certificate emitted for the understated frontier"
     print("subscan negative: the understated write frontier never certifies")
 
+    # --- The strided capstone: the subscan4 - the PNG sub filter at
+    # bytes-per-pixel four exactly as the hand-written sub4 certificate
+    # carries it.  The peel copies four positions straight-line, the
+    # loop trails the write cursor by the stride, and the contract is
+    # the lane-decomposed fold verbatim - the position decomposes into
+    # lane and step by the division arithmetic, the audit closing the
+    # recurrence step exactly as it does for the hand-written machine.
+    # Nothing in the derivation machinery is stride-aware: the stride
+    # lives in the affine intercepts the solver already carries.
+    sub4_source = out / "coreir-subscan4.amber"
+    result = subprocess.run(
+        [str(gen_binary()), "--subscan4", str(sub4_source)],
+        capture_output=True, text=True, timeout=60,
+    )
+    assert result.returncode == 0, f"coreirgen --subscan4 failed: {result.stderr.strip()}"
+    sub4_lock = Path(str(sub4_source) + ".contract-set.json")
+    assert sub4_lock.exists(), "subscan4 mode must emit the contract-set draft"
+
+    sub4_artifact = out / "subscan4.elf"
+    build = cli(args.tool, "build", str(sub4_source), "x86-64-linux", str(sub4_artifact))
+    assert build["test"] in ("passed", "not_run"), f"subscan4 build failed: {build}"
+
+    sub4_evidence = out / "coreir-subscan4-evidence.cbor"
+    result = subprocess.run(
+        [str(gen_binary()), "--subscan4-evidence", str(sub4_evidence)],
+        capture_output=True, text=True, timeout=60,
+    )
+    assert result.returncode == 0, (
+        f"coreirgen --subscan4-evidence failed: {result.stderr.strip()}"
+    )
+    sub4_cert = out / "coreir-subscan4-certificate.cbor"
+    sub4_contract = out / "coreir-subscan4-contract.cbor"
+    result = run_certgen(
+        gen, "custom", "subscan4", str(sub4_source),
+        str(sub4_evidence), str(sub4_cert), str(sub4_contract),
+    )
+    assert result.returncode == 0, (
+        f"certgen refused the compiler-derived subscan4 evidence: {result.stderr.strip()}"
+    )
+    s4doc = certdoc.decode_any(sub4_evidence.read_bytes())
+    assert len(s4doc["evidence"]["maps"]) == 1, (
+        "the subscan4 evidence must carry exactly one ranged-map fact"
+    )
+    assert s4doc["evidence"]["bvs"] == [], (
+        "the strided recurrence must carry no accumulator correspondence"
+    )
+    s4layout = json.loads((out / "subscan4.elf.layout.json").read_bytes())
+    s4start, s4end = s4layout["entries"]["subscan4"]
+    sub4_body = out / "coreir-subscan4-body.bin"
+    sub4_body.write_bytes(sub4_artifact.read_bytes()[s4start:s4end])
+    audit = cli(args.tool, "audit-cert", sub4_body, sub4_contract, sub4_cert)
+    assert audit["proof"] == "verified", (
+        f"compiler-derived subscan4 certificate did not audit: {audit}"
+    )
+    print("subscan4 inductive x86-64-linux: verified (compiler-derived evidence)")
+
+    # --- The execution leg: the concrete instruction model runs the
+    # strided scan over the same adversarial bytes - the output must be
+    # the lane-wise cumulative sum: every position carries the modular
+    # sum of the input bytes one lane apart down to the peel.
+    sub4_input = out / "subscan4-model-input.json"
+    sub4_input.write_text(json.dumps({
+        "input": "custom", "entry": "subscan4", "len": scan_len,
+        "source": scan_source_bytes, "prior_output": [0x93] * 64,
+    }), encoding="utf-8")
+    sub4_model = cli(
+        args.tool, "model", str(sub4_artifact), str(out / "subscan4.elf.layout.json"),
+        str(sub4_lock), str(sub4_input), timeout=120,
+    )["detail"]
+    sub4_output = sub4_model["output"]
+    s4want = []
+    for k in range(scan_len):
+        acc = 0
+        j = k
+        while j >= 0:
+            acc = (acc + scan_source_bytes[j]) & 0xFF
+            j -= 4
+        s4want.append(acc)
+    assert sub4_output[:scan_len] == s4want, (
+        f"subscan4 output is not the strided cumulative sum: "
+        f"{sub4_output[:8]} vs {s4want[:8]}"
+    )
+    assert all(b == 0x93 for b in sub4_output[scan_len:]), (
+        "subscan4 disturbed the preserved output tail"
+    )
+    print("subscan4 bounded execution x86-64-linux: output is the strided cumulative byte sum")
+
+    # --- Negative, the recurrence arithmetic: the accumulation add
+    # becomes sub through the exact decodable vocabulary, the same
+    # semantic mutation the unit-stride scan refuses.
+    sub4_text = sub4_source.read_text(encoding="utf-8")
+    assert sub4_text.count("add r8d, ecx") == 1, "exactly one accumulation add in the subscan4 body"
+    assert sub4_text.count("4101c8") == 1, "the accumulation encoding rides exactly one annotation"
+    sub4sub_source = out / "coreir-subscan4-sub.amber"
+    sub4sub_source.write_text(
+        sub4_text.replace("add r8d, ecx", "sub r8d, ecx", 1).replace("4101c8", "4129c8", 1),
+        encoding="utf-8",
+    )
+    sub4sub_cert = out / "coreir-subscan4-sub-certificate.cbor"
+    result = run_certgen(
+        gen, "custom", "subscan4", str(sub4sub_source),
+        str(sub4_evidence), str(sub4sub_cert), out / "coreir-subscan4-sub-contract.cbor",
+    )
+    assert result.returncode != 0, "a subtracting strided recurrence was certified as the scan"
+    assert not sub4sub_cert.exists(), "certificate emitted for the subtracting strided recurrence"
+    print("subscan4 negative: the subtracting recurrence never certifies")
+
+    # --- Negative, the write frontier: understate the length to the
+    # bare iteration count and the readback position is uncovered -
+    # certgen must refuse before any certificate exists, the same
+    # frontier discipline the unit-stride scan pins.
+    s4deeper = certdoc.decode_any(sub4_evidence.read_bytes())
+    s4deeper["evidence"]["maps"][0] = (
+        s4deeper["evidence"]["maps"][0][0], ivar,
+        s4deeper["evidence"]["maps"][0][2], s4deeper["evidence"]["maps"][0][3],
+    )
+    s4under_evidence = out / "coreir-subscan4-understated-evidence.cbor"
+    s4under_evidence.write_bytes(certdoc.encode_evidence_input(s4deeper))
+    s4under_cert = out / "coreir-subscan4-understated-certificate.cbor"
+    result = run_certgen(
+        gen, "custom", "subscan4", str(sub4_source),
+        str(s4under_evidence), str(s4under_cert), out / "coreir-subscan4-understated-contract.cbor",
+    )
+    assert result.returncode != 0, (
+        "evidence understating the strided write frontier was certified"
+    )
+    assert not s4under_cert.exists(), "certificate emitted for the understated strided frontier"
+    print("subscan4 negative: the understated write frontier never certifies")
+
     # --- The hierarchical capstone: the matrix copy - an outer loop
     # counting rows down and an inner loop copying each row's two bytes,
     # the first nested machine code the compiler emits.  The evidence

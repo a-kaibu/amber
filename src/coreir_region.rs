@@ -594,6 +594,17 @@ mod tests {
         assert!(check_memory(&f).is_err());
     }
 
+    /// The strided scan passes the discipline unchanged: the stride
+    /// lives in the affine intercepts, and the fragment carries
+    /// constants exactly - the peel's four positions are justified by
+    /// the stride-length entry precondition, the readback by the
+    /// trailing cursor's stride arithmetic.
+    #[test]
+    fn subscan4_example_passes_memory_discipline() {
+        let f = crate::coreir::subscan4_example();
+        check_memory(&f).unwrap();
+    }
+
     /// The copy example passes the write side of the discipline: the
     /// stores are justified by the cursor invariant and the branch
     /// condition exactly as the loads are.

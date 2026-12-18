@@ -1819,6 +1819,61 @@ mod tests {
         );
     }
 
+    /// The strided scan correspondence: the lane-decomposed contract
+    /// of the hand-written sub4 certificate verbatim, the cursors at
+    /// stride intercepts, the write frontier i+4 - the derivation
+    /// machinery is stride-independent exactly as designed, because the
+    /// stride lives in the affine arithmetic the solver already carries.
+    #[test]
+    fn subscan4_derives_the_strided_correspondences() {
+        let arena = crate::arena::garena();
+        let sub = crate::coreir::subscan4_example();
+        type_check(&sub).unwrap();
+        let lowered = lower(&sub).unwrap();
+        let bytes = super::derive_evidence_input(&arena, &sub, &lowered).unwrap();
+        let doc = crate::certcbor::decode_evidence_input(&arena, &bytes).unwrap();
+        assert_eq!(doc.evidence.maps.len(), 1, "exactly one map fact derives");
+        assert!(
+            doc.evidence.bvs.is_empty(),
+            "the strided recurrence rides memory, never a register"
+        );
+        let fact = &doc.evidence.maps[0];
+        let spec = crate::spec::parse_spec(
+            crate::coreir::subscan4_example()
+                .contract
+                .as_deref()
+                .unwrap(),
+        )
+        .unwrap();
+        let derived = crate::spec_audit::derive(&arena, &spec).unwrap();
+        assert_eq!(
+            fact.expr, derived.map_postcondition[0].expr,
+            "the invariant expression is the lane contract's own, never a paraphrase"
+        );
+        let len_rendered = crate::arena_logic::display_render(&arena, fact.len);
+        assert_eq!(
+            len_rendered, "(4 + i:Nat)",
+            "the map length is the stride-peeled frontier i + 4"
+        );
+        let mut rendered: Vec<String> = doc
+            .evidence
+            .nats
+            .iter()
+            .map(|nf| crate::arena_logic::display_render(&arena, nf.value))
+            .collect();
+        rendered.sort();
+        assert_eq!(
+            rendered,
+            vec![
+                "((4 + dst:Nat) + i:Nat)".to_string(),
+                "((4 + src:Nat) + i:Nat)".to_string(),
+                "((n:Nat - i:Nat) - 4)".to_string(),
+                "(dst:Nat + i:Nat)".to_string(),
+            ],
+            "the four cursor correspondences are the stride-intercepted frontier exactly"
+        );
+    }
+
     /// The cube end to end: three nested loops, the affine middle fact
     /// coefficient two, and the frame equations of two enclosing
     /// countdowns at the inner head - the derivation machinery is

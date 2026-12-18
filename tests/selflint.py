@@ -349,6 +349,14 @@ check(
     "the memory-carried scan must read the map frontier off the machine's own store cursor - length i+1, never the pointwise iteration count - with the readback admitted by the loop's own map correspondence as the documented approximation",
 )
 check(
+    "coreir-strided-scan-discipline",
+    "subscan4_example" in coreir
+    and "def lane = fold(m, 0, k / 4 + 1," in coreir
+    and "subscan4_derives_the_strided_correspondences" in coreir_evidence
+    and "subscan4_example_passes_memory_discipline" in read("src/coreir_region.rs"),
+    "the strided scan must carry the lane-decomposed contract verbatim with the stride living only in the affine cursor intercepts - no stride-aware machinery anywhere",
+)
+check(
     "certgen-exact-length-domain-fallback",
     "audit_with_length_domain_fallback" in certgen
     and "spec_derived_contract" in certgen

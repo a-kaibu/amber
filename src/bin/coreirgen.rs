@@ -51,12 +51,14 @@
 //!    or: coreirgen --scanmap-evidence OUTPUT.cbor  (the scanmap evidence)
 //!    or: coreirgen --subscan OUTPUT.amber      (the memory-carried scan - the sub filter)
 //!    or: coreirgen --subscan-evidence OUTPUT.cbor  (the subscan evidence)
+//!    or: coreirgen --subscan4 OUTPUT.amber     (the strided sub filter at bpp 4)
+//!    or: coreirgen --subscan4-evidence OUTPUT.cbor  (the subscan4 evidence)
 
 use amber_machine_poc::coreir::{
     absmap_example, avgmap_example, clamp8_example, copy8_example, cubecopy_example,
     deptwo_example, mapinc_example, matcopy_example, scanmap_example, subscan_example,
-    sum32_example, sum32_forward_example, twoloop_example, type_check, type_check_program,
-    upfilter_example,
+    subscan4_example, sum32_example, sum32_forward_example, twoloop_example, type_check,
+    type_check_program, upfilter_example,
 };
 use amber_machine_poc::coreir_compose::{
     check_calls, copy_wrapper_example, inline_program, wrapper_example,
@@ -160,6 +162,7 @@ fn main() -> Result<(), String> {
                 || flag == "--absmap-evidence"
                 || flag == "--scanmap-evidence"
                 || flag == "--subscan-evidence"
+                || flag == "--subscan4-evidence"
                 || flag == "--deptwo-evidence"
                 || flag == "--matcopy-evidence"
                 || flag == "--cubecopy-evidence" =>
@@ -213,6 +216,8 @@ fn main() -> Result<(), String> {
                 scanmap_example()
             } else if flag == "--subscan-evidence" {
                 subscan_example()
+            } else if flag == "--subscan4-evidence" {
+                subscan4_example()
             } else if flag == "--deptwo-evidence" {
                 deptwo_example()
             } else if flag == "--matcopy-evidence" {
@@ -517,6 +522,25 @@ fn main() -> Result<(), String> {
                 sub.contract
                     .as_deref()
                     .expect("the subscan example carries its contract"),
+                &lowered_sub,
+            )?;
+        }
+        [_, flag, output] if flag == "--subscan4" => {
+            // the strided memory-carried scan artifact: the PNG sub
+            // filter at bytes-per-pixel four, the lane-decomposed
+            // recurrence of the hand-written sub4 certificate compiled
+            let sub = subscan4_example();
+            type_check(&sub)
+                .map_err(|e| format!("internal: the subscan4 example must type check: {e}"))?;
+            let lowered_sub = lower(&sub)?;
+            emit_contract_package(
+                output,
+                "amber-coreir-subscan4",
+                "subscan4",
+                "subscan4.bytes.v1",
+                sub.contract
+                    .as_deref()
+                    .expect("the subscan4 example carries its contract"),
                 &lowered_sub,
             )?;
         }
