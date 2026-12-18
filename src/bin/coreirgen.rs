@@ -49,11 +49,14 @@
 //!    or: coreirgen --absmap-evidence OUTPUT.cbor  (the absmap evidence)
 //!    or: coreirgen --scanmap OUTPUT.amber      (the cumulative-scan recurrence map)
 //!    or: coreirgen --scanmap-evidence OUTPUT.cbor  (the scanmap evidence)
+//!    or: coreirgen --subscan OUTPUT.amber      (the memory-carried scan - the sub filter)
+//!    or: coreirgen --subscan-evidence OUTPUT.cbor  (the subscan evidence)
 
 use amber_machine_poc::coreir::{
     absmap_example, avgmap_example, clamp8_example, copy8_example, cubecopy_example,
-    deptwo_example, mapinc_example, matcopy_example, scanmap_example, sum32_example,
-    sum32_forward_example, twoloop_example, type_check, type_check_program, upfilter_example,
+    deptwo_example, mapinc_example, matcopy_example, scanmap_example, subscan_example,
+    sum32_example, sum32_forward_example, twoloop_example, type_check, type_check_program,
+    upfilter_example,
 };
 use amber_machine_poc::coreir_compose::{
     check_calls, copy_wrapper_example, inline_program, wrapper_example,
@@ -156,6 +159,7 @@ fn main() -> Result<(), String> {
                 || flag == "--avgmap-evidence"
                 || flag == "--absmap-evidence"
                 || flag == "--scanmap-evidence"
+                || flag == "--subscan-evidence"
                 || flag == "--deptwo-evidence"
                 || flag == "--matcopy-evidence"
                 || flag == "--cubecopy-evidence" =>
@@ -207,6 +211,8 @@ fn main() -> Result<(), String> {
                 absmap_example()
             } else if flag == "--scanmap-evidence" {
                 scanmap_example()
+            } else if flag == "--subscan-evidence" {
+                subscan_example()
             } else if flag == "--deptwo-evidence" {
                 deptwo_example()
             } else if flag == "--matcopy-evidence" {
@@ -491,6 +497,27 @@ fn main() -> Result<(), String> {
                     .as_deref()
                     .expect("the scanmap example carries its contract"),
                 &lowered_scan,
+            )?;
+        }
+        [_, flag, output] if flag == "--subscan" => {
+            // the memory-carried scan artifact: the scanmap contract
+            // computed through output readback instead of a register
+            // accumulator - the true PNG sub-filter shape at unit
+            // stride, the recurrence riding memory exactly as the
+            // hand-written sub-filter machines carry it
+            let sub = subscan_example();
+            type_check(&sub)
+                .map_err(|e| format!("internal: the subscan example must type check: {e}"))?;
+            let lowered_sub = lower(&sub)?;
+            emit_contract_package(
+                output,
+                "amber-coreir-subscan",
+                "subscan",
+                "subscan.bytes.v1",
+                sub.contract
+                    .as_deref()
+                    .expect("the subscan example carries its contract"),
+                &lowered_sub,
             )?;
         }
         [_, flag, output] if flag == "--deptwo" => {

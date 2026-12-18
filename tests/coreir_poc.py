@@ -1510,6 +1510,145 @@ def main():
     assert not offbyone_cert.exists(), "certificate emitted for the off-by-one scan contract"
     print("scanmap negative: the off-by-one scan contract never certifies")
 
+    # --- The memory-carried capstone: the subscan - the scanmap
+    # contract computed through output readback instead of a register
+    # accumulator, the true PNG sub-filter shape at unit stride.  A
+    # straight-line peel copies the first input byte, and the loop reads
+    # the output byte one position back through a trailing cursor - the
+    # recurrence rides MEMORY, and the audit's write-chain discipline is
+    # what proves the loaded byte is the scan the contract describes.
+    # The evidence derivation reads the map frontier off the machine's
+    # own store cursor - length i+1, the peel's intercept - and carries
+    # no accumulator correspondence at all.
+    sub_source = out / "coreir-subscan.amber"
+    result = subprocess.run(
+        [str(gen_binary()), "--subscan", str(sub_source)],
+        capture_output=True, text=True, timeout=60,
+    )
+    assert result.returncode == 0, f"coreirgen --subscan failed: {result.stderr.strip()}"
+    sub_lock = Path(str(sub_source) + ".contract-set.json")
+    assert sub_lock.exists(), "subscan mode must emit the contract-set draft"
+
+    # the bounded pointwise audit is not a leg of this shape: unrolling
+    # a recurrence positionally means every output depends on the whole
+    # prefix through memory, the quadratic shape the memory-mediated
+    # deptwo copy already documents as beyond the bounded discipline -
+    # the inductive audit is the proof of the recurrence, exactly what
+    # the evidence machinery exists for.  The artifact builds for the
+    # concrete execution leg.
+    sub_artifact = out / "subscan.elf"
+    build = cli(args.tool, "build", str(sub_source), "x86-64-linux", str(sub_artifact))
+    assert build["test"] in ("passed", "not_run"), f"subscan build failed: {build}"
+
+    sub_evidence = out / "coreir-subscan-evidence.cbor"
+    result = subprocess.run(
+        [str(gen_binary()), "--subscan-evidence", str(sub_evidence)],
+        capture_output=True, text=True, timeout=60,
+    )
+    assert result.returncode == 0, (
+        f"coreirgen --subscan-evidence failed: {result.stderr.strip()}"
+    )
+    sub_cert = out / "coreir-subscan-certificate.cbor"
+    sub_contract = out / "coreir-subscan-contract.cbor"
+    result = run_certgen(
+        gen, "custom", "subscan", str(sub_source),
+        str(sub_evidence), str(sub_cert), str(sub_contract),
+    )
+    assert result.returncode == 0, (
+        f"certgen refused the compiler-derived subscan evidence: {result.stderr.strip()}"
+    )
+    sudoc = certdoc.decode_any(sub_evidence.read_bytes())
+    assert len(sudoc["evidence"]["maps"]) == 1, (
+        "the subscan evidence must carry exactly one ranged-map fact"
+    )
+    assert sudoc["evidence"]["bvs"] == [], (
+        "the memory-carried recurrence must carry no accumulator correspondence"
+    )
+    sulayout = json.loads((out / "subscan.elf.layout.json").read_bytes())
+    sustart, suend = sulayout["entries"]["subscan"]
+    sub_body = out / "coreir-subscan-body.bin"
+    sub_body.write_bytes(sub_artifact.read_bytes()[sustart:suend])
+    audit = cli(args.tool, "audit-cert", sub_body, sub_contract, sub_cert)
+    assert audit["proof"] == "verified", (
+        f"compiler-derived subscan certificate did not audit: {audit}"
+    )
+    print("subscan inductive x86-64-linux: verified (compiler-derived evidence)")
+
+    # --- The execution leg: the concrete instruction model runs the
+    # memory-carried scan over the same adversarial bytes as the
+    # register-carried one - and the outputs must agree exactly, one
+    # contract honored by two implementations.  The readback never
+    # observes the prior output fill: every position the loop reads is
+    # one the machine itself wrote, the peel first.
+    sub_input = out / "subscan-model-input.json"
+    sub_input.write_text(json.dumps({
+        "input": "custom", "entry": "subscan", "len": scan_len,
+        "source": scan_source_bytes, "prior_output": [0x93] * 64,
+    }), encoding="utf-8")
+    sub_model = cli(
+        args.tool, "model", str(sub_artifact), str(out / "subscan.elf.layout.json"),
+        str(out / "coreir-subscan.amber.contract-set.json"), str(sub_input), timeout=120,
+    )["detail"]
+    sub_output = sub_model["output"]
+    assert sub_output[:scan_len] == scan_want, (
+        f"subscan output is not the cumulative byte sum: "
+        f"{sub_output[:8]} vs {scan_want[:8]}"
+    )
+    assert all(b == 0x93 for b in sub_output[scan_len:]), (
+        "subscan disturbed the preserved output tail"
+    )
+    print("subscan bounded execution x86-64-linux: output is the cumulative byte sum")
+
+    # --- Negative, the recurrence arithmetic itself: the accumulation
+    # add becomes sub through the exact decodable vocabulary, the same
+    # semantic mutation the register-carried scan refuses - the machine
+    # computes the running difference of readback and input, and no
+    # proof can equate it with the cumulative sum.
+    sub_text = sub_source.read_text(encoding="utf-8")
+    assert sub_text.count("add r8d, ecx") == 1, "exactly one accumulation add in the subscan body"
+    assert sub_text.count("4101c8") == 1, "the accumulation encoding rides exactly one annotation"
+    subsub_source = out / "coreir-subscan-sub.amber"
+    subsub_source.write_text(
+        sub_text.replace("add r8d, ecx", "sub r8d, ecx", 1).replace("4101c8", "4129c8", 1),
+        encoding="utf-8",
+    )
+    subsub_cert = out / "coreir-subscan-sub-certificate.cbor"
+    result = run_certgen(
+        gen, "custom", "subscan", str(subsub_source),
+        str(sub_evidence), str(subsub_cert), out / "coreir-subscan-sub-contract.cbor",
+    )
+    assert result.returncode != 0, "a subtracting readback recurrence was certified as the scan"
+    assert not subsub_cert.exists(), "certificate emitted for the subtracting readback recurrence"
+    print("subscan negative: the subtracting recurrence never certifies")
+
+    # --- Negative, the write frontier itself: the memory-carried
+    # readback is sound exactly because position i is ALREADY written
+    # when iteration i reads it - the map fact's length i+1 is what
+    # covers the readback position.  Understate the length to the
+    # pointwise i and the coverage disappears: certgen must refuse the
+    # mutated evidence before any certificate exists.  This pins the
+    # write-frontier discipline the whole memory-carried shape turns on.
+    one = ("natlit", 1)
+    ivar = ("var", "i", "Nat")
+    sudeeper = certdoc.decode_any(sub_evidence.read_bytes())
+    sudeeper["evidence"]["maps"][0] = (
+        sudeeper["evidence"]["maps"][0][0], ivar,
+        sudeeper["evidence"]["maps"][0][2], sudeeper["evidence"]["maps"][0][3],
+    )
+    under_evidence = out / "coreir-subscan-understated-evidence.cbor"
+    under_evidence.write_bytes(certdoc.encode_evidence_input(sudeeper))
+    under_cert = out / "coreir-subscan-understated-certificate.cbor"
+    result = run_certgen(
+        gen, "custom", "subscan", str(sub_source),
+        str(under_evidence), str(under_cert), out / "coreir-subscan-understated-contract.cbor",
+    )
+    assert result.returncode != 0, (
+        "evidence understating the write frontier was certified - "
+        "the readback coverage must be load-bearing"
+    )
+    assert not under_cert.exists(), "certificate emitted for the understated frontier"
+    print("subscan negative: the understated write frontier never certifies")
+
     # --- The hierarchical capstone: the matrix copy - an outer loop
     # counting rows down and an inner loop copying each row's two bytes,
     # the first nested machine code the compiler emits.  The evidence

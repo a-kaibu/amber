@@ -584,6 +584,51 @@ exact modular cumulative sum across repeated byte-width wraps, and
 both the sign-flipped accumulation and the off-by-one fold bound are
 pinned as semantic negatives in the acceptance harness.
 
+The subscan is the first memory-carried recurrence the compiler
+emits: the scanmap contract exactly - output byte k is the
+cumulative byte sum of input positions 0..=k - but computed the way
+the PNG sub filter actually computes it.  A straight-line peel
+copies the first input byte to the first output position, and the
+loop reads the output byte one position back through a trailing
+cursor, adds the input byte at width 32, and stores the low byte.
+The recurrence rides memory, not a register, so the evidence
+carries no accumulator correspondence at all - and nothing else
+about the contract changes, because the readback is the
+implementation's own business.  What makes the shape sound is not
+anything the compiler says: it is the audit's write-chain
+discipline, which forwards the byte the machine itself wrote and
+closes the recurrence step through the same fold-unfolding
+congruence the register-carried scan uses.  The increment landed
+through three generation-side pieces, no audit change anywhere.
+The compile-time memory discipline admitted the readback as the
+documented approximation it already was - a loop's map
+correspondence initializes its object for the blocks the loop
+reaches, exactly the write-before-read ordering the sequential-loop
+discipline already keyed on, with coverage left where it always
+was: the artifact audit decides whether the reads consume bytes
+the writes established, and it does, positionally.  The evidence
+derivation reads the map frontier off the machine's own store:
+the length is the write cursor's displacement from the object
+base, intercept included - i+1 for the peeled scan where the
+pointwise maps carry bare i - and the understated length is pinned
+as a semantic negative, because the readback position is covered
+by exactly that one extra position and the preservation obligation
+collapses without it.  And the peel itself is ordinary
+straight-line code, its memory accesses justified by the entry
+length precondition the contract's length domain guarantees.  The
+bounded pointwise audit is not a leg of this shape: unrolling a
+recurrence positionally means every output depends on the whole
+prefix through memory, the quadratic shape the memory-mediated
+dependent-loop copy already documents as beyond the bounded
+discipline - the inductive audit is the proof of the recurrence,
+which is exactly what the evidence machinery exists for.
+Compiler-derived evidence certifies and independently audits
+solver-less, the concrete instruction model answers the exact
+modular cumulative sum byte-for-byte identical to the
+register-carried implementation, and the subtracting readback
+recurrence is pinned as a semantic negative alongside the
+understated frontier.
+
 The deliberately honest limitations of the initial backend - no
 spilling, no general truncation lowering, entry ABI of at most the
 contract-bounded parameters described in the module header - are

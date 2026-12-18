@@ -1329,9 +1329,81 @@ pub(crate) fn derive_loop_evidence(
                     obj.0
                 ));
             }
+            // the write frontier IS the write cursor's displacement
+            // from the object base: positions before the cursor are
+            // written, and the fact's length counts them.  Pointwise
+            // loops write position i in iteration i, so the length is
+            // exactly i - but a peeled loop enters with the cursor
+            // already advanced, and the length is the cursor's solved
+            // displacement, intercept included.  The derivation reads
+            // the frontier off the machine's own store: exactly one
+            // store inside the loop body targets the object, its
+            // address the cursor passed unchanged through the head
+            // edge, and the solved correspondence of that cursor minus
+            // the base atom is the length.  Anything else - several
+            // stores, a computed address, a cursor that does not
+            // resolve to base plus arithmetic - is outside the
+            // demonstrated slice and fails closed.
+            let crate::coreir::Terminator::Cbr(_, _, _, body_id, body_args) = &head_block.term
+            else {
+                return Err(
+                    "map evidence derivation expects a test-at-top conditional head".into(),
+                );
+            };
+            let body = f
+                .blocks
+                .get(*body_id as usize)
+                .ok_or_else(|| format!("loop body block {body_id} missing"))?;
+            let mut cursor_param = None;
+            for inst in &body.insts {
+                let crate::coreir::Op::Store8(store_obj, addr, _) = &inst.op else {
+                    continue;
+                };
+                if store_obj != obj {
+                    continue;
+                }
+                if cursor_param.is_some() {
+                    return Err(
+                        "map evidence derivation covers exactly one store into the object per loop"
+                            .into(),
+                    );
+                }
+                let pos = body
+                    .params
+                    .iter()
+                    .position(|(v, _)| v == addr)
+                    .ok_or(
+                        "map store address is not a body block parameter - outside the derivation slice",
+                    )?;
+                let head_value = body_args.get(pos).ok_or(
+                    "map store cursor does not pass through the head edge - outside the derivation slice",
+                )?;
+                cursor_param = Some(*head_value);
+            }
+            let cursor_value = cursor_param.ok_or_else(|| {
+                format!(
+                    "no store into memory object {} inside the loop body - the map frontier is absent",
+                    obj.0
+                )
+            })?;
+            let cursor_form = subst.get(&cursor_value).ok_or_else(|| {
+                format!(
+                    "map store cursor %{cursor_value} has no correspondence - the invariant facts                      at the head do not determine it"
+                )
+            })?;
+            if cursor_form.coeffs.get("dst") != Some(&1) {
+                return Err(
+                    "map store cursor is not the output base plus arithmetic - outside the derivation slice"
+                        .into(),
+                );
+            }
+            let mut length_form = cursor_form.clone();
+            length_form.coeffs.remove("dst");
+            length_form.coeffs.retain(|_, c| *c != 0);
+            let len = term_of_form(arena, &length_form)?;
             maps.push(crate::proof::MapFact {
                 dst: fact.dst,
-                len: arena.var(nest.iter, Sort::Nat),
+                len,
                 var: fact.var,
                 expr: fact.expr,
             });
@@ -1672,6 +1744,78 @@ mod tests {
         assert!(
             !rendered.contains("k:Nat"),
             "the map position binder never survives into the accumulator range"
+        );
+    }
+
+    /// The memory-carried scan correspondence: no accumulator anywhere -
+    /// the recurrence rides memory, so the evidence carries no bitvector
+    /// fact at all, and the map fact's length is the write cursor's
+    /// displacement i+1 rather than the pointwise iteration count - the
+    /// peel's frontier exactly.  The cursors solve with the peel
+    /// intercepts, the countdown measures the len-1 iterations the loop
+    /// actually runs, and the map expression is the contract's own scan
+    /// idiom unchanged - one contract, two implementations, the evidence
+    /// recording only what the machine shape determines.
+    #[test]
+    fn subscan_derives_the_memory_carried_correspondences() {
+        let arena = crate::arena::garena();
+        let sub = crate::coreir::subscan_example();
+        type_check(&sub).unwrap();
+        let lowered = lower(&sub).unwrap();
+        let bytes = super::derive_evidence_input(&arena, &sub, &lowered).unwrap();
+        let doc = crate::certcbor::decode_evidence_input(&arena, &bytes).unwrap();
+        assert_eq!(doc.evidence.maps.len(), 1, "exactly one map fact derives");
+        assert!(
+            doc.evidence.bvs.is_empty(),
+            "the memory-carried recurrence carries no accumulator correspondence"
+        );
+        let fact = &doc.evidence.maps[0];
+        let spec = crate::spec::parse_spec(
+            crate::coreir::subscan_example()
+                .contract
+                .as_deref()
+                .unwrap(),
+        )
+        .unwrap();
+        let derived = crate::spec_audit::derive(&arena, &spec).unwrap();
+        assert_eq!(
+            fact.expr, derived.map_postcondition[0].expr,
+            "the invariant expression is the contract's own scan idiom, never a paraphrase"
+        );
+        // the write frontier: the length is i + 1, the peel's
+        // intercept exactly - never the bare iteration count of the
+        // pointwise maps.  The derived correspondences are deterministic,
+        // so pin their exact rendered shape: the countdown measures the
+        // len - 1 iterations the peel leaves, the write and input
+        // cursors carry the peel intercept, the readback cursor trails
+        // at the output base plus exactly the count, and the measure
+        // counts head visits over the shortened trip.
+        let len_rendered = crate::arena_logic::display_render(&arena, fact.len);
+        assert_eq!(
+            len_rendered, "(1 + i:Nat)",
+            "the map length is the peeled frontier i + 1"
+        );
+        let mut rendered: Vec<String> = doc
+            .evidence
+            .nats
+            .iter()
+            .map(|nf| crate::arena_logic::display_render(&arena, nf.value))
+            .collect();
+        rendered.sort();
+        assert_eq!(
+            rendered,
+            vec![
+                "((1 + dst:Nat) + i:Nat)".to_string(),
+                "((1 + src:Nat) + i:Nat)".to_string(),
+                "((n:Nat - i:Nat) - 1)".to_string(),
+                "(dst:Nat + i:Nat)".to_string(),
+            ],
+            "the four cursor correspondences are the peel-intercepted frontier exactly"
+        );
+        let measure = crate::arena_logic::display_render(&arena, doc.evidence.measure);
+        assert_eq!(
+            measure, "(((n:Nat - 1) + 1) - i:Nat)",
+            "the measure counts head visits over the len - 1 trip"
         );
     }
 

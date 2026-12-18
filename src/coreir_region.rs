@@ -389,6 +389,21 @@ pub fn check_memory(f: &Function) -> Result<(), String> {
                 .and_modify(|h| *h = (*h).min(head))
                 .or_insert(head);
         }
+        // a map loop writes its object exactly as a copy loop does -
+        // the positions behind the write cursor are the initialized
+        // prefix, and the same positional approximation admits reads
+        // after the head.  Within the writing loop itself this is the
+        // readback shape of the memory-carried recurrences: the
+        // discipline deliberately does not order reads against writes
+        // inside one iteration - whether the read position is already
+        // written is the artifact audit's write-chain obligation,
+        // never this approximation's claim.
+        for write in &ann.maps {
+            initialized_after
+                .entry(*write)
+                .and_modify(|h| *h = (*h).min(head))
+                .or_insert(head);
+        }
     }
     for (b, block) in f.blocks.iter().enumerate() {
         let hypotheses = facts_for(f, b);
@@ -550,6 +565,32 @@ mod tests {
     fn undeclared_object_rejects() {
         let mut f = sum32_example();
         f.blocks[2].insts[0].op = Op::Load8(MemObj("memX"), 10);
+        assert!(check_memory(&f).is_err());
+    }
+
+    /// The subscan example passes the discipline both ways: the peel's
+    /// straight-line accesses are justified by the entry length
+    /// precondition, and the readback load inside the writing loop is
+    /// admitted by the loop's own map correspondence - the positional
+    /// approximation exactly as documented, with coverage left to the
+    /// artifact audit.
+    #[test]
+    fn subscan_example_passes_memory_discipline() {
+        let f = crate::coreir::subscan_example();
+        check_memory(&f).unwrap();
+    }
+
+    /// The readback admission is the map correspondence's own: remove
+    /// the annotation and the output object is uninitialized at entry
+    /// with no loop writing it into the initialized-after ordering -
+    /// the discipline rejects the readback exactly as it rejects every
+    /// unjustified read.
+    #[test]
+    fn subscan_readback_without_map_annotation_rejects() {
+        let mut f = crate::coreir::subscan_example();
+        for ann in f.loop_annotations.values_mut() {
+            ann.maps.clear();
+        }
         assert!(check_memory(&f).is_err());
     }
 

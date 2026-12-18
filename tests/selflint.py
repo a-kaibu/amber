@@ -336,6 +336,19 @@ check(
     "the scan must carry the contract's own recurrence in one register-carried fold, the accumulator template extracted exactly from the map postcondition",
 )
 check(
+    "coreir-memory-carried-scan-discipline",
+    "subscan_example" in coreir
+    and 'Op::Load8(MemObj("mem1"), rd_b)' in coreir
+    and "accumulator: None" in coreir
+    and "readable: true" in coreir
+    and "the write frontier IS the write cursor's displacement" in coreir_evidence
+    and "map evidence derivation covers exactly one store into the object per loop" in coreir_evidence
+    and "subscan_derives_the_memory_carried_correspondences" in coreir_evidence
+    and "subscan_example_passes_memory_discipline" in read("src/coreir_region.rs")
+    and "subscan_readback_without_map_annotation_rejects" in read("src/coreir_region.rs"),
+    "the memory-carried scan must read the map frontier off the machine's own store cursor - length i+1, never the pointwise iteration count - with the readback admitted by the loop's own map correspondence as the documented approximation",
+)
+check(
     "certgen-exact-length-domain-fallback",
     "audit_with_length_domain_fallback" in certgen
     and "spec_derived_contract" in certgen
