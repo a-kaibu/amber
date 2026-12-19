@@ -268,7 +268,34 @@ use std::sync::{Mutex, OnceLock};
 /// produces them - so the tightening invalidates no honest input; the
 /// vocabulary widening is the extended-register form.
 ///
-pub const MODEL_ID: &str = "amber-x86-64-restricted-v19";
+/// v20: the simplifier gains two rewrite rules of the pure
+/// constant-evaluation and bitwise-identity class, both width-exact.
+/// The first canonicalizes zext-w(trunc-n(x)) - with x already at width
+/// w and n strictly below it - to the mask and-w(x, 2^n - 1): the two
+/// are bit-for-bit the same operation, keeping the low n bits of x and
+/// zeroing every higher bit.  A memory-carried recurrence reads its own
+/// output byte back as the zext-of-trunc shape through the byte load
+/// semantics, while a spec whose recurrence masks the accumulator
+/// before shifting writes the same operation as the and - the average
+/// predictor's shr32one(and32(acc, 255)) is the exact instance - and
+/// without the canonicalization the two spellings of one bitwise
+/// function never meet syntactically, leaving the nonlinear recurrence
+/// congruence out of reach no matter how the arithmetic is rearranged.
+/// The second completes the bitvector literal algebra: and of two
+/// literals folds to a literal, the same concrete constant evaluation
+/// the other binary bitvector operations already carried.  The base
+/// case of a masked recurrence step exposes the gap - the empty prefix
+/// fold eliminates to the zero accumulator, and the mask over that
+/// literal must collapse before the shift identity and the additive
+/// zero can cascade the unfolded step body to the plain input byte the
+/// peel stores.  Neither rule introduces a semantic assumption: both
+/// are evaluation of constants or restatement of one bitwise function,
+/// the soundest class the simplifier admits.  What changes is which
+/// proofs close - obligations that were undecided now decide - so the
+/// proof rules have changed and the model identity changes by
+/// discipline.
+///
+pub const MODEL_ID: &str = "amber-x86-64-restricted-v20";
 
 /// Intern a string as `&'static str`, deduplicated through a global pool.
 /// Certificates are few and small; the pool bounds memory to the distinct
