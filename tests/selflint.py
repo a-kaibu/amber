@@ -55,6 +55,9 @@ coreir_x86 = read("src/coreir_x86.rs")
 x86flat = read("src/x86.rs")
 certgen = read("src/bin/certgen.rs")
 evidencegen = read("src/bin/evidencegen.rs")
+optproof = read("src/optproof.rs")
+refine = read("src/refine.rs")
+bv = read("src/bv.rs")
 
 # --- Issue 1a: sign extension of mov r64,imm32 -------------------------
 check(
@@ -481,6 +484,58 @@ check(
     "copy-chunk-contract-matches-usage",
     "length 32..=32" in callee_contract and "output[0..len] = input" in callee_contract and "preserve" not in callee_contract,
     "the callee source contract must match the implementation (copies all passed bytes) and the caller (passes 32)",
+)
+
+# --- Finite optimality evidence invariants ------------------------------
+check(
+    "optproof-spec-fragment-closed",
+    "fn validate_spec_fragment" in optproof
+    and "closed register-input bitvector fragment" in optproof
+    and "memory_content_is_outside_the_register_input_fragment" in optproof
+    and "specification variable" in optproof,
+    "optimality specifications must be closed pure register-input bitvectors: memory/recurrences or unbound variables make concrete refutations incomplete",
+)
+check(
+    "optproof-concrete-evaluation-strict",
+    "missing inputs are errors rather than implicit" in optproof
+    and "self.bv.eval(self.root" not in optproof,
+    "audit-side concrete specification evaluation must reject missing inputs, never use the development evaluator's implicit-zero behavior",
+)
+check(
+    "optproof-dag-traversal-shared",
+    "HashMap<TermId, Ref>" in optproof
+    and "HashMap<Ref, u64>" in optproof
+    and "work.push((term, true))" in optproof
+    and "work.push((node, true))" in optproof,
+    "optimality audit traversal must be iterative and memoized: maximal hash-consed sharing must not become exponential occurrence recursion",
+)
+check(
+    "optproof-bitblast-dag-shared",
+    "enum Work" in bv
+    and "explicit post-order" in bv
+    and "fn encode_children" in bv
+    and "self.encoded_child" in bv,
+    "bit-blasting shared circuit DAGs must use an explicit post-order work stack; call recursion is not an acceptable audit complexity boundary",
+)
+check(
+    "optproof-enumeration-input-bounded",
+    "Mixed-radix odometer" in optproof
+    and "limit + 1" in optproof
+    and "document.refutations.len()" in optproof,
+    "lower-cost enumeration must be iterative and bounded by the supplied evidence size so hostile cost parameters cannot force unbounded audit recursion",
+)
+check(
+    "optproof-correctness-cert-canonical",
+    "correctness.serialize() != correctness_text" in optproof
+    and "canonical serialized form" in optproof,
+    "embedded clausal certificates must byte-equal their canonical reserialization so parser leniency cannot become a noncanonical evidence encoding",
+)
+check(
+    "optproof-correctness-formula-recomputed",
+    "validate_identical_certificate" in refine
+    and "certificate input clauses differ from the recomputed disequality" in refine
+    and "validate_program_correctness" in optproof,
+    "archived correctness proofs must be checked against the audit-recomputed disequality CNF, never merely parsed as some unsat proof",
 )
 
 print()

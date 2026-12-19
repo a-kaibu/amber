@@ -77,6 +77,15 @@ cargo build --release --locked --bin coreirgen
 "$PY" tests/coreir_poc.py --tool target/release/amber-machine.exe --prover target/release/amber-prover.exe --node "$NODE" --out target/coreir-check
 ```
 
+Finite machine-code minimality gate (the initial optimization-evidence
+prototype in `docs/machine-optimality-design.md`; positive audits plus logical
+CBOR mutations, no Linux execution requirement):
+
+```sh
+cargo build --release --locked --bin optproof
+"$PY" tests/optproof.py --tool target/release/amber-machine.exe --prover target/release/amber-prover.exe --node "$NODE" --out target/optproof-check
+```
+
 Stage-4/5/6 workspace gate (custom entries composed across modules, common-CLI
 tests, verified C component libraries with header generation; slow - several
 bounded verifications):

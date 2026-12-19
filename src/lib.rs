@@ -28,6 +28,7 @@ pub mod machine;
 pub mod metrics;
 pub mod native;
 mod native_stream;
+pub mod optproof;
 pub mod proof;
 pub mod refine;
 pub mod region;

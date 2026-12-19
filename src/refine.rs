@@ -23,11 +23,24 @@ use crate::bv::{Blaster, Bvx, Ref};
 use crate::csat::{Solver, Verdict};
 use crate::lrat::{Certificate, check_unsat};
 
-/// Prove two same-width expressions identical everywhere: encode their
-/// disequality, solve, and validate the certificate independently.
-/// Returns the certificate on success so callers can archive it.
-pub fn prove_identical(bv: &mut Bvx, a: Ref, b: Ref) -> Result<Certificate, String> {
-    assert_eq!(bv.width(a), bv.width(b));
+/// Encode the disequality of two same-width expressions into an existing
+/// bit-blaster and force the difference to be nonzero.  Callers that need
+/// model extraction can pre-encode their input variables in the same
+/// blaster before calling this; certificate-oriented callers normally use
+/// `disequality_cnf` so encoding is self-contained and reproducible.
+pub fn encode_disequality(
+    blaster: &mut Blaster,
+    bv: &mut Bvx,
+    a: Ref,
+    b: Ref,
+) -> Result<(), String> {
+    if bv.width(a) != bv.width(b) {
+        return Err(format!(
+            "cannot compare widths {} and {}",
+            bv.width(a),
+            bv.width(b)
+        ));
+    }
     let diff = bv.xor(a, b);
     let width = bv.width(diff);
     let mut acc: Option<Ref> = None;
@@ -39,11 +52,46 @@ pub fn prove_identical(bv: &mut Bvx, a: Ref, b: Ref) -> Result<Certificate, Stri
         });
     }
     let nonzero = acc.ok_or("zero-width comparison")?;
-    let mut blaster = Blaster::new();
     let bits = blaster.encode(bv, nonzero);
     blaster.force(bits[0]);
-    let vars = blaster.cnf.vars;
-    let cnf = blaster.cnf.clauses.clone();
+    Ok(())
+}
+
+/// The self-contained CNF whose satisfying assignments are exactly input
+/// valuations on which the two expressions differ.
+pub fn disequality_cnf(bv: &mut Bvx, a: Ref, b: Ref) -> Result<(u32, Vec<Vec<i32>>), String> {
+    let mut blaster = Blaster::new();
+    encode_disequality(&mut blaster, bv, a, b)?;
+    Ok((blaster.cnf.vars, blaster.cnf.clauses.clone()))
+}
+
+/// Validate an archived unsatisfiability certificate against the exact
+/// disequality formula it claims to refute, then run the independent LRAT
+/// checker.  The certificate's embedded input clauses are never trusted.
+pub fn validate_identical_certificate(
+    bv: &mut Bvx,
+    a: Ref,
+    b: Ref,
+    cert: &Certificate,
+) -> Result<(), String> {
+    let (vars, cnf) = disequality_cnf(bv, a, b)?;
+    if cert.vars != vars {
+        return Err(format!(
+            "certificate variable count {} differs from recomputed {vars}",
+            cert.vars
+        ));
+    }
+    if cert.input != cnf {
+        return Err("certificate input clauses differ from the recomputed disequality".into());
+    }
+    check_unsat(cert).map_err(|e| format!("independent checker rejects the proof: {e}"))
+}
+
+/// Prove two same-width expressions identical everywhere: encode their
+/// disequality, solve, and validate the certificate independently.
+/// Returns the certificate on success so callers can archive it.
+pub fn prove_identical(bv: &mut Bvx, a: Ref, b: Ref) -> Result<Certificate, String> {
+    let (vars, cnf) = disequality_cnf(bv, a, b)?;
     let mut solver = Solver::new(vars, &cnf)?;
     if solver.solve() != Verdict::Unsat {
         return Err("expressions differ: a counterexample input exists".to_string());

@@ -261,6 +261,104 @@ audit contract derives from the source spec.  Callee entries are arrays
 of `[name, evidence]` pairs in strictly increasing name order, so a
 permutation is a different, rejected encoding.
 
+## Finite machine-code minimality evidence
+
+The optimization prototype uses a fourth document type in the same
+family.  It is deliberately separate from the artifact certificate: it
+certifies a finite byte-cost minimality statement for a small straight-line
+register fragment, not correctness of a linked program and not
+microarchitectural performance.  `docs/machine-optimality-design.md`
+defines the exact mathematical claim and trust boundary; this section
+fixes the wire shape.
+
+```cddl
+opt-machine = {
+  1: uint,                    ; width — 64 in model 1
+  2: [* uint],                ; architectural registers, strictly increasing
+  3: [* [reg: uint, input: sym]],  ; sorted by reg, unique regs and symbols
+  4: uint,                    ; output register
+}
+
+opt-search-space = {
+  1: [* uint],                ; operation ids, strictly increasing
+}
+
+opt-instruction = [op: uint, dst: uint, src: uint]
+opt-program = [* opt-instruction]
+
+opt-counterexample = {
+  1: opt-program,
+  2: [* [reg: uint, value: uint]],  ; complete initial state, sorted by reg
+}
+
+optimality-evidence = {
+  1: uint,                    ; format version — 1
+  2: uint,                    ; optimality machine-model version — 1
+  3: symbols,
+  4: terms,
+  5: opt-machine,
+  6: node,                    ; specification root, Bv64
+  7: opt-program,             ; candidate, with final ret implicit
+  8: bstr,                    ; exact candidate bytes including c3 ret
+  9: opt-search-space,
+  10: uint,                   ; cost model — 1 = exact encoded byte count
+  11: text,                   ; serialized bcert correctness proof
+  12: [* opt-counterexample],
+}
+```
+
+Model-1 operation ids are `0 = mov r64,r64`, `1 = add r64,r64`, and
+`2 = sub r64,r64`, all in the register-direct modrm form whose reg field
+is the source and whose r/m field is the destination.  Registers use the
+architectural x86-64 numbers 0..15.  A program's cost is the exact byte
+length of its instruction encodings plus one byte for the implicit `ret`;
+"lower cost" means strictly smaller under that same model.
+
+Semantic payload discipline beyond the shared table rules:
+
+- machine width is exactly 64; the machine register set, input bindings,
+  and operation alphabet are nonempty; registers, input pairs, and
+  operation ids carry no duplicates and appear in the sorted order stated
+  above;
+- every input and output register is in the machine register set, input
+  symbols are nonempty, and input symbols do not use the reserved
+  `optproof_init_r` scratch namespace;
+- every instruction in the candidate and refutation programs uses only the
+  declared operation alphabet and machine registers;
+- the specification root is `Bv64`; its reachable nodes are restricted to
+  bitvector literals, width-64 variables, `bvadd`, `bvsub`, `bvxor`, and
+  `bvand`; every free variable is width 64 and has a machine input binding;
+- candidate bytes must equal the exact x86-64 encodings of the candidate
+  instructions followed by `c3`;
+- each counterexample initial state covers exactly the machine registers,
+  in the same strictly increasing order;
+- counterexample programs are ordered canonically by total cost, then
+  length, then lexicographic instruction triples.  The set must be exactly
+  the regenerated set of strictly cheaper programs in the declared finite
+  implementation space — no omission, duplicate, or extra member;
+- the text field is the canonical serialized clausal certificate whose
+  input clauses must equal the audit-recomputed disequality CNF for the
+  candidate output versus the specification.  The independent checker,
+  never the producer's solver verdict, decides validity.
+
+The canonical clausal-certificate text is the `bcert` serialization
+implemented by `src/lrat.rs`:
+
+```text
+p bcert <vars> <n-input-clauses> <n-proof-steps>
+i <lit> ... 0        ; each input clause, in CNF order
+l <lit> ... 0        ; each derivation step, in derivation order
+```
+
+The last derivation step is the empty clause (`l 0`).  Input clauses all
+precede derivation steps, every line ends with LF, and audit requires the
+text to byte-equal the canonical reserialization of the parsed certificate;
+whitespace-equivalent or reordered variants are not canonical evidence.
+
+The document deliberately contains no claim field such as "optimal".
+Optimality is the audit verdict derived from the exhaustive refutation
+set, not producer metadata.
+
 ## Measured reality (migration completed)
 
 Sizes on this repository's checked-in artifacts, legacy JSON vs the

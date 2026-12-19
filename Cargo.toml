@@ -32,6 +32,10 @@ path = "src/bin/evidencegen.rs"
 name = "isa_probe"
 path = "src/bin/isa_probe.rs"
 
+[[bin]]
+name = "optproof"
+path = "src/bin/optproof.rs"
+
 [features]
 metrics = []
 

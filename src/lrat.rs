@@ -22,6 +22,7 @@ fn var_of(lit: i32) -> usize {
 
 /// A clausal proof certificate: the input formula plus the sequence of
 /// learned clauses in derivation order, ending with the empty clause.
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Certificate {
     pub vars: u32,
     pub input: Vec<Vec<i32>>,

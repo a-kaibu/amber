@@ -20,7 +20,7 @@ until the implementation demands it.
 | `contract` | pre/postconditions and invariants | `src/spec.rs`, `src/proof.rs` |
 | `prover` | proof search and certificate generation | `src/proof.rs`, SAT tooling |
 | `checker` | independent validation of artifacts and certificates | `src/evidence.rs`, audit paths |
-| `opt` | verified optimization | future |
+| `opt` | verified optimization and finite minimality evidence | `src/optproof.rs` (initial straight-line prototype) |
 | `conformance` | comparison against external models and hardware | `tests/x86_spec_check.py`, runners |
 
 ## Dependency directions
@@ -31,6 +31,25 @@ likes — nothing it produces is trusted.  `checker` depends on `isa` and
 `contract` only: acceptance is decided by the artifact bytes, the contract
 set, and evidence that must validate without any solver.  Nothing in the
 audit path may depend on `prover` internals.
+
+## Optimization evidence boundary
+
+The optimization pivot follows the same checker-first direction rather
+than moving trust into a larger compiler.  `src/optproof.rs` is the first
+controlled prototype: straight-line width-64 register code, exact encoded
+byte cost, a closed bitvector specification fragment, independently checked
+correctness certificates, and exhaustive concrete refutation of every
+strictly cheaper member of an explicitly declared finite implementation
+space.  It is deliberately not yet part of linked-artifact verification
+and makes no microarchitectural performance claim.  The exact claim,
+limitations, wire format, and Rattle-comparison path are fixed in
+`docs/machine-optimality-design.md` and `docs/cbor-format.md`.
+
+Rattle remains an external comparison/reuse candidate, not a replacement
+for this boundary.  In particular, a correctness-preserving backend
+theorem is not a minimality proof: evidence must state the implementation
+space, cost model, and exhaustive refutation or lower-bound argument that
+makes "no cheaper correct implementation" true.
 
 ## Term representation
 

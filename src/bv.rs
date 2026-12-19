@@ -355,6 +355,17 @@ impl Lit {
     fn var(v: u32) -> Lit {
         Lit::Var(v)
     }
+
+    /// The positive unnegated variable index encoded by this literal, if
+    /// it is a variable in positive polarity.  Constants and negated
+    /// variables return None.  This is the supported extraction surface
+    /// for model consumers; the sign-bit representation stays private.
+    pub fn positive_variable(self) -> Option<u32> {
+        match self {
+            Lit::Var(raw) if raw & SIGN == 0 => Some(raw),
+            _ => None,
+        }
+    }
 }
 
 /// A conjunctive normal form problem: variables 1..=vars, clauses as
@@ -536,12 +547,78 @@ impl Blaster {
 }
 
 impl Blaster {
-    /// Encode the expression, returning one literal per bit with bit 0 the
-    /// least significant.  Shared nodes encode once through the memo.
-    pub fn encode(&mut self, bv: &Bvx, r: Ref) -> Vec<Lit> {
-        if let Some(bits) = self.memo.get(&r) {
-            return bits.clone();
+    /// Child references in exactly the recursive encoder's traversal
+    /// order.  Most nodes use operand order; concatenation encoded its low
+    /// half first historically, and preserving that order preserves the
+    /// exact CNF variable and clause ordering.
+    fn encode_children(node: &Node) -> Vec<Ref> {
+        match node {
+            Node::Const { .. } | Node::Var { .. } => Vec::new(),
+            Node::Not(a) | Node::Extract(a, ..) | Node::Zext(a, _) | Node::Sext(a, _) => vec![*a],
+            Node::And(a, b)
+            | Node::Or(a, b)
+            | Node::Xor(a, b)
+            | Node::Add(a, b)
+            | Node::Sub(a, b)
+            | Node::Eq(a, b)
+            | Node::Ult(a, b) => vec![*a, *b],
+            Node::Concat(hi, lo) => vec![*lo, *hi],
+            Node::Shl(a, amount) | Node::Lshr(a, amount) | Node::Ashr(a, amount) => {
+                vec![*a, *amount]
+            }
+            Node::Ite(cond, then, else_) => vec![*cond, *then, *else_],
         }
+    }
+
+    /// A child already encoded by the explicit post-order driver.
+    fn encoded_child(&self, child: Ref) -> Vec<Lit> {
+        self.memo
+            .get(&child)
+            .expect("explicit post-order: child encoded first")
+            .clone()
+    }
+
+    /// Encode the expression, returning one literal per bit with bit 0 the
+    /// least significant.  Shared nodes encode once through the memo.  The
+    /// traversal is an explicit post-order rather than call recursion: a
+    /// deeply shared or deeply chained input DAG cannot turn audit work
+    /// into uncontrolled stack recursion.
+    pub fn encode(&mut self, bv: &Bvx, r: Ref) -> Vec<Lit> {
+        enum Work {
+            Enter(Ref),
+            Exit(Ref),
+        }
+        let mut work = vec![Work::Enter(r)];
+        while let Some(item) = work.pop() {
+            match item {
+                Work::Enter(node) => {
+                    if self.memo.contains_key(&node) {
+                        continue;
+                    }
+                    work.push(Work::Exit(node));
+                    for child in Self::encode_children(bv.node(node)).into_iter().rev() {
+                        work.push(Work::Enter(child));
+                    }
+                }
+                Work::Exit(node) => {
+                    if self.memo.contains_key(&node) {
+                        continue;
+                    }
+                    let bits = self.encode_node(bv, node);
+                    self.memo.insert(node, bits);
+                }
+            }
+        }
+        self.memo
+            .get(&r)
+            .expect("post-order driver encodes the root")
+            .clone()
+    }
+
+    /// Node-local Tseitin encoding.  Every child referenced here must
+    /// already be present in `memo`; the public driver establishes that
+    /// post-order invariant.
+    fn encode_node(&mut self, bv: &Bvx, r: Ref) -> Vec<Lit> {
         let width = bv.width(r) as usize;
         let bits: Vec<Lit> = match bv.node(r) {
             Node::Const { limbs, width: w } => (0..*w as usize)
@@ -557,36 +634,36 @@ impl Blaster {
                 .collect(),
             Node::Var { .. } => (0..width).map(|_| self.fresh_lit()).collect(),
             Node::Not(a) => {
-                let av = self.encode(bv, *a);
+                let av = self.encoded_child(*a);
                 av.iter().map(|&l| neg(l)).collect()
             }
             Node::And(a, b) => {
-                let av = self.encode(bv, *a);
-                let bvs = self.encode(bv, *b);
+                let av = self.encoded_child(*a);
+                let bvs = self.encoded_child(*b);
                 av.iter()
                     .zip(bvs.iter())
                     .map(|(&x, &y)| self.and_gate(x, y))
                     .collect()
             }
             Node::Or(a, b) => {
-                let av = self.encode(bv, *a);
-                let bvs = self.encode(bv, *b);
+                let av = self.encoded_child(*a);
+                let bvs = self.encoded_child(*b);
                 av.iter()
                     .zip(bvs.iter())
                     .map(|(&x, &y)| self.or_gate(x, y))
                     .collect()
             }
             Node::Xor(a, b) => {
-                let av = self.encode(bv, *a);
-                let bvs = self.encode(bv, *b);
+                let av = self.encoded_child(*a);
+                let bvs = self.encoded_child(*b);
                 av.iter()
                     .zip(bvs.iter())
                     .map(|(&x, &y)| self.xor_gate(x, y))
                     .collect()
             }
             Node::Add(a, b) => {
-                let av = self.encode(bv, *a);
-                let bvs = self.encode(bv, *b);
+                let av = self.encoded_child(*a);
+                let bvs = self.encoded_child(*b);
                 let mut carry = Lit::False;
                 let mut out = Vec::with_capacity(width);
                 for i in 0..width {
@@ -604,8 +681,8 @@ impl Blaster {
             }
             Node::Sub(a, b) => {
                 // a - b = a + ~b + 1 at the operand width.
-                let av = self.encode(bv, *a);
-                let bvs = self.encode(bv, *b);
+                let av = self.encoded_child(*a);
+                let bvs = self.encoded_child(*b);
                 let mut carry = Lit::True;
                 let mut out = Vec::with_capacity(width);
                 for i in 0..width {
@@ -622,46 +699,46 @@ impl Blaster {
                 out
             }
             Node::Concat(hi, lo) => {
-                let mut lov = self.encode(bv, *lo);
-                let hiv = self.encode(bv, *hi);
+                let mut lov = self.encoded_child(*lo);
+                let hiv = self.encoded_child(*hi);
                 lov.extend(hiv);
                 lov
             }
             Node::Extract(a, hi, lo) => {
-                let av = self.encode(bv, *a);
+                let av = self.encoded_child(*a);
                 av[*lo as usize..=*hi as usize].to_vec()
             }
             Node::Zext(a, extra) => {
-                let mut av = self.encode(bv, *a);
+                let mut av = self.encoded_child(*a);
                 av.extend(std::iter::repeat(Lit::False).take(*extra as usize));
                 av
             }
             Node::Sext(a, extra) => {
-                let av = self.encode(bv, *a);
+                let av = self.encoded_child(*a);
                 let sign = *av.last().expect("nonempty operand");
                 let mut out = av;
                 out.extend(std::iter::repeat(sign).take(*extra as usize));
                 out
             }
             Node::Shl(a, amount) => {
-                let av = self.encode(bv, *a);
-                let amountv = self.encode(bv, *amount);
+                let av = self.encoded_child(*a);
+                let amountv = self.encoded_child(*amount);
                 self.barrel_shift(av, &amountv, width, Shift::Left)
             }
             Node::Lshr(a, amount) => {
-                let av = self.encode(bv, *a);
-                let amountv = self.encode(bv, *amount);
+                let av = self.encoded_child(*a);
+                let amountv = self.encoded_child(*amount);
                 self.barrel_shift(av, &amountv, width, Shift::RightLogical)
             }
             Node::Ashr(a, amount) => {
-                let av = self.encode(bv, *a);
-                let amountv = self.encode(bv, *amount);
+                let av = self.encoded_child(*a);
+                let amountv = self.encoded_child(*amount);
                 self.barrel_shift(av, &amountv, width, Shift::RightArithmetic)
             }
             Node::Ite(cond, then, else_) => {
-                let cv = self.encode(bv, *cond);
-                let tv = self.encode(bv, *then);
-                let ev = self.encode(bv, *else_);
+                let cv = self.encoded_child(*cond);
+                let tv = self.encoded_child(*then);
+                let ev = self.encoded_child(*else_);
                 let c = cv[0];
                 tv.iter()
                     .zip(ev.iter())
@@ -669,8 +746,8 @@ impl Blaster {
                     .collect()
             }
             Node::Eq(a, b) => {
-                let av = self.encode(bv, *a);
-                let bvs = self.encode(bv, *b);
+                let av = self.encoded_child(*a);
+                let bvs = self.encoded_child(*b);
                 // The operand width, not the width of this width-1 node:
                 // iterating to `width` here compared only the low bit.
                 let operand_width = av.len();
@@ -683,8 +760,8 @@ impl Blaster {
                 vec![acc]
             }
             Node::Ult(a, b) => {
-                let av = self.encode(bv, *a);
-                let bvs = self.encode(bv, *b);
+                let av = self.encoded_child(*a);
+                let bvs = self.encoded_child(*b);
                 // Unsigned less-than via borrow propagation: scan from the
                 // most significant bit down, tracking the first difference.
                 // Iterate the operand width, not the width of this width-1
@@ -706,7 +783,6 @@ impl Blaster {
                 vec![less]
             }
         };
-        self.memo.insert(r, bits.clone());
         bits
     }
 
@@ -851,6 +927,20 @@ mod tests {
         assert_eq!(bits.len(), 1);
         blaster.force(bits[0]);
         (blaster.cnf.vars, blaster.cnf.clauses.clone())
+    }
+
+    #[test]
+    fn bitblasting_a_deep_chain_uses_the_explicit_work_stack() {
+        let mut bv = Bvx::new();
+        let x = bv.var("x", 1);
+        let mut acc = x;
+        for _ in 0..4096 {
+            acc = bv.xor(acc, x);
+        }
+        let mut blaster = Blaster::new();
+        let bits = blaster.encode(&bv, acc);
+        assert_eq!(bits.len(), 1);
+        assert_eq!(blaster.memo.len(), 4097);
     }
 
     #[test]
