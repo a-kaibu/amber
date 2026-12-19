@@ -1787,12 +1787,11 @@ def main():
     # recurrence.  The machine carries the accumulator in a register,
     # masking before halving exactly as the spec step reads, so nothing
     # in the recurrence path ever truncates and the fold-unfolding
-    # congruence closes syntactically.  (The memory-carried shape does
-    # not close for the average the way it does for the scan: the shift
-    # does not commute with truncation, so a readback byte cannot
-    # substitute for the accumulator without a byte-boundedness lemma
-    # the audit does not carry - even the hand-written migrations never
-    # close that shape inductively.)
+    # congruence closes syntactically.  (The memory-carried shape of
+    # the same contract is the avgfilter increment below: the readback
+    # byte IS the masked accumulator through the v20 zext-of-trunc
+    # canonicalization in the trusted base - what no boundedness lemma
+    # could ever join, the bitwise identity joins exactly.)
     avg_source = out / "coreir-avgscan.amber"
     result = subprocess.run(
         [str(gen_binary()), "--avgscan", str(avg_source)],
@@ -1954,6 +1953,171 @@ def main():
     assert result.returncode != 0, "an off-by-one scan contract was certified against the true average scan"
     assert not avgoff_cert.exists(), "certificate emitted for the off-by-one scan contract"
     print("avgscan negative: the off-by-one scan contract never certifies")
+
+    # --- The memory-carried nonlinear capstone: the average filter -
+    # the true PNG average-predictor shape, the recurrence the whole
+    # audit extension turns on.  Same contract as the register-carried
+    # avgscan exactly, computed the way the filter actually computes
+    # it: the loop reads its own output byte one position back through
+    # a trailing cursor, halves it at width 32, adds the input byte,
+    # and stores the low byte.  No mask instruction exists anywhere in
+    # the recurrence path - the readback byte is a byte already, and
+    # the zext-of-trunc the load semantics produces IS the spec's mask
+    # through the canonicalization in the trusted base.  The peel is
+    # the subscan's: the first position straight-line, the write
+    # frontier i+1 covering the readback exactly.  What no hand-written
+    # certificate ever closed inductively - positional unrolling was
+    # the only answer the rows migrations had - the compiler now
+    # certifies: the first memory-carried nonlinear recurrence with a
+    # machine-checked inductive proof anywhere in the project.
+    avgf_source = out / "coreir-avgfilter.amber"
+    result = subprocess.run(
+        [str(gen_binary()), "--avgfilter", str(avgf_source)],
+        capture_output=True, text=True, timeout=60,
+    )
+    assert result.returncode == 0, f"coreirgen --avgfilter failed: {result.stderr.strip()}"
+    avgf_lock = Path(str(avgf_source) + ".contract-set.json")
+    assert avgf_lock.exists(), "avgfilter mode must emit the contract-set draft"
+
+    # the bounded pointwise audit is no more a leg of this shape than
+    # of the subscan's - positional unrolling of a memory-carried
+    # recurrence is the quadratic shape beyond the bounded discipline,
+    # and the inductive audit is the proof of the recurrence.  The
+    # artifact builds for the concrete execution leg.
+    avgf_artifact = out / "avgfilter.elf"
+    build = cli(args.tool, "build", str(avgf_source), "x86-64-linux", str(avgf_artifact))
+    assert build["test"] in ("passed", "not_run"), f"avgfilter build failed: {build}"
+
+    avgf_evidence = out / "coreir-avgfilter-evidence.cbor"
+    result = subprocess.run(
+        [str(gen_binary()), "--avgfilter-evidence", str(avgf_evidence)],
+        capture_output=True, text=True, timeout=60,
+    )
+    assert result.returncode == 0, (
+        f"coreirgen --avgfilter-evidence failed: {result.stderr.strip()}"
+    )
+    avgf_cert = out / "coreir-avgfilter-certificate.cbor"
+    avgf_contract = out / "coreir-avgfilter-contract.cbor"
+    result = run_certgen(
+        gen, "custom", "avgfilter", str(avgf_source),
+        str(avgf_evidence), str(avgf_cert), str(avgf_contract),
+    )
+    assert result.returncode == 0, (
+        f"certgen refused the compiler-derived avgfilter evidence: {result.stderr.strip()}"
+    )
+    avfdoc = certdoc.decode_any(avgf_evidence.read_bytes())
+    assert len(avfdoc["evidence"]["maps"]) == 1, (
+        "the avgfilter evidence must carry exactly one ranged-map fact"
+    )
+    assert avfdoc["evidence"]["bvs"] == [], (
+        "the memory-carried recurrence must carry no accumulator correspondence"
+    )
+    avflayout = json.loads((out / "avgfilter.elf.layout.json").read_bytes())
+    avfstart, avfend = avflayout["entries"]["avgfilter"]
+    avgf_body = out / "coreir-avgfilter-body.bin"
+    avgf_body.write_bytes(avgf_artifact.read_bytes()[avfstart:avfend])
+    audit = cli(args.tool, "audit-cert", avgf_body, avgf_contract, avgf_cert)
+    assert audit["proof"] == "verified", (
+        f"compiler-derived avgfilter certificate did not audit: {audit}"
+    )
+    print("avgfilter inductive x86-64-linux: verified (compiler-derived evidence)")
+
+    # --- The execution leg: the memory-carried recurrence computes
+    # exactly the function the register-carried one does - the mask
+    # discipline makes the accumulator byte-bounded either way, so the
+    # two implementations of one contract must agree byte for byte on
+    # the same adversarial input, the boundary cases included.
+    avgf_input = out / "avgfilter-model-input.json"
+    avgf_input.write_text(json.dumps({
+        "input": "custom", "entry": "avgfilter", "len": avg_len,
+        "source": avg_source_bytes, "prior_output": [0x93] * 64,
+    }), encoding="utf-8")
+    avgf_model = cli(
+        args.tool, "model", str(avgf_artifact), str(out / "avgfilter.elf.layout.json"),
+        str(avgf_lock), str(avgf_input), timeout=120,
+    )["detail"]
+    avgf_output = avgf_model["output"]
+    assert avgf_output[:avg_len] == avg_want, (
+        f"avgfilter output is not the masked-halved recurrence: "
+        f"{avgf_output[:8]} vs {avg_want[:8]}"
+    )
+    assert all(b == 0x93 for b in avgf_output[avg_len:]), (
+        "avgfilter disturbed the preserved output tail"
+    )
+    print("avgfilter bounded execution x86-64-linux: output is the masked-halved recurrence")
+
+    # --- Negative, the halving itself: the shift count becomes two -
+    # the quartering recurrence readback.  The nonlinearity of the
+    # average lives in that shift: with the memory carrying the
+    # accumulator, the wrong count is a wrong recurrence at every
+    # position, and no congruence can equate it with the halving fold.
+    avgf_text = avgf_source.read_text(encoding="utf-8")
+    assert avgf_text.count("shr ecx, 1") == 1, "exactly one halving shift in the avgfilter body"
+    assert avgf_text.count("d1e9") == 1, "the halving encoding rides exactly one annotation"
+    avfshr_source = out / "coreir-avgfilter-shrmut.amber"
+    avfshr_source.write_text(
+        avgf_text.replace("shr ecx, 1", "shr ecx, 2", 1).replace("d1e9", "c1e902", 1),
+        encoding="utf-8",
+    )
+    avfshr_cert = out / "coreir-avgfilter-shrmut-certificate.cbor"
+    result = run_certgen(
+        gen, "custom", "avgfilter", str(avfshr_source),
+        str(avgf_evidence), str(avfshr_cert), out / "coreir-avgfilter-shrmut-contract.cbor",
+    )
+    assert result.returncode != 0, "a quartering readback recurrence was certified as the average filter"
+    assert not avfshr_cert.exists(), "certificate emitted for the quartering readback recurrence"
+    print("avgfilter negative: the quartering recurrence never certifies")
+
+    # --- Negative, the write frontier itself: the readback coverage
+    # the memory-carried shape turns on, the same discipline the
+    # subscan pins - understated to the pointwise i, position i is no
+    # longer proven written when iteration i reads it, and generation
+    # must refuse before any certificate exists.  Here the pin is
+    # sharper still: the recurrence is nonlinear, so even a single
+    # uncovered readback byte poisons every later position through the
+    # halved feedback - the coverage is load-bearing for the whole
+    # output, not positionally independent.
+    avfdeeper = certdoc.decode_any(avgf_evidence.read_bytes())
+    avfdeeper["evidence"]["maps"][0] = (
+        avfdeeper["evidence"]["maps"][0][0], ivar,
+        avfdeeper["evidence"]["maps"][0][2], avfdeeper["evidence"]["maps"][0][3],
+    )
+    avfunder_evidence = out / "coreir-avgfilter-understated-evidence.cbor"
+    avfunder_evidence.write_bytes(certdoc.encode_evidence_input(avfdeeper))
+    avfunder_cert = out / "coreir-avgfilter-understated-certificate.cbor"
+    result = run_certgen(
+        gen, "custom", "avgfilter", str(avgf_source),
+        str(avfunder_evidence), str(avfunder_cert), out / "coreir-avgfilter-understated-contract.cbor",
+    )
+    assert result.returncode != 0, (
+        "evidence understating the avgfilter write frontier was certified - "
+        "the readback coverage must be load-bearing"
+    )
+    assert not avfunder_cert.exists(), "certificate emitted for the understated avgfilter frontier"
+    print("avgfilter negative: the understated write frontier never certifies")
+
+    # --- Negative, the mask position: the spec design IS the proof -
+    # mask before the halve is what makes the readback byte the
+    # accumulator through the canonicalization.  A contract masking
+    # after the halve instead - shr32one(acc) masked at the end - is a
+    # perfectly writable spec of a subtly different function (the
+    # halve observes bits the mask would have discarded), and the
+    # machine honoring the true idiom can never certify against it.
+    avfmask_source = out / "coreir-avgfilter-maskpos.amber"
+    assert avgf_text.count("shr32one(and32(acc, 255))") == 1, "exactly one masked halve in the spec"
+    avfmask_text = avgf_text.replace(
+        "shr32one(and32(acc, 255))", "and32(shr32one(acc), 255)", 1,
+    )
+    assert avfmask_text != avgf_text, "the mask-position mutation must apply"
+    avfmask_source.write_text(avfmask_text, encoding="utf-8")
+    avfmask_cert = out / "coreir-avgfilter-maskpos-certificate.cbor"
+    result = run_certgen(
+        gen, "custom", "avgfilter", str(avfmask_source),
+        str(avgf_evidence), str(avfmask_cert), out / "coreir-avgfilter-maskpos-contract.cbor",
+    )
+    assert result.returncode != 0, "a contract masking after the halve certified against the true idiom"
+    assert not avfmask_cert.exists(), "certificate emitted for the after-halve mask contract"
+    print("avgfilter negative: the after-halve mask contract never certifies")
 
     # --- The hierarchical capstone: the matrix copy - an outer loop
     # counting rows down and an inner loop copying each row's two bytes,

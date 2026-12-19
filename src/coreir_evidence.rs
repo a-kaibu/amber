@@ -2351,11 +2351,6 @@ mod tests {
         );
     }
 
-    /// Error discipline: an accumulator annotation naming a definition
-    /// that does not key the output recurrence fails honestly - the
-    /// extraction never guesses a recurrence, even when the named fold
-    /// is itself a scan-shaped definition of the same contract.
-    #[test]
     /// The average-scan correspondence: the first NON-TELESCOPING
     /// recurrence the derivation machinery carries - the accumulator
     /// register is the contract's masked-halved fold at the partial
@@ -2416,6 +2411,100 @@ mod tests {
         );
     }
 
+    /// The memory-carried nonlinear recurrence: the true PNG average
+    /// filter shape.  The derivation is the subscan machinery verbatim -
+    /// no accumulator correspondence anywhere, the write frontier i+1
+    /// for the map length, the peel-intercepted cursors - because the
+    /// recurrence arithmetic lives in the stored value, never in the
+    /// control flow.  What pins this example is the fold the map
+    /// expression keys: the contract's masked-halved idiom itself, the
+    /// recurrence whose audit congruence turns on the zext-of-trunc
+    /// canonicalization in the trusted base.
+    #[test]
+    fn avgfilter_derives_the_memory_carried_nonlinear_correspondences() {
+        let arena = crate::arena::garena();
+        let avgf = crate::coreir::avgfilter_example();
+        type_check(&avgf).unwrap();
+        let lowered = lower(&avgf).unwrap();
+        let bytes = super::derive_evidence_input(&arena, &avgf, &lowered).unwrap();
+        let doc = crate::certcbor::decode_evidence_input(&arena, &bytes).unwrap();
+        assert_eq!(doc.evidence.maps.len(), 1, "exactly one map fact derives");
+        assert!(
+            doc.evidence.bvs.is_empty(),
+            "the memory-carried recurrence carries no accumulator correspondence"
+        );
+        let fact = &doc.evidence.maps[0];
+        let spec = crate::spec::parse_spec(
+            crate::coreir::avgfilter_example()
+                .contract
+                .as_deref()
+                .unwrap(),
+        )
+        .unwrap();
+        let derived = crate::spec_audit::derive(&arena, &spec).unwrap();
+        assert_eq!(
+            fact.expr, derived.map_postcondition[0].expr,
+            "the invariant expression is the contract's own masked-halved idiom, never a paraphrase"
+        );
+        // the fold the map expression wraps is the contract recurrence
+        // itself: the accumulator masked before the halve, the step
+        // arithmetic exactly the PNG average predictor
+        let crate::arena::Node::Trunc(_, inner) = arena.node(fact.expr).clone() else {
+            panic!("the map expression is the truncation of the fold");
+        };
+        let crate::arena::Node::Fold {
+            recurrence, step, ..
+        } = arena.node(inner).clone()
+        else {
+            panic!("the map expression wraps the fold term itself");
+        };
+        assert_eq!(
+            arena.symbol_text(recurrence),
+            "avgfilt32",
+            "the output keys the contract's own recurrence"
+        );
+        let step_rendered = crate::arena_logic::display_render(&arena, step);
+        assert!(
+            step_rendered.contains("255"),
+            "the step carries the accumulator mask: {step_rendered}"
+        );
+        assert!(
+            step_rendered.contains(">> 1"),
+            "the step carries the halve: {step_rendered}"
+        );
+        // the write frontier and the peel-intercepted cursors are the
+        // subscan shapes exactly - the derivation is stride- and
+        // recurrence-independent because that arithmetic never leaves
+        // the stored value
+        let len_rendered = crate::arena_logic::display_render(&arena, fact.len);
+        assert_eq!(
+            len_rendered, "(1 + i:Nat)",
+            "the map length is the peeled frontier i + 1"
+        );
+        let mut rendered: Vec<String> = doc
+            .evidence
+            .nats
+            .iter()
+            .map(|nf| crate::arena_logic::display_render(&arena, nf.value))
+            .collect();
+        rendered.sort();
+        assert_eq!(
+            rendered,
+            vec![
+                "((1 + dst:Nat) + i:Nat)".to_string(),
+                "((1 + src:Nat) + i:Nat)".to_string(),
+                "((n:Nat - i:Nat) - 1)".to_string(),
+                "(dst:Nat + i:Nat)".to_string(),
+            ],
+            "the four cursor correspondences are the peel-intercepted frontier exactly"
+        );
+    }
+
+    /// Error discipline: an accumulator annotation naming a definition
+    /// that does not key the output recurrence fails honestly - the
+    /// extraction never guesses a recurrence, even when the named fold
+    /// is itself a scan-shaped definition of the same contract.
+    #[test]
     fn scan_accumulator_with_wrong_definition_fails_honestly() {
         let arena = crate::arena::garena();
         let mut scan = crate::coreir::scanmap_example();

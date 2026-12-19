@@ -53,12 +53,16 @@
 //!    or: coreirgen --subscan-evidence OUTPUT.cbor  (the subscan evidence)
 //!    or: coreirgen --subscan4 OUTPUT.amber     (the strided sub filter at bpp 4)
 //!    or: coreirgen --subscan4-evidence OUTPUT.cbor  (the subscan4 evidence)
+//!    or: coreirgen --avgscan OUTPUT.amber      (the register-carried average recurrence)
+//!    or: coreirgen --avgscan-evidence OUTPUT.cbor  (the avgscan evidence)
+//!    or: coreirgen --avgfilter OUTPUT.amber    (the memory-carried average filter)
+//!    or: coreirgen --avgfilter-evidence OUTPUT.cbor  (the avgfilter evidence)
 
 use amber_machine_poc::coreir::{
-    absmap_example, avgmap_example, avgscan_example, clamp8_example, copy8_example,
-    cubecopy_example, deptwo_example, mapinc_example, matcopy_example, scanmap_example,
-    subscan_example, subscan4_example, sum32_example, sum32_forward_example, twoloop_example,
-    type_check, type_check_program, upfilter_example,
+    absmap_example, avgfilter_example, avgmap_example, avgscan_example, clamp8_example,
+    copy8_example, cubecopy_example, deptwo_example, mapinc_example, matcopy_example,
+    scanmap_example, subscan_example, subscan4_example, sum32_example, sum32_forward_example,
+    twoloop_example, type_check, type_check_program, upfilter_example,
 };
 use amber_machine_poc::coreir_compose::{
     check_calls, copy_wrapper_example, inline_program, wrapper_example,
@@ -164,6 +168,7 @@ fn main() -> Result<(), String> {
                 || flag == "--subscan-evidence"
                 || flag == "--subscan4-evidence"
                 || flag == "--avgscan-evidence"
+                || flag == "--avgfilter-evidence"
                 || flag == "--deptwo-evidence"
                 || flag == "--matcopy-evidence"
                 || flag == "--cubecopy-evidence" =>
@@ -221,6 +226,8 @@ fn main() -> Result<(), String> {
                 subscan4_example()
             } else if flag == "--avgscan-evidence" {
                 avgscan_example()
+            } else if flag == "--avgfilter-evidence" {
+                avgfilter_example()
             } else if flag == "--deptwo-evidence" {
                 deptwo_example()
             } else if flag == "--matcopy-evidence" {
@@ -526,6 +533,26 @@ fn main() -> Result<(), String> {
                     .as_deref()
                     .expect("the subscan example carries its contract"),
                 &lowered_sub,
+            )?;
+        }
+        [_, flag, output] if flag == "--avgfilter" => {
+            // the memory-carried nonlinear recurrence artifact: the true
+            // PNG average filter shape, the readback byte IS the spec's
+            // masked accumulator through the zext-of-trunc
+            // canonicalization
+            let avgf = avgfilter_example();
+            type_check(&avgf)
+                .map_err(|e| format!("internal: the avgfilter example must type check: {e}"))?;
+            let lowered_avgf = lower(&avgf)?;
+            emit_contract_package(
+                output,
+                "amber-coreir-avgfilter",
+                "avgfilter",
+                "avgfilter.bytes.v1",
+                avgf.contract
+                    .as_deref()
+                    .expect("the avgfilter example carries its contract"),
+                &lowered_avgf,
             )?;
         }
         [_, flag, output] if flag == "--avgscan" => {

@@ -3511,6 +3511,290 @@ output[0..len] = map(k, trunc8(avgscan))"
 }
 
 // ---------------------------------------------------------------------------
+// The avgfilter example: the memory-carried nonlinear recurrence - the
+// true PNG average filter shape at unit stride, output byte k being
+// input(k) plus half the previous output byte, the halve seeing the
+// masked accumulator exactly as the spec step reads.  The scan
+// recurrences close memory-carried because truncation distributes over
+// addition; the average does not, because the shift does not commute
+// with truncation - bit eight of the accumulator is bit seven after
+// the halve, inside the low byte the readback carries.  What closes
+// the recurrence instead is the spec design the hand-written average
+// migration validates: the mask narrows the accumulator BEFORE the
+// halve, so the readback's zext-of-trunc IS the spec's and-with-255 -
+// one bitvector operation written two ways, canonicalized to a single
+// term by the audit's simplifier.  The machine shape is the unit-stride
+// scan's own: a straight-line peel writes the first position (the
+// fold's first step is the byte alone, the initial accumulator halving
+// to zero), the loop trails the write cursor by one position, and the
+// recurrence rides memory with no register accumulator anywhere.
+// ---------------------------------------------------------------------------
+
+pub fn avgfilter_example() -> Function {
+    let dst_in = 0u32;
+    let src_in = 1u32;
+    let len_in = 2u32;
+    let zero32 = 3u32;
+    let zero64 = 4u32;
+    let one64 = 5u32;
+    let peel_v = 6u32;
+    let peel_tok = 7u32;
+    let dst1 = 8u32;
+    let src1 = 9u32;
+    let len1 = 10u32;
+    let dst_p = 11u32;
+    let src_p = 12u32;
+    let len_p = 13u32;
+    let rd_p = 14u32;
+    let is_zero = 15u32;
+    let dst_b = 16u32;
+    let src_b = 17u32;
+    let len_b = 18u32;
+    let rd_b = 19u32;
+    let byte_v = 20u32;
+    let byte32 = 21u32;
+    let rb_v = 22u32;
+    let rb32 = 23u32;
+    let half = 24u32;
+    let sum32v = 25u32;
+    let out8 = 26u32;
+    let store_tok = 27u32;
+    let dst2 = 28u32;
+    let src2 = 29u32;
+    let len2 = 30u32;
+    let rd2 = 31u32;
+    let acc_done = 32u32;
+
+    let mut invariants = std::collections::HashMap::new();
+    invariants.insert(
+        0u32,
+        vec![InvFact::Le(AffineExpr::Const(1), AffineExpr::Value(len_in))],
+    );
+    // the cursor correspondences of the unit-stride scan exactly - the
+    // recurrence arithmetic lives in the stored value, never in the
+    // control flow or the cursors
+    for (blk, (d, sr, l, rd)) in [
+        (1u32, (dst_p, src_p, len_p, rd_p)),
+        (2u32, (dst_b, src_b, len_b, rd_b)),
+    ] {
+        invariants.insert(
+            blk,
+            vec![
+                InvFact::Eq(
+                    AffineExpr::Add(
+                        Box::new(AffineExpr::Value(sr)),
+                        Box::new(AffineExpr::Value(l)),
+                    ),
+                    AffineExpr::Add(
+                        Box::new(AffineExpr::Value(src_in)),
+                        Box::new(AffineExpr::Value(len_in)),
+                    ),
+                ),
+                InvFact::Eq(
+                    AffineExpr::Add(
+                        Box::new(AffineExpr::Value(d)),
+                        Box::new(AffineExpr::Value(l)),
+                    ),
+                    AffineExpr::Add(
+                        Box::new(AffineExpr::Value(dst_in)),
+                        Box::new(AffineExpr::Value(len_in)),
+                    ),
+                ),
+                InvFact::Eq(
+                    AffineExpr::Add(
+                        Box::new(AffineExpr::Add(
+                            Box::new(AffineExpr::Value(rd)),
+                            Box::new(AffineExpr::Value(l)),
+                        )),
+                        Box::new(AffineExpr::Const(1)),
+                    ),
+                    AffineExpr::Add(
+                        Box::new(AffineExpr::Value(dst_in)),
+                        Box::new(AffineExpr::Value(len_in)),
+                    ),
+                ),
+                InvFact::Le(
+                    AffineExpr::Add(
+                        Box::new(AffineExpr::Value(l)),
+                        Box::new(AffineExpr::Const(1)),
+                    ),
+                    AffineExpr::Value(len_in),
+                ),
+            ],
+        );
+    }
+    Function {
+        name: "avgfilter".into(),
+        result_ty: Ty::I32,
+        mem: vec![
+            MemDecl {
+                obj: MemObj("mem0"),
+                base: RegionTerm::Param(src_in),
+                length: RegionTerm::Param(len_in),
+                readable: true,
+                writable: false,
+                initialized: true,
+            },
+            MemDecl {
+                obj: MemObj("mem1"),
+                base: RegionTerm::Param(dst_in),
+                length: RegionTerm::Param(len_in),
+                readable: true,
+                writable: true,
+                initialized: false,
+            },
+        ],
+        invariants,
+        contract: Some(
+            "length 64..=64
+abi output-input-len
+def avgfilt = fold(j, 0, k + 1, const32(0), add32(zext32(input(j)), shr32one(and32(acc, 255))))
+output[0..len] = map(k, trunc8(avgfilt))"
+                .into(),
+        ),
+        loop_annotations: std::collections::HashMap::from([(
+            1u32,
+            LoopAnnotation {
+                clock: LoopClock::Countdown(len_p),
+                accumulator: None,
+                copies: vec![],
+                maps: vec![MemObj("mem1")],
+            },
+        )]),
+        blocks: vec![
+            // block 0 - entry: peel the first position straight-line.
+            Block {
+                params: vec![(dst_in, Ty::I64), (src_in, Ty::I64), (len_in, Ty::I64)],
+                insts: vec![
+                    Inst {
+                        result: zero32,
+                        op: Op::Const(Ty::I32, 0),
+                    },
+                    Inst {
+                        result: zero64,
+                        op: Op::Const(Ty::I64, 0),
+                    },
+                    Inst {
+                        result: one64,
+                        op: Op::Const(Ty::I64, 1),
+                    },
+                    Inst {
+                        result: peel_v,
+                        op: Op::Load8(MemObj("mem0"), src_in),
+                    },
+                    Inst {
+                        result: peel_tok,
+                        op: Op::Store8(MemObj("mem1"), dst_in, peel_v),
+                    },
+                    Inst {
+                        result: dst1,
+                        op: Op::Add(Ty::I64, dst_in, one64),
+                    },
+                    Inst {
+                        result: src1,
+                        op: Op::Add(Ty::I64, src_in, one64),
+                    },
+                    Inst {
+                        result: len1,
+                        op: Op::Sub(Ty::I64, len_in, one64),
+                    },
+                ],
+                term: Terminator::Br(1, vec![dst1, src1, len1, dst_in]),
+            },
+            // block 1 - the loop check.
+            Block {
+                params: vec![
+                    (dst_p, Ty::I64),
+                    (src_p, Ty::I64),
+                    (len_p, Ty::I64),
+                    (rd_p, Ty::I64),
+                ],
+                insts: vec![Inst {
+                    result: is_zero,
+                    op: Op::Eq(Ty::I64, len_p, zero64),
+                }],
+                term: Terminator::Cbr(is_zero, 3, vec![zero32], 2, vec![dst_p, src_p, len_p, rd_p]),
+            },
+            // block 2 - the loop body: load the input byte, read the
+            // output byte one position back, halve it at width 32, add
+            // at width 32, store the low byte.  The readback byte is
+            // already a byte - the zext-of-trunc the load semantics
+            // produces IS the spec's mask, so the recurrence path
+            // carries no mask instruction anywhere: the shift operates
+            // on the readback byte's zero-extension directly, the
+            // recurrence arithmetic exact by the spec design rather
+            // than by any instruction here.  (The byte mask the
+            // truncations lower to is the output-width discipline of
+            // the store, never the recurrence's mask.)
+            Block {
+                params: vec![
+                    (dst_b, Ty::I64),
+                    (src_b, Ty::I64),
+                    (len_b, Ty::I64),
+                    (rd_b, Ty::I64),
+                ],
+                insts: vec![
+                    Inst {
+                        result: byte_v,
+                        op: Op::Load8(MemObj("mem0"), src_b),
+                    },
+                    Inst {
+                        result: byte32,
+                        op: Op::Zext(Ty::I32, byte_v),
+                    },
+                    Inst {
+                        result: rb_v,
+                        op: Op::Load8(MemObj("mem1"), rd_b),
+                    },
+                    Inst {
+                        result: rb32,
+                        op: Op::Zext(Ty::I32, rb_v),
+                    },
+                    Inst {
+                        result: half,
+                        op: Op::Shr(Ty::I32, rb32, 1),
+                    },
+                    Inst {
+                        result: sum32v,
+                        op: Op::Add(Ty::I32, byte32, half),
+                    },
+                    Inst {
+                        result: out8,
+                        op: Op::Trunc(Ty::I8, sum32v),
+                    },
+                    Inst {
+                        result: store_tok,
+                        op: Op::Store8(MemObj("mem1"), dst_b, out8),
+                    },
+                    Inst {
+                        result: dst2,
+                        op: Op::Add(Ty::I64, dst_b, one64),
+                    },
+                    Inst {
+                        result: src2,
+                        op: Op::Add(Ty::I64, src_b, one64),
+                    },
+                    Inst {
+                        result: len2,
+                        op: Op::Sub(Ty::I64, len_b, one64),
+                    },
+                    Inst {
+                        result: rd2,
+                        op: Op::Add(Ty::I64, rd_b, one64),
+                    },
+                ],
+                term: Terminator::Br(1, vec![dst2, src2, len2, rd2]),
+            },
+            Block {
+                params: vec![(acc_done, Ty::I32)],
+                insts: vec![],
+                term: Terminator::Ret(acc_done),
+            },
+        ],
+    }
+}
+
+// ---------------------------------------------------------------------------
 // The clamp8 example: the first data-dependent value computation in the
 // initial scope - output[k] = min(input(k), 200) positionally, a map
 // whose body selects on an unsigned comparison.  The selection is

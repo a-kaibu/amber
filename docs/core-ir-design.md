@@ -665,18 +665,16 @@ stored byte is truncated.  Because the mask narrows the accumulator
 BEFORE the halve, no truncation ever sits inside the recurrence path
 and the fold-unfolding congruence closes syntactically - the mask
 placement is exactly the spec design the hand-written migration
-validates.  The memory-carried shape does not close for the average
-the way it does for the scan, and the reason is arithmetic, not
-machinery: the shift does not commute with truncation - bit eight of
-the accumulator is bit seven after the halve, inside the low byte the
-memory readback carries - so a readback byte cannot substitute for
-the accumulator without a byte-boundedness lemma the audit does not
-carry.  Even the hand-written corpus never closes that shape
-inductively: the multi-row stream certificates unroll the recurrence
-positionally instead, their specs carrying one inline fold per output
-position.  The register-carried shape is the honest one, and the
-probe that established this boundary is why the increment exists in
-this form.  Two backend additions serve it: and-with-immediate
+validates.  (The memory-carried shape of the same contract is the
+avgfilter increment below: what the v19 audit could not close - the
+shift does not commute with truncation, so a readback byte could not
+substitute for the accumulator - the v20 zext-of-trunc
+canonicalization closes exactly, the two spellings of one bitwise
+function meeting syntactically where no boundedness lemma was ever
+needed.  The probe that established the v19 boundary is why this
+increment exists in this form, and the register-carried shape remains
+the one the bounded discipline can verify pointwise.)  Two backend
+additions serve it: and-with-immediate
 lowering mirrors the artifact vocabulary's mask-dependent canonical
 encoding discipline - the sign-extending short form is a different
 operation for byte extraction, so the long form is canonical exactly
@@ -691,6 +689,46 @@ bit-dropping mask, the quartering shift, and the off-by-one fold
 bound are pinned as semantic negatives - the mask mutation the pin
 unique to the non-telescoping shape, since the scan recurrences carry
 no mask in the recurrence path at all.
+
+The avgfilter is the memory-carried nonlinear recurrence: the true
+PNG average-predictor shape, the same contract as the avgscan
+computed the way the filter actually computes it.  The loop reads
+its own output byte one position back through a trailing cursor,
+halves it at width 32, adds the input byte, and stores the low byte;
+a straight-line peel writes the first position, exactly the subscan's
+shape with the halve in the recurrence.  No mask instruction exists
+anywhere in the recurrence path, and none is needed: the readback
+byte is a byte already, so the zext-of-trunc the load semantics
+produces is bit-for-bit the spec's mask - and the v20 simplifier
+canonicalization rewrites the one spelling into the other, joining
+the machine arithmetic with the unfolded fold step syntactically.
+The audit extension the shape turned on is two rewrite rules of the
+constant-evaluation and bitwise-identity class: the zext-of-trunc
+canonicalization itself, and the bitvector and-literal folding the
+peel's base case needed - the empty prefix fold eliminating to the
+zero accumulator, the mask over that literal having to collapse
+before the shift identity and the additive zero can cascade the
+unfolded step to the plain input byte.  What no hand-written
+certificate in the corpus ever closed inductively - the multi-row
+stream migrations unroll their recurrences positionally, one inline
+fold per output position - the compiler now certifies with a
+machine-checked inductive invariant: the first memory-carried
+nonlinear recurrence proved this way anywhere in the project.  The
+evidence derivation is the subscan machinery verbatim - no
+accumulator correspondence, the write frontier i+1, the
+peel-intercepted cursors - because the recurrence arithmetic lives
+in the stored value and never in the control flow, the derivation
+recurrence-independent exactly as designed.  Compiler-derived
+evidence certifies and independently audits solver-less, the
+concrete instruction model agrees byte-for-byte with the
+register-carried implementation on the same adversarial input - one
+contract, two implementations, the mask discipline making the
+accumulator byte-bounded either way - and the negatives pin each
+load-bearing piece: the quartering shift mutating the recurrence
+arithmetic, the understated write frontier uncovering the readback
+position, and the after-halve mask contract - the spec design
+inverted - which the true machine can never satisfy because the
+halve would observe bits the mask discards.
 
 The deliberately honest limitations of the initial backend - no
 spilling, no general truncation lowering, entry ABI of at most the

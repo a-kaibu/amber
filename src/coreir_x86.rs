@@ -1865,12 +1865,6 @@ mod tests {
         assert!(cmov_after_cmp, "the cmov reads the flags the cmp just set");
     }
 
-    /// The absmap capstone lowers through exactly the test+cmovs chain
-    /// the hand-written Paeth migrations validate: one width-32 test
-    /// establishing the sign of the forward difference, one cmovs
-    /// selecting the backward difference on the negative case, and the
-    /// data dependence never becomes control flow.
-    #[test]
     /// The average scan lowers the recurrence step exactly as the
     /// hand-written migration's machine does: mask the accumulator at
     /// width 32 with the long 81 form - the byte extraction, never the
@@ -1955,6 +1949,12 @@ mod tests {
         assert!(saw_shr, "the recurrence step halves the masked accumulator");
     }
 
+    /// The absmap capstone lowers through exactly the test+cmovs chain
+    /// the hand-written Paeth migrations validate: one width-32 test
+    /// establishing the sign of the forward difference, one cmovs
+    /// selecting the backward difference on the negative case, and the
+    /// data dependence never becomes control flow.
+    #[test]
     fn absmap_lowers_through_test32_and_cmovs() {
         let f = crate::coreir::absmap_example();
         type_check(&f).expect("absmap type-checks");

@@ -365,7 +365,18 @@ check(
     and "avgscan_lowers_the_masked_halved_accumulator" in coreir_x86
     and "mask-dependent" in coreir_x86
     and "register-dependent" in coreir_x86,
-    "the average scan must carry the contract's nonlinear recurrence in a register with the mask before the halve exactly as the spec step reads - the memory-carried shape cannot close because the shift does not commute with truncation - and the backend must mirror the artifact vocabulary's canonical encoding discipline for the mask and the count-one shift exactly",
+    "the average scan must carry the contract's nonlinear recurrence in a register with the mask before the halve exactly as the spec step reads, and the backend must mirror the artifact vocabulary's canonical encoding discipline for the mask and the count-one shift exactly",
+)
+check(
+    "coreir-memory-carried-nonlinear-discipline",
+    "avgfilter_example" in coreir
+    and "shr32one(and32(acc, 255))" in coreir
+    and "def avgfilt = fold(j, 0, k + 1," in coreir
+    and "avgfilter_derives_the_memory_carried_nonlinear_correspondences" in coreir_evidence
+    and "zext_trunc_is_the_bitwise_mask_exactly" in read("src/arena_simplify.rs")
+    and "and_of_literals_evaluates_exactly" in read("src/arena_simplify.rs")
+    and "amber-x86-64-restricted-v20" in read("src/cert.rs"),
+    "the memory-carried average filter must close through the v20 trusted-base rules - the zext-of-trunc canonicalization joining the readback byte with the spec mask, the and-literal folding cascading the peel base case - the first memory-carried nonlinear recurrence with a machine-checked inductive proof anywhere in the project",
 )
 check(
     "certgen-exact-length-domain-fallback",
