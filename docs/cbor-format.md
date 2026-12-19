@@ -273,7 +273,7 @@ fixes the wire shape.
 
 ```cddl
 opt-machine = {
-  1: uint,                    ; width — 64 in model 1
+  1: uint,                    ; width — 64 in model 2
   2: [* uint],                ; architectural registers, strictly increasing
   3: [* [reg: uint, input: sym]],  ; sorted by reg, unique regs and symbols
   4: uint,                    ; output register
@@ -281,9 +281,11 @@ opt-machine = {
 
 opt-search-space = {
   1: [* uint],                ; operation ids, strictly increasing
+  2: [* uint],                ; immediate values, strictly increasing,
+                              ; each sign-extended-representable in 32 bits
 }
 
-opt-instruction = [op: uint, dst: uint, src: uint]
+opt-instruction = [op: uint, dst: uint, operand: uint]
 opt-program = [* opt-instruction]
 
 opt-counterexample = {
@@ -293,7 +295,7 @@ opt-counterexample = {
 
 optimality-evidence = {
   1: uint,                    ; format version — 1
-  2: uint,                    ; optimality machine-model version — 1
+  2: uint,                    ; optimality machine-model version — 2
   3: symbols,
   4: terms,
   5: opt-machine,
@@ -307,24 +309,34 @@ optimality-evidence = {
 }
 ```
 
-Model-1 operation ids are `0 = mov r64,r64`, `1 = add r64,r64`, and
-`2 = sub r64,r64`, all in the register-direct modrm form whose reg field
-is the source and whose r/m field is the destination.  Registers use the
-architectural x86-64 numbers 0..15.  A program's cost is the exact byte
-length of its instruction encodings plus one byte for the implicit `ret`;
-"lower cost" means strictly smaller under that same model.
+Model-2 operation ids are `0 = mov r64,r64`, `1 = add r64,r64`, and
+`2 = sub r64,r64` (the register-direct forms of model 1) plus the
+immediate forms `3 = add r64,imm`, `4 = sub r64,imm`, and
+`5 = mov r64,imm32`.  The operation id alone fixes whether the third
+instruction field is a source register number or an immediate value.
+Registers use the architectural x86-64 numbers 0..15.  Immediate-form
+encodings are canonical minimal-length x86-64 forms: the 83-group imm8
+sign-extended encoding when the value is exactly sign-extended in 8 bits,
+the 81-group imm32 encoding otherwise, and C7 for mov-immediate, which
+has no imm8 form.  A declared immediate must be exactly sign-extended in
+32 bits; wider constants have no encoding in this fragment at all.  A
+program's cost is the exact byte length of its instruction encodings plus
+one byte for the implicit `ret`; "lower cost" means strictly smaller
+under that same model.
 
 Semantic payload discipline beyond the shared table rules:
 
 - machine width is exactly 64; the machine register set, input bindings,
-  and operation alphabet are nonempty; registers, input pairs, and
-  operation ids carry no duplicates and appear in the sorted order stated
-  above;
+  and operation alphabet are nonempty; registers, input pairs, operation
+  ids, and immediate values carry no duplicates and appear in the sorted
+  order stated above; the immediate list itself may be empty, which simply
+  admits no immediate-form instruction;
 - every input and output register is in the machine register set, input
   symbols are nonempty, and input symbols do not use the reserved
   `optproof_init_r` scratch namespace;
 - every instruction in the candidate and refutation programs uses only the
-  declared operation alphabet and machine registers;
+  declared operation alphabet and machine registers; every immediate
+  operand is a member of the declared immediate set;
 - the specification root is `Bv64`; its reachable nodes are restricted to
   bitvector literals, width-64 variables, `bvadd`, `bvsub`, `bvxor`, and
   `bvand`; every free variable is width 64 and has a machine input binding;

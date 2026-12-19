@@ -75,7 +75,7 @@ def main():
 
     result = run(binary, "audit", str(add_a))
     assert result.returncode == 0, f"add64 audit failed: {result.stderr}"
-    assert "lower_cost_programs=28" in result.stdout, result.stdout
+    assert "lower_cost_programs=46" in result.stdout, result.stdout
     print("  ok add64 positive audit")
 
     doc = cborlite.loads(original_bytes)
@@ -181,6 +181,41 @@ def main():
     shrunk_space = map_set(doc, 9, without_sub)
     expect_reject(binary, out, "search-space-semantics", shrunk_space, "outside the declared alphabet")
 
+    # The declared immediate set is part of the implementation space in
+    # exactly the same sense as the operation alphabet: shrinking it makes
+    # every refutation program using the dropped value fall outside the
+    # declared space, so the narrower theorem cannot reuse the evidence.
+    immediates = search.get(2)
+    assert 1 in immediates, "built-in immediate set changed"
+    shrunk_immediates = map_set(search, 2, [value for value in immediates if value != 1])
+    fewer_immediates = map_set(doc, 9, shrunk_immediates)
+    expect_reject(binary, out, "immediate-set-semantics", fewer_immediates, "outside the declared immediates")
+
+    # A schema-valid immediate operand outside the declared set is semantic
+    # corruption, not a parse error: validation must reject it against the
+    # declared implementation space.
+    refs = list(doc.get(12))
+    imm_site = None
+    for ref_index, refutation in enumerate(refs):
+        for instruction_index, instruction in enumerate(refutation.get(1)):
+            if instruction[0] in (3, 4, 5):
+                imm_site = (ref_index, instruction_index)
+                break
+        if imm_site is not None:
+            break
+    assert imm_site is not None, "expected an immediate-form instruction in the refutation set"
+    ref_index, instruction_index = imm_site
+    mutated_refs = []
+    for index, refutation in enumerate(refs):
+        if index != ref_index:
+            mutated_refs.append(refutation)
+            continue
+        program = [list(instruction) for instruction in refutation.get(1)]
+        program[instruction_index][2] = 7  # not in the declared immediate set
+        mutated_refs.append(map_set(refutation, 1, program))
+    undeclared_immediate = map_set(doc, 12, mutated_refs)
+    expect_reject(binary, out, "immediate-outside-declared-set", undeclared_immediate, "outside the declared immediates")
+
     machine = doc.get(5)
     inputs = [list(pair) for pair in machine.get(3)]
     inputs[1][0] = 0  # x is no longer bound to rdi and ordering is invalid
@@ -214,8 +249,22 @@ def main():
     assert result.returncode == 0, f"doubleadd64 generation failed: {result.stderr}"
     result = run(binary, "audit", str(double))
     assert result.returncode == 0, f"doubleadd64 audit failed: {result.stderr}"
-    assert "lower_cost_programs=757" in result.stdout, result.stdout
-    print("  ok doubleadd64 positive audit (757 refutations)")
+    assert "lower_cost_programs=2089" in result.stdout, result.stdout
+    print("  ok doubleadd64 positive audit (2089 refutations)")
+
+    # The increment kernel is the positive end-to-end exercise of the
+    # immediate forms themselves: the candidate uses the imm8 encoding, and
+    # its minimality proof covers every cheaper register/immediate program,
+    # including the register-only two-instruction programs that cannot
+    # produce the constant at all.
+    inc = out / "inc64.cbor"
+    result = run(binary, "generate", str(inc), "inc64")
+    assert result.returncode == 0, f"inc64 generation failed: {result.stderr}"
+    result = run(binary, "audit", str(inc))
+    assert result.returncode == 0, f"inc64 audit failed: {result.stderr}"
+    assert "candidate_cost=8" in result.stdout, result.stdout
+    assert "lower_cost_programs=775" in result.stdout, result.stdout
+    print("  ok inc64 positive audit (775 refutations)")
 
     print("optproof acceptance: ok")
 

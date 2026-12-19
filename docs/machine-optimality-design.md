@@ -18,8 +18,9 @@ Let:
 - \(S\) be a closed width-64 bitvector specification over declared input
   variables;
 - \(G\) be an explicitly declared finite implementation space: a fixed
-  register set, input/output register binding, operation alphabet, and
-  straight-line programs ending in one implicit `ret`;
+  register set, input/output register binding, operation alphabet, a
+  finite declared immediate set, and straight-line programs ending in one
+  implicit `ret`;
 - \(M\) be cost model 1, exact encoded byte length including the `ret`;
 - \(p\) be the candidate program.
 
@@ -83,30 +84,54 @@ The quantification is only over the **declared** implementation space.
 The format makes that space explicit precisely so a small proof cannot be
 misread as a claim about all possible x86-64 programs.
 
-## Model version 1 scope
+## Model version 2 scope
 
-The first implementation space is intentionally tiny:
+The implementation space is intentionally tiny but no longer register-only:
 
-- width-64 register-direct `mov`, `add`, and `sub`;
+- width-64 register-direct `mov`, `add`, and `sub` plus the immediate
+  forms `add r64,imm`, `sub r64,imm`, and `mov r64,imm32`;
 - architectural registers `rax`, `rsi`, and `rdi`;
 - inputs `x=rdi`, `y=rsi`; output in `rax`;
-- no immediates, memory, branches, calls, flags consumption, or vector
-  state;
+- a finite declared immediate set, whose values must be exactly
+  sign-extended in 32 bits (the built-in kernels declare 1, 2, 128, and
+  -1, exercising the imm8 and imm32 encodings as well as negative
+  sign-extension);
+- no memory, branches, calls, flags consumption, or vector state;
 - final `ret` is implicit and included in byte cost;
 - specifications are closed pure bitvector expressions over width-64 input
   variables using literals, `bvadd`, `bvsub`, `bvxor`, and `bvand`.
 
-Flags written by `add` and `sub` are irrelevant in model 1 because no
+Immediate encodings are canonical minimal-length forms: the imm8
+sign-extended encoding (4 bytes total) when it denotes the value exactly,
+the imm32 encoding (7 bytes) otherwise, and C7 for mov-immediate, which
+has no imm8 form.  Cost is therefore a non-trivial function of the operand
+value, exactly as in real code size optimization.  The implementation
+space contains abstract instructions, never alternate encodings of the
+same instruction.
+
+Model version 1 (register-direct forms only) is superseded: additive op
+ids keep old documents decodable in principle, but the audit accepts only
+the current model version so that every document pins the exact vocabulary
+its minimality statement quantifies over.
+
+Flags written by `add` and `sub` are irrelevant in model 2 because no
 instruction in the vocabulary reads flags.  The straight-line semantics
 ends before control-transfer behavior; nothing is claimed about stack
 layout, loader behavior, or normal termination of a linked binary.
 
-Two built-in kernels exercise the pipeline:
+Three built-in kernels exercise the pipeline:
 
 | kernel | candidate before `ret` | cheaper set | evidence result |
 |---|---|---:|---|
-| `add64` | `mov rax,rdi; add rax,rsi` | 28 programs | all concretely refuted |
-| `doubleadd64` | `mov rax,rdi; add rax,rdi; add rax,rsi` | 757 programs | all concretely refuted |
+| `add64` | `mov rax,rdi; add rax,rsi` | 46 programs | all concretely refuted |
+| `doubleadd64` | `mov rax,rdi; add rax,rdi; add rax,rsi` | 2089 programs | all concretely refuted |
+| `inc64` | `mov rax,rdi; add rax,1` | 775 programs | all concretely refuted |
+
+The `inc64` candidate is the first one that itself uses an immediate
+form.  Its cheaper set is interesting because it contains every
+register-only two-instruction program (729 of them): none can produce the
+constant 1 at all, which is exactly why the immediate in the declared set
+is what makes the candidate reachable.
 
 These are plumbing and boundary-validation kernels, not evidence that
 useful optimization is finished.  They are small enough for the exhaustive
@@ -188,13 +213,14 @@ The intended comparison is:
 |---|---|---|
 | correctness basis | independently checked disequality LRAT proof | AnTT proof of assembly implementing the reference contract |
 | minimality basis | exhaustive finite refutation set | not provided by the backend correctness theorem |
-| cost basis | exact encoded bytes in model 1 | external measurement or separately stated cost analysis |
+| cost basis | exact encoded bytes in cost model 1 | external measurement or separately stated cost analysis |
 | artifact relation | exact candidate bytes in evidence | assembly body embedded in a Rattle proof/build context |
 | trusted boundary | small Rust audit plus bitvector/LRAT checker | AnTT kernel and whatever portions of its elaborator/environment the experiment relies on |
 
 The first concrete `add64` comparison fixture should use the same ordered
 body on both sides: `mov rax (reg rdi)`, `add rax (reg rsi)`, `ret`.  In
-Amber model 1 those bytes are exactly `4889f84801f0c3`.  The
+Amber model 2 those bytes are exactly `4889f84801f0c3` (the register-direct
+encodings are unchanged from model 1).  The
 `doubleadd64` bytes are `4889f84801f84801f0c3`.  Rattle's surface fixture
 still has to be compiled and audited on Linux before any correspondence is
 claimed; this paragraph fixes the intended fixture, not a compatibility
@@ -234,11 +260,21 @@ is stable, in this order:
 5. treat any microarchitectural performance estimate as generation-side
    search guidance unless a formal cost theorem is added.
 
-Widening moves with the largest proof-force-to-soundness ratio are likely
-immediates and a few additional register-direct integer operations.  Memory,
-loops, branches, calls, and concurrency are not small increments: they
-require domain conditions, initialization/aliasing discipline, control-flow
-semantics, and resource assumptions that model 1 consciously excludes.
+The first widening move, immediates, landed in model 2 ahead of the Rattle
+comparison because the comparison requires a Linux x86-64 host while the
+widening is locally auditable evidence-semantics work — and stable evidence
+semantics is itself the precondition for step 3.  Immediate forms exercised
+the full discipline end to end: persistent op ids, canonical minimal-length
+encodings, a finite declared operand set inside the space declaration,
+cost as a non-trivial function of operand values, model-version pinning,
+and reason-specific rejection of immediate-space mutations.  Further
+widening should wait for the comparison rather than accumulating
+uncontrolled fragment growth.  The next candidates by proof-force-to-
+soundness ratio are a few additional register-direct integer operations.
+Memory, loops, branches, calls, and concurrency are not small increments:
+they require domain conditions, initialization/aliasing discipline,
+control-flow semantics, and resource assumptions that this model
+consciously excludes.
 
 ## Commands
 
@@ -248,13 +284,16 @@ cargo build --release --locked --bin optproof
 ./target/release/optproof audit target/optproof-add64.cbor
 ./target/release/optproof generate target/optproof-doubleadd64.cbor doubleadd64
 ./target/release/optproof audit target/optproof-doubleadd64.cbor
+./target/release/optproof generate target/optproof-inc64.cbor inc64
+./target/release/optproof audit target/optproof-inc64.cbor
 ```
 
 The acceptance harness additionally checks byte-determinism, canonical
-CBOR roundtrip, positive audit, both kernels, and reason-specific rejection
+CBOR roundtrip, positive audit of all three kernels, and reason-specific rejection
 of logical-document mutations: missing or false refutations, artifact-byte
 corruption, consistently re-encoded candidate semantics, correctness-proof
 rebinding or noncanonical serialization, schema removal, wrong cost model,
-schema-valid specification semantics, alphabet reduction, unsorted input
-bindings, semantic input-register rebinding, and duplicate/noncanonical
-refutation evidence.
+schema-valid specification semantics, alphabet reduction, immediate-set
+reduction and undeclared immediate operands, unsorted input bindings,
+semantic input-register rebinding, and duplicate/noncanonical refutation
+evidence.

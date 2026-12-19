@@ -525,6 +525,13 @@ check(
     "lower-cost enumeration must be iterative and bounded by the supplied evidence size so hostile cost parameters cannot force unbounded audit recursion",
 )
 check(
+    "optproof-immediates-declared-and-representable",
+    "uses an immediate outside the declared immediates" in optproof
+    and "imm32_signext_representable" in optproof
+    and "imm8_signext_representable" in optproof,
+    "immediate operands must validate against the finite declared set and encode in canonical minimal-length sign-extended forms, or exact byte cost stops being a function of the audited instruction rather than a producer encoding choice",
+)
+check(
     "optproof-correctness-cert-canonical",
     "correctness.serialize() != correctness_text" in optproof
     and "canonical serialized form" in optproof,

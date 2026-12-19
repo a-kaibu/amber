@@ -19,12 +19,15 @@
 //! proof, regenerates the enumeration, and concretely evaluates every
 //! refutation.  No solver verdict is trusted.
 //!
-//! Scope boundary (model version 1): register-direct `mov/add/sub` at
-//! width 64, straight-line code ending in one implicit `ret`; no memory,
-//! flags consumption, branches, calls, immediates, or resource model beyond
-//! exact encoded byte length.  Flags are written by the x86 instructions
-//! but never read inside this vocabulary, so they are irrelevant to the
-//! output property being certified.
+//! Scope boundary (model version 2): register-direct `mov/add/sub` plus the
+//! immediate forms `add/sub r64,imm` and `mov r64,imm32` at width 64, with
+//! immediates restricted to a finite declared set of sign-extended-32
+//! values; straight-line code ending in one implicit `ret`; no memory,
+//! flags consumption, branches, calls, or resource model beyond exact
+//! encoded byte length.  Immediate encodings are canonical minimal-length
+//! forms, so cost is a non-trivial function of the operand value.  Flags
+//! are written by the x86 instructions but never read inside this
+//! vocabulary, so they are irrelevant to the output property certified.
 
 use crate::arena::{Arena, TermId};
 use crate::bv::{Blaster, Bvx, Lit, Node as BvNode, Ref};
@@ -38,18 +41,24 @@ use std::cmp::Ordering;
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 pub const OPTIMALITY_FORMAT_VERSION: u64 = 1;
-pub const OPTIMALITY_MODEL_VERSION: u64 = 1;
+pub const OPTIMALITY_MODEL_VERSION: u64 = 2;
 pub const COST_X86_64_ENCODED_BYTES_V1: u64 = 1;
 pub const RET_COST: u64 = 1;
 const SCRATCH_PREFIX: &str = "optproof_init_r";
 
-/// The binary register operations admitted by model version 1.  Ids are
-/// persistent wire assignments, never Rust enum ordering accidents.
+/// The operations admitted by model version 2.  Ids are persistent wire
+/// assignments, never Rust enum ordering accidents.  Ids 0-2 are the
+/// register-direct forms of model 1; ids 3-5 are the immediate forms added
+/// in model 2.  The operation id alone determines the operand kind, so the
+/// flat `[op, dst, operand]` wire triple is unambiguous.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Binop {
     Mov64,
     Add64,
     Sub64,
+    AddImm64,
+    SubImm64,
+    MovImm64,
 }
 
 impl Binop {
@@ -58,6 +67,9 @@ impl Binop {
             Self::Mov64 => 0,
             Self::Add64 => 1,
             Self::Sub64 => 2,
+            Self::AddImm64 => 3,
+            Self::SubImm64 => 4,
+            Self::MovImm64 => 5,
         }
     }
 
@@ -66,34 +78,100 @@ impl Binop {
             0 => Ok(Binop::Mov64),
             1 => Ok(Binop::Add64),
             2 => Ok(Binop::Sub64),
+            3 => Ok(Binop::AddImm64),
+            4 => Ok(Binop::SubImm64),
+            5 => Ok(Binop::MovImm64),
             other => Err(format!("unknown optimality instruction op {other}")),
         }
     }
 
-    fn opcode(self) -> u8 {
+    /// Whether the third wire operand is an immediate value rather than a
+    /// source register number.
+    pub fn is_immediate_form(self) -> bool {
+        matches!(self, Self::AddImm64 | Self::SubImm64 | Self::MovImm64)
+    }
+
+    fn reg_reg_opcode(self) -> u8 {
         match self {
             // All three forms have the x86 /r register-direct direction in
             // which the modrm reg field is the source and r/m is the dst.
             Self::Mov64 => 0x89,
             Self::Add64 => 0x01,
             Self::Sub64 => 0x29,
+            other => unreachable!("{other:?} is not a register-register operation"),
+        }
+    }
+
+    /// The modrm reg-field extension of the 83/81 group forms.
+    fn imm_group_digit(self) -> u8 {
+        match self {
+            Self::AddImm64 | Self::MovImm64 => 0,
+            Self::SubImm64 => 5,
+            other => unreachable!("{other:?} is not an immediate group operation"),
         }
     }
 }
 
-/// One register-direct width-64 instruction.  Register numbers are the
-/// architectural x86-64 encoding numbers (rax=0, rcx=1, ..., r15=15).
+/// One width-64 instruction of the optimality fragment.  Register numbers
+/// are the architectural x86-64 encoding numbers (rax=0, rcx=1, ...,
+/// r15=15).  `operand` is the source register number for register-direct
+/// operations and the immediate value for immediate operations; the
+/// operation id fixes which reading applies, so no separate tag exists.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct Instruction {
     pub op: Binop,
     pub dst: u8,
-    pub src: u8,
+    pub operand: u64,
 }
 
 impl Instruction {
     pub fn new(op: Binop, dst: u8, src: u8) -> Instruction {
-        Instruction { op, dst, src }
+        assert!(
+            !op.is_immediate_form(),
+            "{op:?} takes an immediate operand, not a source register"
+        );
+        Instruction {
+            op,
+            dst,
+            operand: src as u64,
+        }
     }
+
+    pub fn imm(op: Binop, dst: u8, imm: u64) -> Instruction {
+        assert!(
+            op.is_immediate_form(),
+            "{op:?} takes a source register operand, not an immediate"
+        );
+        Instruction {
+            op,
+            dst,
+            operand: imm,
+        }
+    }
+
+    /// Source register of a register-direct instruction.  Validation
+    /// against the machine contract is what makes the u64 truncation lossless.
+    pub fn src(&self) -> u8 {
+        debug_assert!(!self.op.is_immediate_form());
+        self.operand as u8
+    }
+
+    /// Immediate value of an immediate-form instruction.
+    pub fn immediate(&self) -> u64 {
+        debug_assert!(self.op.is_immediate_form());
+        self.operand
+    }
+}
+
+/// Whether a 64-bit value is exactly the sign extension of its low 32
+/// bits - the only values x86 imm32 encodings can denote at width 64.
+pub fn imm32_signext_representable(value: u64) -> bool {
+    (value as u32 as i32) as i64 as u64 == value
+}
+
+/// Whether a 64-bit value is exactly the sign extension of its low 8 bits.
+fn imm8_signext_representable(value: u64) -> bool {
+    (value as u8 as i8) as i64 as u64 == value
 }
 
 pub type Program = Vec<Instruction>;
@@ -114,6 +192,11 @@ pub struct MachineContract {
 pub struct SearchSpace {
     /// Sorted, duplicate-free operation alphabet.
     pub ops: Vec<Binop>,
+    /// Sorted, duplicate-free immediate values immediate-form instructions
+    /// may use.  Every value must be exactly sign-extended-representable in
+    /// 32 bits, since no wider immediate encoding is in the fragment.  An
+    /// empty list simply admits no immediate-form instruction.
+    pub immediates: Vec<u64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -168,21 +251,57 @@ pub struct AuditSummary {
 // Exact instruction encodings and costs.
 // ---------------------------------------------------------------------------
 
-/// Encode one register-direct width-64 instruction exactly as x86-64 does:
-/// REX.W plus the operation opcode plus one mod=11 modrm byte.  The modrm
-/// reg field is the source and the r/m field is the destination.
+/// Encode one width-64 instruction exactly as x86-64 does, in its canonical
+/// shortest form.  Register-direct operations are REX.W plus the operation
+/// opcode plus one mod=11 modrm byte, with the modrm reg field as the
+/// source and the r/m field as the destination.  Immediate operations are
+/// the 83-group imm8 sign-extended form when that encoding denotes the
+/// value exactly and the 81-group (or C7 mov) imm32 form otherwise; the
+/// implementation space contains abstract instructions, so the encoding is
+/// always the minimal-length one rather than a producer choice.
 pub fn encode_instruction(instruction: Instruction) -> Result<Vec<u8>, String> {
-    if instruction.dst >= 16 || instruction.src >= 16 {
+    if instruction.dst >= 16 {
         return Err(format!(
-            "register pair {}/{} is outside the x86-64 architectural encoding",
-            instruction.dst, instruction.src
+            "destination register {} is outside the x86-64 architectural encoding",
+            instruction.dst
         ));
     }
-    let rbit = if instruction.src & 8 != 0 { 0x04 } else { 0 };
     let bbit = if instruction.dst & 8 != 0 { 0x01 } else { 0 };
-    let rex = 0x48 | rbit | bbit;
-    let modrm = 0xc0 | ((instruction.src & 7) << 3) | (instruction.dst & 7);
-    Ok(vec![rex, instruction.op.opcode(), modrm])
+    if !instruction.op.is_immediate_form() {
+        let src = instruction.src();
+        if src >= 16 {
+            return Err(format!(
+                "register pair {}/{src} is outside the x86-64 architectural encoding",
+                instruction.dst
+            ));
+        }
+        let rbit = if src & 8 != 0 { 0x04 } else { 0 };
+        let rex = 0x48 | rbit | bbit;
+        let modrm = 0xc0 | ((src & 7) << 3) | (instruction.dst & 7);
+        return Ok(vec![rex, instruction.op.reg_reg_opcode(), modrm]);
+    }
+    let imm = instruction.immediate();
+    if !imm32_signext_representable(imm) {
+        return Err(format!(
+            "immediate {imm:#x} is not the sign extension of any 32-bit encoding"
+        ));
+    }
+    let rex = 0x48 | bbit;
+    let modrm = 0xc0 | (instruction.op.imm_group_digit() << 3) | (instruction.dst & 7);
+    if instruction.op == Binop::MovImm64 {
+        // mov r/m64, imm32 has only the C7 /0 imm32 form: there is no imm8
+        // encoding of a mov-immediate in the x86-64 architecture.
+        let mut out = vec![rex, 0xc7, modrm];
+        out.extend_from_slice(&(imm as u32).to_le_bytes());
+        return Ok(out);
+    }
+    if imm8_signext_representable(imm) {
+        Ok(vec![rex, 0x83, modrm, imm as u8])
+    } else {
+        let mut out = vec![rex, 0x81, modrm];
+        out.extend_from_slice(&(imm as u32).to_le_bytes());
+        Ok(out)
+    }
 }
 
 /// Program bytes include the implicit final `ret`.
@@ -225,7 +344,7 @@ fn validate_registers(registers: &[u8], context: &str) -> Result<(), String> {
 fn validate_machine(machine: &MachineContract) -> Result<(), String> {
     if machine.width != 64 {
         return Err(format!(
-            "optimality model v1 is width 64 exactly, not {}",
+            "optimality model v2 is width 64 exactly, not {}",
             machine.width
         ));
     }
@@ -274,6 +393,18 @@ fn validate_search(search: &SearchSpace) -> Result<(), String> {
             return Err("search space: operations are not strictly sorted by persistent id".into());
         }
     }
+    for pair in search.immediates.windows(2) {
+        if pair[0] >= pair[1] {
+            return Err("search space: immediates are not strictly sorted".into());
+        }
+    }
+    for imm in &search.immediates {
+        if !imm32_signext_representable(*imm) {
+            return Err(format!(
+                "search space: immediate {imm:#x} is not sign-extended-representable in 32 bits"
+            ));
+        }
+    }
     Ok(())
 }
 
@@ -289,9 +420,20 @@ fn validate_program(
                 "{context}: instruction {index} uses an operation outside the declared alphabet"
             ));
         }
-        if !machine.registers.contains(&instruction.dst)
-            || !machine.registers.contains(&instruction.src)
+        if instruction.op.is_immediate_form() {
+            if !search.immediates.contains(&instruction.immediate()) {
+                return Err(format!(
+                    "{context}: instruction {index} uses an immediate outside the declared immediates"
+                ));
+            }
+        } else if instruction.operand >= 16
+            || !machine.registers.contains(&(instruction.operand as u8))
         {
+            return Err(format!(
+                "{context}: instruction {index} uses a register outside the machine contract"
+            ));
+        }
+        if !machine.registers.contains(&instruction.dst) {
             return Err(format!(
                 "{context}: instruction {index} uses a register outside the machine contract"
             ));
@@ -514,13 +656,27 @@ fn symbolic_execute_with_state(
         let dst = *state
             .get(&instruction.dst)
             .ok_or_else(|| format!("instruction {index}: missing destination state"))?;
-        let src = *state
-            .get(&instruction.src)
-            .ok_or_else(|| format!("instruction {index}: missing source state"))?;
         let result = match instruction.op {
-            Binop::Mov64 => src,
-            Binop::Add64 => bv.add(dst, src),
-            Binop::Sub64 => bv.sub(dst, src),
+            Binop::Mov64 | Binop::Add64 | Binop::Sub64 => {
+                let src = *state
+                    .get(&instruction.src())
+                    .ok_or_else(|| format!("instruction {index}: missing source state"))?;
+                match instruction.op {
+                    Binop::Mov64 => src,
+                    Binop::Add64 => bv.add(dst, src),
+                    Binop::Sub64 => bv.sub(dst, src),
+                    _ => unreachable!(),
+                }
+            }
+            Binop::MovImm64 => bv.constant(64, instruction.immediate()),
+            Binop::AddImm64 => {
+                let imm = bv.constant(64, instruction.immediate());
+                bv.add(dst, imm)
+            }
+            Binop::SubImm64 => {
+                let imm = bv.constant(64, instruction.immediate());
+                bv.sub(dst, imm)
+            }
         };
         state.insert(instruction.dst, result);
     }
@@ -591,11 +747,13 @@ pub fn concrete_execute(
     let mut state: BTreeMap<u8, u64> = initial.iter().copied().collect();
     for instruction in program {
         let dst = state[&instruction.dst];
-        let src = state[&instruction.src];
         let result = match instruction.op {
-            Binop::Mov64 => src,
-            Binop::Add64 => dst.wrapping_add(src),
-            Binop::Sub64 => dst.wrapping_sub(src),
+            Binop::Mov64 => state[&instruction.src()],
+            Binop::Add64 => dst.wrapping_add(state[&instruction.src()]),
+            Binop::Sub64 => dst.wrapping_sub(state[&instruction.src()]),
+            Binop::MovImm64 => instruction.immediate(),
+            Binop::AddImm64 => dst.wrapping_add(instruction.immediate()),
+            Binop::SubImm64 => dst.wrapping_sub(instruction.immediate()),
         };
         state.insert(instruction.dst, result);
     }
@@ -808,8 +966,14 @@ fn instruction_alphabet(machine: &MachineContract, search: &SearchSpace) -> Vec<
     let mut out = Vec::new();
     for op in &search.ops {
         for dst in &machine.registers {
-            for src in &machine.registers {
-                out.push(Instruction::new(*op, *dst, *src));
+            if op.is_immediate_form() {
+                for imm in &search.immediates {
+                    out.push(Instruction::imm(*op, *dst, *imm));
+                }
+            } else {
+                for src in &machine.registers {
+                    out.push(Instruction::new(*op, *dst, *src));
+                }
             }
         }
     }
@@ -866,7 +1030,7 @@ fn canonical_instruction_cmp(a: &Instruction, b: &Instruction) -> Ordering {
     a.op.id()
         .cmp(&b.op.id())
         .then_with(|| a.dst.cmp(&b.dst))
-        .then_with(|| a.src.cmp(&b.src))
+        .then_with(|| a.operand.cmp(&b.operand))
 }
 
 fn canonical_program_cmp(a: &[Instruction], b: &[Instruction]) -> Ordering {
@@ -910,6 +1074,13 @@ pub fn enumerate_lower_cost(
         return Err("instruction costs must be positive".into());
     }
     let instruction_budget = candidate_cost - RET_COST - 1;
+    // Completeness with non-uniform instruction costs: every instruction
+    // costs at least the alphabet minimum, so a program longer than
+    // max_len must cost more than the budget no matter which instructions
+    // it uses.  Within each bounded length the odometer enumerates every
+    // alphabet sequence and keeps exactly those whose exact total cost is
+    // strictly cheaper, so the variable per-instruction costs introduced
+    // by imm8/imm32 forms cannot make a cheaper program escape the net.
     let max_len = instruction_budget / minimum_instruction_cost;
     let mut out = Vec::new();
     for len in 0..=max_len {
@@ -943,7 +1114,7 @@ fn instruction_value(instruction: Instruction) -> Value {
     Value::Array(vec![
         uint(instruction.op.id()),
         uint(instruction.dst as u64),
-        uint(instruction.src as u64),
+        uint(instruction.operand),
     ])
 }
 
@@ -1009,11 +1180,10 @@ fn parse_instruction(value: &Value, context: &str) -> Result<Instruction, String
     }
     let op = Binop::from_id(parse_u64(&items[0], context)?)?;
     let dst = parse_u64(&items[1], context)?;
-    let src = parse_u64(&items[2], context)?;
+    let operand = parse_u64(&items[2], context)?;
     let dst =
         u8::try_from(dst).map_err(|_| format!("{context}: destination register overflows"))?;
-    let src = u8::try_from(src).map_err(|_| format!("{context}: source register overflows"))?;
-    Ok(Instruction::new(op, dst, src))
+    Ok(Instruction { op, dst, operand })
 }
 
 fn parse_program(value: &Value, context: &str) -> Result<Program, String> {
@@ -1171,17 +1341,20 @@ pub fn encode_document(arena: &Arena, evidence: &OptimalityEvidence) -> Result<V
         key(8, Value::Bytes(candidate_bytes)),
         key(
             9,
-            Value::map(vec![key(
-                1,
-                u64_array(
-                    &evidence
-                        .search
-                        .ops
-                        .iter()
-                        .map(|op| op.id())
-                        .collect::<Vec<_>>(),
+            Value::map(vec![
+                key(
+                    1,
+                    u64_array(
+                        &evidence
+                            .search
+                            .ops
+                            .iter()
+                            .map(|op| op.id())
+                            .collect::<Vec<_>>(),
+                    ),
                 ),
-            )]),
+                key(2, u64_array(&evidence.search.immediates)),
+            ]),
         ),
         key(10, uint(COST_X86_64_ENCODED_BYTES_V1)),
         key(11, Value::Text(correctness_text)),
@@ -1242,11 +1415,12 @@ pub fn decode_document(bytes: &[u8]) -> Result<DecodedOptimality, String> {
         .ok_or("candidate bytes: expected a byte string")?
         .to_vec();
     let search_value = field(&value, 9, "optimality document")?;
-    exact_keys(search_value, &[1], "search space")?;
+    exact_keys(search_value, &[1, 2], "search space")?;
     let ops = parse_u64_array(field(search_value, 1, "search space")?, "search operations")?
         .into_iter()
         .map(Binop::from_id)
         .collect::<Result<Vec<_>, _>>()?;
+    let immediates = parse_u64_array(field(search_value, 2, "search space")?, "search immediates")?;
     let cost_model = parse_u64(field(&value, 10, "optimality document")?, "cost model")?;
     if cost_model != COST_X86_64_ENCODED_BYTES_V1 {
         return Err(format!("unsupported optimality cost model {cost_model}"));
@@ -1285,7 +1459,7 @@ pub fn decode_document(bytes: &[u8]) -> Result<DecodedOptimality, String> {
         inputs,
         output,
     };
-    let search = SearchSpace { ops };
+    let search = SearchSpace { ops, immediates };
     validate_machine(&machine)?;
     validate_search(&search)?;
     validate_program(&machine, &search, &candidate, "candidate")?;
@@ -1420,7 +1594,19 @@ fn default_machine() -> MachineContract {
 
 fn default_search() -> SearchSpace {
     SearchSpace {
-        ops: vec![Binop::Mov64, Binop::Add64, Binop::Sub64],
+        ops: vec![
+            Binop::Mov64,
+            Binop::Add64,
+            Binop::Sub64,
+            Binop::AddImm64,
+            Binop::SubImm64,
+            Binop::MovImm64,
+        ],
+        // A small demonstration set: positive small constants, one negative
+        // sign-extended value (u64::MAX is the imm8 sign-extension of -1),
+        // and 128, which only the imm32 form can encode.  The exact set is
+        // part of every document's declared implementation space.
+        immediates: vec![1, 2, 128, u64::MAX],
     }
 }
 
@@ -1456,8 +1642,29 @@ fn builtin_kernel(arena: &Arena, kernel: &str) -> Result<(TermId, Program), Stri
                 ],
             ))
         }
+        "inc64" => {
+            // Write x+1 as x-(0-1) for the same reason add64 avoids the
+            // direct form: the candidate's imm-add semantics is literally
+            // add(x, 1), so a direct x+1 specification would degenerate to a
+            // structural-identity certificate instead of real LRAT work.
+            // The minimality statement is interesting exactly because no
+            // register-only cheaper program can produce the constant: the
+            // immediate in the declared set is what makes the candidate
+            // reachable at all.
+            let zero = arena.bv_lit(Sort::Bv64, 0);
+            let one = arena.bv_lit(Sort::Bv64, 1);
+            let neg_one = arena.bv_sub(zero, one);
+            let spec = arena.bv_sub(x, neg_one);
+            Ok((
+                spec,
+                vec![
+                    Instruction::new(Binop::Mov64, 0, 7),
+                    Instruction::imm(Binop::AddImm64, 0, 1),
+                ],
+            ))
+        }
         other => Err(format!(
-            "unknown built-in optimality kernel '{other}' (expected add64 or doubleadd64)"
+            "unknown built-in optimality kernel '{other}' (expected add64, doubleadd64, or inc64)"
         )),
     }
 }
@@ -1550,6 +1757,7 @@ mod tests {
                 Binop::Mov64 => Mnemonic::Mov,
                 Binop::Add64 => Mnemonic::Add,
                 Binop::Sub64 => Mnemonic::Sub,
+                other => unreachable!("{other:?} is not a register-register operation"),
             };
             for dst in 0..16usize {
                 for src in 0..16usize {
@@ -1564,6 +1772,47 @@ mod tests {
                     assert_eq!(decoded.op1_kind(), OpKind::Register, "{bytes:02x?}");
                     assert_eq!(decoded.op0_register(), REGISTERS[dst], "{bytes:02x?}");
                     assert_eq!(decoded.op1_register(), REGISTERS[src], "{bytes:02x?}");
+                }
+            }
+        }
+
+        // Immediate forms: the imm8 encoding must decode as an 8-bit
+        // immediate sign-extended to 64 bits, the imm32 encodings as a
+        // 32-bit immediate sign-extended to 64 bits.  Checking the decoded
+        // immediate value against the abstract operand is the endianness
+        // and sign-extension cross-check, not just a shape check.
+        for (op, mnemonic) in [
+            (Binop::AddImm64, Mnemonic::Add),
+            (Binop::SubImm64, Mnemonic::Sub),
+            (Binop::MovImm64, Mnemonic::Mov),
+        ] {
+            for dst in 0..16usize {
+                for imm in [1u64, 2, 128, u64::MAX] {
+                    let bytes =
+                        encode_instruction(Instruction::imm(op, dst as u8, imm)).expect("encoding");
+                    let mut decoder = Decoder::new(64, &bytes, DecoderOptions::NONE);
+                    let decoded = decoder.decode();
+                    assert_eq!(decoded.mnemonic(), mnemonic, "{bytes:02x?}");
+                    assert_eq!(decoded.len(), bytes.len(), "{bytes:02x?}");
+                    assert_eq!(decoded.op0_kind(), OpKind::Register, "{bytes:02x?}");
+                    assert_eq!(decoded.op0_register(), REGISTERS[dst], "{bytes:02x?}");
+                    let sign_extended = (imm as u32 as i32) as i64 as u64;
+                    assert_eq!(
+                        decoded.immediate(1),
+                        sign_extended,
+                        "{bytes:02x?} decodes the wrong immediate"
+                    );
+                    if op == Binop::MovImm64 {
+                        assert_eq!(bytes.len(), 7, "mov-immediate has no imm8 form");
+                        continue;
+                    }
+                    if imm8_signext_representable(imm) {
+                        assert_eq!(bytes.len(), 4, "{imm:#x} must use the imm8 form");
+                        assert_eq!(decoded.op1_kind(), OpKind::Immediate8to64, "{bytes:02x?}");
+                    } else {
+                        assert_eq!(bytes.len(), 7, "{imm:#x} must use the imm32 form");
+                        assert_eq!(decoded.op1_kind(), OpKind::Immediate32to64, "{bytes:02x?}");
+                    }
                 }
             }
         }
@@ -1591,13 +1840,40 @@ mod tests {
                 let out = match op {
                     Binop::Add64 => crate::isa_x86::add(&mut bv, 64, a, b).result,
                     Binop::Sub64 => crate::isa_x86::sub(&mut bv, 64, a, b).result,
-                    Binop::Mov64 => unreachable!(),
+                    other => unreachable!("{other:?} is not a register-register operation"),
                 };
                 let inputs = HashMap::from([("a".to_string(), dst), ("b".to_string(), src)]);
                 assert_eq!(
                     concrete,
                     bv.eval(out, &inputs),
                     "{op:?} with dst={dst:#x}, src={src:#x}"
+                );
+            }
+        }
+
+        // The immediate forms share the Sail-derived ALU semantics exactly:
+        // the second operand is the sign-extended immediate rather than a
+        // register read, so the same `add`/`sub` models must reproduce the
+        // concrete result when b is the immediate constant.
+        for op in [Binop::AddImm64, Binop::SubImm64] {
+            for (dst, imm) in cases {
+                let representable = (imm as u32 as i32) as i64 as u64;
+                let program = vec![Instruction::imm(op, 0, representable)];
+                let initial = vec![(0, dst), (6, 0), (7, 0)];
+                let concrete = concrete_execute(&machine, &program, &initial).unwrap();
+                let mut bv = crate::bv::Bvx::new();
+                let a = bv.var("a", 64);
+                let b = bv.constant(64, representable);
+                let out = match op {
+                    Binop::AddImm64 => crate::isa_x86::add(&mut bv, 64, a, b).result,
+                    Binop::SubImm64 => crate::isa_x86::sub(&mut bv, 64, a, b).result,
+                    other => unreachable!("{other:?} is not an immediate operation"),
+                };
+                let inputs = HashMap::from([("a".to_string(), dst)]);
+                assert_eq!(
+                    concrete,
+                    bv.eval(out, &inputs),
+                    "{op:?} with dst={dst:#x}, imm={representable:#x}"
                 );
             }
         }
@@ -1616,6 +1892,38 @@ mod tests {
         assert_eq!(
             encode_instruction(Instruction::new(Binop::Sub64, 6, 7)).unwrap(),
             vec![0x48, 0x29, 0xfe]
+        );
+        // Immediate forms: the 83-group imm8 encoding when the value is an
+        // exact sign-extended byte, the 81-group (and C7 mov) imm32 encoding
+        // otherwise.  modrm /0 is add, /5 is sub; the immediate tail is
+        // little-endian.
+        assert_eq!(
+            encode_instruction(Instruction::imm(Binop::AddImm64, 0, 1)).unwrap(),
+            vec![0x48, 0x83, 0xc0, 0x01]
+        );
+        assert_eq!(
+            encode_instruction(Instruction::imm(Binop::SubImm64, 6, 2)).unwrap(),
+            vec![0x48, 0x83, 0xee, 0x02]
+        );
+        assert_eq!(
+            encode_instruction(Instruction::imm(Binop::AddImm64, 0, 128)).unwrap(),
+            vec![0x48, 0x81, 0xc0, 0x80, 0x00, 0x00, 0x00]
+        );
+        assert_eq!(
+            encode_instruction(Instruction::imm(Binop::AddImm64, 0, u64::MAX)).unwrap(),
+            vec![0x48, 0x83, 0xc0, 0xff]
+        );
+        assert_eq!(
+            encode_instruction(Instruction::imm(Binop::MovImm64, 7, u64::MAX)).unwrap(),
+            vec![0x48, 0xc7, 0xc7, 0xff, 0xff, 0xff, 0xff]
+        );
+        // Values not exactly sign-extended in 32 bits have no encoding in
+        // this fragment at all.
+        assert!(encode_instruction(Instruction::imm(Binop::MovImm64, 0, 0x1_0000_0001)).is_err());
+        // High destinations need the REX.B bit exactly as register forms do.
+        assert_eq!(
+            encode_instruction(Instruction::imm(Binop::AddImm64, 8, 1)).unwrap(),
+            vec![0x49, 0x83, 0xc0, 0x01]
         );
         let program = vec![
             Instruction::new(Binop::Mov64, 0, 7),
@@ -1644,13 +1952,41 @@ mod tests {
         let machine = default_machine();
         let search = default_search();
         let lower = enumerate_lower_cost(&machine, &search, 7, 1000).unwrap();
-        assert_eq!(lower.len(), 1 + 27);
+        // The empty program plus every one-instruction program costing at
+        // most 5 bytes: 27 register-direct forms (3 bytes) and 18 imm8
+        // immediate forms (4 bytes: add/sub on 3 destinations with 1, 2, or
+        // -1; 128 needs the 7-byte imm32 form and mov-immediate is always
+        // 7 bytes, so neither can appear below cost 7).
+        assert_eq!(lower.len(), 1 + 27 + 18);
         assert!(lower.contains(&Vec::new()));
         assert!(
             lower
                 .iter()
                 .all(|program| program_cost(program).unwrap() < 7)
         );
+    }
+
+    #[test]
+    fn immediate_enumeration_includes_only_declared_values() {
+        let machine = default_machine();
+        let search = default_search();
+        let lower = enumerate_lower_cost(&machine, &search, 7, 1000).unwrap();
+        let imm_programs: Vec<&Program> = lower
+            .iter()
+            .filter(|program| {
+                program
+                    .iter()
+                    .any(|instruction| instruction.op.is_immediate_form())
+            })
+            .collect();
+        assert_eq!(imm_programs.len(), 18);
+        for program in imm_programs {
+            for instruction in program {
+                if instruction.op.is_immediate_form() {
+                    assert!(search.immediates.contains(&instruction.immediate()));
+                }
+            }
+        }
     }
 
     #[test]
@@ -1672,10 +2008,10 @@ mod tests {
     fn generated_add64_document_audits_and_roundtrips() {
         let generated = add64_document();
         assert_eq!(generated.summary.candidate_cost, 7);
-        assert_eq!(generated.summary.lower_cost_programs, 28);
+        assert_eq!(generated.summary.lower_cost_programs, 46);
         let decoded = decode_document(&generated.bytes).expect("decode");
         let summary = audit_document(&decoded).expect("audit");
-        assert_eq!(summary.lower_cost_programs, 28);
+        assert_eq!(summary.lower_cost_programs, 46);
         let reencoded = crate::cbor::decode(&generated.bytes).expect("valid cbor");
         assert_eq!(crate::cbor::encode(&reencoded).unwrap(), generated.bytes);
         let logical = OptimalityEvidence {
