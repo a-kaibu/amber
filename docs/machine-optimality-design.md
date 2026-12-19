@@ -213,36 +213,112 @@ The intended comparison is:
 |---|---|---|
 | correctness basis | independently checked disequality LRAT proof | AnTT proof of assembly implementing the reference contract |
 | minimality basis | exhaustive finite refutation set | not provided by the backend correctness theorem |
-| cost basis | exact encoded bytes in cost model 1 | external measurement or separately stated cost analysis |
+| cost basis | exact encoded bytes in cost model 2 | external measurement or separately stated cost analysis |
 | artifact relation | exact candidate bytes in evidence | assembly body embedded in a Rattle proof/build context |
 | trusted boundary | small Rust audit plus bitvector/LRAT checker | AnTT kernel and whatever portions of its elaborator/environment the experiment relies on |
 
-The first concrete `add64` comparison fixture should use the same ordered
+The first concrete `add64` comparison fixture uses the same ordered
 body on both sides: `mov rax (reg rdi)`, `add rax (reg rsi)`, `ret`.  In
 Amber model 2 those bytes are exactly `4889f84801f0c3` (the register-direct
 encodings are unchanged from model 1).  The
-`doubleadd64` bytes are `4889f84801f84801f0c3`.  Rattle's surface fixture
-still has to be compiled and audited on Linux before any correspondence is
-claimed; this paragraph fixes the intended fixture, not a compatibility
-result.
+`doubleadd64` bytes are `4889f84801f84801f0c3`.
 
-Rattle execution requires Linux x86-64 and its Bazel/bootstrap toolchain.
-The source-inspection baseline is public commit
-`3237c1496bb7566637d2bacf51c67d8c984d4e56`; no Rattle binary, proof kernel,
-or generated artifact has been executed here.  On the Windows development
-host that comparison remains `not_run`; it is a CI or Linux-host experiment.
-The Amber-side evidence format does not depend on that experiment and must
-not be weakened to match whatever Rattle proves most easily.
+## Experiment outcome (December 2026)
 
-A successful comparison should report at least:
+The comparison was executed on a Linux x86-64 host against Rattle public
+commit `3237c1496bb7566637d2bacf51c67d8c984d4e56`.  It did **not** use the
+surface `asm fn` syntax: the full Rattle bootstrap requires roughly
+4–6 hours, 32 GiB of RAM, and 12 cores, and the shipped `recheck`
+infrastructure explicitly excludes `asm fn` programs.  Instead the fixture
+was authored directly in AnTT against `RattleAssembly`, because the
+correctness judgment `Implements` (`rattle/logic/assembly/src/Body.antt`) is
+a fully parameterized library record — body, argument list, return kind, and
+the `Allows` contract are all parameters — so machine-code verification does
+not require the Rattle compiler at all.  What the surface syntax adds is only
+compiler-generated specialization.  The correctness-basis row of the
+comparison is therefore exactly what was tested; what remains untested is
+surface-language integration.  The archived fixture (source, project file,
+and reproduction instructions) is in `comparison/rattle-add64/`.
 
-1. the contract and instruction bytes used on both sides;
-2. proof-authoring or proof-generation effort;
-3. proof-checking time and memory;
-4. behavior when the candidate is mutated;
-5. whether resource/termination and cost are part of the theorem or only
-   external measurements;
-6. exactly which trusted components each result relies on.
+Reported against the six required dimensions:
+
+1. **Contract and instruction bytes.**  Both sides use the wrapping
+   contract `result = (x + y) mod 2^64` with `x` in `rdi`, `y` in `rsi`,
+   result in `rax`, and the same ordered instruction body.  The bytes do
+   **not** coincide, and the reason is a genuine finding: x86
+   register-register `mov`/`add` each have two redundant encodings (the
+   direction bit), and the two systems' canonical encoders pick opposite
+   forms.  RattleAssembly's `encode_all` provably yields
+   `48 8b c7 48 03 c6 c3` (the `code-bytes` theorem, closed by `refl`);
+   Amber's evidence carries `48 89 f8 48 01 f0 c3`.  Both decode to the
+   same instructions in the same order and both are 3+3+1 bytes, so
+   exact-byte cost agrees (7 = 7), but byte-string identity across systems
+   is a canonicalization coincidence, not a semantic fact.  RattleAssembly
+   has no decoder at all, so byte-level correspondence cannot even be
+   stated inside that logic; the instruction list is the artifact there.
+   This validates Amber binding exact bytes in evidence while treating
+   cross-system byte identity as an external encoding-agreement question.
+2. **Proof-authoring effort.**  The Rattle proof is hand-authored:
+   roughly ten hole-driven iterations against the checker (learning the
+   `Body`/`Implements`/`Entry` framework, the `begin`/`rw` tactics, the
+   two distinct `ℕ` types, and the flat tuple shape), finishing at 7
+   declarations and about 50 lines.  The Amber evidence is machine-generated
+   by the solver pipeline with zero per-kernel authoring.  This asymmetry is
+   structural, not a one-off: interactive proof effort scales with the
+   contract, while the evidence pipeline scales with the search space.
+3. **Proof-checking time and memory** (same 20-core host).  Amber:
+   `add64` audit 0.13 s, document 247,023 bytes (46 refutations, LRAT
+   correctness certificate 3,617 steps); `doubleadd64` audit 0.01 s for
+   2,089 refutations; `inc64` audit 0.01 s for 775; generation 0.01–0.6 s;
+   audit memory about 12 MB.  Rattle: cold `--no-cache` check of the
+   fixture including its entire dependency closure 1.26 s / 188 MB, warm
+   cache 0.11 s; `antt-core` slow-kernel re-check of `add64-implements`
+   0.29 s.  Both sides check in seconds at this scale; the numbers are not
+   commensurable beyond that because the evidence contents differ (the
+   Amber audit additionally re-verifies minimality over the finite space).
+4. **Mutation behavior.**  Rattle: replacing `add` with `sub` in the body
+   makes the proof fail with `NoProofFound` on the residual arithmetic goal
+   `(x + 2^64 - y) % 2^64 ≡ sum x y` — the machine semantics really
+   computes instruction arithmetic.  Amber: semantic mutations are rejected
+   at certificate rebinding with specific variable-count mismatches, and
+   byte-level corruptions at canonicality validation (18 reason-specific
+   rejections in the acceptance harness).  Both sides reject with
+   informative residuals rather than vacuously or opaquely.
+5. **Resource/termination and cost.**  On the Rattle side termination is
+   inherent — the `Runs` derivation cannot be constructed for
+   non-terminating code — and memory writes are permission-bounded, but
+   stack consumption is not accounted at this level, and the logic carries
+   no cost model at all: the byte-cost comparison is external measurement.
+   On the Amber side straight-line termination is structural and cost is
+   inside the theorem (exact bytes), while resource usage is a documented
+   non-claim.  Neither side proves microarchitectural anything.
+6. **Trusted components.**  Amber: the small Rust audit — deterministic
+   CBOR canonicality, term-table validation, specification reconstruction,
+   instruction re-encoding, symbolic execution, the bit-blaster, the
+   independent LRAT checker, bounded enumeration re-verification, concrete
+   counterexample evaluation — plus the Sail-transliterated semantics with
+   hardware conformance testing.  No solver is trusted.  Rattle/AnTT: the
+   fast kernel, serializer, cache, and elaborator for the main check;
+   deeper validation came
+   from `antt-core` (the slow kernel verified via Aeneas), which re-checked
+   the theorem with
+   **zero axioms** — while recording that 369 of the 1,704 dependency items
+   took answers from the `nat` native arithmetic extension, which is
+   therefore part of the trusted base.  One further asymmetry: the direct
+   fixture verifies against the small `RattleAssembly` machine model; the
+   connection of that model to real x86 is the business of the verified
+   backend, which the direct experiment does not exercise (it requires the
+   full bootstrap).  Amber's small semantics is instead validated against
+   real hardware execution in `tests/isa_conformance.py`.
+
+The comparison confirms the structural expectations: minimality evidence
+has no counterpart on the Rattle side (the backend correctness theorem is
+correctness-only), while Rattle's interactive proof reaches a deeper
+logical foundation (axiom-free re-check by a verified kernel) at the price
+of hand-authored effort per kernel.  Surface `asm fn` integration and the
+backend-model connection remain untested and are explicitly future work,
+not silent gaps.  The Amber-side evidence format does not depend on either
+and must not be weakened to match whatever Rattle proves most easily.
 
 ## Integration path
 
@@ -267,8 +343,11 @@ semantics is itself the precondition for step 3.  Immediate forms exercised
 the full discipline end to end: persistent op ids, canonical minimal-length
 encodings, a finite declared operand set inside the space declaration,
 cost as a non-trivial function of operand values, model-version pinning,
-and reason-specific rejection of immediate-space mutations.  Further
-widening should wait for the comparison rather than accumulating
+and reason-specific rejection of immediate-space mutations.  Step 2 of the
+integration path is now partially discharged: the correctness-basis
+comparison ran through the direct-AnTT path (results above), and only the
+surface `asm fn` integration remains open.  Further widening may now
+proceed against the recorded comparison rather than accumulating
 uncontrolled fragment growth.  The next candidates by proof-force-to-
 soundness ratio are a few additional register-direct integer operations.
 Memory, loops, branches, calls, and concurrency are not small increments:

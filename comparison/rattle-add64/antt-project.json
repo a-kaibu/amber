@@ -1,0 +1,15 @@
+{
+  "name": "OptproofFixture",
+  "mounts": {
+    "RattleAssembly": "../src/rattle/rattle/logic/assembly",
+    "RattleIeee": "../src/rattle/rattle/logic/semantics/ieee",
+    "RattleIntegers": "../src/rattle/rattle/logic/semantics/integers",
+    "native": "../src/rattle/antt/lib/native",
+    "std": "../src/rattle/antt/lib"
+  },
+  "native-extensions": [
+    "nat",
+    "char",
+    "string"
+  ]
+}

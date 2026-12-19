@@ -1,0 +1,55 @@
+-- The optproof comparison fixture: x86-64 `mov rax,rdi; add rax,rsi; ret` computes
+-- x + y modulo 2^64. This is the Rattle-side counterpart of Amber's add64 kernel
+-- (candidate bytes 4889f84801f0c3, cost 7 in Amber's exact-byte cost model).
+
+from Prim.Native.Nat use ℕ, ◌%◌, ◌+◌, ◌^◌
+from RattleAssembly.Body use Argument, Body, Implements, IsValid, Left, Result, by_value, unsigned
+from RattleAssembly.Machine use Instruction
+from RattleAssembly.Notation use add, mov, rax, rdi, reg, ret, rsi, size64
+from RattleAssembly.Encoding use encode_all
+from RattleAssembly.Proofs.Running use begin
+from std.List use List, [], ◌∷◌
+from native.Nat use mod-lt
+from std.Option use some
+from std.Path use refl, ◌≡◌
+
+-- The ordered instruction body, matching Amber's fixed comparison fixture.
+abbrev pub code : List Instruction
+code = [ mov rax (reg rdi), add rax (reg rsi), ret ]
+
+abbrev pub body : Body
+body = record { code = code; Claims = Unit }
+
+abbrev pub arguments : (x y : ℕ) → List Argument
+arguments x y = [ by_value (unsigned size64) x, by_value (unsigned size64) y ]
+
+abbrev pub sum : (x y : ℕ) → ℕ
+sum x y = (x + y) % 2 ^ 64
+
+-- Byte-exactness within the verified world: the logic's canonical encoding of the ordered
+-- body is 48 8b c7 48 03 c6 c3. Amber's fixed fixture bytes are 48 89 f8 48 01 f0 c3 for the
+-- same instructions: register-register mov/add have two redundant x86 encodings (direction
+-- bit), and the two systems' canonical encoders pick opposite forms. Both are 3+3+1 bytes,
+-- so cost in exact bytes is unaffected; the comparison records the difference.
+pub code-bytes : encode_all code code 0 ≡ [ 0x48, 0x8b, 0xc7, 0x48, 0x03, 0xc6, 0xc3 ]
+code-bytes = refl
+
+-- The reference contract: the result is the wrapping sum.
+abbrev pub Allows : (x y : ℕ) → Result (some (unsigned size64)) → Left (arguments x y) → Type 0
+Allows x y result _ = result ≡ sum x y
+
+pub add64-implements : (x y : ℕ)
+    → IsValid (unsigned size64) x
+    → IsValid (unsigned size64) y
+    → Implements body (arguments x y) (some (unsigned size64)) (Allows x y)
+add64-implements x y _ _ = record {
+  result = sum x y;
+  left = tt;
+  is_valid = (mod-lt (x + y) omega, tt);
+  is_allowed = refl;
+  is_only = λ _ _ _ allowed. (allowed, refl);
+  computes = begin omega λ entry known.
+    let xeq = known.passes.0 in
+    let yeq = known.passes.1.0 in
+    (refl, rw (xeq, yeq), tt);
+}
