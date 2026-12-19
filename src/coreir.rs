@@ -3522,8 +3522,9 @@ output[0..len] = map(k, trunc8(avgscan))"
 // the recurrence instead is the spec design the hand-written average
 // migration validates: the mask narrows the accumulator BEFORE the
 // halve, so the readback's zext-of-trunc IS the spec's and-with-255 -
-// one bitvector operation written two ways, canonicalized to a single
-// term by the audit's simplifier.  The machine shape is the unit-stride
+// one bitvector operation written two ways, joined by the audit's
+// congruence bridge without either spelling rewriting anywhere.  The
+// machine shape is the unit-stride
 // scan's own: a straight-line peel writes the first position (the
 // fold's first step is the byte alone, the initial accumulator halving
 // to zero), the loop trails the write cursor by one position, and the

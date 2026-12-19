@@ -2418,8 +2418,8 @@ mod tests {
     /// recurrence arithmetic lives in the stored value, never in the
     /// control flow.  What pins this example is the fold the map
     /// expression keys: the contract's masked-halved idiom itself, the
-    /// recurrence whose audit congruence turns on the zext-of-trunc
-    /// canonicalization in the trusted base.
+    /// recurrence whose audit congruence turns on the byte-mask
+    /// congruence bridge in the trusted base.
     #[test]
     fn avgfilter_derives_the_memory_carried_nonlinear_correspondences() {
         let arena = crate::arena::garena();

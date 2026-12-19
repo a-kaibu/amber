@@ -373,10 +373,11 @@ check(
     and "shr32one(and32(acc, 255))" in coreir
     and "def avgfilt = fold(j, 0, k + 1," in coreir
     and "avgfilter_derives_the_memory_carried_nonlinear_correspondences" in coreir_evidence
-    and "zext_trunc_is_the_bitwise_mask_exactly" in read("src/arena_simplify.rs")
+    and "zext_trunc_survives_simplification_exactly" in read("src/arena_simplify.rs")
+    and "zext_trunc_and_mask_bridge_congruent_exactly" in read("src/arena_proof.rs")
     and "and_of_literals_evaluates_exactly" in read("src/arena_simplify.rs")
-    and "amber-x86-64-restricted-v20" in read("src/cert.rs"),
-    "the memory-carried average filter must close through the v20 trusted-base rules - the zext-of-trunc canonicalization joining the readback byte with the spec mask, the and-literal folding cascading the peel base case - the first memory-carried nonlinear recurrence with a machine-checked inductive proof anywhere in the project",
+    and "amber-x86-64-restricted-v21" in read("src/cert.rs"),
+    "the memory-carried average filter must close through the v21 trusted-base rules - the byte-mask congruence bridge joining the readback byte with the spec mask without rewriting anything, the and-literal folding cascading the peel base case - the first memory-carried nonlinear recurrence with a machine-checked inductive proof anywhere in the project",
 )
 check(
     "certgen-exact-length-domain-fallback",

@@ -295,7 +295,27 @@ use std::sync::{Mutex, OnceLock};
 /// proof rules have changed and the model identity changes by
 /// discipline.
 ///
-pub const MODEL_ID: &str = "amber-x86-64-restricted-v20";
+/// v21: the byte-mask canonicalization moves from a simplifier rewrite
+/// to a congruence bridge.  The v20 rewrite was semantically exact -
+/// zext-of-trunc and the mask conjunction are one bitwise function -
+/// but a global rewrite of the byte-extraction idiom rewrites
+/// intermediates everywhere inside the fragile congruence searches of
+/// the rows certificates: identical inputs, divergent search, and the
+/// filter2 transition initialization fell undecided on a proof that
+/// had closed since long before.  The bridge keeps the same bitwise
+/// identity but changes no shape anywhere - it is a comparison path
+/// inside constructor-matched congruence only, firing exactly when a
+/// zext-of-trunc already faces a mask conjunction across an equality
+/// question.  Nothing rewrites, so every term keeps the spelling its
+/// author chose and the searches the corpus already closes are
+/// untouched; the average filter's readback byte and the spec's mask
+/// meet because the bridge compares their operands, not because
+/// either became the other.  The and-literal folding of v20 stands -
+/// concrete constant evaluation never perturbs a search.  The proof
+/// rules have changed again, so the model identity changes by
+/// discipline.
+///
+pub const MODEL_ID: &str = "amber-x86-64-restricted-v21";
 
 /// Intern a string as `&'static str`, deduplicated through a global pool.
 /// Certificates are few and small; the pool bounds memory to the distinct

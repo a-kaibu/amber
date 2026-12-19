@@ -668,9 +668,9 @@ placement is exactly the spec design the hand-written migration
 validates.  (The memory-carried shape of the same contract is the
 avgfilter increment below: what the v19 audit could not close - the
 shift does not commute with truncation, so a readback byte could not
-substitute for the accumulator - the v20 zext-of-trunc
-canonicalization closes exactly, the two spellings of one bitwise
-function meeting syntactically where no boundedness lemma was ever
+substitute for the accumulator - the byte-mask congruence bridge
+closes exactly, the two spellings of one bitwise function meeting
+across the equality question where no boundedness lemma was ever
 needed.  The probe that established the v19 boundary is why this
 increment exists in this form, and the register-carried shape remains
 the one the bounded discipline can verify pointwise.)  Two backend
@@ -699,16 +699,21 @@ a straight-line peel writes the first position, exactly the subscan's
 shape with the halve in the recurrence.  No mask instruction exists
 anywhere in the recurrence path, and none is needed: the readback
 byte is a byte already, so the zext-of-trunc the load semantics
-produces is bit-for-bit the spec's mask - and the v20 simplifier
-canonicalization rewrites the one spelling into the other, joining
-the machine arithmetic with the unfolded fold step syntactically.
-The audit extension the shape turned on is two rewrite rules of the
-constant-evaluation and bitwise-identity class: the zext-of-trunc
-canonicalization itself, and the bitvector and-literal folding the
-peel's base case needed - the empty prefix fold eliminating to the
-zero accumulator, the mask over that literal having to collapse
-before the shift identity and the additive zero can cascade the
-unfolded step to the plain input byte.  What no hand-written
+produces is bit-for-bit the spec's mask - and the byte-mask
+congruence bridge compares the two spellings through their operands,
+joining the machine arithmetic with the unfolded fold step without
+rewriting either spelling anywhere.  (The canonicalization first
+shipped as a simplifier rewrite and the rows certificates broke -
+identical inputs, divergent searches, the rewrite perturbing
+intermediates across the fragile congruence - which is why the join
+lives in the congruence and never in the simplifier.)  The audit
+extension the shape turns on is the bridge plus one simplifier rule
+of the pure constant-evaluation class: the bitvector and-literal
+folding the peel's base case needed - the empty prefix fold
+eliminating to the zero accumulator, the mask over that literal
+having to collapse before the shift identity and the additive zero
+can cascade the unfolded step to the plain input byte.  What no
+hand-written
 certificate in the corpus ever closed inductively - the multi-row
 stream migrations unroll their recurrences positionally, one inline
 fold per output position - the compiler now certifies with a

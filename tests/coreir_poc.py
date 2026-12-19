@@ -1789,8 +1789,8 @@ def main():
     # in the recurrence path ever truncates and the fold-unfolding
     # congruence closes syntactically.  (The memory-carried shape of
     # the same contract is the avgfilter increment below: the readback
-    # byte IS the masked accumulator through the v20 zext-of-trunc
-    # canonicalization in the trusted base - what no boundedness lemma
+    # byte IS the masked accumulator through the byte-mask congruence
+    # bridge in the trusted base - what no boundedness lemma
     # could ever join, the bitwise identity joins exactly.)
     avg_source = out / "coreir-avgscan.amber"
     result = subprocess.run(
@@ -1963,7 +1963,7 @@ def main():
     # and stores the low byte.  No mask instruction exists anywhere in
     # the recurrence path - the readback byte is a byte already, and
     # the zext-of-trunc the load semantics produces IS the spec's mask
-    # through the canonicalization in the trusted base.  The peel is
+    # through the congruence bridge in the trusted base.  The peel is
     # the subscan's: the first position straight-line, the write
     # frontier i+1 covering the readback exactly.  What no hand-written
     # certificate ever closed inductively - positional unrolling was
@@ -2098,7 +2098,7 @@ def main():
 
     # --- Negative, the mask position: the spec design IS the proof -
     # mask before the halve is what makes the readback byte the
-    # accumulator through the canonicalization.  A contract masking
+    # accumulator through the bridge.  A contract masking
     # after the halve instead - shr32one(acc) masked at the end - is a
     # perfectly writable spec of a subtly different function (the
     # halve observes bits the mask would have discarded), and the

@@ -665,29 +665,6 @@ fn simplify_local(arena: &Arena, id: TermId) -> TermId {
             if let Node::Zext(_, x) = arena.node(inner).clone() {
                 return arena.zext(sort, x);
             }
-            // zext-w(trunc-n(x)) with x itself at width w is the bitwise
-            // mask and(x, 2^n - 1) exactly: both keep the low n bits of
-            // x and zero every higher bit, bit for bit the same
-            // operation.  The byte readback of a memory-carried
-            // recurrence produces the zext-of-trunc shape through the
-            // load semantics, while the spec's own mask arithmetic
-            // writes the same operation as the and - the average
-            // predictor's shr32one(and32(acc, 255)) being the exact
-            // instance - and this canonicalization is what joins the
-            // two syntactically in the recurrence congruence.  The
-            // scope is honestly width-exact: a target width other than
-            // the source's own is a different term shape, and a narrow
-            // width not strictly below the source's makes the trunc
-            // the identity, a degenerate form other rules answer.
-            if let Node::Trunc(narrow_sort, x) = arena.node(inner).clone() {
-                let wx = arena.sort(x).bv_width().unwrap_or(64);
-                let wt = sort.bv_width().unwrap_or(64);
-                let wn = narrow_sort.bv_width().unwrap_or(64);
-                if wx == wt && wn < wx {
-                    let mask = (1u64 << wn) - 1;
-                    return arena.bv_and(x, arena.bv_lit(arena.sort(x), mask));
-                }
-            }
             id
         }
         Node::BvToNat(inner) => {
@@ -997,48 +974,38 @@ mod tests {
     }
 
     #[test]
-    fn zext_trunc_is_the_bitwise_mask_exactly() {
-        // zext32(trunc8(x)) with x: bv32 rewrites to and32(x, 255) -
-        // the readback-mask canonicalization the memory-carried
-        // nonlinear recurrence congruence turns on.  The assertion is
-        // structural and exact: the mask literal, the operand, the
-        // width.
+    fn zext_trunc_survives_simplification_exactly() {
+        // zext32(trunc8(x)) is bit-for-bit and32(x, 255), yet the
+        // simplifier must NOT canonicalize either spelling into the
+        // other: the join happens in the congruence bridge instead.
+        // The rewrite form of this rule existed briefly and the
+        // lesson is pinned here - a global rewrite of the byte-mask
+        // idiom rewrites intermediates everywhere inside the fragile
+        // congruence searches of the rows certificates, perturbing
+        // proofs that closed on the spellings they were written in.
+        // The bridge adds only a comparison path, never a rewrite, so
+        // every term keeps the shape its author chose.
         let x32 = var("x", Sort::Bv32);
         let zt = crate::arena::gzext(Sort::Bv32, crate::arena::gtrunc(Sort::Bv8, x32));
         let out = crate::arena::gsimplify(zt);
-        let want = crate::arena::gbv_and(x32, crate::arena::gbv_lit(Sort::Bv32, 255));
         assert_eq!(
             out,
-            crate::arena::gsimplify(want),
-            "zext32(trunc8(x32)) must canonicalize to the byte mask: {}",
+            zt,
+            "zext-of-trunc is a stable spelling, never rewritten away: {}",
             crate::arena_logic::gdisplay_render(out),
         );
-        // the width generalizes: zext64(trunc8(x)) with x: bv64 masks
-        // at width 64 with the same byte literal
-        let x64 = var("x64", Sort::Bv64);
-        let zt64 = crate::arena::gzext(Sort::Bv64, crate::arena::gtrunc(Sort::Bv8, x64));
-        let want64 = crate::arena::gbv_and(x64, crate::arena::gbv_lit(Sort::Bv64, 255));
-        assert_eq!(
-            crate::arena::gsimplify(zt64),
-            crate::arena::gsimplify(want64),
-            "the mask follows the source width exactly",
-        );
-        // width discipline is honest: a target width other than the
-        // source's own must NOT rewrite - zext64(trunc8(x32)) keeps
-        // the extension shape, since the mask would live at the wrong
-        // width
-        let wide = crate::arena::gzext(Sort::Bv64, crate::arena::gtrunc(Sort::Bv8, x32));
-        let wide_out = crate::arena::gsimplify(wide);
-        assert!(
-            !matches!(crate::arena::gnode(wide_out), crate::arena::Node::BvAnd(..)),
-            "a wider target is outside the rule: {}",
-            crate::arena_logic::gdisplay_render(wide_out),
-        );
-        // and the trunc at the source's own width is the identity, a
-        // degenerate shape other rules answer - never the mask
+        // and the mask spelling is stable in the other direction too -
+        // no canonicalization pulls and32(x, 255) apart either
+        let mask = crate::arena::gbv_and(x32, crate::arena::gbv_lit(Sort::Bv32, 255));
+        let mout = crate::arena::gsimplify(mask);
+        let crate::arena::Node::BvAnd(..) = crate::arena::gnode(mout) else {
+            panic!(
+                "the explicit mask stays the explicit mask: {}",
+                crate::arena_logic::gdisplay_render(mout)
+            );
+        };
         differential(zt);
-        differential(zt64);
-        differential(wide);
+        differential(mask);
     }
 
     #[test]

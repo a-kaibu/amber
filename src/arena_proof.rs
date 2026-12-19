@@ -1304,6 +1304,48 @@ fn congruence_deep(arena: &Arena, a: TermId, b: TermId, hypotheses: &[ANatCmp]) 
         );
     }
     match (arena.node(a).clone(), arena.node(b).clone()) {
+        // The byte-mask bridge: zext-w(trunc-n(x)) and and-w(y, 2^n - 1)
+        // are bit-for-bit the same operation - both keep the low n bits
+        // and zero every higher bit - so the two spellings compare
+        // through their operands directly.  This is a comparison path
+        // only, never a rewrite: the byte readback of a memory-carried
+        // recurrence reaches the proof in the zext-of-trunc spelling
+        // through the load semantics, while a spec whose recurrence
+        // masks the accumulator before shifting writes the and - the
+        // average predictor's shr32one(and32(acc, 255)) is the exact
+        // instance - and the two must meet without either side
+        // surrendering the shape its author chose.  (The rewrite form
+        // of this canonicalization perturbed the rows certificates'
+        // fragile congruence searches by rewriting intermediates
+        // everywhere; the bridge cannot, because nothing changes
+        // shape.)  The width discipline is exact, exactly the bitwise
+        // identity: the extension target is the operand's own width,
+        // the narrow width strictly below it, the mask literal the
+        // low-n-bits value at that same width.
+        (Node::Zext(zs, zx), Node::BvAnd(y1, y2)) | (Node::BvAnd(y1, y2), Node::Zext(zs, zx)) => {
+            let mut bridged = false;
+            if let Node::Trunc(narrow, x) = arena.node(zx).clone() {
+                let wx = arena.sort(x).bv_width().unwrap_or(64);
+                let wt = zs.bv_width().unwrap_or(64);
+                let wn = narrow.bv_width().unwrap_or(64);
+                if wx == wt && wn < wx {
+                    let want = (1u64 << wn) - 1;
+                    for (maybe_lit, other) in [(y1, y2), (y2, y1)] {
+                        if let Node::BvLit(ls, v) = arena.node(maybe_lit).clone() {
+                            let lw = ls.bv_width().unwrap_or(64);
+                            let masked = if lw >= 64 { v } else { v & ((1u64 << lw) - 1) };
+                            if lw == wx && masked == want {
+                                bridged = terms_congruent_core(arena, x, other, hypotheses);
+                                if bridged {
+                                    break;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            bridged
+        }
         (Node::Zext(s1, x), Node::Zext(s2, y)) => {
             s1 == s2 && terms_congruent_core(arena, x, y, hypotheses)
         }
@@ -2205,5 +2247,52 @@ mod tests {
                 "the rewrite must join the antisymmetric positions up to linear equality"
             );
         }
+    }
+
+    #[test]
+    fn zext_trunc_and_mask_bridge_congruent_exactly() {
+        // The byte-mask bridge: the two spellings of the bitwise
+        // low-n-bits extraction compare as equal without either
+        // surrendering its shape.  Positive, negative, both
+        // orientations, and the nested shift position of the average
+        // predictor's recurrence step exactly.
+        let x = crate::arena::gvar("x", Sort::Bv32);
+        let zt = crate::arena::gzext(Sort::Bv32, crate::arena::gtrunc(Sort::Bv8, x));
+        let mask255 = crate::arena::gbv_lit(Sort::Bv32, 255);
+        let anded = crate::arena::gbv_and(x, mask255);
+        assert!(
+            terms_congruent_under_global(zt, anded, &[]),
+            "zext32(trunc8(x)) and and32(x, 255) are one bitwise function"
+        );
+        assert!(
+            terms_congruent_under_global(anded, zt, &[]),
+            "the bridge is orientation-symmetric"
+        );
+        // a wrong mask never bridges: 254 clears the low bit, a
+        // different function at every width
+        let anded254 = crate::arena::gbv_and(x, crate::arena::gbv_lit(Sort::Bv32, 254));
+        assert!(
+            !terms_congruent_under_global(zt, anded254, &[]),
+            "the wrong mask must never bridge"
+        );
+        // the nested position of the exact recurrence step: the halved
+        // readback byte against the halved masked accumulator - the
+        // congruence descends the shift and bridges inside
+        let shr_zt = crate::arena::gbv_shr(zt, 1);
+        let shr_and = crate::arena::gbv_shr(anded, 1);
+        assert!(
+            terms_congruent_under_global(shr_zt, shr_and, &[]),
+            "the bridge reaches inside constructor-matched descent"
+        );
+        // a term merely containing a trunc under a zext at the wrong
+        // widths never bridges - zext64 of the byte is a different
+        // shape entirely
+        let x64 = crate::arena::gvar("x64", Sort::Bv64);
+        let zt64 = crate::arena::gzext(Sort::Bv64, crate::arena::gtrunc(Sort::Bv8, x64));
+        let anded64 = crate::arena::gbv_and(x64, crate::arena::gbv_lit(Sort::Bv64, 255));
+        assert!(
+            terms_congruent_under_global(zt64, anded64, &[]),
+            "the width generalizes exactly at the source's own width"
+        );
     }
 }
