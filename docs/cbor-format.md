@@ -295,7 +295,7 @@ opt-counterexample = {
 
 optimality-evidence = {
   1: uint,                    ; format version — 1
-  2: uint,                    ; optimality machine-model version — 4
+  2: uint,                    ; optimality machine-model version — 5
   3: symbols,
   4: terms,
   5: opt-machine,
@@ -309,13 +309,15 @@ optimality-evidence = {
 }
 ```
 
-Model-4 operation ids are `0 = mov r64,r64`, `1 = add r64,r64`, and
+Model-5 operation ids are `0 = mov r64,r64`, `1 = add r64,r64`, and
 `2 = sub r64,r64` (the register-direct forms of model 1) plus the
 immediate forms `3 = add r64,imm`, `4 = sub r64,imm`, and
 `5 = mov r64,imm32` (added in model 2) plus the bitwise register-direct
 forms `6 = and r64,r64`, `7 = or r64,r64`, and `8 = xor r64,r64` (added in
 model 3) plus the unary single-operand forms `9 = inc r64`,
-`10 = dec r64`, `11 = not r64`, and `12 = neg r64` (added in model 4).
+`10 = dec r64`, `11 = not r64`, and `12 = neg r64` (added in model 4)
+plus the bitwise immediate forms `13 = and r64,imm`, `14 = or r64,imm`,
+and `15 = xor r64,imm` (added in model 5).
 The operation id alone fixes whether the third
 instruction field is a source register number, an immediate value, or —
 for the unary forms — unused.  A unary instruction carries zero in the

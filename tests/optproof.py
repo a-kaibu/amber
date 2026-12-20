@@ -75,7 +75,7 @@ def main():
 
     result = run(binary, "audit", str(add_a))
     assert result.returncode == 0, f"add64 audit failed: {result.stderr}"
-    assert "lower_cost_programs=85" in result.stdout, result.stdout
+    assert "lower_cost_programs=112" in result.stdout, result.stdout
     print("  ok add64 positive audit")
 
     doc = cborlite.loads(original_bytes)
@@ -274,8 +274,8 @@ def main():
     assert result.returncode == 0, f"doubleadd64 generation failed: {result.stderr}"
     result = run(binary, "audit", str(double))
     assert result.returncode == 0, f"doubleadd64 audit failed: {result.stderr}"
-    assert "lower_cost_programs=7159" in result.stdout, result.stdout
-    print("  ok doubleadd64 positive audit (7159 refutations)")
+    assert "lower_cost_programs=12460" in result.stdout, result.stdout
+    print("  ok doubleadd64 positive audit (12460 refutations)")
 
     # The increment kernel is the model-4 cost-optimality demonstration:
     # the candidate uses the unary inc encoding (one byte shorter than the
@@ -287,8 +287,8 @@ def main():
     result = run(binary, "audit", str(inc))
     assert result.returncode == 0, f"inc64 audit failed: {result.stderr}"
     assert "candidate_cost=7" in result.stdout, result.stdout
-    assert "lower_cost_programs=85" in result.stdout, result.stdout
-    print("  ok inc64 positive audit (85 refutations)")
+    assert "lower_cost_programs=112" in result.stdout, result.stdout
+    print("  ok inc64 positive audit (112 refutations)")
 
     # The xor kernel is the positive end-to-end exercise of the bitwise
     # register-direct forms added in model 3: the candidate is xor itself,
@@ -300,8 +300,8 @@ def main():
     assert result.returncode == 0, f"xor64 generation failed: {result.stderr}"
     result = run(binary, "audit", str(xor_doc))
     assert result.returncode == 0, f"xor64 audit failed: {result.stderr}"
-    assert "lower_cost_programs=85" in result.stdout, result.stdout
-    print("  ok xor64 positive audit (85 refutations)")
+    assert "lower_cost_programs=112" in result.stdout, result.stdout
+    print("  ok xor64 positive audit (112 refutations)")
 
     # The not kernel exercises the bitwise-complement unary form with the
     # arithmetic specification (2^64 - 1) - x.
@@ -310,11 +310,11 @@ def main():
     assert result.returncode == 0, f"not64 generation failed: {result.stderr}"
     result = run(binary, "audit", str(not_doc))
     assert result.returncode == 0, f"not64 audit failed: {result.stderr}"
-    assert "lower_cost_programs=85" in result.stdout, result.stdout
-    print("  ok not64 positive audit (85 refutations)")
+    assert "lower_cost_programs=112" in result.stdout, result.stdout
+    print("  ok not64 positive audit (112 refutations)")
 
     # The inc2 kernel is the positive end-to-end exercise of the immediate
-    # forms in model 4: mov+add-imm is the genuine byte-cost optimum of
+    # forms: mov+add-imm is the genuine byte-cost optimum of
     # x+2 (mov+inc+inc costs 10), and its cheaper set contains every
     # register-direct/unary two-instruction program - none of which can
     # produce the constant 2 at all.
@@ -324,8 +324,22 @@ def main():
     result = run(binary, "audit", str(inc2))
     assert result.returncode == 0, f"inc264 audit failed: {result.stderr}"
     assert "candidate_cost=8" in result.stdout, result.stdout
-    assert "lower_cost_programs=4441" in result.stdout, result.stdout
-    print("  ok inc264 positive audit (4441 refutations)")
+    assert "lower_cost_programs=4468" in result.stdout, result.stdout
+    print("  ok inc264 positive audit (4468 refutations)")
+
+    # The orimm kernel is the positive end-to-end exercise of the bitwise
+    # immediate forms added in model 5: x|1 written arithmetically as
+    # x + 1 - (x & 1), so the correctness certificate reasons through the
+    # carry structure of the bit-setting idiom rather than echoing the
+    # candidate's primitive or-semantics.
+    orimm = out / "orimm64.cbor"
+    result = run(binary, "generate", str(orimm), "orimm64")
+    assert result.returncode == 0, f"orimm64 generation failed: {result.stderr}"
+    result = run(binary, "audit", str(orimm))
+    assert result.returncode == 0, f"orimm64 audit failed: {result.stderr}"
+    assert "candidate_cost=8" in result.stdout, result.stdout
+    assert "lower_cost_programs=4468" in result.stdout, result.stdout
+    print("  ok orimm64 positive audit (4468 refutations)")
 
     print("optproof acceptance: ok")
 

@@ -84,14 +84,15 @@ The quantification is only over the **declared** implementation space.
 The format makes that space explicit precisely so a small proof cannot be
 misread as a claim about all possible x86-64 programs.
 
-## Model version 4 scope
+## Model version 5 scope
 
 The implementation space is intentionally tiny but no longer register-only:
 
 - width-64 register-direct `mov`, `add`, `sub` and the bitwise `and`,
   `or`, `xor` forms, the unary single-operand forms `inc`, `dec`, `not`,
   `neg`, plus the immediate
-  forms `add r64,imm`, `sub r64,imm`, and `mov r64,imm32`;
+  forms `add r64,imm`, `sub r64,imm`, `and r64,imm`, `or r64,imm`,
+  `xor r64,imm`, and `mov r64,imm32`;
 - architectural registers `rax`, `rsi`, and `rdi`;
 - inputs `x=rdi`, `y=rsi`; output in `rax`;
 - a finite declared immediate set, whose values must be exactly
@@ -118,30 +119,32 @@ same instruction; unary instructions canonically carry zero in the third
 wire field since they have no third operand.
 
 Model versions 1 (register-direct arithmetic forms only), 2 (no
-bitwise operations), and 3 (no unary forms) are superseded: additive op
+bitwise operations), 3 (no unary forms), and 4 (no bitwise immediate
+forms) are superseded: additive op
 ids keep old documents decodable in principle, but the audit accepts only
 the current model version so that every document pins the exact vocabulary
 its minimality statement quantifies over.
 
 Flags written by the arithmetic, bitwise, and unary instructions are
 irrelevant in
-model 4 because no
+model 5 because no
 instruction in the vocabulary reads flags.  (inc/dec preserving CF where
 add/sub write it is exactly such an invisible difference.)  The
 straight-line semantics
 ends before control-transfer behavior; nothing is claimed about stack
 layout, loader behavior, or normal termination of a linked binary.
 
-Six built-in kernels exercise the pipeline:
+Seven built-in kernels exercise the pipeline:
 
 | kernel | candidate before `ret` | cheaper set | evidence result |
 |---|---|---:|---|
-| `add64` | `mov rax,rdi; add rax,rsi` | 85 programs | all concretely refuted |
-| `doubleadd64` | `mov rax,rdi; add rax,rdi; add rax,rsi` | 7159 programs | all concretely refuted |
-| `inc64` | `mov rax,rdi; inc rax` | 85 programs | all concretely refuted |
-| `xor64` | `mov rax,rdi; xor rax,rsi` | 85 programs | all concretely refuted |
-| `not64` | `mov rax,rdi; not rax` | 85 programs | all concretely refuted |
-| `inc264` | `mov rax,rdi; add rax,2` | 4441 programs | all concretely refuted |
+| `add64` | `mov rax,rdi; add rax,rsi` | 112 programs | all concretely refuted |
+| `doubleadd64` | `mov rax,rdi; add rax,rdi; add rax,rsi` | 12460 programs | all concretely refuted |
+| `inc64` | `mov rax,rdi; inc rax` | 112 programs | all concretely refuted |
+| `xor64` | `mov rax,rdi; xor rax,rsi` | 112 programs | all concretely refuted |
+| `not64` | `mov rax,rdi; not rax` | 112 programs | all concretely refuted |
+| `inc264` | `mov rax,rdi; add rax,2` | 4468 programs | all concretely refuted |
+| `orimm64` | `mov rax,rdi; or rax,1` | 4468 programs | all concretely refuted |
 
 The `inc64` candidate changed in model 4, and the change is the strongest
 demonstration of why alphabet coverage matters: the pre-v4 candidate
@@ -163,7 +166,14 @@ specification discipline: the specification is written as
 the correctness certificate reasons through the carry structure of the
 xor-free arithmetic form rather than degenerating to a structural
 identity.  `not64` follows the same discipline with
-\(\sim x = (2^{64} - 1) - x\).
+\(\sim x = (2^{64} - 1) - x\), and `orimm64` — the model-5 bitwise
+immediate exercise — writes the bit-setting idiom \(x \mid 1\) as
+\(x + 1 - (x \wedge 1)\), the exact identity
+\(a \mid b = a + b - (a \wedge b)\) in modular arithmetic.  Its
+minimality content is the constant-generation boundary in a second form:
+no cheaper program can materialize the constant bit, and no arithmetic
+composition can simulate the parity-dependent bit set because carries
+propagate across the positions the bitwise operation keeps independent.
 
 These are plumbing and boundary-validation kernels, not evidence that
 useful optimization is finished.  They are small enough for the exhaustive
@@ -457,8 +467,19 @@ that the `inc64` candidate certified minimal in every earlier model was
 never the real byte-cost optimum.  The unary forms also exercised a new
 wire discipline — the first operand-less instructions, canonically
 zero-padded — without touching the flat triple shape.  The
-next candidates by the same ratio are the immediate forms of the bitwise
-operations.  Multiplication and shifts are
+fourth widening move, the bitwise immediate forms `and`/`or`/`xor r64,imm`
+(op ids 13-15), landed in model 5 and completed the group1 ALU immediate
+fragment: encodings and sign-extension discipline are shared with the
+arithmetic forms exactly (the digits are the single `group1_op`
+assignment in the Sail model), so the only new content is semantic — and
+even that is the primitive bitvector operations again.  The `orimm64`
+kernel exercises them through the bit-setting idiom, whose minimality
+rests on the constant-generation boundary rather than on encoding length
+alone.  The group1 vocabulary is now complete in exactly the forms that
+fit this model: of the eight group1 operations, adc and sbb read the
+carry flag and cmp writes no register, so add/or/and/sub/xor are the
+entire flag-independent register-writing fragment.
+Multiplication and shifts are
 not small increments of the same kind: multiplication is the hardest
 bitvector operation for the solver pipeline, and shifts introduce
 count-dependent flag semantics.
@@ -483,10 +504,12 @@ cargo build --release --locked --bin optproof
 ./target/release/optproof audit target/optproof-not64.cbor
 ./target/release/optproof generate target/optproof-inc264.cbor inc264
 ./target/release/optproof audit target/optproof-inc264.cbor
+./target/release/optproof generate target/optproof-orimm64.cbor orimm64
+./target/release/optproof audit target/optproof-orimm64.cbor
 ```
 
 The acceptance harness additionally checks byte-determinism, canonical
-CBOR roundtrip, positive audit of all six kernels, and reason-specific rejection
+CBOR roundtrip, positive audit of all seven kernels, and reason-specific rejection
 of logical-document mutations: missing or false refutations, artifact-byte
 corruption, consistently re-encoded candidate semantics, correctness-proof
 rebinding or noncanonical serialization, schema removal, wrong cost model,
