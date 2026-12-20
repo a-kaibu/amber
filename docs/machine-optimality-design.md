@@ -350,6 +350,68 @@ is stable, in this order:
 5. treat any microarchitectural performance estimate as generation-side
    search guidance unless a formal cost theorem is added.
 
+### Integration decision (December 2026, step 3 discharged)
+
+**Decision: the minimality document stays a separate document type, and
+integration — when a real kernel exists — binds it from the artifact side
+in the composition style, never the reverse.**  Neither pure form of the
+step-3 alternative survives contact with the system's actual structure:
+
+- *A minimality document that references the artifact by digest* has a
+  discoverability failure: the consumer of an artifact certificate cannot
+  learn from the artifact side that minimality assurance exists at all.
+  Every assurance bound to an artifact must be reachable from the
+  artifact's own certificate, exactly as composition callees already are.
+- *Minimality as a merged field of the certificate schema proper* couples
+  two unrelated version axes: every evidence-semantics revision of the
+  minimality model would become a certificate-format concern, and the
+  behavioral-correctness consumer — who has no reason to care about
+  optimization quality — would carry a permanent schema tax.
+
+The resolution is the composition pattern itself.  `certificate` already
+embeds callee certificate bytes recursively, audited as independent
+documents and bound by digest.  Minimality evidence integrates the same
+way: opaque embedded bytes of a self-contained optimality document, plus
+the artifact span it certifies.  The optimality document keeps its own
+format and model versioning, its own independent audit (step 1 is
+invariant), and its own evidence semantics; the artifact certificate gains
+at most one optional field whose validation is (a) recursive audit of the
+embedded document and (b) the extraction check `artifact[span] ==`
+candidate bytes.  No minimality logic enters the audit path when the field
+is absent.
+
+**The integration unit is the ret-terminated leaf routine, not an
+arbitrary byte span.**  The analysis surfaced a semantic finding that a
+naive span binding would have hidden: the standalone model's cost accounting
+charges one byte for the implicit terminal `ret`, and its correctness
+statement ends at that `ret`.  Inside a larger artifact, straight-line
+fragments fall through — there is no `ret`, the cost accounting is wrong,
+and correctness-at-end-of-span is a different proposition than
+correctness-at-ret.  The only spans where the model as written is exactly
+true are genuine leaf routines: bytes ending in a real `c3`, entered
+through a register contract, exactly the shape composition callees already
+have.  Fall-through fragment minimality is a *different cost model* and is
+explicitly out of the first integration step, not a silent generalization.
+
+**Implementation timing: deferred until the first real leaf-routine kernel
+exists.**  The expected trigger is the Core IR backend exercising
+non-trivial instruction selection — `docs/core-ir-design.md` section 9
+grants the backend instruction-selection freedom by cost, and minimality
+evidence is precisely the additive assurance that certifies what the
+artifact-first behavioral audit deliberately does not.  Implementing the
+linkage today against the synthetic built-in kernels would certify nothing
+real and would guess at register-contract details that only a real routine
+can fix (the purity requirement — output a function of declared inputs
+only, every other register universally quantified scratch — is strong, and
+whether real callees meet it is an empirical question the first use case
+must answer).  This is the anti-speculation discipline, not a gap in the
+decision.
+
+Consequence for the remaining steps: because the integration binds
+artifacts only at byte level through opaque self-contained documents,
+further fragment widening (step 4) does not interact with the linkage
+design and is unblocked independently of it.
+
 The first widening move, immediates, landed in model 2 ahead of the Rattle
 comparison because the comparison requires a Linux x86-64 host while the
 widening is locally auditable evidence-semantics work — and stable evidence
