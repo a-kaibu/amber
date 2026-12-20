@@ -75,7 +75,7 @@ def main():
 
     result = run(binary, "audit", str(add_a))
     assert result.returncode == 0, f"add64 audit failed: {result.stderr}"
-    assert "lower_cost_programs=46" in result.stdout, result.stdout
+    assert "lower_cost_programs=73" in result.stdout, result.stdout
     print("  ok add64 positive audit")
 
     doc = cborlite.loads(original_bytes)
@@ -249,8 +249,8 @@ def main():
     assert result.returncode == 0, f"doubleadd64 generation failed: {result.stderr}"
     result = run(binary, "audit", str(double))
     assert result.returncode == 0, f"doubleadd64 audit failed: {result.stderr}"
-    assert "lower_cost_programs=2089" in result.stdout, result.stdout
-    print("  ok doubleadd64 positive audit (2089 refutations)")
+    assert "lower_cost_programs=5275" in result.stdout, result.stdout
+    print("  ok doubleadd64 positive audit (5275 refutations)")
 
     # The increment kernel is the positive end-to-end exercise of the
     # immediate forms themselves: the candidate uses the imm8 encoding, and
@@ -263,8 +263,21 @@ def main():
     result = run(binary, "audit", str(inc))
     assert result.returncode == 0, f"inc64 audit failed: {result.stderr}"
     assert "candidate_cost=8" in result.stdout, result.stdout
-    assert "lower_cost_programs=775" in result.stdout, result.stdout
-    print("  ok inc64 positive audit (775 refutations)")
+    assert "lower_cost_programs=2989" in result.stdout, result.stdout
+    print("  ok inc64 positive audit (2989 refutations)")
+
+    # The xor kernel is the positive end-to-end exercise of the bitwise
+    # register-direct forms added in model 3: the candidate is xor itself,
+    # and the specification (x + y) - ((x & y) + (x & y)) forces the
+    # correctness certificate through the carry structure rather than a
+    # structural identity.
+    xor_doc = out / "xor64.cbor"
+    result = run(binary, "generate", str(xor_doc), "xor64")
+    assert result.returncode == 0, f"xor64 generation failed: {result.stderr}"
+    result = run(binary, "audit", str(xor_doc))
+    assert result.returncode == 0, f"xor64 audit failed: {result.stderr}"
+    assert "lower_cost_programs=73" in result.stdout, result.stdout
+    print("  ok xor64 positive audit (73 refutations)")
 
     print("optproof acceptance: ok")
 

@@ -84,11 +84,12 @@ The quantification is only over the **declared** implementation space.
 The format makes that space explicit precisely so a small proof cannot be
 misread as a claim about all possible x86-64 programs.
 
-## Model version 2 scope
+## Model version 3 scope
 
 The implementation space is intentionally tiny but no longer register-only:
 
-- width-64 register-direct `mov`, `add`, and `sub` plus the immediate
+- width-64 register-direct `mov`, `add`, `sub` and the bitwise `and`,
+  `or`, `xor` forms, plus the immediate
   forms `add r64,imm`, `sub r64,imm`, and `mov r64,imm32`;
 - architectural registers `rax`, `rsi`, and `rdi`;
 - inputs `x=rdi`, `y=rsi`; output in `rax`;
@@ -109,29 +110,40 @@ value, exactly as in real code size optimization.  The implementation
 space contains abstract instructions, never alternate encodings of the
 same instruction.
 
-Model version 1 (register-direct forms only) is superseded: additive op
+Model versions 1 (register-direct arithmetic forms only) and 2 (no
+bitwise operations) are superseded: additive op
 ids keep old documents decodable in principle, but the audit accepts only
 the current model version so that every document pins the exact vocabulary
 its minimality statement quantifies over.
 
-Flags written by `add` and `sub` are irrelevant in model 2 because no
+Flags written by the arithmetic and bitwise instructions are irrelevant in
+model 3 because no
 instruction in the vocabulary reads flags.  The straight-line semantics
 ends before control-transfer behavior; nothing is claimed about stack
 layout, loader behavior, or normal termination of a linked binary.
 
-Three built-in kernels exercise the pipeline:
+Four built-in kernels exercise the pipeline:
 
 | kernel | candidate before `ret` | cheaper set | evidence result |
 |---|---|---:|---|
-| `add64` | `mov rax,rdi; add rax,rsi` | 46 programs | all concretely refuted |
-| `doubleadd64` | `mov rax,rdi; add rax,rdi; add rax,rsi` | 2089 programs | all concretely refuted |
-| `inc64` | `mov rax,rdi; add rax,1` | 775 programs | all concretely refuted |
+| `add64` | `mov rax,rdi; add rax,rsi` | 73 programs | all concretely refuted |
+| `doubleadd64` | `mov rax,rdi; add rax,rdi; add rax,rsi` | 5275 programs | all concretely refuted |
+| `inc64` | `mov rax,rdi; add rax,1` | 2989 programs | all concretely refuted |
+| `xor64` | `mov rax,rdi; xor rax,rsi` | 73 programs | all concretely refuted |
 
 The `inc64` candidate is the first one that itself uses an immediate
 form.  Its cheaper set is interesting because it contains every
-register-only two-instruction program (729 of them): none can produce the
+register-only two-instruction program (2916 of them): none can produce the
 constant 1 at all, which is exactly why the immediate in the declared set
 is what makes the candidate reachable.
+
+The `xor64` kernel is the bitwise counterpart of `add64`'s non-trivial
+specification discipline: the specification is written as
+`(x + y) - ((x & y) + (x & y))`, the exact integer identity
+\(x + y = (x \oplus y) + 2(x \wedge y)\) lifted to modular arithmetic, so
+the correctness certificate reasons through the carry structure of the
+xor-free arithmetic form rather than degenerating to a structural
+identity.
 
 These are plumbing and boundary-validation kernels, not evidence that
 useful optimization is finished.  They are small enough for the exhaustive
@@ -266,7 +278,9 @@ Reported against the six required dimensions:
    by the solver pipeline with zero per-kernel authoring.  This asymmetry is
    structural, not a one-off: interactive proof effort scales with the
    contract, while the evidence pipeline scales with the search space.
-3. **Proof-checking time and memory** (same 20-core host).  Amber:
+3. **Proof-checking time and memory** (same 20-core host, measured under
+   model 2 — the bitwise widening of model 3 postdates the experiment and
+   only changes the refutation counts, not the pipeline shape).  Amber:
    `add64` audit 0.13 s, document 247,023 bytes (46 refutations, LRAT
    correctness certificate 3,617 steps); `doubleadd64` audit 0.01 s for
    2,089 refutations; `inc64` audit 0.01 s for 775; generation 0.01–0.6 s;
@@ -346,10 +360,20 @@ cost as a non-trivial function of operand values, model-version pinning,
 and reason-specific rejection of immediate-space mutations.  Step 2 of the
 integration path is now partially discharged: the correctness-basis
 comparison ran through the direct-AnTT path (results above), and only the
-surface `asm fn` integration remains open.  Further widening may now
-proceed against the recorded comparison rather than accumulating
-uncontrolled fragment growth.  The next candidates by proof-force-to-
-soundness ratio are a few additional register-direct integer operations.
+surface `asm fn` integration remains open.  The second widening move, the
+bitwise register-direct operations `and`/`or`/`xor` (op ids 6-8), landed
+in model 3 as the first post-comparison step.  Their proof-force-to-
+soundness ratio is the best available: the result semantics are exactly
+the primitive bitvector operations (`alu_compute` in the Sail model), so
+the transliteration adds no new semantic complexity at all, while the
+alphabet growth is what makes the minimality content interesting — the
+`xor64` kernel's cheaper set must now refute arithmetic-and-bitwise
+mixtures that cannot produce xor through any cheaper combination.  The
+next candidates by the same ratio are the immediate forms of the bitwise
+operations and possibly unary `neg`/`not`.  Multiplication and shifts are
+not small increments of the same kind: multiplication is the hardest
+bitvector operation for the solver pipeline, and shifts introduce
+count-dependent flag semantics.
 Memory, loops, branches, calls, and concurrency are not small increments:
 they require domain conditions, initialization/aliasing discipline,
 control-flow semantics, and resource assumptions that this model
@@ -365,10 +389,12 @@ cargo build --release --locked --bin optproof
 ./target/release/optproof audit target/optproof-doubleadd64.cbor
 ./target/release/optproof generate target/optproof-inc64.cbor inc64
 ./target/release/optproof audit target/optproof-inc64.cbor
+./target/release/optproof generate target/optproof-xor64.cbor xor64
+./target/release/optproof audit target/optproof-xor64.cbor
 ```
 
 The acceptance harness additionally checks byte-determinism, canonical
-CBOR roundtrip, positive audit of all three kernels, and reason-specific rejection
+CBOR roundtrip, positive audit of all four kernels, and reason-specific rejection
 of logical-document mutations: missing or false refutations, artifact-byte
 corruption, consistently re-encoded candidate semantics, correctness-proof
 rebinding or noncanonical serialization, schema removal, wrong cost model,

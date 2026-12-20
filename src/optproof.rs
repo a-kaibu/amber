@@ -19,8 +19,9 @@
 //! proof, regenerates the enumeration, and concretely evaluates every
 //! refutation.  No solver verdict is trusted.
 //!
-//! Scope boundary (model version 2): register-direct `mov/add/sub` plus the
-//! immediate forms `add/sub r64,imm` and `mov r64,imm32` at width 64, with
+//! Scope boundary (model version 3): register-direct `mov/add/sub` and the
+//! bitwise `and/or/xor` forms plus the immediate forms `add/sub r64,imm`
+//! and `mov r64,imm32` at width 64, with
 //! immediates restricted to a finite declared set of sign-extended-32
 //! values; straight-line code ending in one implicit `ret`; no memory,
 //! flags consumption, branches, calls, or resource model beyond exact
@@ -41,15 +42,16 @@ use std::cmp::Ordering;
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 pub const OPTIMALITY_FORMAT_VERSION: u64 = 1;
-pub const OPTIMALITY_MODEL_VERSION: u64 = 2;
+pub const OPTIMALITY_MODEL_VERSION: u64 = 3;
 pub const COST_X86_64_ENCODED_BYTES_V1: u64 = 1;
 pub const RET_COST: u64 = 1;
 const SCRATCH_PREFIX: &str = "optproof_init_r";
 
-/// The operations admitted by model version 2.  Ids are persistent wire
+/// The operations admitted by model version 3.  Ids are persistent wire
 /// assignments, never Rust enum ordering accidents.  Ids 0-2 are the
 /// register-direct forms of model 1; ids 3-5 are the immediate forms added
-/// in model 2.  The operation id alone determines the operand kind, so the
+/// in model 2; ids 6-8 are the bitwise register-direct forms added in
+/// model 3.  The operation id alone determines the operand kind, so the
 /// flat `[op, dst, operand]` wire triple is unambiguous.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Binop {
@@ -59,6 +61,9 @@ pub enum Binop {
     AddImm64,
     SubImm64,
     MovImm64,
+    And64,
+    Or64,
+    Xor64,
 }
 
 impl Binop {
@@ -67,6 +72,9 @@ impl Binop {
             Self::Mov64 => 0,
             Self::Add64 => 1,
             Self::Sub64 => 2,
+            Self::And64 => 6,
+            Self::Or64 => 7,
+            Self::Xor64 => 8,
             Self::AddImm64 => 3,
             Self::SubImm64 => 4,
             Self::MovImm64 => 5,
@@ -81,6 +89,9 @@ impl Binop {
             3 => Ok(Binop::AddImm64),
             4 => Ok(Binop::SubImm64),
             5 => Ok(Binop::MovImm64),
+            6 => Ok(Binop::And64),
+            7 => Ok(Binop::Or64),
+            8 => Ok(Binop::Xor64),
             other => Err(format!("unknown optimality instruction op {other}")),
         }
     }
@@ -93,11 +104,14 @@ impl Binop {
 
     fn reg_reg_opcode(self) -> u8 {
         match self {
-            // All three forms have the x86 /r register-direct direction in
+            // All six forms use the x86 /r register-direct direction in
             // which the modrm reg field is the source and r/m is the dst.
             Self::Mov64 => 0x89,
             Self::Add64 => 0x01,
             Self::Sub64 => 0x29,
+            Self::And64 => 0x21,
+            Self::Or64 => 0x09,
+            Self::Xor64 => 0x31,
             other => unreachable!("{other:?} is not a register-register operation"),
         }
     }
@@ -344,7 +358,7 @@ fn validate_registers(registers: &[u8], context: &str) -> Result<(), String> {
 fn validate_machine(machine: &MachineContract) -> Result<(), String> {
     if machine.width != 64 {
         return Err(format!(
-            "optimality model v2 is width 64 exactly, not {}",
+            "optimality model v3 is width 64 exactly, not {}",
             machine.width
         ));
     }
@@ -657,7 +671,12 @@ fn symbolic_execute_with_state(
             .get(&instruction.dst)
             .ok_or_else(|| format!("instruction {index}: missing destination state"))?;
         let result = match instruction.op {
-            Binop::Mov64 | Binop::Add64 | Binop::Sub64 => {
+            Binop::Mov64
+            | Binop::Add64
+            | Binop::Sub64
+            | Binop::And64
+            | Binop::Or64
+            | Binop::Xor64 => {
                 let src = *state
                     .get(&instruction.src())
                     .ok_or_else(|| format!("instruction {index}: missing source state"))?;
@@ -665,6 +684,9 @@ fn symbolic_execute_with_state(
                     Binop::Mov64 => src,
                     Binop::Add64 => bv.add(dst, src),
                     Binop::Sub64 => bv.sub(dst, src),
+                    Binop::And64 => bv.and(dst, src),
+                    Binop::Or64 => bv.or(dst, src),
+                    Binop::Xor64 => bv.xor(dst, src),
                     _ => unreachable!(),
                 }
             }
@@ -751,6 +773,9 @@ pub fn concrete_execute(
             Binop::Mov64 => state[&instruction.src()],
             Binop::Add64 => dst.wrapping_add(state[&instruction.src()]),
             Binop::Sub64 => dst.wrapping_sub(state[&instruction.src()]),
+            Binop::And64 => dst & state[&instruction.src()],
+            Binop::Or64 => dst | state[&instruction.src()],
+            Binop::Xor64 => dst ^ state[&instruction.src()],
             Binop::MovImm64 => instruction.immediate(),
             Binop::AddImm64 => dst.wrapping_add(instruction.immediate()),
             Binop::SubImm64 => dst.wrapping_sub(instruction.immediate()),
@@ -1601,6 +1626,9 @@ fn default_search() -> SearchSpace {
             Binop::AddImm64,
             Binop::SubImm64,
             Binop::MovImm64,
+            Binop::And64,
+            Binop::Or64,
+            Binop::Xor64,
         ],
         // A small demonstration set: positive small constants, one negative
         // sign-extended value (u64::MAX is the imm8 sign-extension of -1),
@@ -1663,8 +1691,30 @@ fn builtin_kernel(arena: &Arena, kernel: &str) -> Result<(TermId, Program), Stri
                 ],
             ))
         }
+        "xor64" => {
+            // Write x^y as (x + y) - ((x & y) + (x & y)).  Bit-by-bit
+            // x_i + y_i = (x_i ^ y_i) + 2*(x_i & y_i), so summing over the
+            // positions gives the exact integer identity
+            // x + y = (x ^ y) + 2*(x & y), which therefore also holds
+            // modulo 2^64.  This is the same discipline as add64's
+            // x-(0-y): the candidate's xor semantics is literally
+            // xor(x, y), so a direct xor specification would degenerate to
+            // a structural-identity certificate.  The arithmetic form
+            // forces real bitvector reasoning through the carries.
+            let and_xy = arena.bv_and(x, y);
+            let twice_and = arena.bv_add(and_xy, and_xy);
+            let sum = arena.bv_add(x, y);
+            let spec = arena.bv_sub(sum, twice_and);
+            Ok((
+                spec,
+                vec![
+                    Instruction::new(Binop::Mov64, 0, 7),
+                    Instruction::new(Binop::Xor64, 0, 6),
+                ],
+            ))
+        }
         other => Err(format!(
-            "unknown built-in optimality kernel '{other}' (expected add64, doubleadd64, or inc64)"
+            "unknown built-in optimality kernel '{other}' (expected add64, doubleadd64, inc64, or xor64)"
         )),
     }
 }
@@ -1752,11 +1802,21 @@ mod tests {
             Register::R14,
             Register::R15,
         ];
-        for op in [Binop::Mov64, Binop::Add64, Binop::Sub64] {
+        for op in [
+            Binop::Mov64,
+            Binop::Add64,
+            Binop::Sub64,
+            Binop::And64,
+            Binop::Or64,
+            Binop::Xor64,
+        ] {
             let mnemonic = match op {
                 Binop::Mov64 => Mnemonic::Mov,
                 Binop::Add64 => Mnemonic::Add,
                 Binop::Sub64 => Mnemonic::Sub,
+                Binop::And64 => Mnemonic::And,
+                Binop::Or64 => Mnemonic::Or,
+                Binop::Xor64 => Mnemonic::Xor,
                 other => unreachable!("{other:?} is not a register-register operation"),
             };
             for dst in 0..16usize {
@@ -1829,7 +1889,13 @@ mod tests {
             (0x8000_0000_0000_0000, 1),
             (0x0123_4567_89ab_cdef, 0x0fed_cba9_8765_4321),
         ];
-        for op in [Binop::Add64, Binop::Sub64] {
+        for op in [
+            Binop::Add64,
+            Binop::Sub64,
+            Binop::And64,
+            Binop::Or64,
+            Binop::Xor64,
+        ] {
             for (dst, src) in cases {
                 let program = vec![Instruction::new(op, 0, 6)];
                 let initial = vec![(0, dst), (6, src), (7, 0)];
@@ -1840,6 +1906,18 @@ mod tests {
                 let out = match op {
                     Binop::Add64 => crate::isa_x86::add(&mut bv, 64, a, b).result,
                     Binop::Sub64 => crate::isa_x86::sub(&mut bv, 64, a, b).result,
+                    // The bitwise results are the primitive bitvector
+                    // operations themselves in the Sail model: `alu_compute`
+                    // (model/insn_alu.sail lines 17-21, 32-36, 42-46) is
+                    // literally `a | b`, `a & b`, `a ^ b` with
+                    // update_flags_logic, and `exec_alu_rm_reg` (lines
+                    // 57-62) routes the destination as the first operand
+                    // and the source register as the second.  Only the
+                    // flags differ from a bare operation, and flags are
+                    // outside this fragment's vocabulary.
+                    Binop::And64 => bv.and(a, b),
+                    Binop::Or64 => bv.or(a, b),
+                    Binop::Xor64 => bv.xor(a, b),
                     other => unreachable!("{other:?} is not a register-register operation"),
                 };
                 let inputs = HashMap::from([("a".to_string(), dst), ("b".to_string(), src)]);
@@ -1892,6 +1970,21 @@ mod tests {
         assert_eq!(
             encode_instruction(Instruction::new(Binop::Sub64, 6, 7)).unwrap(),
             vec![0x48, 0x29, 0xfe]
+        );
+        // Bitwise register-direct forms share the exact same encoding shape:
+        // REX.W, the group opcode (and=0x21, or=0x09, xor=0x31), one mod=11
+        // modrm byte with the source in the reg field.
+        assert_eq!(
+            encode_instruction(Instruction::new(Binop::And64, 0, 6)).unwrap(),
+            vec![0x48, 0x21, 0xf0]
+        );
+        assert_eq!(
+            encode_instruction(Instruction::new(Binop::Or64, 0, 6)).unwrap(),
+            vec![0x48, 0x09, 0xf0]
+        );
+        assert_eq!(
+            encode_instruction(Instruction::new(Binop::Xor64, 0, 6)).unwrap(),
+            vec![0x48, 0x31, 0xf0]
         );
         // Immediate forms: the 83-group imm8 encoding when the value is an
         // exact sign-extended byte, the 81-group (and C7 mov) imm32 encoding
@@ -1953,11 +2046,12 @@ mod tests {
         let search = default_search();
         let lower = enumerate_lower_cost(&machine, &search, 7, 1000).unwrap();
         // The empty program plus every one-instruction program costing at
-        // most 5 bytes: 27 register-direct forms (3 bytes) and 18 imm8
+        // most 5 bytes: 54 register-direct forms (6 operations on 3x3
+        // register pairs at 3 bytes) and 18 imm8
         // immediate forms (4 bytes: add/sub on 3 destinations with 1, 2, or
         // -1; 128 needs the 7-byte imm32 form and mov-immediate is always
         // 7 bytes, so neither can appear below cost 7).
-        assert_eq!(lower.len(), 1 + 27 + 18);
+        assert_eq!(lower.len(), 1 + 54 + 18);
         assert!(lower.contains(&Vec::new()));
         assert!(
             lower
@@ -2008,10 +2102,10 @@ mod tests {
     fn generated_add64_document_audits_and_roundtrips() {
         let generated = add64_document();
         assert_eq!(generated.summary.candidate_cost, 7);
-        assert_eq!(generated.summary.lower_cost_programs, 46);
+        assert_eq!(generated.summary.lower_cost_programs, 73);
         let decoded = decode_document(&generated.bytes).expect("decode");
         let summary = audit_document(&decoded).expect("audit");
-        assert_eq!(summary.lower_cost_programs, 46);
+        assert_eq!(summary.lower_cost_programs, 73);
         let reencoded = crate::cbor::decode(&generated.bytes).expect("valid cbor");
         assert_eq!(crate::cbor::encode(&reencoded).unwrap(), generated.bytes);
         let logical = OptimalityEvidence {
@@ -2027,6 +2121,16 @@ mod tests {
             generated.bytes,
             "decode/re-encode must not depend on producer-internal arena ids"
         );
+    }
+
+    #[test]
+    fn xor64_document_generates_and_audits() {
+        let generated = generate_builtin("xor64").expect("xor64 document generates and audits");
+        assert_eq!(generated.summary.candidate_cost, 7);
+        // The cheaper space of a cost-7 candidate in model 3 is exactly the
+        // one add64 faces: the empty program plus the one-instruction
+        // register-direct and imm8 immediate forms.
+        assert_eq!(generated.summary.lower_cost_programs, 73);
     }
 
     #[test]
