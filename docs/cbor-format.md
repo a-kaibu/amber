@@ -273,7 +273,7 @@ fixes the wire shape.
 
 ```cddl
 opt-machine = {
-  1: uint,                    ; width — 64 in model 3
+  1: uint,                    ; width — 64 in model 4
   2: [* uint],                ; architectural registers, strictly increasing
   3: [* [reg: uint, input: sym]],  ; sorted by reg, unique regs and symbols
   4: uint,                    ; output register
@@ -295,7 +295,7 @@ opt-counterexample = {
 
 optimality-evidence = {
   1: uint,                    ; format version — 1
-  2: uint,                    ; optimality machine-model version — 3
+  2: uint,                    ; optimality machine-model version — 4
   3: symbols,
   4: terms,
   5: opt-machine,
@@ -309,18 +309,26 @@ optimality-evidence = {
 }
 ```
 
-Model-3 operation ids are `0 = mov r64,r64`, `1 = add r64,r64`, and
+Model-4 operation ids are `0 = mov r64,r64`, `1 = add r64,r64`, and
 `2 = sub r64,r64` (the register-direct forms of model 1) plus the
 immediate forms `3 = add r64,imm`, `4 = sub r64,imm`, and
 `5 = mov r64,imm32` (added in model 2) plus the bitwise register-direct
 forms `6 = and r64,r64`, `7 = or r64,r64`, and `8 = xor r64,r64` (added in
-model 3).  The operation id alone fixes whether the third
-instruction field is a source register number or an immediate value.
+model 3) plus the unary single-operand forms `9 = inc r64`,
+`10 = dec r64`, `11 = not r64`, and `12 = neg r64` (added in model 4).
+The operation id alone fixes whether the third
+instruction field is a source register number, an immediate value, or —
+for the unary forms — unused.  A unary instruction carries zero in the
+third field as its only canonical form; any other value is a rejected
+second encoding of the same instruction, not a variant.
 Registers use the architectural x86-64 numbers 0..15.  Immediate-form
 encodings are canonical minimal-length x86-64 forms: the 83-group imm8
 sign-extended encoding when the value is exactly sign-extended in 8 bits,
 the 81-group imm32 encoding otherwise, and C7 for mov-immediate, which
-has no imm8 form.  A declared immediate must be exactly sign-extended in
+has no imm8 form.  Unary encodings are the single-operand FF/F7 group
+forms — REX.W, the group opcode (FF for inc/dec, F7 for not/neg), and one
+mod=11 modrm byte whose reg field is the operation digit — three bytes in
+every case.  A declared immediate must be exactly sign-extended in
 32 bits; wider constants have no encoding in this fragment at all.  A
 program's cost is the exact byte length of its instruction encodings plus
 one byte for the implicit `ret`; "lower cost" means strictly smaller
@@ -338,7 +346,9 @@ Semantic payload discipline beyond the shared table rules:
   `optproof_init_r` scratch namespace;
 - every instruction in the candidate and refutation programs uses only the
   declared operation alphabet and machine registers; every immediate
-  operand is a member of the declared immediate set;
+  operand is a member of the declared immediate set; every unary
+  instruction carries zero in its third wire field, the only canonical
+  form of an operand-less instruction;
 - the specification root is `Bv64`; its reachable nodes are restricted to
   bitvector literals, width-64 variables, `bvadd`, `bvsub`, `bvxor`, and
   `bvand`; every free variable is width 64 and has a machine input binding;

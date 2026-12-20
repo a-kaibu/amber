@@ -75,7 +75,7 @@ def main():
 
     result = run(binary, "audit", str(add_a))
     assert result.returncode == 0, f"add64 audit failed: {result.stderr}"
-    assert "lower_cost_programs=73" in result.stdout, result.stdout
+    assert "lower_cost_programs=85" in result.stdout, result.stdout
     print("  ok add64 positive audit")
 
     doc = cborlite.loads(original_bytes)
@@ -216,6 +216,31 @@ def main():
     undeclared_immediate = map_set(doc, 12, mutated_refs)
     expect_reject(binary, out, "immediate-outside-declared-set", undeclared_immediate, "outside the declared immediates")
 
+    # A unary instruction has no third operand: the canonical wire triple
+    # carries zero there, and a nonzero value is a rejected second encoding
+    # of the same instruction rather than a variant.
+    refs = list(doc.get(12))
+    unary_site = None
+    for ref_index, refutation in enumerate(refs):
+        for instruction_index, instruction in enumerate(refutation.get(1)):
+            if instruction[0] in (9, 10, 11, 12):
+                unary_site = (ref_index, instruction_index)
+                break
+        if unary_site is not None:
+            break
+    assert unary_site is not None, "expected a unary instruction in the refutation set"
+    ref_index, instruction_index = unary_site
+    mutated_refs = []
+    for index, refutation in enumerate(refs):
+        if index != ref_index:
+            mutated_refs.append(refutation)
+            continue
+        program = [list(instruction) for instruction in refutation.get(1)]
+        program[instruction_index][2] = 1  # noncanonical nonzero unary operand field
+        mutated_refs.append(map_set(refutation, 1, program))
+    noncanonical_unary = map_set(doc, 12, mutated_refs)
+    expect_reject(binary, out, "unary-operand-canonicality", noncanonical_unary, "nonzero operand field")
+
     machine = doc.get(5)
     inputs = [list(pair) for pair in machine.get(3)]
     inputs[1][0] = 0  # x is no longer bound to rdi and ordering is invalid
@@ -249,22 +274,21 @@ def main():
     assert result.returncode == 0, f"doubleadd64 generation failed: {result.stderr}"
     result = run(binary, "audit", str(double))
     assert result.returncode == 0, f"doubleadd64 audit failed: {result.stderr}"
-    assert "lower_cost_programs=5275" in result.stdout, result.stdout
-    print("  ok doubleadd64 positive audit (5275 refutations)")
+    assert "lower_cost_programs=7159" in result.stdout, result.stdout
+    print("  ok doubleadd64 positive audit (7159 refutations)")
 
-    # The increment kernel is the positive end-to-end exercise of the
-    # immediate forms themselves: the candidate uses the imm8 encoding, and
-    # its minimality proof covers every cheaper register/immediate program,
-    # including the register-only two-instruction programs that cannot
-    # produce the constant at all.
+    # The increment kernel is the model-4 cost-optimality demonstration:
+    # the candidate uses the unary inc encoding (one byte shorter than the
+    # imm8 add form), and its minimality proof covers every strictly
+    # cheaper register/immediate/unary program.
     inc = out / "inc64.cbor"
     result = run(binary, "generate", str(inc), "inc64")
     assert result.returncode == 0, f"inc64 generation failed: {result.stderr}"
     result = run(binary, "audit", str(inc))
     assert result.returncode == 0, f"inc64 audit failed: {result.stderr}"
-    assert "candidate_cost=8" in result.stdout, result.stdout
-    assert "lower_cost_programs=2989" in result.stdout, result.stdout
-    print("  ok inc64 positive audit (2989 refutations)")
+    assert "candidate_cost=7" in result.stdout, result.stdout
+    assert "lower_cost_programs=85" in result.stdout, result.stdout
+    print("  ok inc64 positive audit (85 refutations)")
 
     # The xor kernel is the positive end-to-end exercise of the bitwise
     # register-direct forms added in model 3: the candidate is xor itself,
@@ -276,8 +300,32 @@ def main():
     assert result.returncode == 0, f"xor64 generation failed: {result.stderr}"
     result = run(binary, "audit", str(xor_doc))
     assert result.returncode == 0, f"xor64 audit failed: {result.stderr}"
-    assert "lower_cost_programs=73" in result.stdout, result.stdout
-    print("  ok xor64 positive audit (73 refutations)")
+    assert "lower_cost_programs=85" in result.stdout, result.stdout
+    print("  ok xor64 positive audit (85 refutations)")
+
+    # The not kernel exercises the bitwise-complement unary form with the
+    # arithmetic specification (2^64 - 1) - x.
+    not_doc = out / "not64.cbor"
+    result = run(binary, "generate", str(not_doc), "not64")
+    assert result.returncode == 0, f"not64 generation failed: {result.stderr}"
+    result = run(binary, "audit", str(not_doc))
+    assert result.returncode == 0, f"not64 audit failed: {result.stderr}"
+    assert "lower_cost_programs=85" in result.stdout, result.stdout
+    print("  ok not64 positive audit (85 refutations)")
+
+    # The inc2 kernel is the positive end-to-end exercise of the immediate
+    # forms in model 4: mov+add-imm is the genuine byte-cost optimum of
+    # x+2 (mov+inc+inc costs 10), and its cheaper set contains every
+    # register-direct/unary two-instruction program - none of which can
+    # produce the constant 2 at all.
+    inc2 = out / "inc264.cbor"
+    result = run(binary, "generate", str(inc2), "inc264")
+    assert result.returncode == 0, f"inc264 generation failed: {result.stderr}"
+    result = run(binary, "audit", str(inc2))
+    assert result.returncode == 0, f"inc264 audit failed: {result.stderr}"
+    assert "candidate_cost=8" in result.stdout, result.stdout
+    assert "lower_cost_programs=4441" in result.stdout, result.stdout
+    print("  ok inc264 positive audit (4441 refutations)")
 
     print("optproof acceptance: ok")
 

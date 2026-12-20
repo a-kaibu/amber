@@ -532,6 +532,13 @@ check(
     "immediate operands must validate against the finite declared set and encode in canonical minimal-length sign-extended forms, or exact byte cost stops being a function of the audited instruction rather than a producer encoding choice",
 )
 check(
+    "optproof-unary-operand-canonical",
+    "is a unary operation with a nonzero operand field" in optproof
+    and "fn unary(op: Binop, dst: u8)" in optproof
+    and "operand: 0" in optproof,
+    "unary instructions must validate their third wire field as exactly zero: an operand-less instruction with a free field would admit two encodings of the same instruction and break evidence canonicality",
+)
+check(
     "optproof-correctness-cert-canonical",
     "correctness.serialize() != correctness_text" in optproof
     and "canonical serialized form" in optproof,

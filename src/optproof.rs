@@ -19,8 +19,10 @@
 //! proof, regenerates the enumeration, and concretely evaluates every
 //! refutation.  No solver verdict is trusted.
 //!
-//! Scope boundary (model version 3): register-direct `mov/add/sub` and the
-//! bitwise `and/or/xor` forms plus the immediate forms `add/sub r64,imm`
+//! Scope boundary (model version 4): register-direct `mov/add/sub` and the
+//! bitwise `and/or/xor` forms, the unary single-operand forms
+//! `inc/dec/not/neg` (canonically zero in the third wire field), plus the
+//! immediate forms `add/sub r64,imm`
 //! and `mov r64,imm32` at width 64, with
 //! immediates restricted to a finite declared set of sign-extended-32
 //! values; straight-line code ending in one implicit `ret`; no memory,
@@ -42,16 +44,17 @@ use std::cmp::Ordering;
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 pub const OPTIMALITY_FORMAT_VERSION: u64 = 1;
-pub const OPTIMALITY_MODEL_VERSION: u64 = 3;
+pub const OPTIMALITY_MODEL_VERSION: u64 = 4;
 pub const COST_X86_64_ENCODED_BYTES_V1: u64 = 1;
 pub const RET_COST: u64 = 1;
 const SCRATCH_PREFIX: &str = "optproof_init_r";
 
-/// The operations admitted by model version 3.  Ids are persistent wire
+/// The operations admitted by model version 4.  Ids are persistent wire
 /// assignments, never Rust enum ordering accidents.  Ids 0-2 are the
 /// register-direct forms of model 1; ids 3-5 are the immediate forms added
 /// in model 2; ids 6-8 are the bitwise register-direct forms added in
-/// model 3.  The operation id alone determines the operand kind, so the
+/// model 3; ids 9-12 are the unary single-operand forms added in model 4.
+/// The operation id alone determines the operand kind, so the
 /// flat `[op, dst, operand]` wire triple is unambiguous.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Binop {
@@ -64,6 +67,10 @@ pub enum Binop {
     And64,
     Or64,
     Xor64,
+    Inc64,
+    Dec64,
+    Not64,
+    Neg64,
 }
 
 impl Binop {
@@ -75,6 +82,10 @@ impl Binop {
             Self::And64 => 6,
             Self::Or64 => 7,
             Self::Xor64 => 8,
+            Self::Inc64 => 9,
+            Self::Dec64 => 10,
+            Self::Not64 => 11,
+            Self::Neg64 => 12,
             Self::AddImm64 => 3,
             Self::SubImm64 => 4,
             Self::MovImm64 => 5,
@@ -92,6 +103,10 @@ impl Binop {
             6 => Ok(Binop::And64),
             7 => Ok(Binop::Or64),
             8 => Ok(Binop::Xor64),
+            9 => Ok(Binop::Inc64),
+            10 => Ok(Binop::Dec64),
+            11 => Ok(Binop::Not64),
+            12 => Ok(Binop::Neg64),
             other => Err(format!("unknown optimality instruction op {other}")),
         }
     }
@@ -100,6 +115,25 @@ impl Binop {
     /// source register number.
     pub fn is_immediate_form(self) -> bool {
         matches!(self, Self::AddImm64 | Self::SubImm64 | Self::MovImm64)
+    }
+
+    /// Whether the operation is a single-operand unary form.  Unary
+    /// instructions have no third operand at all: the canonical wire
+    /// triple carries zero in the operand field, and validation rejects
+    /// any other value so exactly one encoding of the instruction exists.
+    pub fn is_unary(self) -> bool {
+        matches!(self, Self::Inc64 | Self::Dec64 | Self::Not64 | Self::Neg64)
+    }
+
+    /// The (opcode, modrm reg-field digit) of the FF/F7 unary group forms.
+    fn unary_group(self) -> (u8, u8) {
+        match self {
+            Self::Inc64 => (0xff, 0),
+            Self::Dec64 => (0xff, 1),
+            Self::Not64 => (0xf7, 2),
+            Self::Neg64 => (0xf7, 3),
+            other => unreachable!("{other:?} is not a unary group operation"),
+        }
     }
 
     fn reg_reg_opcode(self) -> u8 {
@@ -141,13 +175,22 @@ pub struct Instruction {
 impl Instruction {
     pub fn new(op: Binop, dst: u8, src: u8) -> Instruction {
         assert!(
-            !op.is_immediate_form(),
-            "{op:?} takes an immediate operand, not a source register"
+            !op.is_immediate_form() && !op.is_unary(),
+            "{op:?} takes no source register operand"
         );
         Instruction {
             op,
             dst,
             operand: src as u64,
+        }
+    }
+
+    pub fn unary(op: Binop, dst: u8) -> Instruction {
+        assert!(op.is_unary(), "{op:?} is not a unary operation");
+        Instruction {
+            op,
+            dst,
+            operand: 0,
         }
     }
 
@@ -281,6 +324,19 @@ pub fn encode_instruction(instruction: Instruction) -> Result<Vec<u8>, String> {
         ));
     }
     let bbit = if instruction.dst & 8 != 0 { 0x01 } else { 0 };
+    if instruction.op.is_unary() {
+        // Single-operand FF/F7 group forms: REX.W, the group opcode, and
+        // one mod=11 modrm byte whose reg field is the operation digit and
+        // whose r/m field is the operand register.  inc/dec share FF with
+        // digits /0 and /1; not/neg share F7 with /2 and /3.  The encoding
+        // is three bytes always — one byte shorter than the 83-group imm8
+        // form of the equivalent add/sub-immediate, which is exactly why
+        // these operations matter to a byte-cost minimality model.
+        let rex = 0x48 | bbit;
+        let (opcode, digit) = instruction.op.unary_group();
+        let modrm = 0xc0 | (digit << 3) | (instruction.dst & 7);
+        return Ok(vec![rex, opcode, modrm]);
+    }
     if !instruction.op.is_immediate_form() {
         let src = instruction.src();
         if src >= 16 {
@@ -358,7 +414,7 @@ fn validate_registers(registers: &[u8], context: &str) -> Result<(), String> {
 fn validate_machine(machine: &MachineContract) -> Result<(), String> {
     if machine.width != 64 {
         return Err(format!(
-            "optimality model v3 is width 64 exactly, not {}",
+            "optimality model v4 is width 64 exactly, not {}",
             machine.width
         ));
     }
@@ -438,6 +494,16 @@ fn validate_program(
             if !search.immediates.contains(&instruction.immediate()) {
                 return Err(format!(
                     "{context}: instruction {index} uses an immediate outside the declared immediates"
+                ));
+            }
+        } else if instruction.op.is_unary() {
+            // Unary instructions have no third operand.  The canonical
+            // wire triple carries zero there; anything else is a second
+            // encoding of the same instruction, which the evidence format
+            // does not admit.
+            if instruction.operand != 0 {
+                return Err(format!(
+                    "{context}: instruction {index} is a unary operation with a nonzero operand field"
                 ));
             }
         } else if instruction.operand >= 16
@@ -699,6 +765,29 @@ fn symbolic_execute_with_state(
                 let imm = bv.constant(64, instruction.immediate());
                 bv.sub(dst, imm)
             }
+            Binop::Inc64 | Binop::Dec64 | Binop::Not64 | Binop::Neg64 => {
+                // Sail citations: exec_inc/exec_dec are literally `a + 1`
+                // and `a - 1` (model/insn_groups.sail lines 5-18); NOT is
+                // `~(x)` and NEG is `zeros() - x` in dispatch_group3
+                // (lines 173-178).  Flags differ from the bare operations
+                // but are outside this fragment's vocabulary.
+                match instruction.op {
+                    Binop::Inc64 => {
+                        let one = bv.constant(64, 1);
+                        bv.add(dst, one)
+                    }
+                    Binop::Dec64 => {
+                        let one = bv.constant(64, 1);
+                        bv.sub(dst, one)
+                    }
+                    Binop::Not64 => bv.not(dst),
+                    Binop::Neg64 => {
+                        let zero = bv.constant(64, 0);
+                        bv.sub(zero, dst)
+                    }
+                    _ => unreachable!(),
+                }
+            }
         };
         state.insert(instruction.dst, result);
     }
@@ -779,6 +868,10 @@ pub fn concrete_execute(
             Binop::MovImm64 => instruction.immediate(),
             Binop::AddImm64 => dst.wrapping_add(instruction.immediate()),
             Binop::SubImm64 => dst.wrapping_sub(instruction.immediate()),
+            Binop::Inc64 => dst.wrapping_add(1),
+            Binop::Dec64 => dst.wrapping_sub(1),
+            Binop::Not64 => !dst,
+            Binop::Neg64 => 0u64.wrapping_sub(dst),
         };
         state.insert(instruction.dst, result);
     }
@@ -995,6 +1088,8 @@ fn instruction_alphabet(machine: &MachineContract, search: &SearchSpace) -> Vec<
                 for imm in &search.immediates {
                     out.push(Instruction::imm(*op, *dst, *imm));
                 }
+            } else if op.is_unary() {
+                out.push(Instruction::unary(*op, *dst));
             } else {
                 for src in &machine.registers {
                     out.push(Instruction::new(*op, *dst, *src));
@@ -1629,6 +1724,10 @@ fn default_search() -> SearchSpace {
             Binop::And64,
             Binop::Or64,
             Binop::Xor64,
+            Binop::Inc64,
+            Binop::Dec64,
+            Binop::Not64,
+            Binop::Neg64,
         ],
         // A small demonstration set: positive small constants, one negative
         // sign-extended value (u64::MAX is the imm8 sign-extension of -1),
@@ -1672,13 +1771,16 @@ fn builtin_kernel(arena: &Arena, kernel: &str) -> Result<(TermId, Program), Stri
         }
         "inc64" => {
             // Write x+1 as x-(0-1) for the same reason add64 avoids the
-            // direct form: the candidate's imm-add semantics is literally
+            // direct form: the candidate's inc semantics is literally
             // add(x, 1), so a direct x+1 specification would degenerate to a
             // structural-identity certificate instead of real LRAT work.
-            // The minimality statement is interesting exactly because no
-            // register-only cheaper program can produce the constant: the
-            // immediate in the declared set is what makes the candidate
-            // reachable at all.
+            // The candidate is the inc form rather than add-immediate
+            // because the unary encoding is one byte shorter - in models
+            // before version 4 the imm-add candidate was minimal only
+            // because inc was outside the declared alphabet, and the
+            // widened alphabet is exactly what makes this certificate a
+            // genuine byte-cost optimum rather than an artifact of a
+            // missing instruction form.
             let zero = arena.bv_lit(Sort::Bv64, 0);
             let one = arena.bv_lit(Sort::Bv64, 1);
             let neg_one = arena.bv_sub(zero, one);
@@ -1687,7 +1789,7 @@ fn builtin_kernel(arena: &Arena, kernel: &str) -> Result<(TermId, Program), Stri
                 spec,
                 vec![
                     Instruction::new(Binop::Mov64, 0, 7),
-                    Instruction::imm(Binop::AddImm64, 0, 1),
+                    Instruction::unary(Binop::Inc64, 0),
                 ],
             ))
         }
@@ -1713,8 +1815,50 @@ fn builtin_kernel(arena: &Arena, kernel: &str) -> Result<(TermId, Program), Stri
                 ],
             ))
         }
+        "not64" => {
+            // Write ~x as (2^64 - 1) - x: bitwise complement and all-ones
+            // subtraction are the same function because complementary
+            // bits never carry.  The candidate's not semantics is the
+            // bitwise complement primitive itself, so the arithmetic form
+            // is what makes the LRAT certificate genuine work rather than
+            // structural identity.
+            let ones = arena.bv_lit(Sort::Bv64, u64::MAX);
+            let spec = arena.bv_sub(ones, x);
+            Ok((
+                spec,
+                vec![
+                    Instruction::new(Binop::Mov64, 0, 7),
+                    Instruction::unary(Binop::Not64, 0),
+                ],
+            ))
+        }
+        "inc264" => {
+            // x + 2, written as x - (0 - 2) for the same non-degeneracy
+            // reason as inc64.  The candidate is the immediate form
+            // because it is the genuine byte-cost optimum of this function
+            // in the model-4 alphabet: mov+inc+inc costs 10, no
+            // two-instruction register-only program can produce the
+            // constant 2 at all (a single inc after the mov reaches only
+            // x+1), and the imm8 encoding makes mov+add-imm cost 8.  The
+            // kernel is what exercises the immediate forms positively
+            // after inc64 moved to the unary encoding, and its cheaper
+            // set contains every register-direct/unary two-instruction
+            // program - the minimality content the pre-v4 inc64 used to
+            // carry.
+            let zero = arena.bv_lit(Sort::Bv64, 0);
+            let two = arena.bv_lit(Sort::Bv64, 2);
+            let neg_two = arena.bv_sub(zero, two);
+            let spec = arena.bv_sub(x, neg_two);
+            Ok((
+                spec,
+                vec![
+                    Instruction::new(Binop::Mov64, 0, 7),
+                    Instruction::imm(Binop::AddImm64, 0, 2),
+                ],
+            ))
+        }
         other => Err(format!(
-            "unknown built-in optimality kernel '{other}' (expected add64, doubleadd64, inc64, or xor64)"
+            "unknown built-in optimality kernel '{other}' (expected add64, doubleadd64, inc64, xor64, not64, or inc264)"
         )),
     }
 }
@@ -1876,6 +2020,28 @@ mod tests {
                 }
             }
         }
+
+        // Unary forms: the group opcode and modrm digit must decode back
+        // to exactly the unary mnemonic over the single operand register,
+        // including the REX.B extension into r8-r15.
+        for (op, mnemonic) in [
+            (Binop::Inc64, Mnemonic::Inc),
+            (Binop::Dec64, Mnemonic::Dec),
+            (Binop::Not64, Mnemonic::Not),
+            (Binop::Neg64, Mnemonic::Neg),
+        ] {
+            for dst in 0..16usize {
+                let bytes =
+                    encode_instruction(Instruction::unary(op, dst as u8)).expect("encoding");
+                assert_eq!(bytes.len(), 3);
+                let mut decoder = Decoder::new(64, &bytes, DecoderOptions::NONE);
+                let decoded = decoder.decode();
+                assert_eq!(decoded.mnemonic(), mnemonic, "{bytes:02x?}");
+                assert_eq!(decoded.len(), 3, "{bytes:02x?}");
+                assert_eq!(decoded.op0_kind(), OpKind::Register, "{bytes:02x?}");
+                assert_eq!(decoded.op0_register(), REGISTERS[dst], "{bytes:02x?}");
+            }
+        }
     }
 
     #[test]
@@ -1955,6 +2121,41 @@ mod tests {
                 );
             }
         }
+
+        // The unary forms are the primitive operations in the Sail model:
+        // exec_inc/exec_dec are literally `a + 1`/`a - 1`
+        // (model/insn_groups.sail lines 5-18) and NOT/NEG are `~(x)` and
+        // `zeros() - x` in dispatch_group3 (lines 173-178).  Their flag
+        // behavior differs from the bare operations - inc/dec preserve CF
+        // where add/sub write it - but flags are outside this fragment's
+        // vocabulary, so only the result value cross-checks here.
+        for op in [Binop::Inc64, Binop::Dec64, Binop::Not64, Binop::Neg64] {
+            for (dst, _src) in cases {
+                let program = vec![Instruction::unary(op, 0)];
+                let initial = vec![(0, dst), (6, 0), (7, 0)];
+                let concrete = concrete_execute(&machine, &program, &initial).unwrap();
+                let mut bv = crate::bv::Bvx::new();
+                let a = bv.var("a", 64);
+                let out = match op {
+                    Binop::Inc64 => {
+                        let one = bv.constant(64, 1);
+                        bv.add(a, one)
+                    }
+                    Binop::Dec64 => {
+                        let one = bv.constant(64, 1);
+                        bv.sub(a, one)
+                    }
+                    Binop::Not64 => bv.not(a),
+                    Binop::Neg64 => {
+                        let zero = bv.constant(64, 0);
+                        bv.sub(zero, a)
+                    }
+                    other => unreachable!("{other:?} is not a unary operation"),
+                };
+                let inputs = HashMap::from([("a".to_string(), dst)]);
+                assert_eq!(concrete, bv.eval(out, &inputs), "{op:?} with dst={dst:#x}");
+            }
+        }
     }
 
     #[test]
@@ -1985,6 +2186,31 @@ mod tests {
         assert_eq!(
             encode_instruction(Instruction::new(Binop::Xor64, 0, 6)).unwrap(),
             vec![0x48, 0x31, 0xf0]
+        );
+        // Unary FF/F7 group forms: the modrm reg field carries the
+        // operation digit (/0 inc, /1 dec in FF; /2 not, /3 neg in F7) and
+        // the r/m field the operand register.
+        assert_eq!(
+            encode_instruction(Instruction::unary(Binop::Inc64, 0)).unwrap(),
+            vec![0x48, 0xff, 0xc0]
+        );
+        assert_eq!(
+            encode_instruction(Instruction::unary(Binop::Dec64, 6)).unwrap(),
+            vec![0x48, 0xff, 0xce]
+        );
+        assert_eq!(
+            encode_instruction(Instruction::unary(Binop::Not64, 0)).unwrap(),
+            vec![0x48, 0xf7, 0xd0]
+        );
+        assert_eq!(
+            encode_instruction(Instruction::unary(Binop::Neg64, 7)).unwrap(),
+            vec![0x48, 0xf7, 0xdf]
+        );
+        // The extended-destination REX.B bit applies to unary operands
+        // exactly as it does to register-direct r/m fields.
+        assert_eq!(
+            encode_instruction(Instruction::unary(Binop::Inc64, 8)).unwrap(),
+            vec![0x49, 0xff, 0xc0]
         );
         // Immediate forms: the 83-group imm8 encoding when the value is an
         // exact sign-extended byte, the 81-group (and C7 mov) imm32 encoding
@@ -2047,11 +2273,12 @@ mod tests {
         let lower = enumerate_lower_cost(&machine, &search, 7, 1000).unwrap();
         // The empty program plus every one-instruction program costing at
         // most 5 bytes: 54 register-direct forms (6 operations on 3x3
-        // register pairs at 3 bytes) and 18 imm8
+        // register pairs at 3 bytes), 12 unary forms (4 operations on 3
+        // destinations at 3 bytes), and 18 imm8
         // immediate forms (4 bytes: add/sub on 3 destinations with 1, 2, or
         // -1; 128 needs the 7-byte imm32 form and mov-immediate is always
         // 7 bytes, so neither can appear below cost 7).
-        assert_eq!(lower.len(), 1 + 54 + 18);
+        assert_eq!(lower.len(), 1 + 66 + 18);
         assert!(lower.contains(&Vec::new()));
         assert!(
             lower
@@ -2102,10 +2329,10 @@ mod tests {
     fn generated_add64_document_audits_and_roundtrips() {
         let generated = add64_document();
         assert_eq!(generated.summary.candidate_cost, 7);
-        assert_eq!(generated.summary.lower_cost_programs, 73);
+        assert_eq!(generated.summary.lower_cost_programs, 85);
         let decoded = decode_document(&generated.bytes).expect("decode");
         let summary = audit_document(&decoded).expect("audit");
-        assert_eq!(summary.lower_cost_programs, 73);
+        assert_eq!(summary.lower_cost_programs, 85);
         let reencoded = crate::cbor::decode(&generated.bytes).expect("valid cbor");
         assert_eq!(crate::cbor::encode(&reencoded).unwrap(), generated.bytes);
         let logical = OptimalityEvidence {
@@ -2130,7 +2357,7 @@ mod tests {
         // The cheaper space of a cost-7 candidate in model 3 is exactly the
         // one add64 faces: the empty program plus the one-instruction
         // register-direct and imm8 immediate forms.
-        assert_eq!(generated.summary.lower_cost_programs, 73);
+        assert_eq!(generated.summary.lower_cost_programs, 85);
     }
 
     #[test]

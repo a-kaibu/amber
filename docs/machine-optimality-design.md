@@ -84,12 +84,13 @@ The quantification is only over the **declared** implementation space.
 The format makes that space explicit precisely so a small proof cannot be
 misread as a claim about all possible x86-64 programs.
 
-## Model version 3 scope
+## Model version 4 scope
 
 The implementation space is intentionally tiny but no longer register-only:
 
 - width-64 register-direct `mov`, `add`, `sub` and the bitwise `and`,
-  `or`, `xor` forms, plus the immediate
+  `or`, `xor` forms, the unary single-operand forms `inc`, `dec`, `not`,
+  `neg`, plus the immediate
   forms `add r64,imm`, `sub r64,imm`, and `mov r64,imm32`;
 - architectural registers `rax`, `rsi`, and `rdi`;
 - inputs `x=rdi`, `y=rsi`; output in `rax`;
@@ -105,37 +106,55 @@ The implementation space is intentionally tiny but no longer register-only:
 Immediate encodings are canonical minimal-length forms: the imm8
 sign-extended encoding (4 bytes total) when it denotes the value exactly,
 the imm32 encoding (7 bytes) otherwise, and C7 for mov-immediate, which
-has no imm8 form.  Cost is therefore a non-trivial function of the operand
-value, exactly as in real code size optimization.  The implementation
+has no imm8 form.  Unary encodings are the single-operand FF/F7 group
+forms at 3 bytes — one byte shorter than the imm8 form of the equivalent
+add/sub-immediate, which is the entire reason they exist in the x86
+architecture and the reason a byte-cost minimality model without them
+proves the wrong theorems.  Cost is therefore a non-trivial function of
+the operand value, exactly as in real code size optimization.  The
+implementation
 space contains abstract instructions, never alternate encodings of the
-same instruction.
+same instruction; unary instructions canonically carry zero in the third
+wire field since they have no third operand.
 
-Model versions 1 (register-direct arithmetic forms only) and 2 (no
-bitwise operations) are superseded: additive op
+Model versions 1 (register-direct arithmetic forms only), 2 (no
+bitwise operations), and 3 (no unary forms) are superseded: additive op
 ids keep old documents decodable in principle, but the audit accepts only
 the current model version so that every document pins the exact vocabulary
 its minimality statement quantifies over.
 
-Flags written by the arithmetic and bitwise instructions are irrelevant in
-model 3 because no
-instruction in the vocabulary reads flags.  The straight-line semantics
+Flags written by the arithmetic, bitwise, and unary instructions are
+irrelevant in
+model 4 because no
+instruction in the vocabulary reads flags.  (inc/dec preserving CF where
+add/sub write it is exactly such an invisible difference.)  The
+straight-line semantics
 ends before control-transfer behavior; nothing is claimed about stack
 layout, loader behavior, or normal termination of a linked binary.
 
-Four built-in kernels exercise the pipeline:
+Six built-in kernels exercise the pipeline:
 
 | kernel | candidate before `ret` | cheaper set | evidence result |
 |---|---|---:|---|
-| `add64` | `mov rax,rdi; add rax,rsi` | 73 programs | all concretely refuted |
-| `doubleadd64` | `mov rax,rdi; add rax,rdi; add rax,rsi` | 5275 programs | all concretely refuted |
-| `inc64` | `mov rax,rdi; add rax,1` | 2989 programs | all concretely refuted |
-| `xor64` | `mov rax,rdi; xor rax,rsi` | 73 programs | all concretely refuted |
+| `add64` | `mov rax,rdi; add rax,rsi` | 85 programs | all concretely refuted |
+| `doubleadd64` | `mov rax,rdi; add rax,rdi; add rax,rsi` | 7159 programs | all concretely refuted |
+| `inc64` | `mov rax,rdi; inc rax` | 85 programs | all concretely refuted |
+| `xor64` | `mov rax,rdi; xor rax,rsi` | 85 programs | all concretely refuted |
+| `not64` | `mov rax,rdi; not rax` | 85 programs | all concretely refuted |
+| `inc264` | `mov rax,rdi; add rax,2` | 4441 programs | all concretely refuted |
 
-The `inc64` candidate is the first one that itself uses an immediate
-form.  Its cheaper set is interesting because it contains every
-register-only two-instruction program (2916 of them): none can produce the
-constant 1 at all, which is exactly why the immediate in the declared set
-is what makes the candidate reachable.
+The `inc64` candidate changed in model 4, and the change is the strongest
+demonstration of why alphabet coverage matters: the pre-v4 candidate
+`mov rax,rdi; add rax,1` was minimal *only because `inc` was outside the
+declared alphabet* — the unary encoding is one byte shorter, so the old
+theorem, while exactly true about its declared space, was practically
+false about real x86-64 code.  Widening the alphabet did not weaken the
+evidence; it exposed that the earlier candidate was never the real
+optimum.  The same logic makes `inc264` interesting in the opposite
+direction: for x+2 the immediate form wins because `mov; inc; inc` costs
+ten while `mov; add-imm` costs eight, and its cheaper set contains every
+register-direct/unary two-instruction program (4356 of them) — none of
+which can produce the constant 2 at all.
 
 The `xor64` kernel is the bitwise counterpart of `add64`'s non-trivial
 specification discipline: the specification is written as
@@ -143,7 +162,8 @@ specification discipline: the specification is written as
 \(x + y = (x \oplus y) + 2(x \wedge y)\) lifted to modular arithmetic, so
 the correctness certificate reasons through the carry structure of the
 xor-free arithmetic form rather than degenerating to a structural
-identity.
+identity.  `not64` follows the same discipline with
+\(\sim x = (2^{64} - 1) - x\).
 
 These are plumbing and boundary-validation kernels, not evidence that
 useful optimization is finished.  They are small enough for the exhaustive
@@ -431,8 +451,14 @@ the transliteration adds no new semantic complexity at all, while the
 alphabet growth is what makes the minimality content interesting — the
 `xor64` kernel's cheaper set must now refute arithmetic-and-bitwise
 mixtures that cannot produce xor through any cheaper combination.  The
+third widening move, the unary forms `inc`/`dec`/`not`/`neg` (op ids
+9-12), landed in model 4 and immediately justified itself: it exposed
+that the `inc64` candidate certified minimal in every earlier model was
+never the real byte-cost optimum.  The unary forms also exercised a new
+wire discipline — the first operand-less instructions, canonically
+zero-padded — without touching the flat triple shape.  The
 next candidates by the same ratio are the immediate forms of the bitwise
-operations and possibly unary `neg`/`not`.  Multiplication and shifts are
+operations.  Multiplication and shifts are
 not small increments of the same kind: multiplication is the hardest
 bitvector operation for the solver pipeline, and shifts introduce
 count-dependent flag semantics.
@@ -453,10 +479,14 @@ cargo build --release --locked --bin optproof
 ./target/release/optproof audit target/optproof-inc64.cbor
 ./target/release/optproof generate target/optproof-xor64.cbor xor64
 ./target/release/optproof audit target/optproof-xor64.cbor
+./target/release/optproof generate target/optproof-not64.cbor not64
+./target/release/optproof audit target/optproof-not64.cbor
+./target/release/optproof generate target/optproof-inc264.cbor inc264
+./target/release/optproof audit target/optproof-inc264.cbor
 ```
 
 The acceptance harness additionally checks byte-determinism, canonical
-CBOR roundtrip, positive audit of all four kernels, and reason-specific rejection
+CBOR roundtrip, positive audit of all six kernels, and reason-specific rejection
 of logical-document mutations: missing or false refutations, artifact-byte
 corruption, consistently re-encoded candidate semantics, correctness-proof
 rebinding or noncanonical serialization, schema removal, wrong cost model,
