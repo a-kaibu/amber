@@ -501,6 +501,23 @@ immediate set per document) → implement the composition binding.  Each
 step is independently valuable and independently verifiable, and no step
 speculates about the next one's details.
 
+Scoping the first step against the actual pipeline code refined its cost
+estimate upward in a way worth recording: the width-64 arithmetic
+semantics in `src/machine.rs`/`src/symexec.rs` are not mechanical
+register updates but are deeply intertwined with the memory-safety
+verification machinery — pointer arithmetic limits, exact natural
+correspondences conditional on recorded no-wrap obligations, and the
+nonlinear bitvector algebra fallback.  Immediate-form addition and
+subtraction must participate in pointer tracking exactly like the
+register forms (loop index arithmetic is the whole point of the
+pipeline), so the vocabulary extension carries semantic design content,
+not just decoder table entries: the `And32Imm` template covers the bit
+manipulation case only, and the arithmetic cases are the ones the
+backend actually needs.  This is exactly the kind of trusted-base growth
+that should land as its own deliberate increment with the full
+spec-crosscheck and regeneration gates, rather than riding along with
+unrelated work.
+
 Consequence for the remaining steps: because the integration binds
 artifacts only at byte level through opaque self-contained documents,
 further fragment widening (step 4) does not interact with the linkage
