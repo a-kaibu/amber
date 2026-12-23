@@ -454,6 +454,53 @@ whether real callees meet it is an empirical question the first use case
 must answer).  This is the anti-speculation discipline, not a gap in the
 decision.
 
+**Backend investigation (December 2026): the trigger is closer than the
+paragraph above suggests, and the path to it has more structure than the
+decision recorded.**  Reading the actual backend rather than the design's
+freedom clause surfaced four facts that re-order the integration
+prerequisites:
+
+1. *Cost-driven instruction selection already exists.*  `lower_binop` in
+   `src/coreir_x86.rs` fuses width-64 `add/sub` of one into the one-byte-
+   shorter `inc`/`dec` encodings — exactly the cost discipline the design
+   anticipates, and exactly the shape of the `inc64` kernel candidate
+   (`mov` plus unary `inc`).  The trigger the integration waits for is
+   therefore not a future capability but a partially present one.
+2. *Every other constant operation is non-minimal by construction.*  For
+   constants other than ±1 the backend materializes the immediate in the
+   scratch register and uses the register-direct form
+   (`mov`+`mov_imm32`+`add` = 13 bytes where `mov`+`add-imm8` is 7).
+   Minimality evidence cannot certify output that is not minimal — the
+   generation self-check correctly fails such candidates with
+   "lower-cost program is correct" — so selection improvement is a hard
+   prerequisite, not an independent optimization.  It is generation-side
+   only and carries no proof burden, exactly as section 9 promises.
+3. *The audit decoder vocabulary is the binding constraint on what the
+   backend may emit at all.*  The artifact audit is fail-closed over a
+   curated instruction vocabulary in which the 81/83 immediate groups
+   cover only `and` (the byte-extraction mask forms); `add/sub/or/xor`
+   immediate forms are outside it.  A backend emitting them produces
+   artifacts the behavioral audit cannot decode — so the integration
+   chain begins inside the trusted base: vocabulary extension with the
+   spec-crosscheck gate and the MODEL_ID regeneration discipline, before
+   any selection work is visible in auditable output.
+4. *The certifiable-routine shape is narrow in practice.*  Core IR
+   functions are memory-processing loops with length-parameter ABIs; the
+   minimality fragment is straight-line register arithmetic ending in a
+   real `ret`.  The routines where both constraints meet — pure
+   arithmetic leaf routines — are rare in the current corpus, which is
+   precisely the empirical question the decision said the first use case
+   must answer.
+
+The integration sequence these facts imply: extend the audit vocabulary
+(trusted base) → improve constant-materialization selection (generation
+side, free) → route one pure-arithmetic leaf routine end to end →
+generate its optimality document with the routine's own register contract
+(the document format already parameterizes machine, alphabet, and
+immediate set per document) → implement the composition binding.  Each
+step is independently valuable and independently verifiable, and no step
+speculates about the next one's details.
+
 Consequence for the remaining steps: because the integration binds
 artifacts only at byte level through opaque self-contained documents,
 further fragment widening (step 4) does not interact with the linkage
