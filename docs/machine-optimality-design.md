@@ -518,6 +518,63 @@ that should land as its own deliberate increment with the full
 spec-crosscheck and regeneration gates, rather than riding along with
 unrelated work.
 
+**Deep investigation (December 2026, full backend/contract reading): the
+sequence above is itself re-ordered by three further discoveries, the
+first of which is the largest blocker of all.**
+
+1. *The contract layer is width-32 only, and the minimality model is
+   hard width-64.*  The spec parser admits only width-32 integer results
+   ("Only the 32-bit shape exists in this slice"), `src/cert.rs`
+   requires every contract register result to be `Bv32`, composition
+   zero-extends callee results from 32 bits, and `validate_machine` in
+   the optimality model hard-rejects every width but 64.  No artifact
+   contract can currently express the pure width-64 scalar function the
+   minimality model certifies, and narrowing the minimality model is not
+   a shortcut: width-32 zero-extending register writes are a substantial
+   evidence-semantics redesign of their own.  A scalar width-64 ABI
+   shape is therefore prerequisite zero — ahead of every other step.
+2. *The width-64 return path is not merely absent but currently
+   unsound.*  `Terminator::Ret` lowering requests a width-32 move to
+   `rax`, but `mov_rr` silently drops self-copies — so when the
+   allocator happens to home the result in `rax` the full upper 32 bits
+   leak through accidentally, and when it does not the value is
+   truncated.  Width-64 return behavior is allocator-dependent, which no
+   contract may ever be allowed to mean; the return lowering must become
+   width-aware (or reject width-64 results) before any scalar contract
+   exists.  (Discharged: the lowering is now width-aware - a width-64
+   result returns through the full-width move, pinned by the
+   `width64_result_returns_through_a_full_width_move` unit test, while
+   width-32 results keep the canonical short form the audit decodes.
+   Bytes for every width-32 artifact are unchanged, so no certificate
+   regeneration was needed.)
+3. *The linkage design has a semantic correspondence gap.*  The
+   integration decision specifies recursive audit plus the extraction
+   check `artifact[span] == candidate bytes`, but bytes being equal does
+   not make the two documents talk about the same function: nothing yet
+   relates the artifact contract's specification to the optimality
+   document's specification.  The correspondence check — presumably
+   structural equality of the two specification terms under the shared
+   input binding, audited rather than producer-asserted — is design
+   work the first linkage must do, not plumbing.
+
+The re-refined sequence: scalar width-64 ABI and width-aware return
+(contract groundwork) → a standalone `x+1` leaf emitted as exactly
+`4889f848ffc0c3` — which the current backend already produces under the
+inc fusion, all three bytes being inside the artifact audit vocabulary
+with **no decoder extension needed** — attached to the existing `inc64`
+document as a pure plumbing smoke test (no cost content, since the
+fusion is hard-coded) → constant-count `shl` audit-vocabulary extension
+plus backend strength reduction, attached to `shl264` as the first
+genuinely cost-selected optimization certificate.  The immediate-form
+vocabulary widening (`add/sub r64,imm` for `inc264`-class kernels) is a
+later increment in the same trusted-base discipline.  Two smaller facts
+worth recording alongside: the width-32 `xor`-zeroing idiom is the
+cheapest available compiler cost choice but is backend maturation, not
+integration — its optimal encoding is width-32 and therefore outside
+the width-64 minimality alphabet entirely; and the backend's width-64
+xor lowering is latently undecodable (the flat decoder accepts only
+width-32 xor), a mismatch no shipped example currently exercises.
+
 Consequence for the remaining steps: because the integration binds
 artifacts only at byte level through opaque self-contained documents,
 further fragment widening (step 4) does not interact with the linkage

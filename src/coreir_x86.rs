@@ -1319,8 +1319,19 @@ fn lower_term(
             Ok(())
         }
         Terminator::Ret(v) => {
+            // The return move is width-aware: for a width-64 result the
+            // width-32 form would silently truncate the upper half when
+            // the allocator homes the result outside rax — wrong code —
+            // while a self-copy drop when the home is rax accidentally
+            // did the right thing.  Narrow results keep the width-32
+            // form: its zero-extension is exact because the backend's
+            // representation invariant zero-extends narrow values in
+            // their register homes already.  Constants materialize
+            // through the zero-extending imm32 form either way, exact
+            // for every width the constant discipline admits.
+            let w = f.result_ty == Ty::I64;
             match src_of(f, alloc, *v) {
-                Src::R(r) => mov_rr(e, RAX, r, false),
+                Src::R(r) => mov_rr(e, RAX, r, w),
                 Src::K(value) => mov_imm32(e, RAX, value as u32),
             }
             e.ins(&[0xc3], "ret".into());
@@ -2959,5 +2970,49 @@ mod tests {
             }
         }
         println!("flat bytes: {:02x?}", lowered.bytes);
+    }
+
+    /// The return move is width-aware: a width-64 result must copy the
+    /// full register into rax, because the width-32 form silently
+    /// truncates the upper half whenever the allocator homes the result
+    /// elsewhere.  This fixture's result homes in rsi (the second entry
+    /// parameter's pool home), so the correct bytes are the REX.W form
+    /// `48 89 f0` - never the truncating `89 f0`.
+    #[test]
+    fn width64_result_returns_through_a_full_width_move() {
+        let f = Function {
+            name: "wide_ret".into(),
+            result_ty: Ty::I64,
+            mem: vec![],
+            invariants: std::collections::HashMap::new(),
+            contract: None,
+            loop_annotations: std::collections::HashMap::new(),
+            blocks: vec![Block {
+                params: vec![(0, Ty::I64), (1, Ty::I64)],
+                insts: vec![
+                    Inst {
+                        result: 2,
+                        op: Op::Const(Ty::I64, 10),
+                    },
+                    Inst {
+                        result: 3,
+                        op: Op::Sub(Ty::I64, 2, 1),
+                    },
+                ],
+                term: Terminator::Ret(3),
+            }],
+        };
+        type_check(&f).expect("the function is type-correct");
+        let lowered = lower(&f).expect("the function lowers");
+        let alloc = allocate(&f).expect("allocation");
+        assert_eq!(alloc.map[&3], RSI, "fixture must home the result in rsi");
+        // mov rax, rsi @ 48 89 f0, then ret @ c3: the last four bytes.
+        let tail = &lowered.bytes[lowered.bytes.len() - 4..];
+        assert_eq!(
+            tail,
+            &[0x48, 0x89, 0xf0, 0xc3],
+            "width-64 return move must be the REX.W form: {:02x?}",
+            lowered.bytes
+        );
     }
 }
