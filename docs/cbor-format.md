@@ -295,7 +295,7 @@ opt-counterexample = {
 
 optimality-evidence = {
   1: uint,                    ; format version — 1
-  2: uint,                    ; optimality machine-model version — 5
+  2: uint,                    ; optimality machine-model version — 6
   3: symbols,
   4: terms,
   5: opt-machine,
@@ -309,7 +309,7 @@ optimality-evidence = {
 }
 ```
 
-Model-5 operation ids are `0 = mov r64,r64`, `1 = add r64,r64`, and
+Model-6 operation ids are `0 = mov r64,r64`, `1 = add r64,r64`, and
 `2 = sub r64,r64` (the register-direct forms of model 1) plus the
 immediate forms `3 = add r64,imm`, `4 = sub r64,imm`, and
 `5 = mov r64,imm32` (added in model 2) plus the bitwise register-direct
@@ -317,7 +317,8 @@ forms `6 = and r64,r64`, `7 = or r64,r64`, and `8 = xor r64,r64` (added in
 model 3) plus the unary single-operand forms `9 = inc r64`,
 `10 = dec r64`, `11 = not r64`, and `12 = neg r64` (added in model 4)
 plus the bitwise immediate forms `13 = and r64,imm`, `14 = or r64,imm`,
-and `15 = xor r64,imm` (added in model 5).
+and `15 = xor r64,imm` (added in model 5) plus the constant-count
+shift form `16 = shl r64,imm8` (added in model 6).
 The operation id alone fixes whether the third
 instruction field is a source register number, an immediate value, or —
 for the unary forms — unused.  A unary instruction carries zero in the
@@ -330,7 +331,15 @@ the 81-group imm32 encoding otherwise, and C7 for mov-immediate, which
 has no imm8 form.  Unary encodings are the single-operand FF/F7 group
 forms — REX.W, the group opcode (FF for inc/dec, F7 for not/neg), and one
 mod=11 modrm byte whose reg field is the operation digit — three bytes in
-every case.  A declared immediate must be exactly sign-extended in
+every case.  The shift encoding is the C1 group form — REX.W, the C1
+opcode, one mod=11 modrm byte with the shift digit, and one raw count
+byte — four bytes always, since no imm32 shift-count encoding exists in
+the architecture.  Shift counts are immediates of a different kind than
+ALU operands: validation restricts them strictly below the operand width
+(64), so hardware's modulo-width count masking is unobservable, the count
+byte is injective in the operand value, and no semantically redundant
+count enters the implementation space.  A declared immediate must be
+exactly sign-extended in
 32 bits; wider constants have no encoding in this fragment at all.  A
 program's cost is the exact byte length of its instruction encodings plus
 one byte for the implicit `ret`; "lower cost" means strictly smaller
@@ -350,7 +359,9 @@ Semantic payload discipline beyond the shared table rules:
   declared operation alphabet and machine registers; every immediate
   operand is a member of the declared immediate set; every unary
   instruction carries zero in its third wire field, the only canonical
-  form of an operand-less instruction;
+  form of an operand-less instruction; every shift count is strictly
+  below the operand width, the only canonical form of a constant count
+  under hardware's modulo-width masking;
 - the specification root is `Bv64`; its reachable nodes are restricted to
   bitvector literals, width-64 variables, `bvadd`, `bvsub`, `bvxor`, and
   `bvand`; every free variable is width 64 and has a machine input binding;

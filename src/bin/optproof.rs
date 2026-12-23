@@ -5,7 +5,7 @@
 use amber_machine_poc::optproof;
 
 fn usage() -> &'static str {
-    "usage:\n  optproof generate OUTPUT.cbor [add64|doubleadd64|inc64|xor64|not64|inc264|orimm64]\n  optproof audit INPUT.cbor"
+    "usage:\n  optproof generate OUTPUT.cbor [add64|doubleadd64|inc64|xor64|not64|inc264|orimm64|shl264]\n  optproof audit INPUT.cbor"
 }
 
 fn print_summary(summary: &optproof::AuditSummary) {

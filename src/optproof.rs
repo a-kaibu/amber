@@ -19,12 +19,13 @@
 //! proof, regenerates the enumeration, and concretely evaluates every
 //! refutation.  No solver verdict is trusted.
 //!
-//! Scope boundary (model version 5): register-direct `mov/add/sub` and the
+//! Scope boundary (model version 6): register-direct `mov/add/sub` and the
 //! bitwise `and/or/xor` forms, the unary single-operand forms
 //! `inc/dec/not/neg` (canonically zero in the third wire field), plus the
 //! immediate forms `add/sub/and/or/xor r64,imm` in the sign-extended
-//! 83/81 group encodings
-//! and `mov r64,imm32` at width 64, with
+//! 83/81 group encodings, `mov r64,imm32`, and the constant-count
+//! `shl r64,imm8` form whose count discipline is canonically below the
+//! width, all at width 64, with
 //! immediates restricted to a finite declared set of sign-extended-32
 //! values; straight-line code ending in one implicit `ret`; no memory,
 //! flags consumption, branches, calls, or resource model beyond exact
@@ -45,7 +46,7 @@ use std::cmp::Ordering;
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 pub const OPTIMALITY_FORMAT_VERSION: u64 = 1;
-pub const OPTIMALITY_MODEL_VERSION: u64 = 5;
+pub const OPTIMALITY_MODEL_VERSION: u64 = 6;
 pub const COST_X86_64_ENCODED_BYTES_V1: u64 = 1;
 pub const RET_COST: u64 = 1;
 const SCRATCH_PREFIX: &str = "optproof_init_r";
@@ -55,7 +56,8 @@ const SCRATCH_PREFIX: &str = "optproof_init_r";
 /// register-direct forms of model 1; ids 3-5 are the immediate forms added
 /// in model 2; ids 6-8 are the bitwise register-direct forms added in
 /// model 3; ids 9-12 are the unary single-operand forms added in model 4;
-/// ids 13-15 are the bitwise immediate forms added in model 5.
+/// ids 13-15 are the bitwise immediate forms added in model 5; id 16 is
+/// the constant-count shift-left form added in model 6.
 /// The operation id alone determines the operand kind, so the
 /// flat `[op, dst, operand]` wire triple is unambiguous.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -76,6 +78,7 @@ pub enum Binop {
     AndImm64,
     OrImm64,
     XorImm64,
+    ShlImm64,
 }
 
 impl Binop {
@@ -97,6 +100,7 @@ impl Binop {
             Self::AndImm64 => 13,
             Self::OrImm64 => 14,
             Self::XorImm64 => 15,
+            Self::ShlImm64 => 16,
         }
     }
 
@@ -118,6 +122,7 @@ impl Binop {
             13 => Ok(Binop::AndImm64),
             14 => Ok(Binop::OrImm64),
             15 => Ok(Binop::XorImm64),
+            16 => Ok(Binop::ShlImm64),
             other => Err(format!("unknown optimality instruction op {other}")),
         }
     }
@@ -133,7 +138,19 @@ impl Binop {
                 | Self::AndImm64
                 | Self::OrImm64
                 | Self::XorImm64
+                | Self::ShlImm64
         )
+    }
+
+    /// Whether the operation is a constant-count shift form.  Shift counts
+    /// are immediates of a different kind than the ALU operands: the x86
+    /// encoding is always exactly one count byte (no imm32 form exists),
+    /// hardware masks the count modulo the operand width, and the model
+    /// restricts counts below 64 so the masking is unobservable, the byte
+    /// encoding is injective in the operand value, and no semantically
+    /// redundant instructions enter the implementation space.
+    pub fn is_shift_form(self) -> bool {
+        matches!(self, Self::ShlImm64)
     }
 
     /// Whether the operation is a single-operand unary form.  Unary
@@ -376,6 +393,27 @@ pub fn encode_instruction(instruction: Instruction) -> Result<Vec<u8>, String> {
         return Ok(vec![rex, instruction.op.reg_reg_opcode(), modrm]);
     }
     let imm = instruction.immediate();
+    if instruction.op.is_shift_form() {
+        // C1 group shift by imm8: REX.W, the C1 opcode, one mod=11 modrm
+        // byte whose reg field is the shift digit (/4 shl), and one count
+        // byte.  The encoding is exactly four bytes always — there is no
+        // imm32 shift-count encoding in the architecture — and validation
+        // has already restricted the count below 64, so the byte is the
+        // count exactly and hardware's modulo-64 masking (exec_shl,
+        // model/insn_groups.sail lines 276-285) is unobservable.
+        if imm >= 64 {
+            return Err(format!(
+                "shift count {imm} is outside the canonical below-64 count discipline"
+            ));
+        }
+        let rex = 0x48 | bbit;
+        let digit = match instruction.op {
+            Binop::ShlImm64 => 4u8,
+            other => unreachable!("{other:?} is not a shift operation"),
+        };
+        let modrm = 0xc0 | (digit << 3) | (instruction.dst & 7);
+        return Ok(vec![rex, 0xc1, modrm, imm as u8]);
+    }
     if !imm32_signext_representable(imm) {
         return Err(format!(
             "immediate {imm:#x} is not the sign extension of any 32-bit encoding"
@@ -439,7 +477,7 @@ fn validate_registers(registers: &[u8], context: &str) -> Result<(), String> {
 fn validate_machine(machine: &MachineContract) -> Result<(), String> {
     if machine.width != 64 {
         return Err(format!(
-            "optimality model v5 is width 64 exactly, not {}",
+            "optimality model v6 is width 64 exactly, not {}",
             machine.width
         ));
     }
@@ -519,6 +557,16 @@ fn validate_program(
             if !search.immediates.contains(&instruction.immediate()) {
                 return Err(format!(
                     "{context}: instruction {index} uses an immediate outside the declared immediates"
+                ));
+            }
+            if instruction.op.is_shift_form() && instruction.immediate() >= 64 {
+                // Shift counts are canonically below the width: hardware
+                // masks modulo 64, so a count at or above 64 is either a
+                // semantically redundant instruction or — through values
+                // sharing low encoding bytes — a second abstract form of
+                // one encoding.  Neither enters the implementation space.
+                return Err(format!(
+                    "{context}: instruction {index} uses a shift count outside the below-64 canonical discipline"
                 ));
             }
         } else if instruction.op.is_unary() {
@@ -809,6 +857,16 @@ fn symbolic_execute_with_state(
                 let imm = bv.constant(64, instruction.immediate());
                 bv.xor(dst, imm)
             }
+            // The shift semantics is `a << count` with the count masked
+            // modulo 64 in hardware (exec_shl, model/insn_groups.sail
+            // lines 276-285: `unsigned(count_raw) % 64` then `a << count`).
+            // Validation restricts counts below 64, so the masking is
+            // unobservable and the constant count folds at circuit
+            // construction time: the blast is pure rewiring.
+            Binop::ShlImm64 => {
+                let count = bv.constant(64, instruction.immediate());
+                bv.shl(dst, count)
+            }
             Binop::Inc64 | Binop::Dec64 | Binop::Not64 | Binop::Neg64 => {
                 // Sail citations: exec_inc/exec_dec are literally `a + 1`
                 // and `a - 1` (model/insn_groups.sail lines 5-18); NOT is
@@ -915,6 +973,10 @@ pub fn concrete_execute(
             Binop::AndImm64 => dst & instruction.immediate(),
             Binop::OrImm64 => dst | instruction.immediate(),
             Binop::XorImm64 => dst ^ instruction.immediate(),
+            // wrapping_shl masks the shift count modulo 64 exactly as x86
+            // hardware does; validation's below-64 discipline makes the
+            // masking unobservable in every audited document.
+            Binop::ShlImm64 => dst.wrapping_shl(instruction.immediate() as u32),
             Binop::Inc64 => dst.wrapping_add(1),
             Binop::Dec64 => dst.wrapping_sub(1),
             Binop::Not64 => !dst,
@@ -1133,6 +1195,13 @@ fn instruction_alphabet(machine: &MachineContract, search: &SearchSpace) -> Vec<
         for dst in &machine.registers {
             if op.is_immediate_form() {
                 for imm in &search.immediates {
+                    // Shift forms canonically restrict counts below the
+                    // width; larger declared values remain valid ALU
+                    // immediates but have no shift-count reading, exactly
+                    // matching the validation discipline.
+                    if op.is_shift_form() && *imm >= 64 {
+                        continue;
+                    }
                     out.push(Instruction::imm(*op, *dst, *imm));
                 }
             } else if op.is_unary() {
@@ -1778,6 +1847,7 @@ fn default_search() -> SearchSpace {
             Binop::AndImm64,
             Binop::OrImm64,
             Binop::XorImm64,
+            Binop::ShlImm64,
         ],
         // A small demonstration set: positive small constants, one negative
         // sign-extended value (u64::MAX is the imm8 sign-extension of -1),
@@ -1935,8 +2005,30 @@ fn builtin_kernel(arena: &Arena, kernel: &str) -> Result<(TermId, Program), Stri
                 ],
             ))
         }
+        "shl264" => {
+            // x << 2, the strength-reduction kernel.  The specification is
+            // the addition chain (x + x) + (x + x) — pure arithmetic, so
+            // the certificate must reason through the bit-level
+            // correspondence between left-shifting and repeated addition
+            // rather than echoing the candidate's rewiring semantics.  The
+            // cost landscape has genuine texture here: for x*2 the add
+            // form wins (mov+add is 7 against mov+shl's 8, since the count
+            // byte makes the shift encoding one byte longer than the
+            // register-direct add), while for x*4 the shift wins because
+            // the double-addition chain costs 10.  The candidate is the
+            // genuine byte-cost optimum of x*4 in this alphabet.
+            let xx = arena.bv_add(x, x);
+            let spec = arena.bv_add(xx, xx);
+            Ok((
+                spec,
+                vec![
+                    Instruction::new(Binop::Mov64, 0, 7),
+                    Instruction::imm(Binop::ShlImm64, 0, 2),
+                ],
+            ))
+        }
         other => Err(format!(
-            "unknown built-in optimality kernel '{other}' (expected add64, doubleadd64, inc64, xor64, not64, inc264, or orimm64)"
+            "unknown built-in optimality kernel '{other}' (expected add64, doubleadd64, inc64, xor64, not64, inc264, orimm64, or shl264)"
         )),
     }
 }
@@ -2123,6 +2215,28 @@ mod tests {
                 assert_eq!(decoded.op0_register(), REGISTERS[dst], "{bytes:02x?}");
             }
         }
+
+        // Constant-count shift forms: the C1 group encoding must decode as
+        // a shift mnemonic over the operand register with a raw 8-bit count
+        // immediate (no sign extension — shift counts are not ALU operands),
+        // including the REX.B extension into r8-r15.
+        for (op, mnemonic) in [(Binop::ShlImm64, Mnemonic::Shl)] {
+            for dst in 0..16usize {
+                for count in [1u64, 2, 63] {
+                    let bytes = encode_instruction(Instruction::imm(op, dst as u8, count))
+                        .expect("encoding");
+                    assert_eq!(bytes.len(), 4);
+                    let mut decoder = Decoder::new(64, &bytes, DecoderOptions::NONE);
+                    let decoded = decoder.decode();
+                    assert_eq!(decoded.mnemonic(), mnemonic, "{bytes:02x?}");
+                    assert_eq!(decoded.len(), 4, "{bytes:02x?}");
+                    assert_eq!(decoded.op0_kind(), OpKind::Register, "{bytes:02x?}");
+                    assert_eq!(decoded.op0_register(), REGISTERS[dst], "{bytes:02x?}");
+                    assert_eq!(decoded.op1_kind(), OpKind::Immediate8, "{bytes:02x?}");
+                    assert_eq!(decoded.immediate(1), count, "{bytes:02x?}");
+                }
+            }
+        }
     }
 
     #[test]
@@ -2212,6 +2326,32 @@ mod tests {
                     "{op:?} with dst={dst:#x}, imm={representable:#x}"
                 );
             }
+        }
+
+        // The constant-count shift is `a << count` in the Sail model once
+        // the count is masked modulo the width (exec_shl,
+        // model/insn_groups.sail lines 276-285).  The below-64 validation
+        // discipline makes the masking unobservable, so the primitive
+        // bitvector shift reproduces the concrete result exactly.
+        for (dst, count) in [
+            (0u64, 1u64),
+            (1, 2),
+            (u64::MAX, 63),
+            (0x8000_0000_0000_0000, 2),
+        ] {
+            let program = vec![Instruction::imm(Binop::ShlImm64, 0, count)];
+            let initial = vec![(0, dst), (6, 0), (7, 0)];
+            let concrete = concrete_execute(&machine, &program, &initial).unwrap();
+            let mut bv = crate::bv::Bvx::new();
+            let a = bv.var("a", 64);
+            let amount = bv.constant(64, count);
+            let out = bv.shl(a, amount);
+            let inputs = HashMap::from([("a".to_string(), dst)]);
+            assert_eq!(
+                concrete,
+                bv.eval(out, &inputs),
+                "shl with dst={dst:#x}, count={count}"
+            );
         }
 
         // The unary forms are the primitive operations in the Sail model:
@@ -2348,6 +2488,21 @@ mod tests {
             encode_instruction(Instruction::imm(Binop::AndImm64, 0, 128)).unwrap(),
             vec![0x48, 0x81, 0xe0, 0x80, 0x00, 0x00, 0x00]
         );
+        // The constant-count shift form is the C1 group: modrm /4 is shl,
+        // the count byte follows raw, and the encoding is exactly four
+        // bytes always since no imm32 shift-count encoding exists.
+        assert_eq!(
+            encode_instruction(Instruction::imm(Binop::ShlImm64, 0, 2)).unwrap(),
+            vec![0x48, 0xc1, 0xe0, 0x02]
+        );
+        assert_eq!(
+            encode_instruction(Instruction::imm(Binop::ShlImm64, 6, 1)).unwrap(),
+            vec![0x48, 0xc1, 0xe6, 0x01]
+        );
+        // Counts at or above the width have no canonical encoding: hardware
+        // would mask them modulo 64, making them either redundant or a
+        // second abstract form of one encoding.
+        assert!(encode_instruction(Instruction::imm(Binop::ShlImm64, 0, 64)).is_err());
         // Values not exactly sign-extended in 32 bits have no encoding in
         // this fragment at all.
         assert!(encode_instruction(Instruction::imm(Binop::MovImm64, 0, 0x1_0000_0001)).is_err());
@@ -2388,10 +2543,11 @@ mod tests {
         // register pairs at 3 bytes), 12 unary forms (4 operations on 3
         // destinations at 3 bytes), and 45 imm8
         // immediate forms (4 bytes: add/sub/and/or/xor on 3 destinations
-        // with 1, 2, or -1; 128 needs the 7-byte imm32 form and
+        // with 1, 2, or -1, plus shl on 3 destinations with the below-64
+        // counts 1 and 2; 128 needs the 7-byte imm32 form and
         // mov-immediate is always 7 bytes, so neither can appear below
         // cost 7).
-        assert_eq!(lower.len(), 1 + 66 + 45);
+        assert_eq!(lower.len(), 1 + 66 + 51);
         assert!(lower.contains(&Vec::new()));
         assert!(
             lower
@@ -2413,7 +2569,7 @@ mod tests {
                     .any(|instruction| instruction.op.is_immediate_form())
             })
             .collect();
-        assert_eq!(imm_programs.len(), 45);
+        assert_eq!(imm_programs.len(), 51);
         for program in imm_programs {
             for instruction in program {
                 if instruction.op.is_immediate_form() {
@@ -2442,10 +2598,10 @@ mod tests {
     fn generated_add64_document_audits_and_roundtrips() {
         let generated = add64_document();
         assert_eq!(generated.summary.candidate_cost, 7);
-        assert_eq!(generated.summary.lower_cost_programs, 112);
+        assert_eq!(generated.summary.lower_cost_programs, 118);
         let decoded = decode_document(&generated.bytes).expect("decode");
         let summary = audit_document(&decoded).expect("audit");
-        assert_eq!(summary.lower_cost_programs, 112);
+        assert_eq!(summary.lower_cost_programs, 118);
         let reencoded = crate::cbor::decode(&generated.bytes).expect("valid cbor");
         assert_eq!(crate::cbor::encode(&reencoded).unwrap(), generated.bytes);
         let logical = OptimalityEvidence {
@@ -2467,10 +2623,10 @@ mod tests {
     fn xor64_document_generates_and_audits() {
         let generated = generate_builtin("xor64").expect("xor64 document generates and audits");
         assert_eq!(generated.summary.candidate_cost, 7);
-        // The cheaper space of a cost-7 candidate in model 5 is exactly the
+        // The cheaper space of a cost-7 candidate in model 6 is exactly the
         // one add64 faces: the empty program plus the one-instruction
         // register-direct, unary, and imm8 immediate forms.
-        assert_eq!(generated.summary.lower_cost_programs, 112);
+        assert_eq!(generated.summary.lower_cost_programs, 118);
     }
 
     #[test]
@@ -2482,7 +2638,19 @@ mod tests {
         // most 6 instruction bytes, and every register-direct/unary
         // two-instruction program (66 squared of them) - none of which can
         // produce the constant bit the specification requires.
-        assert_eq!(generated.summary.lower_cost_programs, 4468);
+        assert_eq!(generated.summary.lower_cost_programs, 4474);
+    }
+
+    #[test]
+    fn shl264_document_generates_and_audits() {
+        let generated = generate_builtin("shl264").expect("shl264 document generates and audits");
+        assert_eq!(generated.summary.candidate_cost, 8);
+        // The shift kernel shares the cost-8 cheaper space: the addition
+        // chain for x*4 costs 10 and no cheaper register/immediate/unary
+        // composition produces exactly four copies of the input, which is
+        // what makes the count-byte-carrying shift encoding the genuine
+        // byte-cost optimum despite its one-byte handicap against add.
+        assert_eq!(generated.summary.lower_cost_programs, 4474);
     }
 
     #[test]

@@ -532,6 +532,13 @@ check(
     "immediate operands must validate against the finite declared set and encode in canonical minimal-length sign-extended forms, or exact byte cost stops being a function of the audited instruction rather than a producer encoding choice",
 )
 check(
+    "optproof-shift-count-below-width",
+    "uses a shift count outside the below-64 canonical discipline" in optproof
+    and "fn is_shift_form" in optproof
+    and "wrapping_shl" in optproof,
+    "shift counts must validate strictly below the operand width: hardware masks counts modulo the width, so larger counts are semantically redundant or share encoding bytes with small counts — either way a noncanonical second form the evidence format must reject, and enumeration must skip them to match validation exactly",
+)
+check(
     "optproof-unary-operand-canonical",
     "is a unary operation with a nonzero operand field" in optproof
     and "fn unary(op: Binop, dst: u8)" in optproof

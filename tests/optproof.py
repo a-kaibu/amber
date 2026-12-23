@@ -75,7 +75,7 @@ def main():
 
     result = run(binary, "audit", str(add_a))
     assert result.returncode == 0, f"add64 audit failed: {result.stderr}"
-    assert "lower_cost_programs=112" in result.stdout, result.stdout
+    assert "lower_cost_programs=118" in result.stdout, result.stdout
     print("  ok add64 positive audit")
 
     doc = cborlite.loads(original_bytes)
@@ -241,6 +241,34 @@ def main():
     noncanonical_unary = map_set(doc, 12, mutated_refs)
     expect_reject(binary, out, "unary-operand-canonicality", noncanonical_unary, "nonzero operand field")
 
+    # A shift count at or above the width is outside the canonical
+    # below-64 discipline: hardware masks counts modulo 64, so large counts
+    # are either redundant instructions or second abstract forms of one
+    # encoding.  Rewrite one shl instruction's count to 128 — a value that
+    # is legitimately in the declared immediate set for ALU forms, so only
+    # the count discipline itself can be the rejection reason.
+    refs = list(doc.get(12))
+    shift_site = None
+    for ref_index, refutation in enumerate(refs):
+        for instruction_index, instruction in enumerate(refutation.get(1)):
+            if instruction[0] == 16:
+                shift_site = (ref_index, instruction_index)
+                break
+        if shift_site is not None:
+            break
+    assert shift_site is not None, "expected a shift instruction in the refutation set"
+    ref_index, instruction_index = shift_site
+    mutated_refs = []
+    for index, refutation in enumerate(refs):
+        if index != ref_index:
+            mutated_refs.append(refutation)
+            continue
+        program = [list(instruction) for instruction in refutation.get(1)]
+        program[instruction_index][2] = 128  # declared as an ALU immediate, invalid as a count
+        mutated_refs.append(map_set(refutation, 1, program))
+    bad_count = map_set(doc, 12, mutated_refs)
+    expect_reject(binary, out, "shift-count-canonicality", bad_count, "below-64")
+
     machine = doc.get(5)
     inputs = [list(pair) for pair in machine.get(3)]
     inputs[1][0] = 0  # x is no longer bound to rdi and ordering is invalid
@@ -274,8 +302,8 @@ def main():
     assert result.returncode == 0, f"doubleadd64 generation failed: {result.stderr}"
     result = run(binary, "audit", str(double))
     assert result.returncode == 0, f"doubleadd64 audit failed: {result.stderr}"
-    assert "lower_cost_programs=12460" in result.stdout, result.stdout
-    print("  ok doubleadd64 positive audit (12460 refutations)")
+    assert "lower_cost_programs=13834" in result.stdout, result.stdout
+    print("  ok doubleadd64 positive audit (13834 refutations)")
 
     # The increment kernel is the model-4 cost-optimality demonstration:
     # the candidate uses the unary inc encoding (one byte shorter than the
@@ -287,8 +315,8 @@ def main():
     result = run(binary, "audit", str(inc))
     assert result.returncode == 0, f"inc64 audit failed: {result.stderr}"
     assert "candidate_cost=7" in result.stdout, result.stdout
-    assert "lower_cost_programs=112" in result.stdout, result.stdout
-    print("  ok inc64 positive audit (112 refutations)")
+    assert "lower_cost_programs=118" in result.stdout, result.stdout
+    print("  ok inc64 positive audit (118 refutations)")
 
     # The xor kernel is the positive end-to-end exercise of the bitwise
     # register-direct forms added in model 3: the candidate is xor itself,
@@ -300,8 +328,8 @@ def main():
     assert result.returncode == 0, f"xor64 generation failed: {result.stderr}"
     result = run(binary, "audit", str(xor_doc))
     assert result.returncode == 0, f"xor64 audit failed: {result.stderr}"
-    assert "lower_cost_programs=112" in result.stdout, result.stdout
-    print("  ok xor64 positive audit (112 refutations)")
+    assert "lower_cost_programs=118" in result.stdout, result.stdout
+    print("  ok xor64 positive audit (118 refutations)")
 
     # The not kernel exercises the bitwise-complement unary form with the
     # arithmetic specification (2^64 - 1) - x.
@@ -310,8 +338,8 @@ def main():
     assert result.returncode == 0, f"not64 generation failed: {result.stderr}"
     result = run(binary, "audit", str(not_doc))
     assert result.returncode == 0, f"not64 audit failed: {result.stderr}"
-    assert "lower_cost_programs=112" in result.stdout, result.stdout
-    print("  ok not64 positive audit (112 refutations)")
+    assert "lower_cost_programs=118" in result.stdout, result.stdout
+    print("  ok not64 positive audit (118 refutations)")
 
     # The inc2 kernel is the positive end-to-end exercise of the immediate
     # forms: mov+add-imm is the genuine byte-cost optimum of
@@ -324,8 +352,8 @@ def main():
     result = run(binary, "audit", str(inc2))
     assert result.returncode == 0, f"inc264 audit failed: {result.stderr}"
     assert "candidate_cost=8" in result.stdout, result.stdout
-    assert "lower_cost_programs=4468" in result.stdout, result.stdout
-    print("  ok inc264 positive audit (4468 refutations)")
+    assert "lower_cost_programs=4474" in result.stdout, result.stdout
+    print("  ok inc264 positive audit (4474 refutations)")
 
     # The orimm kernel is the positive end-to-end exercise of the bitwise
     # immediate forms added in model 5: x|1 written arithmetically as
@@ -338,8 +366,24 @@ def main():
     result = run(binary, "audit", str(orimm))
     assert result.returncode == 0, f"orimm64 audit failed: {result.stderr}"
     assert "candidate_cost=8" in result.stdout, result.stdout
-    assert "lower_cost_programs=4468" in result.stdout, result.stdout
-    print("  ok orimm64 positive audit (4468 refutations)")
+    assert "lower_cost_programs=4474" in result.stdout, result.stdout
+    print("  ok orimm64 positive audit (4474 refutations)")
+
+    # The shl2 kernel is the positive end-to-end exercise of the
+    # constant-count shift form added in model 6: x<<2 specified as the
+    # pure addition chain (x + x) + (x + x), so the certificate reasons
+    # through the bit-level correspondence of shifting and repeated
+    # addition.  Its minimality is the strength-reduction texture: the
+    # count byte makes mov+shl cost 8 against mov+add+add's 10, while for
+    # x*2 the same byte makes the add form win instead.
+    shl2 = out / "shl264.cbor"
+    result = run(binary, "generate", str(shl2), "shl264")
+    assert result.returncode == 0, f"shl264 generation failed: {result.stderr}"
+    result = run(binary, "audit", str(shl2))
+    assert result.returncode == 0, f"shl264 audit failed: {result.stderr}"
+    assert "candidate_cost=8" in result.stdout, result.stdout
+    assert "lower_cost_programs=4474" in result.stdout, result.stdout
+    print("  ok shl264 positive audit (4474 refutations)")
 
     print("optproof acceptance: ok")
 
