@@ -169,10 +169,18 @@ check(
 
 # --- Issue 7: sample contract consistency -------------------------------
 sample = read("examples/copy2-chunked.amber")
-callee_contract = fn_body(sample, "contract copy_chunk", 3000)
+# The symbolic copy range now replaces the old fixed per-byte equations.
+# Inspect only the callee's spec block, not the neighboring caller.
+callee_contract = re.search(
+    r"(?m)^contract copy_chunk\.bytes32\.v1 = spec \{([^{}]*)\}", sample
+)
 check(
     "copy-chunk-contract-matches-usage",
-    "length 32..=32" in callee_contract and "output[31]" in callee_contract and "preserve" not in callee_contract,
+    callee_contract is not None and callee_contract.group(1).split() == [
+        "length", "32..=32",
+        "abi", "output-input-len",
+        "output[0..len]", "=", "input",
+    ],
     "the callee source contract must match the implementation (copies all passed bytes) and the caller (passes 32)",
 )
 
